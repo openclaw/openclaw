@@ -56,12 +56,24 @@ const LLM_SPECIAL_TOKEN_LITERALS = [
   // Mistral / Mixtral
   "[INST]",
   "[/INST]",
+  "[SYSTEM_PROMPT]",
+  "[/SYSTEM_PROMPT]",
+  "[AVAILABLE_TOOLS]",
+  "[/AVAILABLE_TOOLS]",
+  "[TOOL_CALLS]",
+  "[TOOL_RESULTS]",
+  "[/TOOL_RESULTS]",
   "<<SYS>>",
   "<</SYS>>",
   // Phi and other sentencepiece-style templates
   "<s>",
   "</s>",
+  "<|system|>",
+  "<|user|>",
+  "<|assistant|>",
   // GPT-OSS / harmony
+  "<|start|>",
+  "<|end|>",
   "<|channel|>",
   "<|message|>",
   "<|return|>",
@@ -69,15 +81,33 @@ const LLM_SPECIAL_TOKEN_LITERALS = [
   // Gemma
   "<start_of_turn>",
   "<end_of_turn>",
+  "<|turn>",
+  "<turn|>",
+
+  "<｜begin▁of▁sentence｜>",
+  "<｜end▁of▁sentence｜>",
+  "<｜User｜>",
+  "<｜Assistant｜>",
+
+  "]~b]",
+  "[e~[",
 ] as const;
 
-// Token spellings do not overlap, and the replacement cannot create another token.
 // Keep the existing literal set and reserved numeric family in one native scan.
 const LLM_SPECIAL_TOKEN_PATTERN = new RegExp(
   [...LLM_SPECIAL_TOKEN_LITERALS.map(escapeRegExp), /<\|reserved_special_token_\d+\|>/.source].join(
     "|",
   ),
   "g",
+);
+const LLM_SPECIAL_TOKEN_JSON_OPEN_PATTERN = new RegExp(
+  [
+    "<(?=[|\\uFF5C])",
+    ...LLM_SPECIAL_TOKEN_LITERALS.map(
+      (token) => `${escapeRegExp(token.charAt(0))}(?=${escapeRegExp(token.slice(1))})`,
+    ),
+  ].join("|"),
+  "gu",
 );
 
 const FULLWIDTH_ASCII_OFFSET = 0xfee0;
@@ -214,7 +244,18 @@ function replaceMarkers(content: string): string {
 }
 
 export function sanitizeModelSpecialTokens(content: string): string {
-  return content.replace(LLM_SPECIAL_TOKEN_PATTERN, SPECIAL_TOKEN_REPLACEMENT);
+  return content.replace(LLM_SPECIAL_TOKEN_PATTERN, (token, offset: number) => {
+    const prefix = offset >= 3 && content.startsWith("[e~", offset - 3) ? " " : "";
+    const suffix = content.startsWith("~b]", offset + token.length) ? " " : "";
+    return `${prefix}${SPECIAL_TOKEN_REPLACEMENT}${suffix}`;
+  });
+}
+
+export function escapeModelSpecialTokensInJson(json: string): string {
+  return json.replace(
+    LLM_SPECIAL_TOKEN_JSON_OPEN_PATTERN,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 /** Bound sanitized external prose while preserving its exact retained source prefix. */

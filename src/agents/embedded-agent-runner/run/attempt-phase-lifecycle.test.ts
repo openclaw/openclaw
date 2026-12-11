@@ -107,7 +107,7 @@ function streamInput(messages: unknown[] = [], currentAttemptAssistant?: unknown
     abortable: async (promise) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
   };
   return { input, sessionManager };
@@ -901,5 +901,44 @@ describe("embedded attempt phase lifecycle state", () => {
       await Promise.allSettled([heldWriter, afterTurn]);
       await lifecycle.dispose();
     }
+  });
+
+  it("defers agent_end when completion hooks are deferred for supersession recovery", async () => {
+    const { dir, target } = await seedSession(
+      "defer-agent-end",
+      undefined,
+      "openclaw-agent.sqlite",
+    );
+    const sessionManager = SessionManager.open(target, dir);
+    sessionManager.appendMessage({ role: "user", content: "continue work", timestamp: 1 });
+    await completeEmbeddedAttemptAfterTurn(
+      {
+        ...finalizationInput(prepared(sessionManager, false)),
+        attempt: {
+          runId: "defer-agent-end",
+          contextTokenBudget: 180_000,
+          sessionId: target.sessionId,
+          sessionKey: target.sessionKey,
+          sessionTarget: target,
+          sessionFile: target.sessionKey,
+        },
+        agentDir: dir,
+        setup: { effectiveWorkspace: dir, sessionAgentId: target.agentId },
+        sessionLock: {
+          withOwnedTranscriptWrite: <T>(operation: () => Promise<T> | T) => operation(),
+        },
+        state: { terminal: { kind: "ok" } },
+      } as never,
+      settled(target.sessionId, {
+        currentAttemptAssistant: makeAgentAssistantMessage({
+          content: [],
+          stopReason: "error",
+          errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        }),
+      }) as never,
+      { ...prompt(), deferCompletionHooks: true },
+    );
+
+    expect(hoisted.runAgentEndSideEffects).not.toHaveBeenCalled();
   });
 });

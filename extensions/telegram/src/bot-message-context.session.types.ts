@@ -8,6 +8,7 @@ import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { NormalizedAllowFrom } from "./bot-access.js";
 import type { resolveTelegramInboundBody } from "./bot-message-context.body.js";
 import type {
+  BuildTelegramMessageContextParams,
   TelegramMediaRef,
   TelegramMessageContextOptions,
   TelegramMessageContextSessionRuntime,
@@ -25,6 +26,7 @@ export type BuildTelegramInboundContextPayloadParams = {
   allMedia: TelegramMediaRef[];
   replyMedia: TelegramMediaRef[];
   replyChain: TelegramReplyChainEntry[];
+  resolveBufferedReplyMedia?: BuildTelegramMessageContextParams["resolveBufferedReplyMedia"];
   promptContext: TelegramPromptContextEntry[];
   isGroup: boolean;
   isForum: boolean;

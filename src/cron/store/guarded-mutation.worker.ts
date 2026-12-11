@@ -13,7 +13,10 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
-import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
@@ -148,7 +151,9 @@ function cancelChangedQueuedRuns(
       jobId: previous.id,
     });
     const error = current
-      ? "cron: queued job schedule changed or was disabled"
+      ? current.enabled
+        ? CRON_QUEUED_JOB_RESCHEDULED
+        : "cron: queued job schedule changed or was disabled"
       : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({

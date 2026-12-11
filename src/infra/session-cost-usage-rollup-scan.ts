@@ -23,6 +23,7 @@ import {
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
+  type SessionUsageRollupContribution,
 } from "./session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals as emptyTotals } from "./session-cost-usage-totals.js";
 import type {
@@ -91,6 +92,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
   let priced =
     previous !== undefined && previous.pricingFingerprint !== USAGE_COST_UNPRICED_FINGERPRINT;
   return {
+    rollup,
     /**
      * `timing` carries the canonical navigation facts of a full scan: each reply's
      * own user turn and the active path's continuation cursor. Omitted for a flat
@@ -99,6 +101,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
     async addEntries(
       entries: Iterable<ParsedTranscriptEntry>,
       timing?: UsageRollupTiming,
+      sink?: (contribution: SessionUsageRollupContribution) => void,
     ): Promise<void> {
       let batch: ParsedTranscriptEntry[] = [];
       const flush = async () => {
@@ -113,7 +116,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
         for (const entry of batch) {
           const usageTotals = usageEntryTotals(entry);
           const timestamp = entry.timestamp?.getTime();
-          appendSessionUsageRollupContribution(rollup, {
+          const contribution: SessionUsageRollupContribution = {
             timestamp,
             role: entry.role,
             durationMs: entry.durationMs,
@@ -125,7 +128,8 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             usageTotals,
             navigated: timing !== undefined,
             userTimestamp: timing?.userTimestamps.get(entry),
-          });
+          };
+          appendSessionUsageRollupContribution(rollup, contribution, sink);
           countedRecords += entry.usage && timestamp ? 1 : 0;
           parsedRecords += entry.usage ? 1 : 0;
         }

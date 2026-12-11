@@ -353,8 +353,12 @@ type CronExternalContent = {
 // disable/remove/replace, fencing same-schedule ABA admission.
 export type CronJobState = Omit<
   CronJobWire["state"],
-  "deliverySuppressionReason" | "lastStatus"
+  "admissionDeferred" | "deliverySuppressionReason" | "lastStatus"
 > & {
+  admissionDeferred?: NonNullable<CronJobWire["state"]["admissionDeferred"]> & {
+    /** Store-private first eligible time, retained across admission retries. */
+    activeHoursEligibleAtMs?: number;
+  };
   /** Exact startup catch-up slot protected from future-slot repair across restarts. */
   startupCatchupAtMs?: number;
   /** Exact paced completion slot protected from future-slot repair until consumed. */
@@ -503,7 +507,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
     lifecycleRevision?: string;
   };
   /** Original native process grant, independent of mutable payload authority; store-private. */
-  streamOperatorSource?: import("../gateway/operator-run-recovery-source.codec.js").OperatorRunRecoverySnapshot;
+  streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   /** Trusted logical sandbox and original access basis, never public create/patch input. */
   streamSandbox?: CronStreamSandboxTarget;
   /** Immutable revisions inherited from the authorized creator session, never human mutation authority. */

@@ -447,7 +447,7 @@ it.each(["current", "legacy"])("projects marked plugin tools for a %s worker", a
   expect(guidance?.split("\n")[0]).toBe(
     current ? "Deferred tools: web_fetch" : "Deferred tools: plugin_lookup, web_fetch",
   );
-  expect(guidance).toContain("not directly callable: call dispatch_action");
+  expect(guidance).toContain("Call dispatch_action");
   expect(guidance).not.toContain("Call a unique name directly");
 });
 

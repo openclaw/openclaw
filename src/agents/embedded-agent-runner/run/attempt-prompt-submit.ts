@@ -1,9 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
-import type { ImageContent } from "../../../llm/types.js";
+import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -32,7 +33,6 @@ import {
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { resolveCurrentUserTurnContextKey } from "./pre-persisted-user-turn.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
@@ -40,6 +40,7 @@ import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
+  sessionManager?: AgentSession["sessionManager"];
   messages: AgentMessage[];
   readonly isCompacting: boolean;
   [agentSessionQueuePromptContext]: AgentSession[typeof agentSessionQueuePromptContext];
@@ -119,15 +120,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
     attempt.skipPreparedUserTurnMessage || input.runtimeOnly || userTurnRecorder?.isBlocked()
       ? undefined
       : userTurnRecorder;
-  const currentUserIdempotencyKey = resolveCurrentUserTurnContextKey(
-    activeSession.messages,
+  const currentUserIdempotencyKey =
     attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
       ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
-      : undefined,
-  );
-  // An in-place resend reuses the admitted turn from context. When context lost its key
-  // (a context engine returned its own copy), appending the prompt again under that key
-  // would re-admit the turn, so the attempt continues from the transcript instead.
+      : undefined;
+  // An in-place resend reuses the admitted turn from context. When context lost it (a
+  // compaction summarized it, or a context engine returned its own copy), appending the
+  // prompt again under that key would re-admit the turn and, after the turn's completed
+  // tool calls, read as a new request; the attempt continues from the transcript instead.
   const continueFromTranscript =
     attempt.replayCurrentTranscript === true &&
     currentUserIdempotencyKey !== undefined &&
@@ -147,8 +147,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
-    const persistThenStream: StreamFn = async (model, context, options) =>
-      runWithSessionSourceScope(
+    const persistThenStream: StreamFn = async (model, context, options) => {
+      const assembledView =
+        captureCurrentPromptForModel &&
+        input.compactBeforeRequest &&
+        !activeSession.isCompacting &&
+        activeSession.sessionManager
+          ? captureSessionModelContextView(activeSession.sessionManager)
+          : undefined;
+      return runWithSessionSourceScope(
         input.assertHostActive,
         async () => {
           const assertRequestCurrent = () => {
@@ -194,6 +201,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               options,
               requestAnchor,
               fixedTokenPressure,
+              assembledView,
             );
             assertRequestCurrent();
           }
@@ -225,6 +233,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
         },
         { checkAfter: false },
       );
+    };
     const providerPromptStreamFn = wrapStreamFnWithMessageTransform(
       persistThenStream,
       (messages, model) => {
@@ -386,6 +395,7 @@ export async function handleEmbeddedAttemptPromptError(input: {
   error: unknown;
   markYieldAborted: () => void;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
+  withdrawnYieldMail?: readonly UserMessage[];
   yieldAbortSettled: Promise<void> | null;
   yieldDetected: boolean;
   yieldMessage: string | null;
@@ -405,7 +415,17 @@ export async function handleEmbeddedAttemptPromptError(input: {
     await input.withOwnedTranscriptWrite(async () => {
       const transcriptRewritten = await withSessionManagerWrite(
         input.activeSession.sessionManager,
-        () => stripSessionsYieldArtifacts(input.activeSession),
+        async () => {
+          const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
+          // Append to the same branch, after its synthetic abort suffix has been removed.
+          for (const message of input.withdrawnYieldMail ?? []) {
+            input.attempt.abortSignal?.throwIfAborted();
+            if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
+              input.activeSession.messages.push(message);
+            }
+          }
+          return rewritten;
+        },
       );
       if (input.yieldMessage) {
         await input.activeSession.sendCustomMessage(

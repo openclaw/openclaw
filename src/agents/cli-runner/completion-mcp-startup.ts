@@ -68,7 +68,7 @@ export function captureCliMcpStartup(
   };
 }
 
-/** Only the committed continuation of the original paused child inherits its startup observation. */
+/** Only a committed continuation of the original child task inherits its startup observation. */
 export function adoptCliMcpStartup(
   previous: SubagentRunRecord,
   next: SubagentRunRecord,

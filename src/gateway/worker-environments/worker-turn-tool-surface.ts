@@ -1,4 +1,3 @@
-import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerToolSurface } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import {
@@ -21,21 +20,8 @@ import { canInvokeNodeMcpToolLocally } from "../node-command-policy.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { assertWorkerTurnInputAdmitted } from "./placement-turn-claim-events.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
 import type { prepareWorkerDesktopLaunchPlan } from "./worker-desktop-launch-plan.js";
 import type { prepareWorkerAgentRuntimeIdentity } from "./worker-turn-payload.js";
-
-export async function resolveLocalMcpNodeId(
-  { nodeDeviceId: nodeId }: { nodeDeviceId?: string | null },
-  { protocolFeatures }: { protocolFeatures: readonly string[] },
-  tunnel: WorkerTurnTunnelHandle,
-) {
-  return nodeId &&
-    protocolFeatures.includes(WORKER_LOCAL_MCP_PROTOCOL_FEATURE) &&
-    (await tunnel.supportsLocalMcp?.())
-    ? nodeId
-    : undefined;
-}
 
 /**
  * Retain the Gateway executor unless a policy-admitted tool can run unchanged at this placement.

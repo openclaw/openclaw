@@ -58,6 +58,12 @@ cleanup_outer() {
       echo "Preserved failed synthetic worker-cell state: $WORKER_RUNTIME_HOST_ROOT" >&2
     fi
   fi
+  if [ -n "${CRON_REQUESTER_BUILD_DIR:-}" ]; then
+    rm -rf "$CRON_REQUESTER_BUILD_DIR"
+  fi
+  if [ -n "${CRON_REQUESTER_IMAGE:-}" ]; then
+    docker_e2e_docker_cmd image rm "$CRON_REQUESTER_IMAGE" >/dev/null 2>&1 || true
+  fi
   if [ "$exit_status" -ne 0 ]; then
     printf '[upgrade-survivor] FAILED (exit %s)\n' "$exit_status" >&2
   fi
@@ -84,6 +90,8 @@ source "$HARNESS_ROOT_DIR/scripts/e2e/lib/prepublish-plugin-registry.sh"
 UPGRADE_SCENARIO_ARGS=()
 UPGRADE_COMPAT_ENV_ARGS=()
 UPGRADE_SCENARIO_STAGE=""
+CRON_REQUESTER_BUILD_DIR=""
+CRON_REQUESTER_IMAGE=""
 UPGRADE_RUNNER="$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/run.sh"
 UPGRADE_SCENARIO_DIR=""
 UPGRADE_TARGET_TRAIN=""
@@ -281,10 +289,11 @@ if [ "$SCENARIO" = "package-installed-recovery" ] && {
   exit 1
 fi
 
-if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
   worker_baseline_supported=0
-  if [ "$BASELINE_SPEC" = "openclaw@2026.9.4" ] ||
-    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.7" ]; }; then
+  if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.4" ]; } ||
+    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.7" ]; } ||
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_SPEC" = "openclaw@2026.11.5" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.7" ]; }; }; then
     worker_baseline_supported=1
   fi
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
@@ -406,7 +415,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
   fi
 
   mkdir -p "$ARTIFACT_DIR"
-  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
     ARTIFACT_DIR="$(mktemp -d "$ARTIFACT_DIR/worker-run.XXXXXX")"
     echo "Worker survivor artifacts: $ARTIFACT_DIR"
   fi
@@ -500,7 +509,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     CANDIDATE_SPEC="$(normalize_npm_candidate "$CANDIDATE_RAW")"
   fi
 
-  if { [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; } && [ "$CANDIDATE_KIND" != "tarball" ]; then
+  if { [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; } && [ "$CANDIDATE_KIND" != "tarball" ]; then
     echo "$SCENARIO requires a frozen candidate tarball" >&2
     exit 1
   fi
@@ -553,7 +562,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     )
   fi
 
-  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
     WORKER_RUNTIME_HOST_ROOT="$(mktemp -d "$ARTIFACT_DIR/worker-runtime.XXXXXX")"
     chmod a+rwxt "$WORKER_RUNTIME_HOST_ROOT"
     UPGRADE_SCENARIO_ARGS+=(
@@ -563,7 +572,23 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     SURVIVOR_RUNTIME_ROOT="$SURVIVOR_RUNTIME_ROOT/runtime"
   fi
 
-  docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "bare" "$SKIP_BUILD"
+  if [ "$SCENARIO" = "cron-requester-admission" ]; then
+    docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor-requester-base "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "functional" "$SKIP_BUILD"
+    CRON_REQUESTER_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-cron-requester-browser.XXXXXX")"
+    cron_requester_base_id="$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$IMAGE_NAME")"
+    cron_requester_image="$(docker_e2e_cron_requester_image_definition "$IMAGE_NAME" "$cron_requester_base_id" "$CRON_REQUESTER_BUILD_DIR")"
+    cron_requester_skip_build="$SKIP_BUILD"
+    if docker_e2e_docker_cmd image inspect "$cron_requester_image" >/dev/null 2>&1; then
+      cron_requester_skip_build=1
+    else
+      CRON_REQUESTER_IMAGE="$cron_requester_image"
+    fi
+    docker_e2e_build_or_reuse "$cron_requester_image" upgrade-survivor-requester-browser \
+      "$CRON_REQUESTER_BUILD_DIR/Dockerfile" "$CRON_REQUESTER_BUILD_DIR" "" "$cron_requester_skip_build"
+    IMAGE_NAME="$cron_requester_image"
+  else
+    docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "bare" "$SKIP_BUILD"
+  fi
   if [ "$UPDATE_RESTART_MODE" = auto-auth ]; then
     # Have Docker load its default AppArmor profile before the setup process reattaches it.
     docker_e2e_docker_cmd run --rm --network none --entrypoint true "$IMAGE_NAME"

@@ -134,7 +134,9 @@ export function handleMessageUpdate(
     });
     return undefined;
   }
-  ctx.state.commentaryStreams = undefined;
+  if (!isResponsesTextEvent) {
+    ctx.state.commentaryStreams = undefined;
+  }
   ctx.state.commentaryAppend = undefined;
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx);
@@ -428,7 +430,9 @@ export function handleMessageUpdate(
   });
   const preparedSource = ctx.getPartialReplySourceText();
   // The protocol can hold or release a split prefix inside a final envelope.
-  chunk = snapshot ? preparedSource : preparedSource.slice(previousPreparedSource.length);
+  chunk = snapshot
+    ? preparedSource
+    : (ctx.getPartialReplySourceAppend() ?? preparedSource.slice(previousPreparedSource.length));
   let next = shouldReadPartialText
     ? (snapshot?.text ?? extractAssistantVisibleText(selectedAssistant)).trimEnd()
     : undefined;

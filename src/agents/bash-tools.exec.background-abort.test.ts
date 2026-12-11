@@ -172,38 +172,26 @@ afterEach(async () => {
   await resetCodeModeTestState();
 });
 
-test("Send now joins foreground exec exit without aborting the run", async () => {
+test("a new message ends a foreground exec wait and leaves the command running", async () => {
   const owner = identity("steer-now", "agent:main:steer-now", "steer-now-session");
   const runAbort = new AbortController();
   const callAbort = new AbortController();
   const spawned = createDeferredCore();
   supervisorMockState.onSpawn = () => spawned.resolve();
-  supervisorMockState.holdCancellation = true;
   const tool = wrapToolWithAbortSignal(makeTool(owner, owner.sessionKey), runAbort.signal);
-  let settled = false;
-  const pending = tool
-    .execute("foreground", { ...command, awaitResults: true }, callAbort.signal)
-    .finally(() => {
-      settled = true;
-    });
-  const completed = expect(pending).resolves.toMatchObject({ details: { status: "completed" } });
+  const pending = tool.execute("foreground", { ...command, awaitResults: true }, callAbort.signal);
   try {
     await spawned.promise;
     callAbort.abort(new ToolInterruptedByUser());
-    await vi.waitFor(() => expect(supervisorMockState.cancelled).toHaveLength(1));
-    expect(settled).toBe(false);
+    const sessionId = runningSession(resultDetails(await pending));
     expect(runAbort.signal.aborted).toBe(false);
-    for (const finish of supervisorMockState.finish.values()) {
-      finish();
-    }
-    await completed;
-    await waitForExecScope(owner.sessionKey);
-    expect(getSession(supervisorMockState.cancelled[0]!)).toBeUndefined();
+    expect(supervisorMockState.cancelled).toEqual([]);
+    expect(getSession(sessionId)?.backgrounded).toBe(true);
   } finally {
     for (const finish of supervisorMockState.finish.values()) {
       finish();
     }
-    await completed;
+    await waitForExecScope(owner.sessionKey);
   }
 });
 

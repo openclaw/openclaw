@@ -210,6 +210,7 @@ export class ComposedGatewayHarness {
   static async create(
     root: string,
     artifact: WorkerInstallationArtifact = BUNDLE_ARTIFACT,
+    nodeDeviceId?: string,
   ): Promise<ComposedGatewayHarness> {
     const target = {
       agentId: "main",
@@ -230,7 +231,11 @@ export class ComposedGatewayHarness {
       sessionId: SESSION_ID,
       credential: CREDENTIAL,
       sshEndpoint: SSH_ENDPOINT,
-      handshake: workerHandshake(artifact),
+      nodeDeviceId,
+      handshake: {
+        ...workerHandshake(artifact),
+        ...(nodeDeviceId && artifact.install === "bundle" ? { installKind: artifact.install } : {}),
+      },
       rpcSetVersion: WORKER_RPC_SET_VERSION,
     });
     return new ComposedGatewayHarness(root, sessionTarget, database, store, artifact);
@@ -284,6 +289,12 @@ export class ComposedGatewayHarness {
 
   get epoch(): number {
     return expectDefined(this.store.get(ENVIRONMENT_ID), "fault environment missing").ownerEpoch;
+  }
+
+  get connectionEndpoint(): WorkerLaunchDescriptor["connectionEndpoint"] {
+    return this.tcpUrl
+      ? { kind: "websocket", url: this.tcpUrl }
+      : { kind: "unix", socketPath: this.socketPath };
   }
 
   async start(transport: "unix" | "tcp" = "unix"): Promise<void> {
@@ -357,9 +368,7 @@ export class ComposedGatewayHarness {
       this.turnSources.set(claim.claimId, source);
     }
     const descriptor = createWorkerLaunchDescriptorForTest({
-      connectionEndpoint: this.tcpUrl
-        ? { kind: "websocket", url: this.tcpUrl }
-        : { kind: "unix", socketPath: this.socketPath },
+      connectionEndpoint: this.connectionEndpoint,
       admission: {
         environmentId: ENVIRONMENT_ID,
         credential,
@@ -691,7 +700,7 @@ export class ComposedGatewayHarness {
       advanceHandshakePhase: () => {},
       setCloseCause: () => {},
       setLastFrameMeta: () => {},
-      logGateway: { warn: () => {} },
+      logGateway: { warn: () => {}, debug: () => {}, isEnabled: () => false },
       logWsControl: { warn: () => {} },
     });
     this.socketCleanups.add(cleanup);

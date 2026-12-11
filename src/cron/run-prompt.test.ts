@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { expectText } from "../test-utils/text-assertions.js";
-import { buildCronCommandBody } from "./run-prompt.js";
+import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
 
 it("keeps a hook job name inside the external content frame", () => {
   const forbiddenId = "0123456789abcdef";
@@ -98,4 +98,18 @@ it("names the exact automations tool instead of an ambiguous automation tool", a
   );
   expect(commandBody).toContain("use that tool, not an MCP or connector automation tool");
   expect(commandBody).not.toContain("If OpenClaw’s automations tool is available");
+});
+
+it("points a shortened scratch at the scratch_get action instead of an unaddressed reread", () => {
+  const content = `oldest-first checklist line\n${"detail ".repeat(420)}`;
+  const prompt = appendCronJobScratchPrompt("Run the check.", {
+    content,
+    revision: 7,
+    updatedAtMs: 1,
+  });
+
+  expect(prompt).toContain("Automation scratch (revision 7):");
+  expect(prompt).toContain("Scratch shortened for this prompt");
+  expect(prompt).toContain("scratch_get");
+  expect(prompt).not.toContain("reread the complete scratch before replacing it.]");
 });

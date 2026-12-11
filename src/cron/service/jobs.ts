@@ -32,6 +32,7 @@ import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   normalizeStreamScheduleBounds,
+  resolveFirstTriggerCheckAtMs,
   resolveEveryAnchorMs,
 } from "./jobs-scheduling.js";
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
@@ -156,10 +157,12 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
+      lint: context.kind !== "declarative",
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
       requireEnabled: scriptTouched,
+      lint: context.kind !== "declarative",
       ...(context.kind === "patch" ? { validateSyntax: context.patch.payload !== undefined } : {}),
     });
     assertExternalSourceScheduleSupport(job, { cronConfig, requireEnabled: sourceTouched });
@@ -201,6 +204,7 @@ export function createJob(
   input: CronJobCreate,
   opts?: DeliveryValidationOptions & {
     createdAtMs?: number;
+    userTimezone?: string;
     createdActor?: SessionCreatedActor;
     scheduledToolPolicy?: CronScheduledToolPolicy;
     toolsAllowProvenance?: CronToolsAllowProvenance;
@@ -314,7 +318,8 @@ export function createJob(
     },
     opts?.configuredChannels,
   );
-  job.state.nextRunAtMs = computeJobNextRunAtMs(job, now);
+  job.state.nextRunAtMs =
+    resolveFirstTriggerCheckAtMs(job, now, opts?.userTimezone) ?? computeJobNextRunAtMs(job, now);
   return job;
 }
 

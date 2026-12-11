@@ -89,6 +89,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "node_modules/katex/src/symbols.ts":
+      return "markdown-math-symbols";
     case "ui/src/components/markdown-math.runtime.ts":
     case "ui/src/components/markdown-math-sanitizer.ts":
       return MARKDOWN_MATH_CHUNK;
@@ -282,6 +284,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/radio-navigation.ts":
       // Share small navigation helpers without coupling their callers to page renderers.
       return "navigation-helpers";
+    case "packages/gateway-protocol/src/theme-builtins.ts":
+    case "ui/src/pages/config/config-page.tsx":
+      // Theme descriptions are used by Settings, not by the startup branding resolver.
+      return "config-page";
     case "ui/src/components/config-form.analyze.ts":
     case "ui/src/components/config-form.shared.ts":
     case "src/config/sensitive-paths.ts":

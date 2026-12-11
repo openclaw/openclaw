@@ -409,6 +409,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.sandbox.docker.gpus": "Agent Sandbox Docker GPUs",
   "agents.defaults.compaction": "Compaction",
   "agents.defaults.compaction.enabled": "Embedded Auto-Compaction",
+  "agents.defaults.compaction.idle": "Idle Compaction",
   "agents.defaults.compaction.keepRecentTokens": "Compaction Keep Recent Tokens",
   "agents.defaults.compaction.postIndexSync": "Compaction Post-Index Sync",
   "agents.defaults.compaction.timeoutSeconds": "Compaction Timeout (Seconds)",

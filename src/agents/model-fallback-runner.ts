@@ -37,6 +37,7 @@ import {
 } from "./model-auth-provider-config.js";
 import {
   appendFailedCandidateAttempt,
+  hasDifferentLiveSessionAuthProfileSelection,
   hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
   type ModelFallbackAuthRuntime,
@@ -297,21 +298,22 @@ async function runWithModelFallbackInternal<T>(
 
     let candidateAuthProfileIds: string[] | undefined;
     let quotaRequiresAuthPreparation = false;
-    let userLockedAuthProfileEligible = false;
+    let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      userLockedAuthProfileEligible =
-        userLockedAuthProfileId !== undefined &&
-        authRuntime.resolveAuthProfileEligibility({
-          cfg: params.cfg,
-          store: authStore,
-          provider: candidate.provider,
-          profileId: userLockedAuthProfileId,
-          includePendingOAuthRefresh: true,
-        }).eligible;
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
+      eligiblePin = [userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
+        (profileId) =>
+          profileId &&
+          authRuntime.resolveAuthProfileEligibility({
+            ...authSelection,
+            profileId,
+            includePendingOAuthRefresh: true,
+          }).eligible,
+      );
       const usesExplicitApiKey =
-        !userLockedAuthProfileEligible &&
+        !eligiblePin &&
         shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+        !candidate.configuredFallbackProfileId &&
         !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
         resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
       let profileIds = usesExplicitApiKey
@@ -321,8 +323,8 @@ async function runWithModelFallbackInternal<T>(
             forModel: candidate.model,
             includePendingOAuthRefresh: true,
           });
-      if (userLockedAuthProfileEligible && userLockedAuthProfileId) {
-        profileIds = [...new Set([userLockedAuthProfileId, ...profileIds])];
+      if (eligiblePin) {
+        profileIds = [...new Set([eligiblePin, ...profileIds])];
       }
       const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
@@ -339,7 +341,7 @@ async function runWithModelFallbackInternal<T>(
       }
     }
     const candidateAuthScope = resolveFallbackAuthScope({
-      userLockedAuthProfileId: userLockedAuthProfileEligible ? userLockedAuthProfileId : undefined,
+      userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
     });
 
@@ -422,15 +424,17 @@ async function runWithModelFallbackInternal<T>(
           // Only record terminal session suspension when no remaining candidate
           // can serve the turn. Provider cooldown state prevents repeat probes.
           if (decision.type === "suspend_session" && params.sessionId) {
+            const terminalCooldown =
+              !hasRemainingCandidate && !isAgentHarnessPreflightError(lastError);
             emitFailoverEvent({
               sessionId: params.sessionId,
               lane: params.lane,
               fromProvider: candidate.provider,
               fromModel: candidate.model,
               reason: decision.reason,
-              suspended: !hasRemainingCandidate,
+              suspended: terminalCooldown,
             });
-            if (!hasRemainingCandidate) {
+            if (terminalCooldown) {
               deferredSuspension.pending = undefined;
               void suspendSession({
                 cfg: params.cfg,
@@ -526,6 +530,17 @@ async function runWithModelFallbackInternal<T>(
       return attemptRun.success;
     }
     const err = attemptRun.error;
+    if (
+      !attemptRun.classifiedResult &&
+      params.canFallbackAfterError &&
+      !(await params.canFallbackAfterError({
+        ...candidateRef,
+        error: err,
+        ...attemptContext,
+      }))
+    ) {
+      throw err;
+    }
     if (isAgentHarnessPreflightError(err)) {
       const nextEligibleIndex = resolveHarnessPreflightFallbackIndex({
         error: err,
@@ -549,17 +564,6 @@ async function runWithModelFallbackInternal<T>(
       // The selected candidate still enters its canonical admission path.
       i = nextEligibleIndex - 1;
       continue;
-    }
-    if (
-      !attemptRun.classifiedResult &&
-      params.canFallbackAfterError &&
-      !(await params.canFallbackAfterError({
-        ...candidateRef,
-        error: err,
-        ...attemptContext,
-      }))
-    ) {
-      throw err;
     }
     if (attemptRun.classifiedResult) {
       latestClassifiedResult = attemptRun.classifiedResult;
@@ -614,11 +618,15 @@ async function runWithModelFallbackInternal<T>(
     // Jump to later live selections; stale targets remain classified failures.
     if (err instanceof LiveSessionModelSwitchError) {
       selectionChanged = true;
-      // The outer owner must apply runtime changes before selecting another model.
+      // The outer owner must apply runtime or auth-pin changes before selecting another model.
       if (
         hasDifferentLiveSessionRuntimeSelection({
           error: err,
           currentAgentHarnessRuntimeOverride: candidateHarnessAuth.agentHarnessRuntimeOverride,
+        }) ||
+        hasDifferentLiveSessionAuthProfileSelection({
+          error: err,
+          currentUserLockedAuthProfileId: userLockedAuthProfileId,
         })
       ) {
         throw err;
@@ -731,6 +739,9 @@ async function runWithModelFallbackInternal<T>(
     };
   }
 
+  if (isAgentHarnessPreflightError(lastError)) {
+    throw lastError;
+  }
   if (operatorAuthority?.modelPolicy && attempts.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }

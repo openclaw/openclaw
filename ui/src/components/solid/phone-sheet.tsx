@@ -155,7 +155,7 @@ export function PhoneSheet(props: {
             onClick={slideOutAndDismiss}
           />
         </div>
-        <div class="oc-sheet__body">{props.children}</div>
+        <div class="oc-sheet__body oc-date-fields">{props.children}</div>
       </div>
     </Popover>
   );

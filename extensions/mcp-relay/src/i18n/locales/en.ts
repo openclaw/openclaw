@@ -11,7 +11,7 @@ export default {
       appsConnectedAs: "Apps connected as {principal}",
       emptyTitle: "No connected apps yet",
       emptyBody: "Sign in with your Gateway from an app, or pair with a single-use code.",
-      emptyNoPair: "Your Gateway role cannot connect apps. Ask your administrator for access.",
+      emptyNoPair: "You don’t have access to connect apps. Ask your Gateway admin about access.",
       gatewayOwner: "Gateway owner",
       anotherPerson: "Another person",
       grantSummary: "{principal} · {access}",
@@ -44,7 +44,7 @@ export default {
       hint: "The app can act only within the access you allow and your current Gateway permissions. The relay can see content in transit.",
       allow: "Allow",
       deny: "Deny",
-      notAllowed: "Your current Gateway permissions don’t allow connecting an app.",
+      notAllowed: "You don’t have access to approve this connection request.",
     },
     pairing: {
       title: "Pair with code",
@@ -61,12 +61,13 @@ export default {
       load: "Couldn’t load connected apps. Select Refresh to update the list.",
       loadRequest: "Couldn’t load the connection request. Select Refresh to try again.",
       requestMissing:
-        "This connection request is no longer available. Start a new connection from the app.",
-      approve: "Couldn’t confirm {app}’s connection.",
-      deny: "Couldn’t confirm the denial for {app}.",
-      revoke: "Couldn’t confirm revocation for {app}. Select Refresh to check its access.",
-      pair: "Couldn’t create a pairing code.",
-      returnToApp: "OpenClaw couldn’t return you to {app}.",
+        "This connection request isn’t available. Start a new connection from the app.",
+      approve: "OpenClaw couldn’t confirm that it approved {app}’s connection request.",
+      deny: "OpenClaw couldn’t confirm that it denied {app}’s connection request.",
+      revoke:
+        "OpenClaw couldn’t confirm it removed this connection for {app}. Select Refresh to check the list.",
+      pair: "Couldn’t get a pairing code. Select Create pairing code to try again.",
+      returnToApp: "OpenClaw accepted your choice but couldn’t return you to {app}.",
     },
   },
 };

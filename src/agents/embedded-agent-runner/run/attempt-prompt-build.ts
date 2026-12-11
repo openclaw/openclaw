@@ -9,6 +9,7 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import {
   buildInterSessionPromptContext,
@@ -94,6 +95,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   runtimeModel?: string;
   systemPromptText: string;
   runAbortSignal?: AbortSignal;
+  getPluginToolRoutes?: () => ReadonlyMap<string, PluginHookToolRoute> | undefined;
+  workspaceMemoryPath?: string;
   hasBaselineTools: () => boolean;
   applyPromptBuildToolsAllow: (
     toolsAllow: string[] | undefined,
@@ -170,9 +173,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     activeAbortSignal,
   );
   assertHostActive?.();
+  const hasAuthorizedHooks = input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx);
   const hasPendingActionInstructions = Boolean(
     // Authorized enrichment runs after policy; do not pre-empt its required actions.
-    input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx) ||
+    input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx, "required-actions") ||
     hookResult?.hasPendingNonPromptBuildContext ||
     input.orphanRepair?.messageEntry,
   );
@@ -243,10 +247,16 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
                 ? { state: "resumed", history: "included" }
                 : { state: "fresh", history: "none" },
           },
-          hookCtx,
+          {
+            ...hookCtx,
+            workspaceMemoryPath: hookResult?.systemPrompt?.trim()
+              ? undefined
+              : input.workspaceMemoryPath,
+          },
           {
             toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
             activeToolNames: callableToolNames,
+            pluginToolRoutes: hasAuthorizedHooks ? input.getPluginToolRoutes?.() : undefined,
             assertHostActive,
           },
         );

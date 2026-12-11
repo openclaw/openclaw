@@ -62,6 +62,7 @@ import { registerWorkerTurnInferenceTests } from "./worker-turn-execution.infere
 import {
   acknowledgeCompletedWorkerTurn,
   createWorkerTurnTunnel,
+  readLaunchCapabilities,
   reconcileUnchangedLocalWorkspace,
   credential,
   SESSION_ID,
@@ -544,7 +545,13 @@ describe("worker turn execution", () => {
         get: () => environment,
         acquireTurnCredential: async () => credential(),
         startTunnel: async () =>
-          unusedTunnel({ launchTurn, supportsLocalMcp: async () => supported }),
+          unusedTunnel({
+            launchTurn,
+            readLaunchCapabilities: async () => ({
+              ...(await readLaunchCapabilities()),
+              localMcp: supported,
+            }),
+          }),
       });
       const handoff = scenario === "completion-handoff";
       const child = { sessionKey: "agent:main:subagent:child", sessionId: "child-session" };
@@ -698,7 +705,14 @@ describe("worker turn execution", () => {
       const provider = turnProvider({
         get: () => environment,
         acquireTurnCredential: async () => credential(),
-        startTunnel: async () => unusedTunnel({ launchTurn, supportsLocalMcp: async () => true }),
+        startTunnel: async () =>
+          unusedTunnel({
+            launchTurn,
+            readLaunchCapabilities: async () => ({
+              ...(await readLaunchCapabilities()),
+              localMcp: true,
+            }),
+          }),
       });
       try {
         await expect(
@@ -764,7 +778,10 @@ describe("worker turn execution", () => {
       });
       const tunnel = unusedTunnel({
         launchTurn,
-        readLaunchToolNames: async () => launchToolNames,
+        readLaunchCapabilities: async () => ({
+          ...(await readLaunchCapabilities()),
+          toolNames: launchToolNames,
+        }),
       });
       const provider = credentialedProvider(tunnel);
       const input = turn("launch-tool-negotiation");
