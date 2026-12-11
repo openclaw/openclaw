@@ -21,10 +21,13 @@ import type {
 } from "../../plugins/manifest-registry.js";
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
+import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 
 const hoisted = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -246,6 +249,81 @@ describe("resolvePluginSkillRoots", () => {
       expect(f.resolve(config)).toEqual(second);
     },
   );
+  it("keeps admitted plugin skill location stable and readable across generated link toggles", async () => {
+    await acpFixture();
+    const acpSkillDir = await write(
+      path.join(f.p, "skills", "acp-router"),
+      "---\nname: acp-router\ndescription: ACP router instructions\n---\n\n# ACP Router\n",
+    );
+    await write(
+      path.join(f.o, "skills", "helper"),
+      "---\nname: helper\ndescription: Helper skill\n---\n",
+    );
+    const config: OpenClawConfig = { acp: { enabled: true }, ...enabled("acpx", "helper") };
+    const stateDir = path.join(f.w, "state");
+    const pluginSkillsDir = path.join(stateDir, "plugin-skills");
+    const acpLinkPath = path.join(pluginSkillsDir, "acp-router");
+    const roots = resolvePluginInstallRoots();
+    const loadAcp = async (preserveLinks = false) => {
+      bumpSkillsSnapshotVersion({ workspaceDir: f.w, reason: "watch" });
+      const loadEntries = () =>
+        withPluginInstallRoots({ ...roots, stateDir }, () =>
+          loadWorkspaceSkills(f.w, {
+            config,
+            bundledSkillsDir: "",
+            managedSkillsDir: path.join(stateDir, "skills"),
+          }),
+        );
+      const entries = preserveLinks ? withArtifactPreservingStateReads(loadEntries) : loadEntries();
+      const snapshot = await buildSkillSnapshot(f.w, { entries, config });
+      const entry = entries.find(({ skill }) => skill.name === "acp-router");
+      const location = snapshot.prompt.match(
+        /<name>acp-router<\/name>[\s\S]*?<location>([^<]+)<\/location>/u,
+      )?.[1];
+      return { entry, location };
+    };
+
+    backend(true);
+    const withLink = await loadAcp();
+    expect(fsSync.readlinkSync(acpLinkPath)).toBe(acpSkillDir);
+    expect(withLink.entry).toBeDefined();
+    expect(withLink.location).toBeDefined();
+
+    // Simulate a second process publishing without an active ACP backend, deleting only acp-router.
+    resolvePluginSkillRoots({
+      workspaceDir: f.w,
+      pluginSkillsDir,
+      config,
+      acpRuntimeAvailable: false,
+    });
+    await expect(fs.lstat(acpLinkPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(fsSync.readlinkSync(path.join(pluginSkillsDir, "helper"))).toBe(
+      path.join(f.o, "skills", "helper"),
+    );
+
+    const withoutLink = await loadAcp(true);
+    await expect(fs.lstat(acpLinkPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(withoutLink.entry?.skill.filePath).toBe(withLink.entry?.skill.filePath);
+    expect(withoutLink.entry?.skill.baseDir).toBe(withLink.entry?.skill.baseDir);
+    expect(withoutLink.entry?.skill.discoveryRoot).toEqual(withLink.entry?.skill.discoveryRoot);
+    expect(withoutLink.location).toBe(withLink.location);
+    expect(await fs.readFile(withoutLink.entry!.skill.filePath, "utf8")).toContain("# ACP Router");
+
+    fsSync.symlinkSync(acpSkillDir, acpLinkPath, symlinkType);
+    const withRecreatedLink = await loadAcp(true);
+    expect(withRecreatedLink.entry?.skill.filePath).toBe(withLink.entry?.skill.filePath);
+    expect(withRecreatedLink.entry?.skill.baseDir).toBe(withLink.entry?.skill.baseDir);
+    expect(withRecreatedLink.entry?.skill.discoveryRoot).toEqual(
+      withLink.entry?.skill.discoveryRoot,
+    );
+    expect(withRecreatedLink.location).toBe(withLink.location);
+
+    // Disabling ACP still removes acp-router entirely rather than falling back to a second path.
+    backend(false);
+    const unavailable = await loadAcp();
+    expect(unavailable.entry).toBeUndefined();
+    expect(unavailable.location).toBeUndefined();
+  });
   it("publishes links in each private state scope through the workspace loader", async () => {
     const skill = await write(
       path.join(f.s, "helper"),
