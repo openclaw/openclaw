@@ -18,12 +18,14 @@ import {
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  getAgentHarnessHookRunner,
   isSubagentSessionKey,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
   resolveCompactionTimeoutMs,
   runAgentEndSideEffectsAsync,
+  runAgentHarnessBeforeAgentFinalizeHook,
   setActiveEmbeddedRun,
   toolPolicy,
   type AgentHarnessAttemptParamsV2,
@@ -168,6 +170,8 @@ export async function runAcpHarnessAttempt(params: {
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
+  let beforeAgentFinalizeRevisionReason: string | undefined;
+  let finalPresentation: EmbeddedRunAttemptResult["finalPresentation"];
   let contextTokens: number | undefined;
   let contextUsed: number | undefined;
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
@@ -873,26 +877,66 @@ export async function runAcpHarnessAttempt(params: {
         throw new Error("ACP tool transcript was not committed");
       }
     }
-    const written = await appendSessionTranscriptMessageByIdentityStrict({
-      ...transcript,
-      config: input.config,
-      runId: input.runId,
-      updateMode: "inline",
-      message: { ...assistant, idempotencyKey: assistantItemId },
-      preparation,
-    });
-    if (written.kind !== "result") {
-      throw new Error("ACP assistant transcript was not committed");
+    const finalizeHookRunner = getAgentHarnessHookRunner();
+    const maxRevisionAttempts = input.maxBeforeAgentFinalizeRevisions ?? 0;
+    if (
+      finalizeHookRunner?.hasHooks("before_agent_finalize") &&
+      !(
+        maxRevisionAttempts > 0 &&
+        (input.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts
+      ) &&
+      !cancelled &&
+      text.trim() &&
+      !isSilentReplyText(text)
+    ) {
+      const finalizeOutcome = await runAgentHarnessBeforeAgentFinalizeHook({
+        event: {
+          runId: input.runId,
+          supportsFinalPresentation: true,
+          sessionId: input.sessionId,
+          sessionKey,
+          provider: input.provider,
+          model: input.modelId,
+          ...(input.workspaceDir ? { cwd: input.workspaceDir } : {}),
+          ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
+          stopHookActive: false,
+          lastAssistantMessage: text,
+          messages: [...messages, assistant],
+        },
+        ctx: hookContext,
+        hookRunner: finalizeHookRunner,
+      });
+      assertActive();
+      if (!toolFacts?.didDeliverSourceReplyViaMessageTool) {
+        if (finalizeOutcome.action === "revise") {
+          beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
+        } else {
+          finalPresentation = finalizeOutcome.finalPresentation;
+        }
+      }
     }
-    assistant = written.result.message;
-    assistantIdempotencyKey = assistantItemId;
-    terminalAnchor = written.result.anchor;
-    messages = (
-      await SessionManager.openModelContextAsync(transcript, {
-        cwd: input.workspaceDir,
-        through: written.result.anchor,
-      })
-    ).buildSessionContext().messages;
+    if (!beforeAgentFinalizeRevisionReason) {
+      const written = await appendSessionTranscriptMessageByIdentityStrict({
+        ...transcript,
+        config: input.config,
+        runId: input.runId,
+        updateMode: "inline",
+        message: { ...assistant, idempotencyKey: assistantItemId },
+        preparation,
+      });
+      if (written.kind !== "result") {
+        throw new Error("ACP assistant transcript was not committed");
+      }
+      assistant = written.result.message;
+      assistantIdempotencyKey = assistantItemId;
+      terminalAnchor = written.result.anchor;
+      messages = (
+        await SessionManager.openModelContextAsync(transcript, {
+          cwd: input.workspaceDir,
+          through: written.result.anchor,
+        })
+      ).buildSessionContext().messages;
+    }
   } catch (error) {
     failure = error;
   } finally {
@@ -933,6 +977,8 @@ export async function runAcpHarnessAttempt(params: {
           }
       : {}),
     messagesSnapshot: messages,
+    ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
+    ...(finalPresentation ? { finalPresentation } : {}),
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
@@ -961,6 +1007,9 @@ export async function runAcpHarnessAttempt(params: {
       activeCount: 0,
     },
   };
+  if (beforeAgentFinalizeRevisionReason) {
+    return result;
+  }
   // Every terminal outcome of an admitted turn owes plugins one agent_end event.
   const terminal = result.terminal;
   const agentEnd = {

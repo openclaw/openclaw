@@ -1501,3 +1501,95 @@ it("shows native tool calls live and records each call and result before the rep
     expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
   ]);
 });
+
+describe("runAcpHarnessAttempt before_agent_finalize", () => {
+  function replyStream(text: string, terminalStatus: "completed" | "cancelled" = "completed") {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text });
+        return { sawOutput: true, terminalStatus };
+      },
+    );
+  }
+
+  function installFinalizeHook(result: Record<string, unknown>) {
+    const beforeFinalize = vi.fn(async () => result);
+    const agentEnd = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_agent_finalize", handler: beforeFinalize },
+        { hookName: "agent_end", handler: agentEnd },
+      ]),
+    );
+    return { beforeFinalize, agentEnd };
+  }
+
+  it("holds back the draft and agent_end when a hook asks for a revision", async () => {
+    replyStream("Draft answer.");
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Cite the command output.",
+    });
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Cite the command output.");
+    expect(result.assistantTranscriptOwned).toBeUndefined();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(agentEnd).not.toHaveBeenCalled();
+    expect(beforeFinalize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run-1",
+        sessionKey: "agent:agent-1:session-1",
+        lastAssistantMessage: "Draft answer.",
+        supportsFinalPresentation: true,
+      }),
+      expect.objectContaining({ agentId: "agent-1", sessionId: "session-1" }),
+    );
+  });
+
+  it("commits the reply with the hook's final presentation when it continues", async () => {
+    replyStream("Verified answer.");
+    const finalPresentation = { blocks: [{ type: "text", text: "Summary" }] };
+    const { agentEnd } = installFinalizeHook({ action: "continue", finalPresentation });
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.finalPresentation).toEqual(finalPresentation);
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: "the revision limit is reached",
+      text: "Answer.",
+      status: "completed" as const,
+      input: { beforeAgentFinalizeRevisionAttempts: 3, maxBeforeAgentFinalizeRevisions: 3 },
+    },
+    { name: "the turn was cancelled", text: "Partial", status: "cancelled" as const, input: {} },
+    { name: "the reply is silent", text: "NO_REPLY", status: "completed" as const, input: {} },
+  ])("skips the hook when $name", async ({ text, status, input }) => {
+    replyStream(text, status);
+    const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runAttempt(makeInput(input));
+
+    expect(beforeFinalize).not.toHaveBeenCalled();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+  });
+
+  it("keeps a reply the message tool already delivered", async () => {
+    replyStream("Already sent.");
+    toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
+    const { agentEnd } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+});
