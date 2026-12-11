@@ -165,6 +165,33 @@ it.each(["compaction", "tool_execution"] as const)(
   },
 );
 
+it("keeps a completed answer from masking a final tool-execution timeout", async () => {
+  const text = "The command is done.";
+  const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
+  const { result } = await resolveTerminal({
+    terminal: { ...timeoutTerminal, source: "run_budget" },
+    promptTimeoutOutcome: { timeoutPhase: "tool_execution", replayInvalid: true },
+    assistantTexts: [text],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+  });
+
+  expect(result.meta).toMatchObject({
+    timeoutPhase: "tool_execution",
+    replayInvalid: true,
+    error: { kind: "incomplete_turn", fallbackSafe: false },
+  });
+  expect(result.payloads).toContainEqual({
+    text: expect.stringContaining("Tool execution timed out"),
+    isError: true,
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+  expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+});
+
 it("reports the run tool summary in timeout metadata", async () => {
   const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
   const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };

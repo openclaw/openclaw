@@ -23,6 +23,7 @@ import {
   readToolTurnHandoff,
   type ToolTurnHandoffRow,
 } from "./agent-tools.abort.js";
+import { trackInFlightExecWork } from "./bash-process-control.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "./code-mode-control-tools.js";
 import type {
@@ -597,16 +598,22 @@ export function createPendingBridgeStates(
     const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
       state.liveness = view;
     });
-    const bridgeCall = liveness.run(() =>
-      loadCodeModeBridge().then(({ runBridgeRequest }) => {
-        // Cold loading consumes the existing call budget rather than extending it.
-        const remainingMs = deadline - performance.now();
-        if (remainingMs <= 0) {
-          throw new Error("interrupted");
-        }
-        return runBridgeRequest({ ...bridgeParams, remainingMs });
-      }),
-    );
+    const invokeBridge = () =>
+      liveness.run(() =>
+        loadCodeModeBridge().then(({ runBridgeRequest }) => {
+          // Cold loading consumes the existing call budget rather than extending it.
+          const remainingMs = deadline - performance.now();
+          if (remainingMs <= 0) {
+            throw new Error("interrupted");
+          }
+          return runBridgeRequest({ ...bridgeParams, remainingMs });
+        }),
+      );
+    const isExec =
+      request.method === "callValue" &&
+      typeof request.args[0] === "string" &&
+      params.catalogProjection.byCallableName.get(request.args[0])?.id === "openclaw:core:exec";
+    const bridgeCall = isExec ? trackInFlightExecWork(invokeBridge) : invokeBridge();
     const completion = raceWithAbortSignal(bridgeCall, signal).catch(() => {
       // Canceled leases are fenced; this cannot retain an arbitrary abort reason.
       reply.settle(false, BRIDGE_CLOSED_MESSAGE);

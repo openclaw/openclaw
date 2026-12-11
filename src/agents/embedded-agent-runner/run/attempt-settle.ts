@@ -7,14 +7,21 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../../config/sessions/transcript-write-context.js";
+import { waitForAbortSignal } from "../../../infra/abort-signal.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
+import { AsyncWorkScope, captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
   setAgentRunAttemptTerminalFailure,
   type AgentRunAttemptFailureSource,
 } from "../../agent-run-terminal-outcome.js";
+import {
+  listInFlightExec,
+  runWithInFlightExecWork,
+  waitForInFlightExec,
+} from "../../bash-process-control.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
@@ -41,11 +48,59 @@ import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runti
 const FAILED_PROMPT_MEDIA_NOTE_TYPE = "openclaw.system-note";
 const FAILED_PROMPT_MEDIA_NOTE_SOURCE = "prompt-image-hydration";
 
+type SettledPhaseInput = EmbeddedAttemptExecutionPhaseInput & {
+  getRepairedRejectedProviderReplay: () => boolean;
+  preparedStreamRuntime: PreparedStreamRuntime;
+};
+
+type OneShotExecution = {
+  work: AsyncWorkScope;
+  timeoutOutcome?: EmbeddedRunAttemptWithReceiptEvidence["promptTimeoutOutcome"];
+};
+
 export async function runEmbeddedAttemptSettledPhase(
-  input: EmbeddedAttemptExecutionPhaseInput & {
-    getRepairedRejectedProviderReplay: () => boolean;
-    preparedStreamRuntime: PreparedStreamRuntime;
-  },
+  input: SettledPhaseInput,
+): Promise<EmbeddedRunAttemptWithReceiptEvidence> {
+  if (!input.attempt.oneShotCliRun) {
+    return runSettledPhase(input);
+  }
+  const execution: OneShotExecution = { work: new AsyncWorkScope() };
+  const retainWork = captureAsyncWorkTracker();
+  const signal = input.runAbortController.signal;
+  const recordExecTimeout = () => {
+    if (
+      projectAgentRunAttemptTerminal(input.state.terminal).timedOutByRunBudget &&
+      (execution.work.hasPendingWork ||
+        listInFlightExec(input.attempt.sessionKey?.trim() || input.attempt.sessionId).length > 0)
+    ) {
+      input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
+        kind: "timeout",
+        phase: "tool_execution",
+        source: "observation",
+      });
+      execution.timeoutOutcome = { timeoutPhase: "tool_execution", replayInvalid: true };
+    }
+  };
+  signal.addEventListener("abort", recordExecTimeout, { once: true });
+  if (signal.aborted) {
+    recordExecTimeout();
+  }
+  try {
+    return await runWithInFlightExecWork(execution.work, () => runSettledPhase(input, execution));
+  } finally {
+    void retainWork(async () => {
+      try {
+        await execution.work.drain();
+      } finally {
+        signal.removeEventListener("abort", recordExecTimeout);
+      }
+    });
+  }
+}
+
+async function runSettledPhase(
+  input: SettledPhaseInput,
+  execution?: OneShotExecution,
 ): Promise<EmbeddedRunAttemptWithReceiptEvidence> {
   const { attempt, state } = input;
   const { sessionRuntime, toolBase } = input.prepared;
@@ -251,13 +306,41 @@ export async function runEmbeddedAttemptSettledPhase(
       ),
     });
     markReplyRunStep(attempt.replyOperation, "after-turn");
-    await completeEmbeddedAttemptAfterTurn(input, settledStream, {
-      yieldAborted: promptState.yieldAborted,
-      transcriptLeafId,
-      promptStartedAt,
-      ...(deferCompletionHooksForSupersededRuntime ? { deferCompletionHooks: true } : {}),
-      ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
-    });
+    await completeEmbeddedAttemptAfterTurn(
+      input,
+      settledStream,
+      {
+        yieldAborted: promptState.yieldAborted,
+        transcriptLeafId,
+        promptStartedAt,
+        ...(deferCompletionHooksForSupersededRuntime ? { deferCompletionHooks: true } : {}),
+        ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
+      },
+      execution
+        ? async () => {
+            const assistant =
+              settledStream.currentAttemptCompletedAssistant ??
+              settledStream.currentAttemptAssistant;
+            if (
+              state.terminal.kind === "ok" &&
+              assistant?.stopReason !== "error" &&
+              assistant?.stopReason !== "aborted"
+            ) {
+              await waitForAbortSignal(
+                input.runAbortController.signal,
+                AsyncWorkScope.runWhenAllIdle(
+                  () => [execution.work],
+                  () =>
+                    input.runAbortController.signal.aborted
+                      ? undefined
+                      : waitForInFlightExec(attempt.sessionKey?.trim() || attempt.sessionId),
+                ),
+              );
+            }
+            clearAttemptTimeoutTimers();
+          }
+        : undefined,
+    );
 
     // Keep dedupe stable without exposing the run ID when note metadata is redacted.
     const imageFailureNoteKey =
@@ -392,6 +475,7 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionIdUsed,
     sessionFileUsed,
     messagesSnapshot,
+    ...(execution?.timeoutOutcome ? { promptTimeoutOutcome: execution.timeoutOutcome } : {}),
     ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
   });
   state.trajectoryEndRecorded = true;

@@ -1,6 +1,7 @@
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { trackInFlightExecWork } from "./bash-process-control.js";
 import { ToolInputError } from "./tool-input-error.js";
 import type {
   ToolSearchCatalogEntry,
@@ -133,8 +134,13 @@ export async function runScheduledToolSearchCall<T>(params: {
     };
     // Return cancellation promptly, but keep FIFO exclusion until the producer
     // settles. A late completion only releases its own catalog generation.
-    if (scope.settlement) {
-      void scope.settlement.then(release);
+    const settlement = scope.settlement;
+    if (settlement) {
+      if (params.entry.id === "openclaw:core:exec") {
+        void trackInFlightExecWork(() => settlement.then(release));
+      } else {
+        void settlement.then(release);
+      }
     } else {
       release();
     }

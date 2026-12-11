@@ -54,7 +54,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     }) &&
     !hasRunContinuationEvidence(input.attempt);
   if (
-    (!input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
+    (!timeoutFinal && !input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
     (!unfinishedWorkTimeout &&
       !timeoutFinal &&
       (input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout ||

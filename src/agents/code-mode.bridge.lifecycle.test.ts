@@ -16,10 +16,12 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../sessions/session-controller.watchdog-state.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { runWithInFlightExecWork } from "./bash-process-control.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { CodeModeExecutorId } from "./code-mode-executor-types.js";
@@ -132,6 +134,65 @@ describe("Code Mode subscribed bridge lifecycle", () => {
     await resetCodeModeTestState();
     clearRuntimeConfigSnapshot();
   });
+
+  it.each(["exec", "agents_wait"])(
+    "retains only exec implementation through %s observer cancellation",
+    async (name) => {
+      const harness = createHarness({ name: "accepted-work", executor: "node" });
+      const release = createDeferred();
+      const started = createDeferred();
+      const effect = vi.fn();
+      const target = fakeTool(name, "Finish an accepted operation");
+      target.execute = async () => {
+        started.resolve();
+        await release.promise;
+        effect();
+        return jsonResult({ done: true });
+      };
+      harness.add(target);
+      using lifecycle = vi.spyOn(harness.subscription, "runToolLifecycle");
+      const work = new AsyncWorkScope();
+      let idle = false;
+      const result = runWithInFlightExecWork(work, () =>
+        harness.exec.execute(
+          "accepted-call",
+          { code: `return await ${name}({});`, yieldMs: 1, awaitResults: false },
+          harness.runAbortController.signal,
+        ),
+      );
+      try {
+        await started.promise;
+        const details = resultDetails(await result);
+        expect(details.status).toBe("waiting");
+        expect(work.hasPendingWork).toBe(name === "exec");
+        const pending = pendingCall(details.runId, "callValue");
+        pending.cancel?.();
+        await waitForPendingBridgeSettlement([pending], {
+          kind: "draining",
+          requiredRequestIds: [pending.id],
+        });
+        await Promise.allSettled(lifecycle.mock.results.map((entry) => entry.value));
+        const settled = AsyncWorkScope.runWhenAllIdle(
+          () => [work],
+          () => {
+            idle = true;
+          },
+        );
+        await Promise.resolve();
+        expect(idle).toBe(name !== "exec");
+        expect(effect).not.toHaveBeenCalled();
+        release.resolve();
+        await settled;
+        if (name === "exec") {
+          expect(effect).toHaveBeenCalledOnce();
+        }
+      } finally {
+        release.resolve();
+        await result;
+        await work.drain();
+      }
+    },
+  );
 
   it.each([undefined, 1_800_000])(
     "preserves an off-VM wait when stop recovery aborts and drains exec (deadline=%s)",

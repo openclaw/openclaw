@@ -19,6 +19,11 @@ import * as workerAdmission from "../../../infra/sqlite-worker-operation-admissi
 import { sqliteWorkerOwnerProbe as workerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as workerStore from "../../../infra/sqlite-worker-store.js";
 import type { SqliteWorkerOperations } from "../../../infra/sqlite-worker-store.js";
+import {
+  AsyncWorkScope,
+  getAsyncWorkSignal,
+  trackAsyncWork,
+} from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
@@ -26,14 +31,20 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
+import { trackInFlightExecWork } from "../../bash-process-control.js";
+import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { isRecordedModelFallbackStop } from "../../model-fallback-stop.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
+import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   clearActiveEmbeddedRun: vi.fn(),
   completeAfterTurn: vi.fn(),
+  agentEnd: vi.fn(),
   completeResult: vi.fn(),
   logDebug: vi.fn(),
   logError: vi.fn(),
@@ -64,6 +75,10 @@ vi.mock("./attempt-prompt-phase.js", () => ({
 vi.mock("./attempt-result.js", () => ({
   completeEmbeddedAttemptResult: mocks.completeResult,
 }));
+vi.mock("../../harness/agent-end-side-effects.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../harness/agent-end-side-effects.js")>();
+  return { ...actual, runAgentEndSideEffectsAsync: mocks.agentEnd };
+});
 vi.mock("./attempt-finalize.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./attempt-finalize.js")>();
   return {
@@ -80,6 +95,7 @@ import {
   createPersistedImageNoteFixture,
 } from "./attempt-execution-settle.test-support.js";
 import { runEmbeddedAttemptSettledPhase as settle } from "./attempt-settle.js";
+import { prepareEmbeddedAttemptTimeout } from "./attempt-timeout-prepare.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -195,6 +211,181 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       undefined,
       registration,
     );
+  });
+
+  it.each([
+    "deadline",
+    "deadline before join",
+    "collector deadline",
+    "exec exit",
+    "provider error",
+  ] as const)("settles late-started one-shot exec work on %s", async (ending) => {
+    const fixture = createFixture(mocks);
+    await useActualResult();
+    const { completeEmbeddedAttemptAfterTurn, createEmbeddedAttemptRunAbort } =
+      await vi.importActual<typeof import("./attempt-finalize.js")>("./attempt-finalize.js");
+    mocks.completeAfterTurn.mockImplementationOnce(completeEmbeddedAttemptAfterTurn);
+    fixture.input.prepared.sessionRuntime.sessionManager = SessionManager.inMemory();
+    fixture.input.prepared.sessionRuntime.anthropicPayloadLogger!.recordUsage = vi.fn();
+    fixture.input.prepared.promptToolPolicy.current.uncompactedEffectiveTools = [];
+    fixture.input.preparedStreamRuntime.stream.getBeforeAgentFinalizeRevisionReason = () =>
+      undefined;
+    fixture.input.getRepairedRejectedProviderReplay = () => false;
+    vi.useFakeTimers();
+    const { attempt } = fixture.input;
+    attempt.oneShotCliRun = true;
+    attempt.timeoutMs = 10_000;
+    const process = createProcessSessionFixture({ id: "settlement-exec", backgrounded: true });
+    process.scopeKey = attempt.sessionKey;
+    const preparation = createDeferredCore();
+    const transcriptWrite = createDeferredCore();
+    const streamSettlement = createDeferredCore();
+    const delayedSettlement = ending === "deadline before join" || ending === "collector deadline";
+    const execTimeout = ending === "deadline" || ending === "deadline before join";
+    let executionSignal: AbortSignal | undefined;
+    const runPrompt = mocks.runPrompt.getMockImplementation()!;
+    mocks.runPrompt.mockImplementationOnce(async (...args) => {
+      executionSignal = getAsyncWorkSignal();
+      if (ending === "collector deadline") {
+        void trackAsyncWork(() => transcriptWrite.promise);
+      } else {
+        void trackInFlightExecWork(async () => {
+          await preparation.promise;
+          addSession(process);
+        });
+      }
+      if (ending === "deadline before join") {
+        fixture.input.runAbortController.signal.addEventListener(
+          "abort",
+          () => markExited(process, null, "SIGTERM", "killed"),
+          { once: true },
+        );
+      }
+      return runPrompt(...args);
+    });
+    if (delayedSettlement) {
+      const settleStream = mocks.settleStream.getMockImplementation()!;
+      mocks.settleStream.mockImplementationOnce(async (...args) => {
+        await streamSettlement.promise;
+        return settleStream(...args);
+      });
+    }
+    if (ending === "provider error") {
+      const settleStream = mocks.settleStream.getMockImplementation()!;
+      mocks.settleStream.mockImplementationOnce(async (...args) => ({
+        ...(await settleStream(...args)),
+        currentAttemptCompletedAssistant: makeAssistantMessageFixture({
+          content: [],
+          stopReason: "error",
+          errorMessage: "WebSocket error",
+          errorCode: "ERR_WEBSOCKET_TRANSPORT",
+        }),
+        messagesSnapshot: [textToolResult("exec-1", "exec", "Command still running")],
+      }));
+    }
+    const timeout = prepareEmbeddedAttemptTimeout({
+      attempt,
+      activeSession: { isCompacting: false, isStreaming: false },
+      compactionState: { isCompacting: () => false },
+      compactionTimeoutMs: 1_000,
+      runAbortSignal: fixture.input.runAbortController.signal,
+      isProbeSession: true,
+      abortRun: createEmbeddedAttemptRunAbort({
+        abortActiveSession: async () => {},
+        activeSession: { isCompacting: false, abortCompaction: () => {} },
+        attempt,
+        getQueueHandle: () => undefined,
+        isProbeSession: true,
+        log: { warn: mocks.logWarn },
+        runAbortController: fixture.input.runAbortController,
+        state: fixture.state,
+      }),
+      markTimedOutDuringCompaction: () => {},
+      markTimedOutByRunBudget: () => {
+        fixture.state.terminal = {
+          kind: "timeout",
+          phase: ending === "collector deadline" ? "tool_execution" : "prompt",
+          source: "run_budget",
+        };
+      },
+    });
+    fixture.input.preparedStreamRuntime.timeout = timeout;
+    let completed = false;
+    const parentWork = new AsyncWorkScope();
+    const outcome = parentWork
+      .run(() => settle(fixture.input))
+      .then((result) => {
+        completed = true;
+        return result;
+      });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      if (ending !== "provider error") {
+        expect(completed).toBe(false);
+        expect(mocks.agentEnd).not.toHaveBeenCalled();
+      } else {
+        expect(completed).toBe(true);
+        const reason = new Error("outer cleanup cancelled");
+        parentWork.beginClose(reason);
+        expect(executionSignal?.aborted).toBe(true);
+        expect(executionSignal?.reason).toBe(reason);
+      }
+      preparation.resolve();
+      await vi.advanceTimersByTimeAsync(9_998);
+      if (ending === "provider error") {
+        expect(completed).toBe(true);
+        expect((await outcome).settledTurnFinalizationContext).toMatchObject({
+          source: "openclaw-transcript",
+        });
+      } else {
+        expect(completed).toBe(false);
+        expect(mocks.agentEnd).not.toHaveBeenCalled();
+        if (ending === "exec exit") {
+          markExited(process, 0, null, "completed");
+        }
+      }
+
+      await vi.advanceTimersByTimeAsync(1);
+      if (delayedSettlement) {
+        expect(completed).toBe(false);
+        expect(mocks.agentEnd).not.toHaveBeenCalled();
+        streamSettlement.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(completed).toBe(true);
+      expect((await outcome).terminal).toMatchObject(
+        execTimeout || ending === "collector deadline"
+          ? { kind: "timeout", source: "run_budget" }
+          : { kind: "ok" },
+      );
+      if (execTimeout) {
+        expect((await outcome).promptTimeoutOutcome).toEqual({
+          timeoutPhase: "tool_execution",
+          replayInvalid: true,
+        });
+        expect(fixture.input.runAbortController.signal.aborted).toBe(true);
+        expect(executionSignal).toBe(parentWork.signal);
+      } else {
+        expect((await outcome).promptTimeoutOutcome).toBeUndefined();
+      }
+      if (ending !== "provider error") {
+        expect(mocks.agentEnd).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            event: expect.objectContaining({ success: ending === "exec exit" }),
+          }),
+        );
+      }
+    } finally {
+      preparation.resolve();
+      transcriptWrite.resolve();
+      streamSettlement.resolve();
+      markExited(process, null, "SIGTERM", "killed");
+      deleteSession(process.id);
+      timeout.clearTimers();
+      await outcome;
+      await parentWork.drain();
+      vi.useRealTimers();
+    }
   });
 
   it("persists image failure notes after after-turn transcript reconciliation", async () => {
