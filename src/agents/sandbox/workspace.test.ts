@@ -186,9 +186,9 @@ describe("ensureSandboxWorkspace", () => {
         return result;
       });
 
-    await expect(ensureSandboxWorkspace(alias, seed, true)).rejects.toBeInstanceOf(
-      WorkspaceAliasRepointedError,
-    );
+    await expect(
+      ensureSandboxWorkspace(alias, seed, { agents: { defaults: { skipBootstrap: true } } }),
+    ).rejects.toBeInstanceOf(WorkspaceAliasRepointedError);
     expect(await fs.readFile(path.join(original, DEFAULT_AGENTS_FILENAME), "utf8")).toBe(content);
     expect(await fs.readdir(replacement)).toEqual([]);
   });

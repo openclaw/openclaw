@@ -254,14 +254,16 @@ it("seeds Knowledge workspaces without the file-memory instructions", async () =
   expect(instructions).toContain("## Red Lines");
   expect(instructions).toContain("## Tools");
   expect(instructions).not.toMatch(/workspace-file-memory|## Memory|MEMORY\.md/);
-  expect(await readWorkspaceFile(USER)).not.toBe("");
+  const preferences = await readWorkspaceFile(USER);
+  expect(preferences).toContain("replace a changed one in place");
+  expect(preferences).not.toContain("memory/");
   const fileWorkspace = workspacePath("file-memory");
   await ensureWorkspace(true, {
     dir: fileWorkspace,
     config: { plugins: { ...knowledge.plugins, entries: { knowledge: { enabled: false } } } },
   });
   const existing = await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8");
-  expect(existing).toContain("Read a memory file before you edit it");
+  expect(existing).toContain("Keep useful preference history in daily memory notes");
   await ensureWorkspace(true, { dir: fileWorkspace, config: knowledge });
   expect(await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8")).toBe(existing);
 });

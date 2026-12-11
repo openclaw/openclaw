@@ -26,6 +26,7 @@ class MissingWorkspaceTemplateError extends Error {}
 // untouched seeded file look user-customized during bootstrap reconciliation.
 const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string[]>> = {
   [DEFAULT_AGENTS_FILENAME]: [
+    "e6f1cabc10593570dd129b07f8b7e5e53f41248ec7b1a17b7526c712772c0cfb",
     "1e17784e422c0e47e44c5214d0b37092f7b378bb2d3746976032be3075203c88",
     "490fc2b32865dd310a3af1225a409ac5c942d89ba456167feb0fd95e2807aaff",
     // Stock AGENTS.md seeded by v2026.11.10-v2026.12.6, after frontmatter removal.
@@ -60,7 +61,10 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
     "d1b9cea71ba4214fdd266b2b2a28adcada0489b2845858aaaae23eb4aaf4c981",
   ],
   // Stock USER.md seeded by v2026.11.10-v2026.12.6, after frontmatter removal.
-  [DEFAULT_USER_FILENAME]: ["258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5"],
+  [DEFAULT_USER_FILENAME]: [
+    "258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5",
+    "ef6345cb0a37ba8e6f735ff22d6a8d76a172927a5a5596765ab19bb37b98de8d",
+  ],
 };
 
 export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
