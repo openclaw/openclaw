@@ -77,7 +77,7 @@ export type ExecApprovalCardProps = {
   presentation?: "mobile";
   queueCount?: number;
   pendingCount?: number;
-  onOpenPending?: () => void;
+  onOpenPending?: (opener: HTMLButtonElement) => void;
   onReviewHeading?: (element: HTMLDivElement) => void;
   renderPendingQueue?: (agentLabel: (id: string) => string) => SolidJSX.Element;
   onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
@@ -256,6 +256,11 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             )}
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
+          <Show when={approval().kind === "plugin"}>
+            <a href={approvalReviewPath(approval(), application?.basePath)}>
+              {t("execApproval.details")}
+            </a>
+          </Show>
           <div
             class="sidebar-approval-row__actions"
             role="group"
@@ -511,7 +516,16 @@ function ExecApprovalCardContent(
       <Show
         when={active().kind === "exec" && active().id}
         keyed
-        fallback={renderPluginBody(active(), props.variant)}
+        fallback={
+          <>
+            {renderPluginBody(active(), props.variant)}
+            <Show when={active().kind === "plugin"}>
+              <a href={approvalReviewPath(active(), application?.basePath)}>
+                {t("execApproval.details")}
+              </a>
+            </Show>
+          </>
+        }
       >
         {(_requestId) => (
           <Show
@@ -668,7 +682,7 @@ function ExecApprovalCardContent(
             <button
               class="exec-approval-more"
               type="button"
-              onClick={() => props.onOpenPending?.()}
+              onClick={(event) => props.onOpenPending?.(event.currentTarget)}
             >
               {t("execApproval.morePending", { count: String(props.pendingCount) })}
             </button>

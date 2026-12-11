@@ -15,6 +15,7 @@ import {
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
 import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
 import { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
@@ -246,6 +247,9 @@ describe("assistant panel", () => {
       pageAgentId: "research",
       pageRouteId: "chat",
     });
+    context.sessions.state.result = sessionListResult(0, [
+      session("agent:research:home", "research", { label: "Research notebook" }),
+    ]);
     await openHome(panel);
     expect(home(panel)).toMatchObject({ sessionKey: "agent:main:home", agentId: "main" });
     expect(context.assistantDock.homeOpen).toBe(true);
@@ -256,6 +260,11 @@ describe("assistant panel", () => {
     context.agentSelection.state.selectedId = "research";
     await update(panel, { pageSessionKey: "agent:research:other-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
+    expect(dom.query(".assistant-panel-title")?.textContent?.trim()).toBe("Research notebook");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("href")).toBe("/chat/research");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("aria-label")).toBe(
+      "Open Research notebook chat",
+    );
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 
@@ -350,6 +359,36 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { pageRouteId: "appearance" });
     expect(panel.assistantPanelOpen).toBe(false);
+  });
+
+  it("attaches plugin context to the visible chat without opening a duplicate dock", async () => {
+    const sessionKey = "agent:research:review";
+    const pane: ChatPaneElement = document.createElement("openclaw-chat-pane");
+    const { context, panel } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: sessionKey,
+      pageAgentId: "research",
+      getPrimaryChatPane: (key) => (key === sessionKey ? pane : undefined),
+    });
+    context.assistantDock.openSession(
+      {
+        sessionKey,
+        agentId: "research",
+        label: "Review conversation",
+        context: { page: "review:board", detail: { filter: "stuck" } },
+      },
+      {},
+    );
+    await panel.updateComplete;
+    expect(pane.workContextAttachment).toEqual({
+      page: "review:board",
+      title: "Review conversation",
+      detail: { filter: "stuck" },
+    });
+    expect(home(panel)).toBeNull();
+    expect(context.assistantDock.openSessionKey).toBeNull();
+    expect(chatInputOwnerForContext(context).current).toBe("page");
   });
 
   it("retains plugin intent across context replacement and retires it on element removal", async () => {

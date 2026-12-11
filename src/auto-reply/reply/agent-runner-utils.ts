@@ -244,6 +244,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
   provider: string;
   model: string;
   sessionEntry?: Pick<SessionEntry, "fastMode">;
+  sessionModel?: { provider: string; model: string };
 }) {
   const state = resolveFastModeState({
     cfg: params.config,
@@ -251,6 +252,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
     model: params.model,
     agentId: params.run.agentId,
     sessionEntry: params.sessionEntry,
+    sessionModel: params.sessionModel ?? params.run,
   });
   return {
     fastMode: params.run.fastModeOverride ? params.run.fastMode : state.requestMode,

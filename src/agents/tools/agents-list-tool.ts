@@ -20,7 +20,6 @@ import type { AnyAgentTool } from "./common.js";
 import { jsonResult } from "./common.js";
 import { resolveInternalSessionKey, resolveMainSessionAlias } from "./sessions-helpers.js";
 
-// Bound model-visible capability summaries without shrinking the authorized agent roster.
 const MAX_AGENT_DESCRIPTION_CHARS = 512;
 const MAX_AGENT_DESCRIPTION_BUDGET = 4096;
 
