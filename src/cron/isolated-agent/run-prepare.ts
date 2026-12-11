@@ -38,6 +38,7 @@ import { transferredCronAuthContext } from "../owner-transfer-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronWorkspaceLease } from "../run-workspace.js";
+import type { CronCreatorSandboxAuthority } from "../scheduled-occurrence.js";
 import { resolveCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import {
@@ -104,6 +105,15 @@ type CronRunPreparationParams = {
 
 export async function resolveCronRunPreparation(params: CronRunPreparationParams) {
   let { input } = params;
+  let creatorSandboxAuthority: CronCreatorSandboxAuthority | undefined;
+  const assertInputCurrent = input.assertCurrent;
+  input = {
+    ...input,
+    assertCurrent: () => {
+      assertInputCurrent?.();
+      creatorSandboxAuthority?.assertCurrent?.();
+    },
+  };
   input.assertCurrent?.();
   const commandPromptPreflight = resolveCronCommandPromptPreflight(input.job);
   if (commandPromptPreflight) {
@@ -331,11 +341,17 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         });
       }
       // Stored sources already froze their creator's role at this start; attribution is not authority.
+      creatorSandboxAuthority = operatorAuthority
+        ? undefined
+        : await input.occurrence.prepareCreatorSandbox?.(runtimeCfg);
+      creatorSandboxAuthority?.assertCurrent?.();
       const creatorSandbox = operatorAuthority
         ? operatorAuthority.rolePolicy?.sandboxRequired
           ? "required"
           : undefined
-        : resolveCreatorSandbox(runtimeCfg, { actor: cronExecutionActor(input.job) });
+        : creatorSandboxAuthority
+          ? creatorSandboxAuthority.sandbox
+          : resolveCreatorSandbox(runtimeCfg, { actor: cronExecutionActor(input.job) });
       // A child run never runs looser than its parent.
       const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;
       const selectedWorkspace = await prepareCronSessionWorkspace({

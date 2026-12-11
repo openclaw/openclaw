@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -8,19 +9,28 @@ import {
 } from "../../../test/helpers/promise.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
-import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
+import {
+  bindCronRequesterGrant,
+  runWithCronCreatorAuthorityCapability,
+} from "../../agents/cron-creator-authority-context.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
+import { getCommandOwnerAuthority } from "../../auto-reply/command-owner-authority.js";
+import { createReplyCronAuthorityFactory } from "../../auto-reply/reply/get-reply-run.cron-requester.js";
+import { initSessionState } from "../../auto-reply/reply/session.js";
+import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   loadSessionEntry,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -1006,3 +1016,210 @@ it.each(["admin", "caller", "non-admin"] as const)(
     }
   },
 );
+
+it("captures a linked channel cron.add in the real store and admits its creator sandbox", async () => {
+  await withAdminIngress(async ({ activatePolicy, admins, cfg: ingressConfig, context }) => {
+    await activatePolicy({
+      roles: {
+        default: "member",
+        definitions: {
+          admin: {
+            scopes: ["operator.admin"],
+            agents: "*",
+            sessions: { others: "write" },
+            sandbox: "required",
+          },
+          member: {
+            scopes: ["operator.read", "operator.write"],
+            agents: "*",
+            sessions: { others: "view" },
+          },
+        },
+      },
+    });
+    const admin = expectDefined(admins[0], "linked admin");
+    const sessionKey = "agent:main:discord:channel:maintainers";
+    const storePath = path.join(stateDir, "agents/main/sessions/sessions.json");
+    Object.assign(config, ingressConfig, {
+      agents: {
+        ...config.agents,
+        defaults: { ...config.agents?.defaults, workspace: stateDir, skipBootstrap: true },
+      },
+      session: { store: storePath },
+      tools: { allow: [AUTOMATIONS_TOOL_NAME] },
+    });
+    setRuntimeConfigSnapshot(config);
+
+    const inbound = await context(admin.identity.senderId, true, "team");
+    const ingressAuthority = expectDefined(
+      getCommandOwnerAuthority(inbound),
+      "host-bound channel authority",
+    );
+    const operatorAuthority = expectDefined(
+      ingressAuthority.operatorAuthority,
+      "linked operator authority",
+    );
+    await initSessionState({ cfg: config, ctx: inbound, commandAuthorized: false });
+    const session = expectDefined(
+      loadSessionEntry({ storePath, sessionKey }),
+      "session created by host ingress",
+    );
+    expect(session).toMatchObject({
+      createdActor: {
+        type: "human",
+        source: "channel",
+        id: admin.identity.senderId,
+      },
+      sandbox: "required",
+    });
+    const runId = "linked-channel-producer-to-run";
+    const requesterOrigin = {
+      sessionKey,
+      operatorProfileId: admin.profile.id,
+      messageProvider: "discord",
+      accountId: "team",
+      senderId: admin.identity.senderId,
+    } as const;
+    const creatorFactory = expectDefined(
+      createReplyCronAuthorityFactory(inbound, {
+        channel: "discord",
+        accountId: "team",
+        senderId: admin.identity.senderId,
+        personalProfileId: admin.profile.id,
+      }),
+      "linked channel creator authority factory",
+    );
+    await inRun(
+      runId,
+      undefined,
+      boundTo(fixture, async (_identity, admittedRun) => {
+        const creator = expectDefined(creatorFactory(runId), "linked channel creator authority");
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted: admittedRun,
+            creator,
+            requesterOrigin,
+            senderIsOwner: false,
+            session: { sessionKey, sessionId: session.sessionId },
+            turnSourceChannel: "discord",
+          });
+          await addJob(tools, "Linked channel producer", {});
+        });
+      }),
+      operatorAuthority,
+      requesterOrigin,
+      { sessionKey, sessionId: session.sessionId },
+    );
+
+    const job = expectDefined((await fixture.read())[0], "cron.add persisted job");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    expect(job).toMatchObject({
+      ownerProfileId: admin.profile.id,
+      createdActor: {
+        type: "human",
+        source: "channel",
+        id: admin.identity.senderId,
+        delegatedBy: { type: "human", source: "profile", id: admin.profile.id },
+      },
+    });
+
+    const occurrence = await admitScheduledOccurrence({
+      cfg: config,
+      job,
+      agentId: "main",
+      trigger: "cron",
+    });
+    try {
+      const minted = await occurrence.mint({
+        cfg: config,
+        agentId: "main",
+        runId: "linked-channel-run",
+        runSessionKey: sessionKey,
+        toolsAllow: [AUTOMATIONS_TOOL_NAME],
+      });
+      expect(
+        minted.result,
+        minted.result.status === "fail" ? JSON.stringify(minted.result) : undefined,
+      ).toMatchObject({
+        status: "ready",
+        facts: {
+          resources: {
+            sandbox: { required: true, basis: expect.arrayContaining(["creator-role"]) },
+          },
+        },
+      });
+      expect(minted.result).not.toMatchObject({
+        error: expect.stringContaining("user profile not found"),
+      });
+      minted.release();
+    } finally {
+      occurrence.release();
+    }
+
+    // An attributed legacy row has no pinned owner. Each retry gets the role at its own start.
+    const legacy = await admitScheduledOccurrence({
+      cfg: config,
+      agentId: "main",
+      trigger: "cron",
+      job: {
+        ...job,
+        owner: { agentId: "main", sessionKey, accountId: "team" },
+        payload: {
+          kind: "agentTurn",
+          message: "Check status",
+          toolsAllow: [AUTOMATIONS_TOOL_NAME],
+        },
+        ownerProfileId: undefined,
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "team",
+        },
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "discord",
+            accountId: "team",
+            senderId: admin.identity.senderId,
+          },
+        },
+      },
+    });
+    try {
+      const firstConfig = structuredClone(config);
+      const adminRole = expectDefined(firstConfig.gateway?.roles?.definitions?.admin, "admin role");
+      delete adminRole.sandbox;
+      for (const [cfg, required] of [
+        [firstConfig, false],
+        [config, true],
+      ] as const) {
+        const run = await legacy.mint({
+          cfg,
+          agentId: "main",
+          runId: `legacy-${required}`,
+          runSessionKey: sessionKey,
+        });
+        try {
+          expect(
+            run.result.status,
+            run.result.status === "fail" ? run.result.error : undefined,
+          ).toBe("ready");
+          if (run.result.status === "ready") {
+            expect(run.result.facts.resources.sandbox.basis.includes("creator-role")).toBe(
+              required,
+            );
+          }
+        } finally {
+          run.release();
+        }
+      }
+    } finally {
+      legacy.release();
+    }
+  });
+});

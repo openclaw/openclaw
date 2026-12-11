@@ -19,6 +19,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import * as userChannelIdentityOperations from "../state/user-channel-identity-operations.js";
 import { publishUserProfileAuthorityChange } from "../state/user-profile-events.js";
 import {
   prepareUserProfileCatalog,
@@ -51,6 +52,7 @@ import {
   invalidateOperatorRolePolicy,
   publishOperatorRoleConfigChange,
   resolveCreatorSandbox,
+  prepareCronCreatorSandbox,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicy,
   resolveOperatorRolePolicyForAssignment,
@@ -654,6 +656,86 @@ describe("operator role policy", () => {
         sql.expectIdle();
       } finally {
         sql.restore();
+      }
+    }));
+
+  it("refuses unpinned channel creators regardless of the configured default role", () =>
+    inState(async () => {
+      const { profile, cfg } = roleFixture();
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      guestDefinition(cfg).sandbox = "required";
+      setUserProfileRole(profile.id, "maintainer");
+      const identity = {
+        channelId: "discord",
+        accountId: "team-bot",
+        senderId: "channel-creator",
+      };
+      const actor = {
+        type: "human",
+        source: "channel",
+        id: identity.senderId,
+        delegatedBy: { type: "human", source: "profile", id: profile.id },
+      } as const;
+      const requester = { version: 1 as const, channel: "discord", ...identity };
+
+      const linked = {
+        identity,
+        profileId: profile.id,
+        displayName: null,
+        role: null,
+        emails: [],
+        loginIdentities: [],
+      };
+      let current = true;
+      const authorityBinding = Object.assign(() => current, { transferable: {} as never });
+      const authority = vi
+        .spyOn(userChannelIdentityOperations, "prepareUserChannelIdentityAuthority")
+        .mockResolvedValue({
+          linked,
+          isCurrent: authorityBinding,
+        });
+      try {
+        const prepared = await prepareCronCreatorSandbox(cfg, {
+          actor,
+          channelRequester: requester,
+        });
+        expect(prepared.sandbox).toBeUndefined();
+        current = false;
+        expect(prepared.assertCurrent).toThrow(
+          expect.objectContaining({ refusal: "requester-access-ended" }),
+        );
+
+        authority.mockClear();
+        await expect(
+          prepareCronCreatorSandbox(cfg, {
+            actor,
+            channelRequester: { ...requester, senderId: "different-sender" },
+          }),
+        ).rejects.toMatchObject({ refusal: "channel-unverified" });
+        expect(authority).not.toHaveBeenCalled();
+
+        current = true;
+        for (const resolved of [
+          undefined,
+          { linked: { ...linked, profileId: "another-profile" }, isCurrent: authorityBinding },
+        ]) {
+          authority.mockResolvedValueOnce(resolved);
+          await expect(
+            prepareCronCreatorSandbox(cfg, { actor, channelRequester: requester }),
+          ).rejects.toMatchObject({ refusal: "requester-access-ended" });
+        }
+        authority.mockClear();
+        const legacyActor = { type: "human", source: "channel", id: identity.senderId } as const;
+        const noDefault = structuredClone(cfg);
+        delete noDefault.gateway?.roles?.default;
+        for (const config of [cfg, noDefault, {}]) {
+          await expect(
+            prepareCronCreatorSandbox(config, { actor: legacyActor, channelRequester: requester }),
+          ).rejects.toMatchObject({ refusal: "channel-unverified" });
+        }
+        expect(authority).not.toHaveBeenCalled();
+      } finally {
+        authority.mockRestore();
       }
     }));
 

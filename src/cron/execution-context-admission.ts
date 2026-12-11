@@ -20,7 +20,10 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
-import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
+import {
+  prepareCronCreatorSandbox,
+  resolveCreatorSandbox,
+} from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
@@ -45,6 +48,7 @@ import {
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { assertCronScriptToolScopes } from "./script-activation.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
+import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
 type OccurrenceAdmissionParams = {
@@ -268,13 +272,26 @@ export async function admitScheduledOccurrence(
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
+  const actor = cronExecutionActor(job);
+  const prepareCreatorSandbox =
+    actor?.type === "human" && actor.source === "channel"
+      ? (cfg: OpenClawConfig) =>
+          prepareCronCreatorSandbox(cfg, {
+            actor,
+            channelRequester: resolveCronAuthenticatedChannelRequester(job),
+          })
+      : undefined;
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
+    prepareCreatorSandbox,
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
+      let creatorSandboxAuthority:
+        | Awaited<ReturnType<typeof prepareCronCreatorSandbox>>
+        | undefined;
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
@@ -293,6 +310,12 @@ export async function admitScheduledOccurrence(
         ) {
           assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
         }
+        creatorSandboxAuthority = run.operatorAuthority
+          ? undefined
+          : await prepareCreatorSandbox?.(run.cfg);
+        creatorSandboxAuthority?.assertCurrent?.();
+        const creatorRoleSandbox =
+          creatorSandboxAuthority?.sandbox ?? (creatorSandboxAuthority ? "none" : undefined);
         const facts = assembleScheduledAdmissionFacts(
           {
             cfg: run.cfg,
@@ -303,6 +326,7 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
+            creatorRoleSandbox,
           },
           parentRow,
           operatorSourceRequester
@@ -344,6 +368,7 @@ export async function admitScheduledOccurrence(
             if (released) {
               throw new Error("Scheduled occurrence has settled");
             }
+            creatorSandboxAuthority?.assertCurrent?.();
             assertAdmitted();
             assertParentCurrent();
           };
