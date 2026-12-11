@@ -595,6 +595,55 @@ describe("launchd process ancestry guards", () => {
   );
 
   it.each([
+    ["matching included config state", true],
+    ["different scratch state", false],
+  ] as const)(
+    "resolves $include config selectors before deciding whether to park (%s)",
+    async (_case, shouldPark) => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-launchd-include-"));
+      try {
+        const configPath = path.join(tempDir, "openclaw.json");
+        const includePath = path.join(tempDir, "env.json5");
+        const selectedStateDir = path.join(tempDir, "selected-state");
+        const configBody = JSON.stringify({ env: { $include: "./env.json5" } });
+        const includeBody = `{ vars: { OPENCLAW_STATE_DIR: ${JSON.stringify(selectedStateDir)} } }\n`;
+        fs.writeFileSync(configPath, configBody);
+        fs.writeFileSync(includePath, includeBody);
+        state.files.set(configPath, configBody);
+
+        getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+        setGatewayPlist(
+          ["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway", "--port", "18789"],
+          { HOME: "/Users/test", OPENCLAW_CONFIG_PATH: configPath },
+        );
+
+        const descendantEnv = {
+          ...ENV,
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: shouldPark ? selectedStateDir : "/tmp/scratch-gateway",
+        };
+        using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+        await expect(parkCurrentLaunchAgentForMaintenance({ port: 18789 })).resolves.toBe(
+          shouldPark,
+        );
+
+        if (shouldPark) {
+          expectServiceCalls("print", "disable");
+          expect(park).toHaveBeenCalledWith({
+            env: descendantEnv,
+            waitForPid: process.pid,
+          });
+        } else {
+          expectServiceCalls("print");
+          expect(park).not.toHaveBeenCalled();
+        }
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
     ["matching loaded job state", "/Users/test/prod", true],
     ["matching only the edited saved plist", "/Users/test/next", false],
   ] as const)(

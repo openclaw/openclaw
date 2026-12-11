@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import JSON5 from "json5";
 import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
+import { resolveConfigIncludes } from "../config/includes.js";
 import { normalizeStateDirEnv, resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -464,16 +465,17 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
     if (!rawConfig) {
       break;
     }
-    let parsedConfig: unknown;
+    let resolvedConfig: unknown;
     try {
-      parsedConfig = JSON5.parse(rawConfig);
+      const parsedConfig = JSON5.parse(rawConfig);
+      resolvedConfig = resolveConfigIncludes(parsedConfig, afterDotEnvConfigPath);
     } catch {
       break;
     }
-    if (!parsedConfig || typeof parsedConfig !== "object" || Array.isArray(parsedConfig)) {
+    if (!resolvedConfig || typeof resolvedConfig !== "object" || Array.isArray(resolvedConfig)) {
       break;
     }
-    applyConfigEnvVars(parsedConfig as OpenClawConfig, jobEnv);
+    applyConfigEnvVars(resolvedConfig as OpenClawConfig, jobEnv);
     normalizeStateDirEnv(jobEnv);
 
     const afterConfigStateDir = resolveStateDir(jobEnv);
