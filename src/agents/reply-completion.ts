@@ -88,7 +88,6 @@ export function resolveCommandReplyExpectation(params: {
   const inputExpectation = params.opts.replyExpectation;
   if (inputExpectation === "allow-authored-silence") {
     return params.opts.privateCompletion ||
-      params.opts.lane === AGENT_LANE_SUBAGENT ||
       isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry)
       ? "result-required"
       : "required";
