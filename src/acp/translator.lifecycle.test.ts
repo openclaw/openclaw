@@ -1,5 +1,5 @@
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -448,4 +448,126 @@ it("drains only its own pending work and sessions during shutdown", async () => 
     );
   }
   await expect(agentB.closeSession({ sessionId: sessionB.sessionId })).resolves.toEqual({});
+});
+
+describe("BUZZ-093 explicit ACP session durability", () => {
+  const explicitAcpKey = "agent:main:acp-bridge:buzz:thread-42";
+
+  it("explicit adoption creates with cwd then pins", async () => {
+    const { agent, request } = fixture();
+    await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: explicitAcpKey },
+    });
+
+    const calls = request.mock.calls;
+    const createIndex = calls.findIndex(([method]) => method === "sessions.create");
+    const patchIndex = calls.findIndex(([method]) => method === "sessions.patch");
+    expect(createIndex).toBeGreaterThanOrEqual(0);
+    expect(patchIndex).toBeGreaterThan(createIndex);
+    expect(calls[createIndex]?.[1]).toEqual({ key: explicitAcpKey, cwd });
+    expect(calls[patchIndex]?.[1]).toEqual({ key: explicitAcpKey, pinned: true });
+  });
+
+  it("pins only caller-supplied ACP keys, never the generated fallback", async () => {
+    const { agent, request, sessionStore } = fixture();
+    const created = await agent.newSession(createNewSessionRequest(cwd));
+
+    expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+    expect(sessionStore.getSession(created.sessionId)?.sessionKey).toBe(
+      `acp-bridge:${created.sessionId}`,
+    );
+  });
+
+  it("pin refusal is non-fatal and logged with the key", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { agent, request } = fixture([], async (method) => {
+        if (method === "sessions.patch") {
+          throw new Error("forbidden");
+        }
+        return method === "sessions.list" ? sessions([]) : { ok: true };
+      });
+
+      await expect(
+        agent.newSession({
+          ...createNewSessionRequest(cwd),
+          _meta: { sessionKey: explicitAcpKey },
+        }),
+      ).resolves.toBeDefined();
+
+      expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(true);
+      const lines = errorSpy.mock.calls.flat().join("\n");
+      expect(lines).toContain(`acp: pin failed ${explicitAcpKey}`);
+      expect(lines).toContain("forbidden");
+      expect(lines).not.toContain("pinned=true");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("re-pins an existing unpinned explicit entry on open", async () => {
+    const { agent, request } = fixture();
+    await agent.loadSession({
+      ...createLoadSessionRequest("client-1"),
+      _meta: { sessionKey: explicitAcpKey },
+    });
+    await agent.loadSession({
+      ...createLoadSessionRequest("client-2"),
+      _meta: { sessionKey: explicitAcpKey },
+    });
+
+    const creates = request.mock.calls.filter(([method]) => method === "sessions.create");
+    const patches = request.mock.calls.filter(([method]) => method === "sessions.patch");
+    expect(creates).toHaveLength(2);
+    expect(patches).toHaveLength(2);
+    for (const [, params] of patches) {
+      expect(params).toEqual({ key: explicitAcpKey, pinned: true });
+    }
+  });
+
+  it("repeated explicit adoptions keep one row and one pin", async () => {
+    const { agent, request, sessionStore } = fixture();
+    const first = await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: explicitAcpKey },
+    });
+    const second = await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: explicitAcpKey },
+    });
+
+    expect(first.sessionId).not.toBe(second.sessionId);
+    expect(sessionStore.getSession(first.sessionId)?.sessionKey).toBe(explicitAcpKey);
+    expect(sessionStore.getSession(second.sessionId)?.sessionKey).toBe(explicitAcpKey);
+    expect(request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(2);
+  });
+
+  it("first chat.send after explicit adoption uses the created cwd", async () => {
+    let createdCwd: string | undefined;
+    const { agent, request } = fixture([], async (method, params) => {
+      if (method === "sessions.create") {
+        createdCwd = String(params?.cwd);
+        return { ok: true };
+      }
+      if (method === "sessions.list") {
+        return sessions([]);
+      }
+      if (method === "chat.send") {
+        expect(createdCwd).toBe(cwd);
+        return { runId: params?.idempotencyKey, status: "ok" };
+      }
+      return { ok: true };
+    });
+
+    const created = await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: explicitAcpKey },
+    });
+    await agent.prompt(createPromptRequest(created.sessionId, "hello"));
+
+    expect(createdCwd).toBe(cwd);
+    const chatSend = request.mock.calls.find(([method]) => method === "chat.send");
+    expect(chatSend?.[1]?.sessionKey).toBe(explicitAcpKey);
+  });
 });

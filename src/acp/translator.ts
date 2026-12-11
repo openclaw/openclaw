@@ -32,6 +32,7 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { SessionsListResult } from "../gateway/session-utils.js";
 import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { AcpEventLedger } from "./event-ledger.js";
 import { parseSessionMeta } from "./session-mapper.js";
@@ -245,7 +246,13 @@ export class AcpGatewayAgent {
     const sessionKey = hasExplicitRouting
       ? await this.resolveSessionKeyFromMeta({ meta, fallbackKey })
       : fallbackKey;
-    if (!hasExplicitRouting) {
+    if (hasExplicitRouting) {
+      await this.ensurePinnedExplicitAcpSession({
+        sessionKey,
+        cwd: params.cwd,
+        reason: "adopt",
+      });
+    } else {
       // Gateway owns execution cwd and its authorization. Adopted sessions keep
       // their existing directory; a fresh key needs no reset before creation.
       await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
@@ -273,12 +280,25 @@ export class AcpGatewayAgent {
     }
 
     const meta = parseSessionMeta(params["_meta"]);
+    const hasExplicitRouting = Boolean(
+      meta.sessionKey ||
+      meta.sessionLabel ||
+      this.opts.defaultSessionKey ||
+      this.opts.defaultSessionLabel,
+    );
     // The ledger row keeps an ACP ID's Gateway key even after its events are trimmed.
     const binding = await this.sessionUpdates.readLedgerSessionBinding({
       handle: params.sessionId,
     });
     const boundKey = binding?.sessionKey ?? params.sessionId;
     const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
+    if (hasExplicitRouting) {
+      await this.ensurePinnedExplicitAcpSession({
+        sessionKey,
+        cwd: params.cwd,
+        reason: "reassert",
+      });
+    }
     const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
       readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
@@ -411,6 +431,13 @@ export class AcpGatewayAgent {
       meta,
       fallbackKey,
     });
+    if (hasExplicitRouting) {
+      await this.ensurePinnedExplicitAcpSession({
+        sessionKey,
+        cwd: params.cwd,
+        reason: "reassert",
+      });
+    }
 
     const shouldRequireGatewaySession =
       !existingSession || sessionKey !== existingSession.sessionKey;
@@ -580,6 +607,35 @@ export class AcpGatewayAgent {
       await this.gateway.request("sessions.reset", { key: sessionKey });
     }
     return sessionKey;
+  }
+
+  private async ensurePinnedExplicitAcpSession(params: {
+    sessionKey: string;
+    cwd: string;
+    reason: "adopt" | "reassert";
+  }): Promise<void> {
+    const isExplicitAcpBridgeKey =
+      parseAgentSessionKey(params.sessionKey)?.rest.startsWith("acp-bridge:") ?? false;
+    if (!isExplicitAcpBridgeKey) {
+      return;
+    }
+    // Create-if-missing with the caller's cwd before pinning. A bare patch would
+    // create a row without cwd/workspace, and the first chat.send could land in
+    // the wrong workspace (QA B-1). An adopted entry keeps its existing directory.
+    await this.gateway.request("sessions.create", {
+      key: params.sessionKey,
+      cwd: params.cwd,
+    });
+    try {
+      await this.gateway.request("sessions.patch", {
+        key: params.sessionKey,
+        pinned: true,
+      });
+      this.log(`acp-bridge pin key=${params.sessionKey} pinned=true reason=${params.reason}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`acp: pin failed ${params.sessionKey} ${message}`);
+    }
   }
 
   private assertSupportedSessionSetup(mcpServers: ReadonlyArray<unknown>): void {
