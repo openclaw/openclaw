@@ -129,7 +129,7 @@ it("keeps archived visibility and membership current without warming hidden rows
 
 it("hides cold archived cross-agent swarm children from a global parent", () =>
   withOpenClawTestState(
-    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    { scenario: "minimal" },
     async () => {
       const cfg = archiveConfig(
         {

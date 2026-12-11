@@ -16,7 +16,6 @@ import {
   buildLatestSubagentRunReadIndexFromRuns,
   listRunsForRequesterFromRuns,
 } from "./subagent-registry-queries.js";
-import type { PreparedSubagentRunsRead } from "./subagent-registry-read-snapshot.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { listUnsettledRequesterChildrenInRuns } from "./subagent-registry-requester-yield.js";
 import { claimSubagentYieldInRuns } from "./subagent-registry-run-pause.js";
@@ -26,6 +25,7 @@ import {
   getSubagentSessionListRunsSnapshotForRead,
   withSubagentRunReadSnapshot,
   prepareSubagentRunsSnapshotForRunIds,
+  type PreparedSubagentRunsRead,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord, SwarmStructuredOutputState } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";

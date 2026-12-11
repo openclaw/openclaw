@@ -58,7 +58,6 @@ beforeEach(() => {
   const stateDir = tempDirs.make("subagent-maintenance-");
   storePath = path.join(stateDir, "sessions.json");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   clearSubagentRunsReadCacheForTest();
   subagentRuns.clear();
 });

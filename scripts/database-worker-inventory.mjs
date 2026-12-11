@@ -2567,12 +2567,10 @@ const reviewedOperations = new Map([
         tier: "W",
         operations: [
           "readSubagentRunRow",
-          "readSubagentSessionListRows",
           "readSubagentRegistryRows",
-          "loadSubagentRunsForSessionsInDatabase",
         ],
         evidence:
-          "Exact rows serve completion admission workers. Session-list and child reads serve openclaw-state-read.worker.ts. Registry rows serve store.worker.ts maintenance/versioned/session reads or completion-mutation.kernel.ts through completion-admission.worker.ts. Descendant selection is called only by store.worker.ts; the native digest comparison has been removed.",
+          "Exact rows serve completion admission workers. Registry rows serve store.worker.ts maintenance and by-id reads or completion-mutation.kernel.ts through completion-admission.worker.ts.",
       },
     ],
   ],

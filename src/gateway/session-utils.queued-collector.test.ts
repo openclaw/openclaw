@@ -8,9 +8,10 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import * as killRuntime from "../agents/subagents/registry/subagent-control-kill-runtime.js";
 import * as subagentKill from "../agents/subagents/registry/subagent-control-kill.js";
 import * as killSession from "../agents/subagents/registry/subagent-control-session.js";
+import { projectSubagentRunForSessionList } from "../agents/subagents/registry/subagent-delivery-state.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { isSubagentRunQueued } from "../agents/subagents/registry/subagent-registry-read.js";
-import { loadSubagentSessionListRunsFromSqlite } from "../agents/subagents/registry/subagent-registry.store.sqlite.js";
+import { loadSubagentRegistryFromSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import {
   claimSubagentRunKill,
   registerSubagentRun,
@@ -34,7 +35,6 @@ import { clearAgentRunContext } from "../infra/agent-run-registry.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import { handleChatSend } from "./server-methods/chat-send-handler.js";
 import { prepareAndAdmitChatSend } from "./server-methods/chat-send-setup.js";
@@ -462,8 +462,8 @@ describe("queued collector session projection", () => {
     expect(await exactChild()).toMatchObject({ status: "queued", hasActiveSubagentRun: true });
     expect((await exactParent())?.hasActiveSubagentRun).toBe(true);
     const compact = expectDefined(
-      loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).get(
-        entry.runId,
+      projectSubagentRunForSessionList(
+        expectDefined(loadSubagentRegistryFromSqlite().get(entry.runId), "stored queued record"),
       ),
       "compact queued record",
     );

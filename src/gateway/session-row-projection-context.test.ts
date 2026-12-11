@@ -35,7 +35,7 @@ function fixture() {
   const cfg = {};
   let epoch = 0;
   const context = createSessionRowProjectionContext(
-    createSubagentSessionListReadView({ env: process.env }),
+    createSubagentSessionListReadView(),
     { state: () => ({ cfg, epoch, disposed: false }), prepareRegistry: () => undefined },
   );
   contexts.push(context);

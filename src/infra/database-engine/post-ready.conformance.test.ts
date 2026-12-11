@@ -409,26 +409,14 @@ conformance("subagent registry", (fixture) => {
 
     const maintenance = await read({ type: "subagents.runs", scope: { kind: "maintenance" } });
     assert(maintenance?.ok && maintenance.type === "subagents.runs");
-    const sessions = await read({ type: "subagents.sessionList" });
-    assert(sessions?.ok && sessions.type === "subagents.sessionList" && "runs" in sessions);
-    for (const [projection, fields] of [
-      [maintenance, { execution: { status: "terminal", endedAt: 250 } }],
-      [
-        sessions,
-        {
-          requesterStorePath: storePath,
-          controllerStorePath: storePath,
-          controllerSessionKey: "agent:main:controller",
-          execution: { status: "terminal", outcome: { status: "ok" } },
-        },
-      ],
-    ] as const) {
-      expect([...projection.runs.keys()]).toEqual(runIds);
-      for (const record of projection.runs.values()) {
-        expect(record).toMatchObject({ ...fields, delivery: { status: "pending" } });
-        expect(record).not.toHaveProperty("task");
-        expect(record).not.toHaveProperty("completion");
-      }
+    expect([...maintenance.runs.keys()]).toEqual(runIds);
+    for (const record of maintenance.runs.values()) {
+      expect(record).toMatchObject({
+        execution: { status: "terminal", endedAt: 250 },
+        delivery: { status: "pending" },
+      });
+      expect(record).not.toHaveProperty("task");
+      expect(record).not.toHaveProperty("completion");
     }
 
     const selected = await read({

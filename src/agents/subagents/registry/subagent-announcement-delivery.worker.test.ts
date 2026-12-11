@@ -28,7 +28,6 @@ import {
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
-import * as registryReads from "./subagent-registry-read-cache.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import * as registryState from "./subagent-registry-state.js";
@@ -42,7 +41,6 @@ import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
-vi.mock("./subagent-registry-read-cache.js", { spy: true });
 vi.mock("../../../plugins/hook-runner-global.js", { spy: true });
 type AgentTurnService = ReturnType<
   (typeof import("../../../gateway/agent-turn/agent-turn-service.js"))["createAgentTurnService"]
@@ -58,9 +56,6 @@ vi.mock("../../../gateway/agent-turn/agent-turn-service.js", () => ({
 const fixture = useSubagentControlFixture();
 const nativeAnnounce = await vi.importActual<typeof import("../announce/subagent-announce.js")>(
   "../announce/subagent-announce.js",
-);
-const nativeReads = await vi.importActual<typeof registryReads>(
-  "./subagent-registry-read-cache.js",
 );
 const nativeWake = await vi.importActual<
   typeof import("../announce/subagent-announce.requester-settle-wake.js")
@@ -498,75 +493,6 @@ it("keeps a delivered announcement fenced when its committed native receipt is u
     await closeOpenClawStateDatabaseAsync();
     await restoreSubagentRunsFromDisk({ runs: subagentRuns });
   }
-});
-
-it("refuses an old registered wake after its descendant read outlives a successor", async () => {
-  await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
-    const run = await registerCompletion("held-descendant-read", {
-      expectsCompletionMessage: false,
-    });
-    const original = currentRun(run.runId)!;
-    const ready = createDeferred();
-    const release = createDeferred();
-    const completedRuns: SubagentRunRecord[] = [];
-    fixture.wake.mockImplementation(async (params) => {
-      registryState.clearSubagentRunsReadCacheForTest();
-      return nativeWake.maybeWakeRequesterAfterAllChildrenSettled({
-        ...params,
-        completeBatch: async (...args) => {
-          completedRuns.push(params.settledEntry);
-          return params.completeBatch(...args);
-        },
-      });
-    });
-    let held = false;
-    const reader = vi
-      .spyOn(registryReads, "readCompactSubagentRuns")
-      .mockImplementation(async (context) => {
-        const result = await nativeReads.readCompactSubagentRuns(context);
-        if (!held && currentRun(run.runId)?.cleanupCompletedAt !== undefined) {
-          held = true;
-          // The actual read has released its broker slot before successor registration.
-          ready.resolve();
-          await release.promise;
-        }
-        return result;
-      });
-    try {
-      completeRegistered(run);
-      await ready.promise;
-      expect(storedAnnouncement(run.runId)?.requesterSettleWake).toBeDefined();
-      await registerSuccessor(original, "legitimate successor after the held wake");
-      const successor = currentRun(run.runId)!;
-      expect(successor).not.toBe(original);
-      const durableSuccessor = storedAnnouncement(run.runId);
-      expect(durableSuccessor?.execution.status).toBe("running");
-      release.resolve();
-      await fixture.settle();
-      expect(completedRuns).toEqual([]);
-      expect(currentRun(run.runId)).toBe(successor);
-      expect(storedAnnouncement(run.runId)).toEqual(durableSuccessor);
-
-      completeRegistered(run);
-      await fixture.settle();
-      expect(completedRuns.map(({ runId, generation }) => ({ runId, generation }))).toEqual([
-        { runId: successor.runId, generation: successor.generation },
-      ]);
-      const completed = storedAnnouncement(run.runId);
-      expect(completed).toMatchObject({
-        task: "legitimate successor after the held wake",
-        execution: { status: "terminal", outcome: { status: "ok" } },
-        cleanupCompletedAt: expect.any(Number),
-      });
-      expect(completed?.requesterSettleWake).toBeUndefined();
-      expect(fixture.announce).not.toHaveBeenCalled();
-      expect(turns.start).not.toHaveBeenCalled();
-    } finally {
-      release.resolve();
-      await fixture.settle();
-      reader.mockRestore();
-    }
-  });
 });
 
 it.for(["current", "successor", "revoked", "source switched"] as const)(

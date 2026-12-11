@@ -132,7 +132,6 @@ let commands: OpenClawStateReadRequest["command"][] = [
 if (values.shape === "session-list") {
   commands = [
     { type: "admit" },
-    { type: "subagents.sessionList" },
     { type: "sessionGroups.snapshot" },
     { type: "userProfiles.catalog" },
   ];
@@ -165,17 +164,6 @@ if (values.shape === "payloads") {
   );
   const keys = ids.map((id) => `agent:synthetic:subagent:${id}`);
   commands.push(
-    {
-      type: "subagents.runs",
-      scope: {
-        kind: "descendants",
-        sessionKeys: ["agent:synthetic:main"],
-        liveTopology: keys.map((childSessionKey, index) => ({
-          childSessionKey,
-          requesterSessionKey: keys[Math.floor(index / 4)]!,
-        })),
-      },
-    },
     { type: "subagents.runs", scope: { kind: "ids", runIds: ids } },
     { type: "cron.jobNames", jobIds: ids, storePath: "/synthetic/cron/jobs.json" },
     { type: "workers.placementProjection", sessionIds: ids, conflictBindings: [] },
@@ -244,7 +232,6 @@ if (values.shape === "payloads") {
       selector: "synthetic",
       includeNotes: true,
     },
-    { type: "subagents.sessionList" },
     { type: "subagents.runs", scope: { kind: "maintenance" } },
     { type: "machineState.read", input: { key: "中🦞".repeat(20000) } },
     { type: "machineState.read", input: { key: '"\\\n\u0000\ud800'.repeat(20000) } },

@@ -33,7 +33,7 @@ import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
-import { loadSubagentRunsForSessionFromSqlite } from "./subagent-registry.store.sqlite.js";
+import { loadSubagentRunsForChildSessionFromSqlite } from "./subagent-registry.store.sqlite.js";
 import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
@@ -73,7 +73,6 @@ const factsText = (facts: Awaited<ReturnType<typeof buildRuntimeFactsContext>>) 
 
 const fixture = useSubagentRegistryFixture();
 beforeEach(() => {
-  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -140,7 +139,12 @@ it("reads a cold private envelope without changing delivery or processing receip
   const agentWrites = agent.prepare("SELECT total_changes() AS count").get();
   for (const sessionKey of [PARENT, controller, "agent:main:unrelated"]) {
     const owned = sessionKey !== "agent:main:unrelated";
-    const loaded = loadSubagentRunsForSessionFromSqlite(sessionKey, { db: shared });
+    const loaded = loadSubagentRunsForChildSessionFromSqlite(child.childSessionKey, {
+      db: shared,
+    }).filter(
+      (entry) =>
+        entry.requesterSessionKey === sessionKey || entry.controllerSessionKey === sessionKey,
+    );
     expect(loaded).toHaveLength(owned ? 1 : 0);
     if (owned) {
       expect(loaded[0]).toMatchObject({

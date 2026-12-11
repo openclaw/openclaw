@@ -44,7 +44,7 @@ export async function handleSubagentsInfoAction(
   }
 
   const run = targetResolution.entry;
-  const registry = createSubagentSessionListReadView({ env: process.env });
+  const registry = createSubagentSessionListReadView();
   const selectedRunIds = new Set([run.runId]);
   const resident = subagentRuns.get(run.runId);
   const assertCurrent = () => {

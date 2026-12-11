@@ -7,8 +7,6 @@
  *   scripts/perf/state-read-transport-bench.ts --iterations 10000
  * Add --allocations for sampled allocation, including objects collected by GC.
  * --owner <absolute source module path> selects another prepared revision.
- * --command descendants --topology-size 2000 models cron cleanup's live identity
- * topology. Add --immutable-command to include the producer's freeze admission.
  *
  * This measures the per-read machinery only, using the real source capture,
  * transport creation and cleanup. The backup command has no variable payload;
@@ -27,7 +25,6 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
-import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
 import type { captureOpenClawStateReadSource } from "../../src/state/openclaw-state-read-worker.js";
 import type { OpenClawStateReadCommand } from "../../src/state/openclaw-state-read.types.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
@@ -40,8 +37,6 @@ const { values } = parseArgs({
     allocations: { type: "boolean", default: false },
     owner: { type: "string" },
     command: { type: "string", default: "backup" },
-    "topology-size": { type: "string", default: "2000" },
-    "immutable-command": { type: "boolean", default: false },
   },
 });
 const iterations = parseStrictIntegerOption({
@@ -64,18 +59,6 @@ const ownerSourceSha256 = createHash("sha256").update(readFileSync(ownerUrl)).di
 const { captureOpenClawStateReadSource: captureSource } = (await import(ownerUrl.href)) as {
   captureOpenClawStateReadSource: typeof captureOpenClawStateReadSource;
 };
-const topologySize = parseStrictIntegerOption({
-  raw: values["topology-size"],
-  label: "--topology-size",
-  min: 1,
-  fallback: 2000,
-});
-const liveTopology = freezeTrustedJsonSnapshot(
-  Array.from({ length: topologySize }, (_, index) => ({
-    childSessionKey: `agent:synthetic:subagent:00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-    requesterSessionKey: `agent:synthetic:cron:00000000-0000-4000-8000-${String(Math.floor(index / 8)).padStart(12, "0")}:run:synthetic`,
-  })),
-);
 // Prepared selector payloads are read-only within their producer's operation.
 // Reuse them to isolate transport cost from projection/filesystem preparation.
 const entries = Array.from({ length: 5000 }, (_, index) => ({
@@ -122,17 +105,6 @@ function createCommand(): OpenClawStateReadCommand {
           },
         },
       };
-    case "descendants": {
-      const command = {
-        type: "subagents.runs",
-        scope: {
-          kind: "descendants",
-          sessionKeys: ["agent:synthetic:cron:00000000-0000-4000-8000-000000000000:run:synthetic"],
-          liveTopology,
-        },
-      } as const;
-      return values["immutable-command"] ? freezeTrustedJsonSnapshot(command) : command;
-    }
     default:
       throw new Error(`Unknown command: ${values.command}`);
   }
@@ -205,8 +177,6 @@ try {
       workload: "state read source capture, transport setup and empty close; no read dispatch",
       ownerSourceSha256,
       command: values.command,
-      topologySize: values.command === "descendants" ? topologySize : undefined,
-      immutableCommand: values["immutable-command"],
       commandJsonBytes: Buffer.byteLength(JSON.stringify(createCommand())),
       host: hostname(),
       node: process.version,

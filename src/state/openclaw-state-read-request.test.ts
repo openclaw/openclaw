@@ -7,7 +7,7 @@ it("refuses oversized selectors before preparation, including extra fields on ty
   const keys = Array.from({ length: 4096 }, (_, index) => `session-${index}-${"x".repeat(64)}`);
   const commands = [
     { type: "sessionRows.sharedFacts" as const, entries: [{ acp: { keys } }] },
-    { type: "subagents.sessionList" as const, keys },
+    { type: "subagents.restore" as const, keys },
   ];
   const pool = new WorkerTaskPool({
     workerUrl: new URL("file:///synthetic-unstarted-worker.js"),
@@ -131,7 +131,7 @@ it("matches the original structural charge for randomized captured payloads", ()
     );
   }
   for (let index = 0; index < 2000; index++) {
-    const command = { type: "subagents.sessionList" as const, payload: payload(3) };
+    const command = { type: "subagents.restore" as const, payload: payload(3) };
     expect(
       requestBytes({
         command,

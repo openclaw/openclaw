@@ -3,8 +3,6 @@ import type {
   AcpSessionReadInput,
 } from "../acp/runtime/session-meta-read.types.js";
 import type { McpOAuthReadOnlyOperations } from "../agents/mcp-oauth-store.kernel.js";
-import type { SubagentRunReadRecord } from "../agents/subagents/registry/subagent-registry-read.types.js";
-import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import type { ExecutionIdentityInspectionQuery } from "../audit/execution-identity-inspection.types.js";
 import type { ChannelIngressReadCommand } from "../channels/message/ingress-queue-read-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -148,22 +146,10 @@ export type OpenClawStateReadCommand =
   | { type: "operatorApprovals.placementGrant"; input: PlacementGrantReadInput }
   | PluginBlobReadCommand
   | PluginStateReadCommand
-  | { type: "subagents.sessionList" }
   | { type: "subagents.restore" }
   | {
       type: "subagents.runs";
-      scope:
-        | { kind: "maintenance" }
-        | { kind: "session"; sessionKey: string }
-        | { kind: "ids"; runIds: readonly string[] }
-        | {
-            kind: "descendants";
-            sessionKeys: readonly string[];
-            liveTopology: readonly Pick<
-              SubagentRunRecord,
-              "childSessionKey" | "requesterSessionKey"
-            >[];
-          };
+      scope: { kind: "maintenance" } | { kind: "ids"; runIds: readonly string[] };
     }
   | CronRunReceiptCurrentReadCommand
   | CronScratchReadCommand
@@ -285,14 +271,6 @@ export type OpenClawStateReadResult =
   | { type: "agentDatabaseDeletion.snapshot"; snapshot: AgentDatabaseDeletionWorkerSnapshot }
   | { type: "localWorkspace.manifest"; snapshot: Uint8Array<ArrayBuffer> }
   | { type: "gatewayOwnerLease.read"; lease: GatewayOwnerLeaseIdentity | undefined }
-  | {
-      type: "subagents.sessionList";
-      runs: Map<string, SubagentRunReadRecord>;
-    }
-  | {
-      type: "subagents.sessionList";
-      unavailable: { message: string; error: OpenClawStateWorkerErrorPayload | undefined };
-    }
   | { type: "subagents.restore"; count: number };
 
 export type OpenClawStateReadReply = (

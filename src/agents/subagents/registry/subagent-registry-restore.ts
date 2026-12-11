@@ -12,8 +12,50 @@ export function createSubagentRegistryRestorer(config: {
   ensureListener: () => void;
   warn: (message: string, meta?: Record<string, unknown>) => void;
 }) {
+  let loaded = false;
   let restored = false;
+  let loadInFlight: Promise<void> | undefined;
   let restoreInFlight: Promise<void> | undefined;
+
+  function join(
+    current: Promise<void> | undefined,
+    start: () => Promise<void>,
+    settle: () => void,
+  ): Promise<void> {
+    if (current) {
+      return current;
+    }
+    const operation = Promise.resolve().then(start);
+    void operation.then(settle, (error: unknown) => {
+      settle();
+      config.warn("failed to restore subagent history", { error });
+    });
+    return operation;
+  }
+
+  function loadOnce(context = captureOpenClawStateWorkerContext()): Promise<void> {
+    if (loaded) {
+      return Promise.resolve();
+    }
+    loadInFlight = join(
+      loadInFlight,
+      async () => {
+        const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(context);
+        await restoreSubagentRunsFromDisk({
+          runs: config.runs,
+          mergeOnly: true,
+          context,
+          assertCurrent,
+        });
+        assertCurrent();
+        loaded = true;
+      },
+      () => {
+        loadInFlight = undefined;
+      },
+    );
+    return loadInFlight;
+  }
 
   function restoreOnce(
     throwOnError = false,
@@ -22,41 +64,32 @@ export function createSubagentRegistryRestorer(config: {
     if (restored) {
       return Promise.resolve();
     }
-    if (!restoreInFlight) {
-      const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(context);
-      const operation = Promise.resolve().then(async () => {
-        await restoreSubagentRunsFromDisk({
-          runs: config.runs,
-          mergeOnly: true,
-          context,
-          assertCurrent,
-        });
-        assertCurrent();
+    restoreInFlight = join(
+      restoreInFlight,
+      async () => {
+        const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(context);
+        await loadOnce(context);
         await restoreSubagentRunMetadata(config.runs, context, assertCurrent);
         assertCurrent();
         restored = true;
-      });
-      restoreInFlight = operation;
-      void operation.then(
-        () => {
-          restoreInFlight = undefined;
-        },
-        (error: unknown) => {
-          restoreInFlight = undefined;
-          config.warn("failed to restore subagent history", { error });
-        },
-      );
-    }
+      },
+      () => {
+        restoreInFlight = undefined;
+      },
+    );
     return throwOnError ? restoreInFlight : restoreInFlight.catch(() => {});
   }
 
   return {
+    loadOnce,
     restoreOnce,
     activate(): Promise<void> {
       config.ensureListener();
       return restoreOnce(true);
     },
+    isLoaded: () => loaded,
     reset() {
+      loaded = false;
       restored = false;
     },
   };

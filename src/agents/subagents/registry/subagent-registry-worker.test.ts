@@ -355,7 +355,6 @@ it("publishes overlapping durable and runtime-only mutations in FIFO order", asy
   const registrationRows = await prepareSubagentRegistrationRows(
     "agent:main:subagent:overlap",
     [],
-    context,
   );
   let writes = 0;
   const { reached, release } = holdFirstAck(() => {
@@ -400,35 +399,6 @@ it("publishes overlapping durable and runtime-only mutations in FIFO order", asy
   }
 });
 
-it("releases unrelated registration rows while following new owners and deletion receipts", async () => {
-  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
-  const child = "agent:main:subagent:retained-registration";
-  async function capture() {
-    // A completed row is compacted away from the worker reply's object lifetime.
-    seed(
-      entry("selected", { childSessionKey: child }),
-      entry("unrelated", { execution: { status: "terminal", endedAt: 2 }, cleanupCompletedAt: 3 }),
-    );
-    const preparedRows = await prepareSubagentRegistrationRows(
-      child,
-      ["selected"],
-      captureOpenClawStateWorkerContext(),
-    );
-    const retired = weak(getSubagentRunsSnapshotForRead(new Map()).get("unrelated")!);
-    clearSubagentRunsReadCacheForTest();
-    return { preparedRows, retired };
-  }
-  // Finish the frame that read the full snapshot before testing the reader's retention.
-  const { preparedRows, retired } = await capture();
-  await expectCollected(weakControl(), retired);
-  expect([...preparedRows().keys()]).toEqual(["selected"]);
-  await register(entry("unrelated", { childSessionKey: child, generation: 2 }));
-  expect(preparedRows().get("unrelated")?.generation).toBe(2);
-  await mutateSubagentRuns(["selected"], () => postimages([["selected", null]]));
-  expect(preparedRows().has("selected")).toBe(false);
-  expect(preparedRows().has("unrelated")).toBe(true);
-});
-
 it("selects registration rows in owner order without traversing unrelated live runs", async () => {
   const child = "agent:main:subagent:indexed-registration";
   seed(
@@ -437,8 +407,7 @@ it("selects registration rows in owner order without traversing unrelated live r
     entry("unrelated"),
   );
   await restore();
-  const context = captureOpenClawStateWorkerContext();
-  const prepare = () => prepareSubagentRegistrationRows(child, ["explicit"], context);
+  const prepare = () => prepareSubagentRegistrationRows(child, ["explicit"]);
   const initial = await prepare();
   expect([...initial().keys()]).toEqual(["first", "explicit"]);
   const traversal = vi.spyOn(subagentRuns, Symbol.iterator);
@@ -464,11 +433,9 @@ it("persists prepared-only registration without resurrecting it after a queued d
   });
   expect(subagentRuns.has(original.runId)).toBe(true);
   expect(loadSubagentRegistryFromSqlite().has(original.runId)).toBe(true);
-  const preparedRows = await prepareSubagentRegistrationRows(
-    original.childSessionKey,
-    [original.runId],
-    captureOpenClawStateWorkerContext(),
-  );
+  const preparedRows = await prepareSubagentRegistrationRows(original.childSessionKey, [
+    original.runId,
+  ]);
   const { reached, release } = holdFirstAck();
   const deletion = mutateSubagentRuns([original.runId], () => postimages([[original.runId, null]]));
   let successor: Promise<boolean> | undefined;
@@ -626,7 +593,6 @@ it("settles a plugin-origin requester cohort and killed-child cleanup during shu
 });
 
 it("installs captured raw postimages and runtime custody before notifying every projection", async () => {
-  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   await register(entry("changed"), entry("removed"));
   await restore();
   const { reached, release } = holdFirstAck();
@@ -711,7 +677,6 @@ it.each(["transaction", "commit"] as const)(
 );
 
 it("keeps an acknowledged row and notifies readers when its custody callback fails", async () => {
-  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   await register({ ...entry("callback"), execution: { status: "queued" } });
   await restore();
   const readStates = () =>

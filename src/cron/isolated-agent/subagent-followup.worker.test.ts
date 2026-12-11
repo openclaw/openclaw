@@ -19,7 +19,7 @@ const sessionKey = "agent:main:cron:worker-read:run:current";
 function withPersistedCronRuns<Args extends unknown[]>(run: (...args: Args) => Promise<void>) {
   return (...args: Args) =>
     withOpenClawTestState(
-      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+      { scenario: "minimal" },
       async () => {
         openOpenClawStateDatabase();
         clearSubagentRunsReadCacheForTest();
@@ -61,7 +61,7 @@ async function withPendingReply(
     .spyOn(stateReads, "executeExistingOpenClawStateRead")
     .mockImplementation(async (...args) => {
       const result = await execute(...args);
-      if (!held && args[1].type === "subagents.sessionList") {
+      if (!held && args[1].type === "subagents.restore") {
         held = true;
         entered.resolve();
         await release.promise;

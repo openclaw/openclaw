@@ -486,13 +486,7 @@ const captures = [
   captureCase(
     {
       type: "subagents.runs",
-      scope: {
-        kind: "descendants",
-        sessionKeys: ["agent:main:cron:parent"],
-        liveTopology: [
-          { childSessionKey: "agent:main:child", requesterSessionKey: "agent:main:cron:parent" },
-        ],
-      },
+      scope: { kind: "ids", runIds: ["agent:main:child"] },
     },
     { ok: true, sourceAdmitted: true, type: "subagents.runs", runs: new Map() },
     0,

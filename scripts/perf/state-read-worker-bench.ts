@@ -1,6 +1,6 @@
 /**
  * Real state-read worker reads over synthetic Team-shaped state.
- * --kind acp (default), shared-facts, lifecycle, plugins, machine-state, or session-list
+ * --kind acp (default), shared-facts, lifecycle, plugins, or machine-state
  * selects the operation. ACP/shared facts select 500 of 10,000 rows per task;
  * session-list reads 10,000 finished runs; plugin/config payloads contain 40 plugins.
  * Run each kind separately: no production-frequency mix is implied by these probes.
@@ -69,7 +69,6 @@ const kinds = [
   "lifecycle",
   "plugins",
   "machine-state",
-  "session-list",
   "cron",
   "mixed",
 ];
@@ -170,9 +169,7 @@ const ownerPath =
       ? "src/plugins/plugin-metadata-state.kernel.ts"
       : values.kind === "machine-state"
         ? "src/state/config-machine-state-row.ts"
-        : values.kind === "session-list"
-          ? "src/agents/subagents/registry/subagent-registry.store.sqlite.ts"
-          : "src/acp/runtime/session-meta-keys.ts";
+        : "src/acp/runtime/session-meta-keys.ts";
 const replacementOwner = values["owner-dir"] && path.resolve(values["owner-dir"], ownerPath);
 const ownerSource =
   replacementOwner && fs.existsSync(replacementOwner)
@@ -233,15 +230,13 @@ const commands: OpenClawStateReadCommand[] =
           ? [{ type: "plugins.metadata.read", input: { selector: "installed-index" } }]
           : values.kind === "machine-state"
             ? [{ type: "machineState.read", input: { key: "synthetic.config" } }]
-            : values.kind === "session-list"
-              ? [{ type: "subagents.sessionList" }]
-              : values.kind === "cron"
-                ? acpCommands.map((command) => ({
-                    type: "cron.jobNames",
-                    storePath: "/synthetic/cron",
-                    jobIds: command.entries.map((entry) => entry.keys[0]!),
-                  }))
-                : acpCommands;
+            : values.kind === "cron"
+              ? acpCommands.map((command) => ({
+                  type: "cron.jobNames",
+                  storePath: "/synthetic/cron",
+                  jobIds: command.entries.map((entry) => entry.keys[0]!),
+                }))
+              : acpCommands;
 const pluginPayload = JSON.stringify({
   plugins: Array.from({ length: 40 }, (_, index) => ({
     id: `synthetic-plugin-${index}`,
@@ -277,9 +272,6 @@ if (values.readonly) {
     (session_key, session_id, backend, agent, runtime_session_name, mode, state,
      last_activity_at, updated_at, runtime_options_json)
     VALUES (?, 'synthetic-generation', 'fixture', 'main', ?, 'persistent', 'idle', 100, 100, ?)`);
-  const insertRun = db.prepare(`INSERT INTO subagent_runs
-    (run_id, child_session_key, requester_session_key, created_at, payload_json)
-    VALUES (?, ?, 'agent:main:parent', ?, ?)`);
   const insertJob = db.prepare(`INSERT INTO cron_jobs
     (store_key, job_id, name, enabled, payload_kind, job_json, updated_at)
     VALUES ('/synthetic/cron', ?, ?, 1, 'agentTurn', '{}', 100)`);
@@ -289,24 +281,6 @@ if (values.readonly) {
         insertJob.run(key, `Synthetic job ${index}`);
       }
       insert.run(key, `synthetic-runtime-${index}`, '{"model":"fixture-model"}');
-      if (values.kind === "session-list") {
-        insertRun.run(
-          `run-${index}`,
-          `agent:main:synthetic-${index}`,
-          index + 1,
-          JSON.stringify({
-            createdAt: index + 1,
-            execution: {
-              status: "terminal",
-              startedAt: index + 1,
-              endedAt: index + 2,
-              outcome: { status: "ok" },
-            },
-            completion: { required: false, resultText: "Synthetic retained result. ".repeat(80) },
-            delivery: { status: "not_required" },
-          }),
-        );
-      }
     }
     updateConfigMachineStateInDatabase(
       db,
@@ -323,7 +297,6 @@ if (values.readonly) {
     db.exec(`INSERT INTO agent_provenance VALUES ('main', 'operator', NULL, 100); COMMIT`);
   } finally {
     disposeSqliteStatement(insert);
-    disposeSqliteStatement(insertRun);
     disposeSqliteStatement(insertJob);
   }
 }
@@ -497,15 +470,6 @@ async function read(command: (typeof commands)[number]) {
       ]);
     } else if (result.type === "machineState.read") {
       assert.deepEqual(result.row, { value_json: pluginPayload, updated_at_ms: 100 });
-    } else if (result.type === "subagents.sessionList") {
-      assert("runs" in result, "Session-list read must return runs");
-      assert.equal(result.runs.size, rows);
-      let index = 0;
-      for (const [key, run] of result.runs) {
-        assert.equal(key, `run-${index}`);
-        assert.equal(run.childSessionKey, `agent:main:synthetic-${index++}`);
-        assert.equal(run.execution.status, "terminal");
-      }
     }
     return outcome.value;
   } finally {

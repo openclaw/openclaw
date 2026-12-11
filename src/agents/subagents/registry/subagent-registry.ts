@@ -46,7 +46,10 @@ import {
 import { createSubagentRegistryRestorer } from "./subagent-registry-restore.js";
 import type { RegisterSubagentRunParams } from "./subagent-registry-run-launch-record.js";
 import { createSubagentRunManager } from "./subagent-registry-run-manager.js";
-import { clearSubagentRunsReadCacheForTest } from "./subagent-registry-state.js";
+import {
+  bindSubagentRegistryRestore,
+  clearSubagentRunsReadCacheForTest,
+} from "./subagent-registry-state.js";
 import { reconcileProvisionalSubagentKill } from "./subagent-registry-sweep-kill.js";
 import {
   hasRestartResumeCustody,
@@ -367,6 +370,10 @@ const subagentRestorer = createSubagentRegistryRestorer({
   runs: subagentRuns,
   ensureListener: () => subagentListener.ensure(),
   warn,
+});
+bindSubagentRegistryRestore({
+  restore: () => subagentRestorer.loadOnce(),
+  restored: subagentRestorer.isLoaded,
 });
 
 function retireSupersededSubagentRun(

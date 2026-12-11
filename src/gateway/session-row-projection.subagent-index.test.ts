@@ -44,7 +44,7 @@ afterEach(() => {
 const cfg = { agents: { entries: { main: {} } } };
 function withRegistryState(run: () => Promise<void>) {
   return withOpenClawTestState(
-    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    { scenario: "minimal" },
     run,
   );
 }
@@ -158,7 +158,7 @@ it.each([
         vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(
           async (...args) => {
             const result = await executeRead(...args);
-            if (args[1].type === "subagents.sessionList") {
+            if (args[1].type === "subagents.restore") {
               entered.resolve();
               await release.promise;
             }

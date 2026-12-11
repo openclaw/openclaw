@@ -7,10 +7,10 @@ import {
   type LatestSubagentRunReadIndex,
   type SubagentRunReadIndex,
 } from "./subagent-registry-queries.js";
-import type { SubagentRunReadSelection } from "./subagent-registry-read-snapshot.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import {
   withSubagentRunReadSnapshot,
+  type SubagentRunReadSelection,
   type SubagentSessionListReadView,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";

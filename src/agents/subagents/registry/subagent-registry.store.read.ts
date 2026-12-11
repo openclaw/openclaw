@@ -2,8 +2,8 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
 import { executeExistingOpenClawStateRead } from "../../../state/openclaw-state-db-readonly.js";
+import type { OpenClawStateReadCommand } from "../../../state/openclaw-state-read.types.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { immutableSubagentRun } from "./subagent-registry-memory.js";
 import { isCanonicalSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -33,7 +33,7 @@ export async function readAllSubagentRunsInWorker(
             throw new Error("Subagent restore returned an invalid registry row");
           }
           const entry = item.entry;
-          runs.set(entry.runId, immutableSubagentRun(entry));
+          runs.set(entry.runId, entry);
           order.push([entry.runId, item.createdAt]);
         }
       },
@@ -48,4 +48,32 @@ export async function readAllSubagentRunsInWorker(
   // Publication rechecks its revision after this preparation and installs rows atomically.
   await yieldToEventLoop();
   return restored;
+}
+
+export function assertSubagentReadContext(context: OpenClawStateWorkerContext): void {
+  getAsyncWorkSignal()?.throwIfAborted();
+  context.maintenanceScope?.assertAdmission();
+  context.admission.assertCurrent();
+}
+
+export async function readFullSubagentRuns(
+  context: OpenClawStateWorkerContext,
+  scope: Extract<OpenClawStateReadCommand, { type: "subagents.runs" }>["scope"],
+  options: { current?: boolean } = {},
+): Promise<Map<string, SubagentRunRecord>> {
+  if (scope.kind === "ids" && scope.runIds.length === 0) {
+    return new Map();
+  }
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "subagents.runs", scope },
+    options.current ? { context, current: true } : undefined,
+  );
+  if (!reply) {
+    return new Map();
+  }
+  if (!reply.ok || reply.type !== "subagents.runs" || reply.projection === "maintenance") {
+    throw new Error("Unexpected subagent registry read result");
+  }
+  return reply.runs;
 }

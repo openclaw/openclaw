@@ -142,7 +142,7 @@ if (fixture) {
   rows.push(...projection.selectEntries().map(({ key, entry }) => ({ key, entry })));
   assert.equal(rows.length, integer("sessions"), "Projection must retain every fixture row");
   const sessions = new Map(rows.map((row) => [row.key, row.entry]));
-  const source = createSubagentSessionListReadView({ env: process.env });
+  const source = createSubagentSessionListReadView();
   await source.prepare();
   for (const retained of source.runs().values()) {
     const child = sessions.get(retained.childSessionKey);

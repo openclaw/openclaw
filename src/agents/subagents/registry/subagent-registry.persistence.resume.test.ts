@@ -122,7 +122,7 @@ describe("subagent registry metadata hydration", () => {
         agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
       });
       saveRuns(...runs);
-      const reads = await import("./subagent-registry-read-cache.js");
+      const reads = await import("./subagent-registry.store.read.js");
       const payloadReads = vi.spyOn(reads, "readFullSubagentRuns");
 
       await mod.initSubagentRegistry();

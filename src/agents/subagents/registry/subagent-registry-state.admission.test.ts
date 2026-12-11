@@ -18,7 +18,6 @@ afterEach(() => {
 
 it("preserves admission counts across durable/live ownership and generation changes without scanning unrelated runs", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
     const { persisted, live, sessions } = admissionFixture(8);
     persistRegistryFixture(persisted);
     for (const [id, entry] of live) {

@@ -102,7 +102,7 @@ it.each(["chat.history", "chat.startup"] as const)(
   "%s polls an unchanged cursor without hydrating retained subagent tasks",
   async (method) => {
     await withOpenClawTestState(
-      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+      { scenario: "minimal" },
       async () => {
         setRuntimeConfigSnapshot({});
         const scope = {

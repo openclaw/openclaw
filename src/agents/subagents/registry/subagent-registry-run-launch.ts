@@ -47,7 +47,10 @@ import {
   type RegisterSubagentRunParams,
 } from "./subagent-registry-run-launch-record.js";
 import { SubagentRecoveryManager } from "./subagent-registry-run-recovery.js";
-import { prepareSubagentRegistrationRows } from "./subagent-registry-state.js";
+import {
+  prepareSubagentRegistrationRows,
+  prepareSubagentSessionListReadCache,
+} from "./subagent-registry-state.js";
 import { startSubagentTyping } from "./subagent-registry-typing.js";
 import type {
   RegisterSubagentRunOptions,
@@ -96,6 +99,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         "Subagent registration requires the original child sessionId. Inspect the created child and its run before retrying; do not register a replacement from the current session key.",
       );
     }
+    await prepareSubagentSessionListReadCache();
     const context = captureOpenClawStateWorkerContext();
     const gatewayContextResolver = registerParams.gatewayContextResolver;
     const gatewayContext = gatewayContextResolver?.();
@@ -248,7 +252,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             (row) => row.runId,
           ),
         ],
-        context,
       );
       selected ??= preparedRows().get(runId);
       assertCurrent();

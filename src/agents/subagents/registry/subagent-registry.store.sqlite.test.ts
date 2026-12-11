@@ -19,6 +19,7 @@ import {
   saveSubagentRegistryChangesToSqlite,
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
+import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import { bindSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { writeSubagentRunValuesInDatabase } from "./subagent-registry.store.kernel.js";
 import {
@@ -28,8 +29,6 @@ import {
 import {
   readSubagentRun,
   loadSubagentRunsForChildSessionFromSqlite,
-  loadSubagentSessionListRunsFromSqlite,
-  loadSubagentRunsForSessionsInDatabase,
 } from "./subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentDisplayStatus } from "./subagent-session-metrics.js";
@@ -40,8 +39,13 @@ function saveRuns(...runs: SubagentRunRecord[]) {
   saveSubagentRegistryToSqlite(new Map(runs.map((run) => [run.runId, run])));
 }
 
-function readCompact(keys?: string[]) {
-  return loadSubagentSessionListRunsFromSqlite(keys, openOpenClawStateDatabase());
+function readCompact() {
+  return new Map(
+    [...loadSubagentRegistryFromSqlite()].map(([runId, entry]) => [
+      runId,
+      projectSubagentRunForSessionList(entry),
+    ]),
+  );
 }
 
 function readPayload(runId: string) {
@@ -211,52 +215,6 @@ describe("subagent registry sqlite store", () => {
     }
   });
 
-  it("keeps full identity selection and records in one snapshot across an external move", async () => {
-    const run = createRun({ model: "original-model" });
-    saveRuns(run);
-    const database = openOpenClawStateDatabase();
-    const { path: databasePath } = database;
-    const db = requireNativeSqliteDatabase(database.db);
-    const read = (keys: readonly string[]) =>
-      loadSubagentRunsForSessionsInDatabase(database, keys, []);
-    const writer = new DatabaseSync(databasePath);
-    let moved = false;
-    db.setAuthorizer((action, table, column) => {
-      if (
-        !moved &&
-        action === constants.SQLITE_READ &&
-        table === "subagent_runs" &&
-        column === "payload_json"
-      ) {
-        moved = true;
-        writer
-          .prepare(
-            "UPDATE subagent_runs SET requester_session_key = ?, payload_json = ? WHERE run_id = ?",
-          )
-          .run(
-            "agent:main:other",
-            JSON.stringify({ ...run, model: "replacement-model" }),
-            run.runId,
-          );
-      }
-      return constants.SQLITE_OK;
-    });
-    try {
-      const before = read([run.requesterSessionKey]);
-      expect(moved).toBe(true);
-      expect(before.runs.get(run.runId)).toMatchObject({
-        requesterSessionKey: run.requesterSessionKey,
-        model: "original-model",
-      });
-      db.setAuthorizer(null);
-      expect(read([run.requesterSessionKey]).runs.size).toBe(0);
-      expect(read(["agent:main:other"]).runs.get(run.runId)?.model).toBe("replacement-model");
-    } finally {
-      db.setAuthorizer(null);
-      writer.close();
-    }
-  });
-
   it("preserves private handoffs across every current reader and restart", async () => {
     const run = createRun({
       completionTarget: "parent",
@@ -313,7 +271,7 @@ describe("subagent registry sqlite store", () => {
     expect(readCompact().get(run.runId)?.delivery).not.toHaveProperty("suspendedReason");
     expect(readCompact().get(run.runId)).not.toHaveProperty("task");
     expect(readCompact().get(run.runId)).not.toHaveProperty("completion");
-    expect([...readCompact(["agent:main:controller"]).values()]).toMatchObject([
+    expect([...readCompact().values()]).toMatchObject([
       { runId: run.runId, delivery: { status: "suspended" } },
     ]);
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(database.db);
@@ -371,7 +329,7 @@ describe("subagent registry sqlite store", () => {
       )
       .run(` ${run.runId} `, ` ${run.childSessionKey} `, ` ${run.requesterSessionKey} `, run.runId);
     const storedBefore = database.db.prepare("SELECT * FROM subagent_runs").get();
-    const compact = loadSubagentSessionListRunsFromSqlite(undefined, database);
+    const compact = readCompact();
     expect([...compact.keys()]).toEqual([run.runId]);
     expect(compact.get(run.runId)).toMatchObject({
       runId: run.runId,
@@ -600,33 +558,4 @@ describe("subagent registry sqlite store", () => {
     });
   });
 
-  it("loads explicit controller rows and null-controller requester fallbacks", async () => {
-    const controller = "agent:main:controller";
-    const other = "agent:main:other";
-    saveRuns(
-      ...[
-        ["explicit", controller, other],
-        ["fallback", undefined, controller],
-        ["empty-controller", "", controller],
-        ["padded-controller", ` ${controller} `, other],
-        ["other", "agent:main:other-controller", controller],
-      ].map(([runId, controllerSessionKey, requesterSessionKey]) =>
-        createRun({ runId, controllerSessionKey, requesterSessionKey }),
-      ),
-    );
-    expect([...readCompact([` ${controller} `, " "]).keys()]).toEqual([
-      "empty-controller",
-      "explicit",
-      "fallback",
-      "padded-controller",
-    ]);
-    expect([...readCompact([controller, "agent:main:other-controller"]).keys()]).toEqual([
-      "empty-controller",
-      "explicit",
-      "fallback",
-      "other",
-      "padded-controller",
-    ]);
-    expect(readCompact(["   "])).toEqual(new Map());
-  });
 });

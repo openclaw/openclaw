@@ -1,6 +1,6 @@
 /** Removes an idle exact-run continuation through the session lifecycle owner. */
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../agents/media-generation-activity.js";
-import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry-read-cache.js";
+import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry.store.read.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";

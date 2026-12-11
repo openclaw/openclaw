@@ -4,7 +4,7 @@ import {
   buildPendingGeneratedMediaSessionKeySet,
   hasPendingGeneratedMediaTaskForSessionKey,
 } from "../agents/media-generation-activity.js";
-import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry-read-cache.js";
+import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry.store.read.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import {
   applySessionEntryLifecycleMutation,

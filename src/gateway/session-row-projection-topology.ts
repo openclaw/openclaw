@@ -14,7 +14,7 @@ export async function prepareSessionRowTopologySources() {
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const profileCatalogPath = resolveOpenClawStateSqlitePath(env);
   const discoveryRead = prepareAgentDatabaseDeletionSnapshotRead({ env }, "runtime-discovery");
-  const subagents = createSubagentSessionListReadView({ env });
+  const subagents = createSubagentSessionListReadView();
   if (!subagents.snapshotIdentity()) {
     await subagents.prepare();
   }

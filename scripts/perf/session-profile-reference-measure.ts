@@ -78,7 +78,7 @@ async function writeJson(filename: string, value: unknown) {
 }
 
 try {
-  const subagents = registry.createSubagentSessionListReadView({ env: process.env });
+  const subagents = registry.createSubagentSessionListReadView();
   await subagents.prepare();
   const cfg = { agents: { entries: { main: {}, ...(values.ordinary ? { secondary: {} } : {}) } } };
   owner = contexts.createSessionRowProjectionContext(subagents, {

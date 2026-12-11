@@ -20,7 +20,7 @@ import { assertSubagentRegistryWriteSourceCurrent } from "../registry/subagent-r
 import {
   assertSubagentReadContext,
   readFullSubagentRuns,
-} from "../registry/subagent-registry-read-cache.js";
+} from "../registry/subagent-registry.store.read.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import {
   admitSubagentCompletionDelivery,

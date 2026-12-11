@@ -140,7 +140,7 @@ await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
   }
   saveSubagentRegistryToSqlite(rows);
   await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-  const sourceView = createSubagentSessionListReadView({ env });
+  const sourceView = createSubagentSessionListReadView();
   await sourceView.prepare();
   const reader = createSubagentSessionListReadIndex(sourceView, now);
   const read = () => {

@@ -68,10 +68,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "localWorkspace.manifest"
         ? await import("../gateway/worker-environments/local-workspace-manifest-scan.js")
         : undefined;
-    const sessionListReader =
-      input.command.type === "subagents.sessionList"
-        ? await import("../agents/subagents/registry/subagent-registry.store.sqlite.js")
-        : undefined;
     // Finish the selected owner's import before fresh admission, not during stream execution.
     const readStream =
       input.command.type === "subagents.restore" ||
@@ -96,8 +92,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "gatewayOwnerLease.read" ||
       input.command.type === "localWorkspace.manifest" ||
       input.command.type === "agentDatabaseRegistry.read" ||
-      input.command.type === "agentDatabaseDeletion.snapshot" ||
-      input.command.type === "subagents.sessionList";
+      input.command.type === "agentDatabaseDeletion.snapshot";
     const prepared = dedicatedRead ? undefined : stateReadRegistry.prepare(input.command.type);
     if (prepared) {
       return prepared.then(() => read(input, channel, control));
@@ -291,36 +286,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           throw new Error("State read stream is unavailable");
         }
         return await control.runNativeSection(readStream);
-      }
-      if (command.type === "subagents.sessionList") {
-        if (!sessionListReader) {
-          throw new Error("Subagent session list reader is unavailable");
-        }
-        const result = readOpenClawStateReadOnlyLocation(
-          ({ db }) => {
-            sourceAdmitted = true;
-            return sessionListReader.loadSubagentSessionListRunsFromSqlite(undefined, { db });
-          },
-          ...locationArgs,
-          undefined,
-          quarantineStorePath,
-        );
-        if (result.status === "unavailable" && sourceAdmitted !== true) {
-          throw result.error;
-        }
-        return result.status === "available"
-          ? { ok: true, type: command.type, sourceAdmitted: true, runs: result.value }
-          : {
-              ok: true,
-              type: command.type,
-              sourceAdmitted: true,
-              unavailable: {
-                message: String(result.error),
-                error: encodeOpenClawStateWorkerError(result.error, {
-                  includeOrdinary: true,
-                }),
-              },
-            };
       }
       if (!preparedRead) {
         throw new Error("State read command handlers are unavailable");

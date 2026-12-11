@@ -7,7 +7,7 @@ import { testing as sessionTesting } from "../../sessions/session-controller.tes
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
 import { createCodeModeHarness, resetCodeModeTestState } from "../code-mode.test-support.js";
-import type { PreparedSubagentRunsRead } from "../subagents/registry/subagent-registry-read-snapshot.js";
+import type { PreparedSubagentRunsRead } from "../subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { createAgentsWaitTool, waitForCollectorCompletion } from "./agents-wait-tool.js";
 import {

@@ -38,13 +38,12 @@ import type {
   SubagentRegistryWorkerWrite,
   SubagentRunMutationOptions,
 } from "./subagent-registry-persistence.types.js";
-import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import {
-  consumeFreshSubagentRegistryRows,
   publishSubagentRunsAfterAtomicStore,
   rememberRestoredSubagentRunNotification,
 } from "./subagent-registry-state.js";
 import { parseSubagentRegistryWriteReceipt } from "./subagent-registry.store.codec.js";
+import { readAllSubagentRunsInWorker, readFullSubagentRuns } from "./subagent-registry.store.read.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
@@ -175,6 +174,7 @@ function publishRows(
   context: OpenClawStateWorkerContext,
   afterInstall?: () => void,
 ): void {
+  const previous = new Map([...postimages.keys()].map((runId) => [runId, runs.get(runId)]));
   for (const [runId, next] of postimages) {
     if (next) {
       retainSubagentRunRuntimeOwner(runs.get(runId), next);
@@ -192,11 +192,7 @@ function publishRows(
   try {
     if (postimages.size) {
       assertSubagentRegistryWriteSourceCurrent(context);
-      publishSubagentRunsAfterAtomicStore(
-        runs,
-        [...postimages.keys()],
-        context.admission.databasePath,
-      )();
+      publishSubagentRunsAfterAtomicStore(runs, [...postimages.keys()], previous)();
     }
   } catch (error) {
     failures.push(error);
@@ -587,36 +583,35 @@ export async function restoreSubagentRunsFromDisk(params: {
   assertCurrent?: () => void;
 }) {
   const context = params.context ?? captureOpenClawStateWorkerContext();
-  return withSubagentRegistryRestore(context, () =>
-    consumeFreshSubagentRegistryRows(context, (restored) => {
-      params.assertCurrent?.();
-      if (!params.mergeOnly) {
-        reconcileRetiredSubagentRegistryWrites(params.runs, restored);
-        for (const runId of params.runs.keys()) {
-          if (!restored.has(runId)) {
-            params.runs.delete(runId);
-          }
+  return withSubagentRegistryRestore(context, async () => {
+    const restored = await readAllSubagentRunsInWorker(context);
+    params.assertCurrent?.();
+    if (!params.mergeOnly) {
+      reconcileRetiredSubagentRegistryWrites(params.runs, restored);
+      for (const runId of params.runs.keys()) {
+        if (!restored.has(runId)) {
+          params.runs.delete(runId);
         }
       }
-      let added = 0;
-      for (const [runId, entry] of restored) {
-        if (params.mergeOnly && params.runs.has(runId)) {
-          continue;
-        }
-        retainSubagentRunRuntimeOwner(params.runs.get(runId), entry);
-        const retained = compactSubagentRunForMemory(entry);
-        params.runs.set(runId, retained);
-        if (params.runs === subagentRuns && !getGatewayContextResolver(retained)?.()) {
-          // Retained rows are history. Only a newly admitted live task may own completion.
-          subagentRuns.retireCompletionAuthority(retained);
-        }
-        rememberRestoredSubagentRunNotification(entry);
-        added += 1;
+    }
+    let added = 0;
+    for (const [runId, entry] of restored) {
+      if (params.mergeOnly && params.runs.has(runId)) {
+        continue;
       }
-      publishSubagentRunsAfterAtomicStore(params.runs, undefined, context.admission.databasePath)();
-      return added;
-    }),
-  );
+      retainSubagentRunRuntimeOwner(params.runs.get(runId), entry);
+      const retained = compactSubagentRunForMemory(entry);
+      params.runs.set(runId, retained);
+      if (params.runs === subagentRuns && !getGatewayContextResolver(retained)?.()) {
+        // Retained rows are history. Only a newly admitted live task may own completion.
+        subagentRuns.retireCompletionAuthority(retained);
+      }
+      rememberRestoredSubagentRunNotification(entry);
+      added += 1;
+    }
+    publishSubagentRunsAfterAtomicStore(params.runs, undefined)();
+    return added;
+  });
 }
 
 /** Canonical restore is exclusive with both accepted mutations and subsequent admissions. */

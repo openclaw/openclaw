@@ -124,22 +124,22 @@ vi.mock("../../../sessions/session-lifecycle-events.js", () => ({
 vi.mock("./subagent-registry-state.js", async (importOriginal) => {
   const {
     clearSubagentRunsReadCacheForTest,
-    consumeFreshSubagentRegistryRows,
     countActiveSubagentRunsForSession,
     getSubagentSessionListRunsSnapshotForSessions,
     prepareSubagentRegistrationRows,
     prepareSubagentSessionListReadCache,
     publishSubagentRunsAfterAtomicStore,
     rememberRestoredSubagentRunNotification,
+    bindSubagentRegistryRestore,
   } = await importOriginal<typeof import("./subagent-registry-state.js")>();
   return {
     clearSubagentRunsReadCacheForTest,
-    consumeFreshSubagentRegistryRows,
     countActiveSubagentRunsForSession,
     getSubagentSessionListRunsSnapshotForSessions,
     prepareSubagentRegistrationRows,
     prepareSubagentSessionListReadCache,
     rememberRestoredSubagentRunNotification,
+    bindSubagentRegistryRestore,
     getSubagentRunsSnapshotForChildSession: mocks.getSubagentRunsSnapshotForChildSession,
     getSubagentRunsSnapshotForRead: mocks.getSubagentRunsSnapshotForRead,
     ...(await import("../../subagent-test-fixtures.test-helpers.js")).createSubagentStateMock(

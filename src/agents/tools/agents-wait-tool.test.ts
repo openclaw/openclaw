@@ -22,7 +22,7 @@ import {
   runUntilCompleted,
 } from "../code-mode.test-support.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
-import type { PreparedSubagentRunsRead } from "../subagents/registry/subagent-registry-read-snapshot.js";
+import type { PreparedSubagentRunsRead } from "../subagents/registry/subagent-registry-state.js";
 import {
   saveSubagentRegistryChangesToSqlite,
   saveSubagentRegistryToSqlite,
@@ -139,7 +139,7 @@ async function withPersistedState(exercise: (state: RegistryState) => Promise<vo
     "../subagents/registry/subagent-registry-state.js",
   );
   await withOpenClawTestState(
-    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    { scenario: "minimal" },
     async () => {
       state.clearSubagentRunsReadCacheForTest();
       try {

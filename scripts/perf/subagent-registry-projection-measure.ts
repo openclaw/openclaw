@@ -164,7 +164,7 @@ if (!sampleRepo) {
 
   Date.now = () => now;
   const context = createSessionRowProjectionContext(
-    createSubagentSessionListReadView({ env: process.env }),
+    createSubagentSessionListReadView(),
     { state: () => ({ cfg, epoch, disposed: false }), prepareRegistry: () => undefined },
   );
   const matching = () => [];

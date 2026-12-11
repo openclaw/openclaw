@@ -463,7 +463,7 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
           vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(
             async (...args) => {
               const result = await executeRead(...args);
-              if (args[1].type === "subagents.sessionList") {
+              if (args[1].type === "subagents.restore") {
                 registryPending.resolve();
                 await releaseRegistry.promise;
               }
@@ -624,7 +624,7 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
         }
       },
       true,
-      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+      { scenario: "minimal" },
     );
   },
 );

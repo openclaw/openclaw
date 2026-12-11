@@ -12,9 +12,7 @@ import type { WorkerWriteOperationContext } from "../../../state/worker-operatio
 import { writeSubagentRunValuesInDatabase } from "./subagent-registry.store.kernel.js";
 import {
   loadSubagentMaintenanceRunsInDatabase,
-  loadSubagentRunsForSessionsInDatabase,
   loadSubagentRunsByIdsInDatabase,
-  loadSubagentRunsForSessionFromSqlite,
 } from "./subagent-registry.store.sqlite.js";
 import type {
   SubagentRegistryWrite,
@@ -29,7 +27,6 @@ type SubagentRunsReadResult =
       type: "subagents.runs";
       projection?: never;
       runs: Map<string, SubagentRunRecord>;
-      descendants?: { sessionKeys: Set<string>; runIds: readonly string[] };
     }
   | {
       type: "subagents.runs";
@@ -48,29 +45,10 @@ export function readSubagentRunsInWorker(
       runs: loadSubagentMaintenanceRunsInDatabase({ db }),
     };
   }
-  if (command.scope.kind === "descendants") {
-    const descendants = loadSubagentRunsForSessionsInDatabase(
-      { db },
-      command.scope.sessionKeys,
-      command.scope.liveTopology,
-    );
-    return {
-      type: command.type,
-      runs: descendants.runs,
-      descendants: {
-        sessionKeys: descendants.sessionKeys,
-        runIds: descendants.runIds,
-      },
-    };
-  }
-  if (command.scope.kind === "ids") {
-    return {
-      type: command.type,
-      runs: loadSubagentRunsByIdsInDatabase({ db }, command.scope.runIds),
-    };
-  }
-  const rows = loadSubagentRunsForSessionFromSqlite(command.scope.sessionKey, { db });
-  return { type: command.type, runs: new Map(rows.map((entry) => [entry.runId, entry])) };
+  return {
+    type: command.type,
+    runs: loadSubagentRunsByIdsInDatabase({ db }, command.scope.runIds),
+  };
 }
 
 /** The row owner's worker adapter commits FIFO-planned rows and terminal signals together. */

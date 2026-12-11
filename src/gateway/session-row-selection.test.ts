@@ -580,7 +580,7 @@ it("rejects duplicate ordinary keys introduced after store admission before filt
 
 it("pages children by their current controller and retains persistent children", async () => {
   await withOpenClawTestState(
-    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    { scenario: "minimal" },
     async () => {
       const cfg = { agents: { entries: { main: {}, other: {} } } };
       setRuntimeConfigSnapshot(cfg);
