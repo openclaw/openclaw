@@ -284,7 +284,7 @@ export async function provePublicationWorkspaceOmission({
   stateRoot: string;
 }) {
   const { cfg, prepareSandbox } = await prepareRecoverySandbox({ owner, canonical, stateRoot });
-  const { readLatestSessionTranscriptReport } =
+  const { readLatestSessionTranscriptReport, loadTranscriptEvents, upsertSessionEntryCore } =
     await import("../../config/sessions/session-accessor.js");
   using prepared = await prepareSandbox();
   const projection = prepared!.workspaceDir;
@@ -306,18 +306,30 @@ export async function provePublicationWorkspaceOmission({
   );
   expect(captured).toBe(true);
   expect(await fileDigest(artifact)).toBe(digest);
-  const notice = await readLatestSessionTranscriptReport(
-    {
-      agentId: owner.agentId,
-      sessionKey: owner.sessionKey,
-      sessionId: owner.sessionId,
-      storePath: cfg.session.store,
-    },
-    [WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE],
-  );
+  const target = {
+    agentId: owner.agentId,
+    sessionKey: owner.sessionKey,
+    sessionId: owner.sessionId,
+    storePath: cfg.session.store,
+  };
+  const notice = await readLatestSessionTranscriptReport(target, [
+    WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
+  ]);
   expect(notice.ok && notice.value?.content).toContain(relativePath);
   expect(notice.ok && notice.value?.content).toContain("64 MiB");
   expect(notice.ok && notice.value?.content).toContain("still in the original folder");
+  const transcript = await loadTranscriptEvents(target);
+  await upsertSessionEntryCore(target, {
+    sessionId: owner.sessionId,
+    updatedAt: 2,
+    lifecycleRevision: "publication-reset",
+  });
+  const publish = vi.fn(async () => true);
+  await expect(
+    withSettledLocalWorkspacePath({ cwd: canonical, assertCurrent: owner.assertCurrent }, publish),
+  ).rejects.toThrow("writer claim changed");
+  expect(publish).not.toHaveBeenCalled();
+  expect(await loadTranscriptEvents(target)).toEqual(transcript);
 }
 
 export async function proveUnchangedWorkspaceOmissionClear({
@@ -600,7 +612,10 @@ export async function proveOversizedWorkspaceRecovery({
     recovery.recoveryId,
     relativePath,
   );
-  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    expect((await fs.stat(path.dirname(destination))).mode & 0o077).toBe(0);
+  }
   await fs.writeFile(destination, "existing recovery contents");
   await expect(recover()).rejects.toThrow("Both file names exist");
   expect(await fs.readFile(destination, "utf8")).toBe("existing recovery contents");

@@ -38,6 +38,7 @@ import {
   readTranscriptContextVersionInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import { readSessionColdTranscriptReport } from "./session-cold-storage-read.worker.js";
 import { requestSessionEntryCurrentAdmission } from "./session-entry-current-admission.worker.js";
 import type { SessionEntryCurrentSource } from "./session-entry-current.types.js";
 import { assistantReportUpdate } from "./session-transcript-report-policy.js";
@@ -120,7 +121,9 @@ export function bindSqliteWorkerBackend(
               resolved.sessionId,
             );
             if (coldArchive) {
-              return ok("cold");
+              return ok({
+                cold: readSessionColdTranscriptReport(database, coldArchive, command.input),
+              });
             }
             prepared = {
               facts: prepareTranscriptReportSelection(database, resolved, command.input),

@@ -55,7 +55,10 @@ import {
   proveWorkerOwnedIncrementalWorkspace,
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
-import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
+import {
+  withLocalWorkspaceProjection,
+  withSettledLocalWorkspace,
+} from "./local-workspace-projection.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
 import { proveRejectedWorkspaceCheckpoint } from "./local-workspace-recovery.test-support.js";
 import {
@@ -196,6 +199,21 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
+});
+
+it("keeps projection-free settlement independent of runtime config", async () => {
+  await archiveFixture();
+  expect(await readProjection()).toBeUndefined();
+  clearRuntimeConfigSnapshot();
+  const source = await withSettledLocalWorkspace(
+    { worktree: owner.worktree, assertCurrent: owner.assertCurrent, retireRuntime: "archive" },
+    async (custody) => {
+      expect(custody?.worktreeId).toBe(owner.worktree.id);
+      return await readText(canonical, "source.txt");
+    },
+  );
+  expect(source).toBe("original\n");
+  expect(await readProjection()).toBeUndefined();
 });
 
 it("checkpoints sandbox file writes once", () => proveSandboxMutationCheckpoints(owner));

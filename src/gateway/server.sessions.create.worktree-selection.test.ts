@@ -74,7 +74,6 @@ function selection(provider: string, model: string, runtime: string, profile: st
     },
     expectedTitleSelection: {
       regularModelRef: `${provider}/${model}@${profile}`,
-      agentHarnessRuntimeOverride: runtime,
       preferredProfile: profile,
     },
   };
@@ -246,6 +245,9 @@ test.for([
         expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatchCountBefore + 1);
         expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
           expect.objectContaining(expectedTitleSelection),
+        );
+        expect(dashboardTitleGenerationMocks.generate.mock.calls[0]?.[0]).not.toHaveProperty(
+          "agentHarnessRuntimeOverride",
         );
         expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledOnce();
       } finally {

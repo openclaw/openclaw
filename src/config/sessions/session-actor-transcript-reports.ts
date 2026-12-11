@@ -9,7 +9,6 @@ import type { SessionActorStorageBinding } from "./session-actor-storage-binding
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import {
   captureOwnedTranscriptWriteAssertion,
-  withOwnedSessionTranscriptWriterFence,
   SessionTranscriptWriterClaimReboundError,
 } from "./transcript-write-context.js";
 
@@ -22,12 +21,11 @@ export async function withMemoryReportWorker<T>(
     publish: (result: { projectionNeedsReconcile: boolean; sessionEntryChanged?: boolean }) => void,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
-  const target = withOwnedSessionTranscriptWriterFence(scope);
   const targetScope = {
-    ...target,
+    ...scope,
     agentId: binding.agentId,
     storePath: binding.path,
-    sessionId: target.sessionId ?? binding.actor.snapshot(binding.authority)?.entry?.sessionId,
+    sessionId: scope.sessionId ?? binding.actor.snapshot(binding.authority)?.entry?.sessionId,
   };
   if (!targetScope.sessionId) {
     throw new Error("Transcript report requires its selected session window");

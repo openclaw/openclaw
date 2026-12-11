@@ -102,7 +102,7 @@ async function settleReportOperation<T>(
 }
 
 async function withReportWorker<T>(
-  scope: SessionTranscriptWriteScope,
+  requestedScope: SessionTranscriptWriteScope,
   run: (
     operation: Pick<SqliteWorkerStore<TranscriptReportWorkerOperations>, "execute">,
     assertCurrent: () => void,
@@ -116,6 +116,9 @@ async function withReportWorker<T>(
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
   sessionEntryCurrent?: SessionEntryCurrentCheck,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
+  const expectedOwner = requestedScope.expectedOwner && { ...requestedScope.expectedOwner };
+  const inherited = withOwnedSessionTranscriptWriterFence(requestedScope);
+  const scope = expectedOwner ? { ...inherited, expectedOwner } : inherited;
   let coldSelection: SessionTranscriptColdError | undefined;
   const sessionId = scope.sessionId;
   const requireColdRestore = (): never => {
@@ -157,11 +160,11 @@ async function withReportWorker<T>(
     return err(refusal);
   }
   // Preserve the logical target for live authority and pin the physical owner before yielding.
-  const fenced = withOwnedSessionTranscriptWriterFence({
+  const fenced = {
     ...scope,
     ...(scope.storePath ? { storePath: path.resolve(scope.storePath) } : {}),
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
-  });
+  };
   const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
   assertSqliteTranscriptWriteIdentity(fenced);
   assertOwned();
@@ -415,7 +418,7 @@ export async function readLatestSessionTranscriptReport(
   customTypes: readonly string[],
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
-  return withReportWorker(scope, async (operation, assertCurrent, _publish, requireColdRestore) => {
+  return withReportWorker(scope, async (operation, assertCurrent) => {
     const prepared = await operation.execute({
       type: "prepare",
       input: { kind: "custom", customTypes: selectedTypes },
@@ -424,10 +427,7 @@ export async function readLatestSessionTranscriptReport(
     if (!prepared.ok) {
       return prepared;
     }
-    if (prepared.value === "cold") {
-      return requireColdRestore();
-    }
-    return ok(prepared.value.latest);
+    return ok(("cold" in prepared.value ? prepared.value.cold : prepared.value).latest);
   });
 }
 
@@ -485,7 +485,12 @@ export async function appendSessionTranscriptReport(
         if (!prepared.ok) {
           return prepared;
         }
-        if (prepared.value === "cold") {
+        if ("cold" in prepared.value) {
+          const selected = selectReport(prepared.value.cold.latest);
+          assertCurrent();
+          if (!selected) {
+            return ok(undefined);
+          }
           if (attempt > 0) {
             throw new SessionTranscriptColdError(scope.sessionId);
           }

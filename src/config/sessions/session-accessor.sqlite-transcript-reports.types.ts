@@ -75,7 +75,10 @@ export type TranscriptReportWorkerOperations = {
   };
   prepare: {
     input: TranscriptReportSelection;
-    output: Result<PreparedTranscriptReport | "cold", TranscriptAppendRefusal>;
+    output: Result<
+      PreparedTranscriptReport | { cold: PreparedTranscriptReport },
+      TranscriptAppendRefusal
+    >;
   };
   append: {
     input: Extract<SelectedTranscriptReport, { kind: "custom" }>;

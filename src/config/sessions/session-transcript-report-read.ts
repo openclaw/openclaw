@@ -38,6 +38,12 @@ export function readTranscriptReportNavigation(
       .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
       .orderBy("seq", "asc"),
   );
+  return buildTranscriptReportNavigation(rows);
+}
+
+export function buildTranscriptReportNavigation(
+  rows: Iterable<{ seq: number; event_json: string | null; report_json: string | null }>,
+) {
   function compressedFacts(reportJson: string | null): SessionTranscriptReportFacts {
     const facts =
       reportJson === null ? undefined : decodeSessionTranscriptReportFacts(JSON.parse(reportJson));

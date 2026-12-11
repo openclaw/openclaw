@@ -16,10 +16,11 @@ import type {
   ManagedWorktreeRecord,
   WorktreeWorkerAuthority,
 } from "../../agents/worktrees/types.js";
-import { getRuntimeConfig } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader, getRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { bindSessionTranscriptWriteScope } from "../../config/sessions/session-accessor.transcript-target.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -194,7 +195,9 @@ export async function withSettledLocalWorkspace<T>(
   },
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
-  const sessionStore = getRuntimeConfig().session?.store;
+  const runtimeConfig = getRuntimeConfigSnapshot();
+  const sessionStore = runtimeConfig?.session?.store;
+  const readConfig = runtimeConfig ? undefined : captureRuntimeConfigAsyncReader();
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
   const env = { ...(params.env ?? process.env), ...context.environment };
   const persistentRetirements: Array<{ finish: () => Promise<void> }> = [];
@@ -299,15 +302,44 @@ export async function withSettledLocalWorkspace<T>(
           assertWorktreeCurrent();
         },
       };
-      owner.reportNote = createWorkerWorkspaceConflictTranscriptHandlers(
+      const transcriptScope = {
+        agentId: owner.agentId,
+        sessionKey: owner.sessionKey,
+        storePath: resolveSessionStorePathCore(
+          readConfig ? (await readConfig()).session?.store : sessionStore,
+          { agentId: owner.agentId, env },
+        ),
+        env,
+      };
+      const transcriptTarget = await withSessionEntryReadOnlyInWorker(
         {
-          agentId: owner.agentId,
-          sessionKey: owner.sessionKey,
-          sessionId: owner.sessionId,
-          expectedLifecycleRevision: owner.lifecycleRevision ?? undefined,
-          storePath: resolveSessionStorePathCore(sessionStore, { agentId: owner.agentId, env }),
-          env,
+          ...transcriptScope,
+          projection: "list",
+          hydrateSkillPromptRefs: false,
+          readConsistency: "latest",
         },
+        owner.assertCurrent,
+        async (read, source) => {
+          if (!read.ok) {
+            throw read.error;
+          }
+          return read.value
+            ? bindSessionTranscriptWriteScope(
+                {
+                  ...transcriptScope,
+                  ...(source.scope && {
+                    storePath: source.scope.storePath,
+                    env: source.scope.env,
+                  }),
+                },
+                read.value,
+                owner,
+              )
+            : undefined;
+        },
+      );
+      owner.reportNote = createWorkerWorkspaceConflictTranscriptHandlers(
+        transcriptTarget,
         owner.assertCurrent,
       ).reportNote;
       return await runLocalWorkspaceProjection(
@@ -654,11 +686,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       },
       env,
       reportNote: createWorkerWorkspaceConflictTranscriptHandlers(
-        {
-          ...scope,
-          sessionId: entry.sessionId,
-          expectedLifecycleRevision: entry.lifecycleRevision,
-        },
+        bindSessionTranscriptWriteScope(scope, entry),
         assertCurrent,
       ).reportNote,
       [Symbol.dispose]: release,

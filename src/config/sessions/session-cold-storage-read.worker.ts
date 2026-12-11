@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -19,6 +20,7 @@ import {
   readLatestAssistantTextFromDatabase,
   readLatestAssistantMessageEvent,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import type { TranscriptReportSelection } from "./session-accessor.sqlite-transcript-reports.types.js";
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
@@ -26,6 +28,7 @@ import {
   readSessionColdMetadataInDatabase,
   readSessionColdStorageInventory,
 } from "./session-cold-storage-inventory.js";
+import { createSessionColdPayloadReader } from "./session-cold-storage-payload-read.js";
 import { selectArchivedSessionDetachmentCandidates } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
@@ -38,6 +41,11 @@ import type {
 } from "./session-transcript-inventory.types.js";
 import { findTranscriptEventMatchingInDatabase } from "./session-transcript-match-read.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { selectTranscriptReport } from "./session-transcript-report-policy.js";
+import {
+  buildTranscriptReportNavigation,
+  readTranscriptReportNavigation,
+} from "./session-transcript-report-read.js";
 import type { SessionTranscriptEventMatchRequest } from "./session-transcript-worker-read.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 
@@ -114,6 +122,35 @@ function hasCurrentSessionColdActiveProjection(
       .where("session_id", "=", archive.session_id)
       .where("context_eligible", "is", null)
       .limit(1),
+  );
+}
+
+export function readSessionColdTranscriptReport(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  archive: Omit<SessionColdArchive, "archive_blob">,
+  selection: TranscriptReportSelection,
+) {
+  const navigation = hasCurrentSessionColdActiveProjection(database, archive)
+    ? readTranscriptReportNavigation(database, archive.session_id)
+    : buildTranscriptReportNavigation(
+        (function* () {
+          for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive)) {
+            for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
+              if (record.kind === "event") {
+                yield { ...record.row, report_json: null };
+              }
+            }
+          }
+        })(),
+      );
+  const readPayload = createSessionColdPayloadReader(database, archive.session_id);
+  if (!readPayload) {
+    throw new SessionTranscriptColdError(archive.session_id);
+  }
+  return selectTranscriptReport(
+    navigation.facts(),
+    (seq) => asOptionalRecord(JSON.parse(readPayload(seq))),
+    selection,
   );
 }
 
