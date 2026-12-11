@@ -541,12 +541,10 @@ async function ensureAgentWorkspaceOwned(
     await validateWorkspaceFilesystemEvidence(expiryEvidence);
     assertHost?.();
   };
-  const loadAgentsTemplate = async () => {
-    const provided = params.templates?.[DEFAULT_AGENTS_FILENAME];
-    if (provided !== undefined) {
-      return provided;
-    }
-    let config = params.config;
+  let config = params.config;
+  const loadMemoryTemplate = async (
+    name: typeof DEFAULT_AGENTS_FILENAME | typeof DEFAULT_USER_FILENAME,
+  ) => {
     if (!config) {
       const { getRuntimeConfigSnapshot, readBestEffortConfig } =
         await import("../config/config.js");
@@ -554,8 +552,10 @@ async function ensureAgentWorkspaceOwned(
         getRuntimeConfigSnapshot() ??
         (await readBestEffortConfig({ observe: false, skipPluginValidation: true }));
     }
-    return loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME, config);
+    return loadWorkspaceTemplate(name, config);
   };
+  const loadAgentsTemplate = async () =>
+    params.templates?.[DEFAULT_AGENTS_FILENAME] ?? loadMemoryTemplate(DEFAULT_AGENTS_FILENAME);
   const purpose = params?.purpose?.trim();
   if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {
     throw new WorkspaceBootstrapSeedConflictError(
@@ -702,7 +702,7 @@ async function ensureAgentWorkspaceOwned(
   const loadIdentityTemplate = async () =>
     params?.templates?.[DEFAULT_IDENTITY_FILENAME] ??
     loadWorkspaceTemplate(DEFAULT_IDENTITY_FILENAME);
-  const loadUserTemplate = () => loadWorkspaceTemplate(DEFAULT_USER_FILENAME);
+  const loadUserTemplate = () => loadMemoryTemplate(DEFAULT_USER_FILENAME);
   // Filesystem checks above are async. Another process may have
   // completed setup while they ran, so optional-file policy needs fresh state.
   initialState = await readCanonicalWorkspaceStateSnapshot(dir, undefined, guard);

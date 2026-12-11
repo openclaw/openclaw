@@ -263,7 +263,10 @@ it("seeds Knowledge workspaces without the file-memory instructions", async () =
     config: { plugins: { ...knowledge.plugins, entries: { knowledge: { enabled: false } } } },
   });
   const existing = await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8");
-  expect(existing).toContain("Keep useful preference history in daily memory notes");
+  expect(existing).toContain("Read a memory file before you edit it");
+  expect(await fs.readFile(path.join(fileWorkspace, USER), "utf8")).toContain(
+    "keep history in `memory/`",
+  );
   await ensureWorkspace(true, { dir: fileWorkspace, config: knowledge });
   expect(await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8")).toBe(existing);
 });

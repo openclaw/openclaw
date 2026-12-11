@@ -7,6 +7,6 @@ read_when:
 
 # USER.md - User Model
 
-Stable preferences and profile facts, one directive per line, each starting with `Always`, `Never`, or `Prefer`. Keep only current directives: replace a changed one in place. This file loads every session with a 4,000-character budget.
+Stable preferences and profile facts, one directive per line, each starting with `Always`, `Never`, or `Prefer`. Keep only current directives: replace a changed one in place<!-- workspace-file-memory -->, and keep history in `memory/`<!-- /workspace-file-memory -->. This file loads every session with a 4,000-character budget.
 
 ## Directives

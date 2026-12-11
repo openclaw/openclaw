@@ -26,7 +26,6 @@ class MissingWorkspaceTemplateError extends Error {}
 // untouched seeded file look user-customized during bootstrap reconciliation.
 const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string[]>> = {
   [DEFAULT_AGENTS_FILENAME]: [
-    "e6f1cabc10593570dd129b07f8b7e5e53f41248ec7b1a17b7526c712772c0cfb",
     "1e17784e422c0e47e44c5214d0b37092f7b378bb2d3746976032be3075203c88",
     "490fc2b32865dd310a3af1225a409ac5c942d89ba456167feb0fd95e2807aaff",
     // Stock AGENTS.md seeded by v2026.11.10-v2026.12.6, after frontmatter removal.
@@ -61,10 +60,7 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
     "d1b9cea71ba4214fdd266b2b2a28adcada0489b2845858aaaae23eb4aaf4c981",
   ],
   // Stock USER.md seeded by v2026.11.10-v2026.12.6, after frontmatter removal.
-  [DEFAULT_USER_FILENAME]: [
-    "258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5",
-    "ef6345cb0a37ba8e6f735ff22d6a8d76a172927a5a5596765ab19bb37b98de8d",
-  ],
+  [DEFAULT_USER_FILENAME]: ["258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5"],
 };
 
 export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
@@ -88,13 +84,17 @@ export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string
   });
 }
 
+function hasFileMemoryInstructions(name: string): boolean {
+  return name === DEFAULT_AGENTS_FILENAME || name === DEFAULT_USER_FILENAME;
+}
+
 export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
   try {
     if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
       return true;
     }
     if (
-      fileName === DEFAULT_AGENTS_FILENAME &&
+      hasFileMemoryInstructions(fileName) &&
       hash === sha256Hex(renderWorkspaceMemorySection(await readWorkspaceTemplate(fileName), false))
     ) {
       return true;
@@ -154,7 +154,7 @@ function readWorkspaceTemplate(name: string): Promise<string> {
 
 function renderWorkspaceMemorySection(template: string, fileMemory: boolean): string {
   return template.replace(
-    /^<!-- workspace-file-memory -->\r?\n(?:\r?\n)?([\s\S]*?)^<!-- \/workspace-file-memory -->\r?\n(?:\r?\n)?/mu,
+    /<!-- workspace-file-memory -->(?:\r?\n){0,2}([\s\S]*?)<!-- \/workspace-file-memory -->(?:\r?\n){0,2}/u,
     (_section, instructions: string) => (fileMemory ? instructions : ""),
   );
 }
@@ -164,7 +164,7 @@ export async function loadWorkspaceTemplate(
   config?: OpenClawConfig,
 ): Promise<string> {
   const template = await readWorkspaceTemplate(name);
-  if (name !== DEFAULT_AGENTS_FILENAME) {
+  if (!hasFileMemoryInstructions(name)) {
     return template;
   }
   if (normalizeSlotValue(config?.plugins?.slots?.memory) !== "knowledge") {
