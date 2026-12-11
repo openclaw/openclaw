@@ -478,6 +478,8 @@ it("keeps dates in their cited temporal roles", async () => {
   const summary = "The Rowan committee committed to filing its application by December 15, 2026";
   const window =
     "The Birch pass is valid from 2026-12-01T00:00:00Z and expires at 2026-12-10T12:00:00Z.";
+  const windowSummary =
+    "The Birch pass can be used at 2026-12-01T02:00:00+02:00 and ends at 2026-12-10T13:00:00+01:00.";
   const partial = "The renewal is due in March 2022.";
   const compound = "The Aster flight was canceled and the Bracken hotel closed on April 18, 2023.";
   const filing = "The committee must file no later than March 2, 2022.";
@@ -486,7 +488,7 @@ it("keeps dates in their cited temporal roles", async () => {
   const excerpt = [due, window, partial, compound, filing, pass].join(" ");
   await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
   const [file] = (await check("workspace")).files;
-  await run({
+  const completed = await run({
     operation: "complete",
     file,
     result: {
@@ -517,7 +519,7 @@ it("keeps dates in their cited temporal roles", async () => {
           date_clause: due,
         },
         {
-          text: window,
+          text: windowSummary,
           date_clause: window,
           kind: "fact",
           valid_from: "2026-12-01T00:00:00Z",
@@ -526,6 +528,9 @@ it("keeps dates in their cited temporal roles", async () => {
       ],
     },
   });
+  expect(completed.completed, "Equivalent calendar instants keep their selected roles").toEqual([
+    "MEMORY.md",
+  ]);
   const { entries } = await f.ui("history", {});
   const records = await Promise.all(
     entries.map(
@@ -562,7 +567,7 @@ it("keeps dates in their cited temporal roles", async () => {
   expect(commitment.due_at).toBe("2026-12-15");
   expect(commitment.occurred_at).toBeUndefined();
   expect(commitment.expires_at).toBeUndefined();
-  expect(metadata(window)).toMatchObject({
+  expect(metadata(windowSummary)).toMatchObject({
     valid_from: "2026-12-01T00:00:00Z",
     expires_at: "2026-12-10T12:00:00Z",
   });

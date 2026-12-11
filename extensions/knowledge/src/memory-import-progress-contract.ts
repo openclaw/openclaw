@@ -190,6 +190,19 @@ function supportsValue(source: string, value: string) {
   );
 }
 
+function compatibleSummaryDate(stated: string, selected: string) {
+  return supportsValue(stated, selected) || isLessPreciseDate(stated, selected);
+}
+
+function validClaimDate(field: ClaimDateField, value: unknown, kind: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    Check(claim.properties[field], value) &&
+    (field !== "due_at" || kind === "commitment") &&
+    (validSourceDate(value) || (field === "occurred_at" && isOccurrencePeriod(value)))
+  );
+}
+
 const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 function workspaceDateEvidence(excerpt: string, statement: string, clause?: string) {
@@ -296,26 +309,28 @@ export function importClaimDates<
   const evidence = excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause);
   let needsClause = false;
   let usedClause = false;
+  const submitted = dateFields.flatMap((field) => {
+    const value = item[field];
+    return validClaimDate(field, value, item.kind) ? [{ field, value }] : [];
+  });
   const roleOf = (date: DateMention) =>
-    date.role ?? dateFields.find((field) => item[field] === date.value) ?? "occurred_at";
+    date.role ??
+    submitted.find(({ value }) => compatibleSummaryDate(date.value, value))?.field ??
+    "occurred_at";
   for (const field of dateFields) {
     const stated = evidence?.body.filter((d) => roleOf(d) === field) ?? [];
     const dates = clause ? (evidence?.quoted.filter((d) => roleOf(d) === field) ?? []) : stated;
-    const inferred = (field !== "occurred_at" || item.kind === "event") && dates.length === 1;
-    const value = item[field] === undefined && inferred ? dates[0]?.value : item[field];
-    if (value === undefined) {
-      continue;
-    }
-    const valid =
-      typeof value === "string" &&
-      Check(claim.properties[field], value) &&
-      (field !== "due_at" || item.kind === "commitment") &&
-      (validSourceDate(value) || (field === "occurred_at" && isOccurrencePeriod(value)));
-    if (
-      valid &&
-      stated.every((d) => supportsValue(d.value, value) || isLessPreciseDate(d.value, value))
-    ) {
-      const supported = evidence?.supports(value, field, item[field] !== undefined) ?? true;
+    const supplied = submitted.find((proposal) => proposal.field === field);
+    const inferred =
+      item[field] === undefined &&
+      (field !== "occurred_at" || item.kind === "event") &&
+      dates.length === 1
+        ? dates[0]?.value
+        : undefined;
+    const value =
+      supplied?.value ?? (validClaimDate(field, inferred, item.kind) ? inferred : undefined);
+    if (value !== undefined && stated.every((date) => compatibleSummaryDate(date.value, value))) {
+      const supported = evidence?.supports(value, field, supplied !== undefined) ?? true;
       if (supported === true) {
         usedClause ||= clause !== undefined;
         if (item[field] === undefined) {
@@ -334,7 +349,11 @@ export function importClaimDates<
   if (evidence && excerpt !== undefined && !excerpt.includes(text)) {
     for (const date of evidence.body) {
       const field = roleOf(date);
-      const support = evidence.supports(date.value, field, item[field] !== undefined);
+      const support = evidence.supports(
+        date.value,
+        field,
+        submitted.some((proposal) => proposal.field === field),
+      );
       if (support === false) {
         const withoutDate = (
           text.slice(0, date.start).trimEnd() +
