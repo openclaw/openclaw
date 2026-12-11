@@ -804,8 +804,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
                             .contains(nsError.code)
         {
             String(localized: """
-            If you connect over SSH, the Dashboard’s sign-in address uses a separate connection from SSH.
-            Connect this Mac to a network that can reach that address, then choose Reload.
+            Sign-in uses this web address, not your SSH connection. Connect this Mac to a network \
+            that can reach it, then choose Reload.
             """)
         } else {
             String(localized: "Choose Reload to try again.")

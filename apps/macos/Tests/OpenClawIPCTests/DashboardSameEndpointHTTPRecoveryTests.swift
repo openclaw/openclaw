@@ -170,8 +170,7 @@ struct DashboardSameEndpointHTTPRecoveryTests {
                     .evaluateJavaScript("document.body.innerText") as? String)
                 try await Self.capture(failed.webView, name: "dashboard-personal-sign-in-failure")
                 #expect(
-                    copy.contains("separate connection from SSH") && copy
-                        .contains("network that can reach that address"),
+                    copy.contains("not your SSH connection") && copy.contains("network that can reach it"),
                     "Unreachable personal sign-in must explain the separate SSH and browser paths and how to recover")
 
                 let dnsFailure = URLError(.cannotFindHost)
@@ -184,8 +183,8 @@ struct DashboardSameEndpointHTTPRecoveryTests {
                 let dnsCopy = try #require(try await failed.webView
                     .evaluateJavaScript("document.body.innerText") as? String)
                 #expect(
-                    dnsCopy.contains("separate connection from SSH") &&
-                        dnsCopy.contains("network that can reach that address"),
+                    dnsCopy.contains("not your SSH connection") &&
+                        dnsCopy.contains("network that can reach it"),
                     "DNS failures must explain how the browser sign-in address is reached")
 
                 let marker = "Recovered personal sign-in fixture"
