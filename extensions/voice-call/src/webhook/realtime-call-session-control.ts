@@ -19,6 +19,8 @@ const ASSISTANT_ECHO_TAIL_MS = 400;
 // Models without response receipts (GPT-Live) stream continuous audio, so the opening ends on played-out quiet.
 const GREETING_QUIET_OUTPUT_MS = 1_500;
 const GREETING_AUDIBLE_START_TIMEOUT_MS = 5_000;
+// Caller audio in that quiet wait is held, then replayed once the opening ends (8 kHz mu-law).
+const GREETING_HELD_CALLER_AUDIO_MAX_BYTES = 8 * GREETING_QUIET_OUTPUT_MS;
 
 export type RealtimeCallControlResult = {
   success: boolean;
@@ -295,6 +297,22 @@ export function createRealtimeCallAudioController(params: {
   let greetingAudible = false;
   let greetingQuietTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let heldCallerAudio: Buffer[] = [];
+  let heldCallerAudioBytes = 0;
+  let heldCallerSpeech = false;
+  let loggedHeldCallerSpeechDrop = false;
+  const dropHeldCallerAudio = (reason?: string) => {
+    // Held line silence is routine; the first dropped caller speech per call is worth a line.
+    if (reason && heldCallerSpeech && !loggedHeldCallerSpeechDrop) {
+      loggedHeldCallerSpeechDrop = true;
+      console.log(
+        `[voice-call] realtime dropped held caller audio (${reason}) callId=${params.callId} providerCallId=${params.providerCallId} bytes=${heldCallerAudioBytes}`,
+      );
+    }
+    heldCallerAudio = [];
+    heldCallerAudioBytes = 0;
+    heldCallerSpeech = false;
+  };
   const scheduleQuietGreetingFinish = (delayMs: number, reason: string) => {
     clearTimeout(greetingQuietTimer);
     greetingQuietTimer = setTimeout(() => {
@@ -411,6 +429,8 @@ export function createRealtimeCallAudioController(params: {
         return;
       }
       if (audible) {
+        // Speech held before or inside the opening overlapped it.
+        dropHeldCallerAudio(greetingAudible ? "opening resumed" : "opening started");
         greetingAudible = true;
         scheduleQuietGreetingFinish(GREETING_QUIET_OUTPUT_MS, "quiet output");
       } else if (!greetingAudible && !greetingQuietTimer) {
@@ -420,11 +440,38 @@ export function createRealtimeCallAudioController(params: {
     noteCallerSpeech: () => {
       callerSpeechDetected = true;
     },
+    /** Hold caller audio withheld while a quiet-output opening waits to end. */
+    holdCallerAudio(audio: Buffer) {
+      if (closed || !params.finishGreetingOnQuietOutput) {
+        return;
+      }
+      heldCallerAudio.push(audio);
+      heldCallerAudioBytes += audio.length;
+      heldCallerSpeech ||= calculateMulawRms(audio) >= ASSISTANT_SPEECH_RMS_THRESHOLD;
+      while (
+        heldCallerAudioBytes > GREETING_HELD_CALLER_AUDIO_MAX_BYTES &&
+        heldCallerAudio.length > 1
+      ) {
+        heldCallerAudioBytes -= heldCallerAudio.shift()?.length ?? 0;
+      }
+    },
+    /** Held caller audio, in arrival order, for replay once input is admitted again. */
+    takeHeldCallerAudio(): Buffer[] {
+      const held = heldCallerAudio;
+      if (held.length > 0) {
+        console.log(
+          `[voice-call] realtime replaying caller audio held during the opening callId=${params.callId} providerCallId=${params.providerCallId} bytes=${heldCallerAudioBytes}`,
+        );
+      }
+      dropHeldCallerAudio();
+      return held;
+    },
     /** Idempotent; call teardown must not leave the opening timer armed. */
     close() {
       closed = true;
       clearTimeout(greetingQuietTimer);
       greetingQuietTimer = undefined;
+      dropHeldCallerAudio();
     },
     acceptUserTranscript(isFinal: boolean) {
       const accept =

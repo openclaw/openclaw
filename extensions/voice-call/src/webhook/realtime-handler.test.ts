@@ -803,7 +803,7 @@ describe("RealtimeCallHandler path routing", () => {
       for (let elapsedMs = 0; elapsedMs < 3_000; elapsedMs += 100) {
         callbacks.onAudio(Buffer.alloc(800, 0xff));
         await vi.advanceTimersByTimeAsync(100);
-        if (elapsedMs === 1_000) {
+        if (elapsedMs === 500) {
           await callerSpeaks();
           expect(sendAudio).not.toHaveBeenCalled();
         }
@@ -817,6 +817,51 @@ describe("RealtimeCallHandler path routing", () => {
     },
   );
 
+  it.each([
+    { name: "replays caller audio from the quiet wait", resumes: false },
+    { name: "drops caller audio held in a pause the opening resumes after", resumes: true },
+  ])("$name once a native-delegation opening ends", async ({ resumes }) => {
+    const { callbacks, sendAudio, ws } = await bargeInHarness({
+      providerCallId: `CA-held-caller-audio-${resumes}`,
+      initialGreeting: "Hello, how can I help?",
+      handlesProviderBargeIn: true,
+      nativeConsult: true,
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const callerSays = async (audio: Buffer) => {
+      sendMedia(ws, audio);
+      const pong = once(ws, "pong");
+      ws.ping();
+      await pong;
+    };
+    const inPause = Buffer.alloc(160, 0x01);
+    const afterOpening = Buffer.alloc(160, 0x02);
+    // Half a second of opening speech plays out first; silence frames follow it.
+    callbacks.onAudio(Buffer.alloc(160 * 25, 0x80));
+    for (let elapsedMs = 0; elapsedMs < 4_000; elapsedMs += 100) {
+      callbacks.onAudio(Buffer.alloc(800, 0xff));
+      await vi.advanceTimersByTimeAsync(100);
+      if (elapsedMs === 900) {
+        await callerSays(inPause);
+        if (resumes) {
+          callbacks.onAudio(Buffer.alloc(160 * 25, 0x80));
+        }
+      }
+    }
+    expect(sendAudio).not.toHaveBeenCalled();
+    await callerSays(afterOpening);
+    expect(sendAudio.mock.calls.map(([audio]) => audio)).toEqual(
+      resumes ? [afterOpening] : [inPause, afterOpening],
+    );
+    expect(log.mock.calls.flat().join("\n")).toContain(
+      resumes
+        ? "realtime dropped held caller audio (opening resumed)"
+        : "realtime replaying caller audio held during the opening",
+    );
+  });
+
   it("clears an armed quiet-opening timer when the call closes", async () => {
     const { callbacks, ws } = await bargeInHarness({
       providerCallId: "CA-quiet-opening-teardown",
@@ -825,6 +870,7 @@ describe("RealtimeCallHandler path routing", () => {
       nativeConsult: true,
     });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     // Audible opening audio played out to the carrier arms the quiet-output timer.
     callbacks.onAudio(Buffer.alloc(160 * 5, 0x80));

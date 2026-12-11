@@ -1277,13 +1277,19 @@ export class RealtimeCallHandler {
       }
       outboundGreeting.noteInputAudio(audio);
       // Withhold overlapping input so neither local nor provider VAD cuts off the opening.
-      if (
-        outboundGreeting.isBlocked() ||
-        hostSpeech.isActive() ||
-        audioController.isGreetingPlaying()
-      ) {
+      if (outboundGreeting.isBlocked() || hostSpeech.isActive()) {
         return;
       }
+      if (audioController.isGreetingPlaying()) {
+        audioController.holdCallerAudio(audio);
+        return;
+      }
+      for (const held of audioController.takeHeldCallerAudio()) {
+        forwardCallerAudio(held);
+      }
+      forwardCallerAudio(audio);
+    };
+    const forwardCallerAudio = (audio: Buffer) => {
       const inputRms = calculateMulawRms(audio);
       if (inputRms >= CALLER_SPEECH_RMS_THRESHOLD) {
         activity.noteSpeech();
