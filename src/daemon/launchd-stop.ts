@@ -646,7 +646,6 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
   }
   const jobArgs =
     unwrapLaunchAgentProgramArguments(loadedArgs, label) ?? plistCommand?.programArguments;
-  // Startup applies root `--profile`/`--dev` before loading dotenv and config.
   const jobEntrypoint = jobArgs ? resolveServiceEntrypointIndex(jobArgs) : undefined;
   if (jobArgs && jobEntrypoint !== undefined) {
     const jobProfile = parseCliProfileArgs(["node", ...jobArgs.slice(jobEntrypoint)]);
