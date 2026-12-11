@@ -147,7 +147,8 @@ describe("Gateway invites (spec section 6.3)", () => {
     }
   });
 
-  it("republishes a withdrawal after the preceding issuer write was not acknowledged", async () => {
+  it("automatically republishes a withdrawal after an unacknowledged issuer write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();
     const requests: Request[] = [];
     let responseStatus = 204;
@@ -184,8 +185,10 @@ describe("Gateway invites (spec section 6.3)", () => {
       const denied = await claw.sign({ op: "deny_invite", invite_id: invite.inviteId });
       expect(await claw.authority.submit(denied, "local_operator")).toMatchObject({ ok: true });
       responseStatus = 204;
-      expect(await publisher.sync()).toBe(true);
-      expect((await requests.at(-1)!.json()).recipients).toEqual({});
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(async () => {
+        expect((await requests.at(-1)!.clone().json()).recipients).toEqual({});
+      });
     } finally {
       lifecycle.abort();
       publisher.stop();
