@@ -79,6 +79,47 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
+  it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
+    const workdir = fs.realpathSync(root);
+    const subdir = path.join(workdir, "sub");
+    fs.mkdirSync(subdir);
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "allowlist",
+      ask: "on-miss",
+      safeBins: [],
+      cwd: workdir,
+    });
+    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted", id: "workdir-approval" };
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: "allow-once" };
+      }
+      return { ok: true };
+    });
+
+    const denied = await tool.execute("cwd-change", { command: "cd sub && ls" });
+    expect(denied.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(/No approval request was created[^\n]*workdir/),
+    });
+
+    const approved = await tool.execute("workdir-retry", { command: "ls", workdir: "sub" });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({ command: "ls", cwd: subdir }),
+      expect.anything(),
+    );
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: subdir }));
+    expect(approved.details).toMatchObject({ status: "completed", exitCode: 0 });
+  });
+
   it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
     using audit = collectToolAuditEvents();
     autoReviewer.mockResolvedValue({ decision: "deny", risk: "high", rationale: "private reason" });

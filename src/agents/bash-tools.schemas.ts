@@ -28,7 +28,8 @@ export const execSchema = Type.Object({
   command: Type.String({ description: "Shell command." }),
   workdir: Type.Optional(
     Type.String({
-      description: "Omit/empty string: default; whitespace-only invalid.",
+      description:
+        "Working directory for the command. Omit/empty string: default; whitespace-only invalid.",
     }),
   ),
   env: Type.Optional(

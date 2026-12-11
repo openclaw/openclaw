@@ -36,6 +36,8 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
+export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 
 type NormalizedSystemRunEnvEntry = [key: string, value: string];
 
@@ -321,7 +323,7 @@ async function prepareMutableFileBindingsForSegments(params: {
     if (SHELL_CWD_MUTATORS.has(executable) && index < params.segments.length - 1) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes",
+        message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
       };
     }
     const resolvedExecutable =
