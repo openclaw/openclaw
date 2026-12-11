@@ -12,7 +12,26 @@ import {
   resolveGoogleServiceTier,
   resolveGoogleThinkingProfile,
 } from "./provider-policy.js";
-import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
+import {
+  isGoogleGemini3ThinkingLevelModel,
+  sanitizeGoogleThinkingPayload,
+} from "./thinking-api.js";
+
+// The runner hands the transport `high` for adaptive (mapThinkingLevel), so the
+// Interactions serializer writes a fixed level. Gemini 3 and 4 adaptive must omit
+// it so Google picks the model's own default, matching GenerateContent.
+function omitGoogleInteractionsAdaptiveThinkingLevel(
+  payload: Record<string, unknown>,
+  modelId: string,
+): void {
+  if (!isGoogleGemini3ThinkingLevelModel(modelId)) {
+    return;
+  }
+  const generationConfig = payload.generation_config;
+  if (generationConfig && typeof generationConfig === "object") {
+    Reflect.deleteProperty(generationConfig, "thinking_level");
+  }
+}
 
 function supportsGoogleInteractionsSystemInput(api?: string | null, modelId?: string): boolean {
   const id = stripGoogleProviderPrefix(normalizeLowercaseStringOrEmpty(modelId)).replace(
@@ -44,6 +63,12 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
           modelId: stripGoogleProviderPrefix(model.id).replace(/^models\//u, ""),
           thinkingLevel: ctx.thinkingLevel,
         });
+      }
+      if (model.api === "google-interactions" && ctx.thinkingLevel === "adaptive") {
+        omitGoogleInteractionsAdaptiveThinkingLevel(
+          payload,
+          stripGoogleProviderPrefix(model.id).replace(/^models\//u, ""),
+        );
       }
       if (
         model.api === "google-interactions" &&
