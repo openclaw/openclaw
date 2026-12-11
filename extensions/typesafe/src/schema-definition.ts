@@ -112,8 +112,9 @@ const distribution = map(probability, {
   minProperties: 2,
   maxProperties: MAX_CHOICE_OPTIONS,
 });
+const answerOptions = { additionalProperties: true };
 const Answer = Type.Union([
-  Type.Object({ type: Type.Literal("noul"), noul: probability }, objectOptions),
+  Type.Object({ type: Type.Literal("noul"), noul: probability }, answerOptions),
   Type.Object(
     {
       type: Type.Literal("choice"),
@@ -121,7 +122,7 @@ const Answer = Type.Union([
       confidence: probability,
       probabilities: distribution,
     },
-    objectOptions,
+    answerOptions,
   ),
   Type.Object(
     {
@@ -134,10 +135,9 @@ const Answer = Type.Union([
         maxProperties: MAX_SCORE_LEVELS,
       }),
     },
-    objectOptions,
+    answerOptions,
   ),
 ]);
-// System One implementations may add response/usage metadata; answers stay exact.
 export const VendorResult = Type.Object(
   {
     model,
