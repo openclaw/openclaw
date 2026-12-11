@@ -37,6 +37,7 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
 import { acceptCompactionSuccessor } from "./compaction-successor.js";
 import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { claimAgentSessionWriter } from "./run/session-bootstrap.js";
@@ -49,7 +50,7 @@ const assertActive = () => {};
 
 const CONTINUE_FROM_TRANSCRIPT_PROMPT =
   "Continue the current task from the existing transcript, preserving completed work and the user's constraints. Use recorded tool results to determine what completed. Before retrying an action with an unknown outcome, inspect its state. If the recorded results already satisfy the remaining request, report them without additional tool calls. Do not restart the task or repeat completed actions.";
-const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} If a tool failed, say so; never claim completion or success.`;
+const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`;
 
 const BASE_RUN_PARAMS = {
   admittedRunContext: createTestAdmittedRunContext("run-1"),

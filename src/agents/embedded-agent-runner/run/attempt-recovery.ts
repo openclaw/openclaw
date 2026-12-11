@@ -521,8 +521,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
-      includeToolFailureInstruction:
-        sessionPromptState.activePrompt.includeToolFailureInstruction === true,
       ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
     });
     await emitRetryStatus({
@@ -612,8 +610,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
-      includeToolFailureInstruction:
-        sessionPromptState.activePrompt.includeToolFailureInstruction === true,
       // Native snapshots contain only this attempt; embedded retries reload their full transcript.
       // Accumulating embedded snapshots retains another history on every provider rejection.
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
