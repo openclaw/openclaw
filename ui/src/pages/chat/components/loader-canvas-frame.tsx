@@ -1,4 +1,4 @@
-import { createMemo, Errored, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, lazy, onSettled, Show } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -44,8 +44,10 @@ export function LoaderCanvasFrame(props: {
     >
       <Show when={documentInput()} keyed>
         {({ src, mode }) => {
+          const [attempt, setAttempt] = createSignal(0);
           const html = createMemo<string | undefined>(
             async () => {
+              attempt();
               const response = await fetch(src, { credentials: "same-origin" });
               const type = response.headers.get("content-type") ?? "";
               if (!response.ok || !/^text\/html\b/iu.test(type)) {
@@ -60,6 +62,13 @@ export function LoaderCanvasFrame(props: {
               fallback={(error) => (
                 <div class="chat-html-preview__error" role="alert">
                   {formatUiError(error())}
+                  <button
+                    class="btn btn--sm"
+                    type="button"
+                    onClick={() => setAttempt((value) => value + 1)}
+                  >
+                    {t("common.retry")}
+                  </button>
                 </div>
               )}
             >

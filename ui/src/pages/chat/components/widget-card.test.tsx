@@ -986,4 +986,41 @@ describe("Gateway canvas documents behind a remote-access loader", () => {
       root.unmount();
     },
   );
+  it("retries a Gateway canvas document whose first read failed", async () => {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    let online = false;
+    const fetch = vi.fn(async () =>
+      online
+        ? new Response("<h1>Back online</h1>", { headers: { "content-type": "text/html" } })
+        : new Response("offline", { status: 503 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const fixture = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const provider = createSolidApplicationContextProvider({
+      gateway: fixture.gateway,
+    } as ApplicationContext);
+    const root = mountSolid(
+      () => <ToolPreview preview={documentPreview("cv_loader")} surface="chat_message" />,
+      { wrapper: provider.wrapper },
+    );
+    await vi.dynamicImportSettled();
+    const retry = () =>
+      root.container.querySelector<HTMLButtonElement>(".chat-html-preview__error button");
+    await waitForSolid(() => expect(retry()).not.toBeNull());
+    expect(root.container.textContent).toContain("Preview unavailable");
+    const failedReads = fetch.mock.calls.length;
+    online = true;
+    retry()!.click();
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(root.container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+        html: "<h1>Back online</h1>",
+      }),
+    );
+    expect(fetch.mock.calls.length - failedReads).toBe(1);
+    root.unmount();
+  });
 });
