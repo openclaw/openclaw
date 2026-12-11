@@ -817,6 +817,26 @@ describe("RealtimeCallHandler path routing", () => {
     },
   );
 
+  it("clears an armed quiet-opening timer when the call closes", async () => {
+    const { callbacks, ws } = await bargeInHarness({
+      providerCallId: "CA-quiet-opening-teardown",
+      initialGreeting: "Hello, how can I help?",
+      handlesProviderBargeIn: true,
+      nativeConsult: true,
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    // Audible opening audio played out to the carrier arms the quiet-output timer.
+    callbacks.onAudio(Buffer.alloc(160 * 5, 0x80));
+    await vi.advanceTimersByTimeAsync(100);
+    const pong = once(ws, "pong");
+    ws.send(JSON.stringify({ event: "stop" }));
+    ws.ping();
+    await pong;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(log.mock.calls.flat().join("\n")).not.toContain("realtime opening greeting finished");
+  });
+
   it("releases a native-delegation opening that never becomes audible", async () => {
     const { callbacks, sendAudio, ws } = await bargeInHarness({
       providerCallId: "CA-silent-opening",

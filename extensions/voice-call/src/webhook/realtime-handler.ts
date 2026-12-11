@@ -1248,6 +1248,7 @@ export class RealtimeCallHandler {
     if (!candidate) {
       harness.close();
       audioPacer.close();
+      audioController.close();
       outboundGreeting.close();
       hostSpeech.close();
       activity.close();
@@ -1311,6 +1312,7 @@ export class RealtimeCallHandler {
       activity.close();
       this.cancelConsultSession(callId, session, harness.forcedConsults);
       audioPacer.close();
+      audioController.close();
       sessionClosePromise = drainProviderClose(closeSession).finally(() => {
         for (const key of [callId, callSid]) {
           if (this.activeBridgesByCallId.get(key) === session) {

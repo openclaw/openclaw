@@ -294,6 +294,7 @@ export function createRealtimeCallAudioController(params: {
   let greetingResponseDone = false;
   let greetingAudible = false;
   let greetingQuietTimer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
   const scheduleQuietGreetingFinish = (delayMs: number, reason: string) => {
     clearTimeout(greetingQuietTimer);
     greetingQuietTimer = setTimeout(() => {
@@ -402,6 +403,7 @@ export function createRealtimeCallAudioController(params: {
     /** Played-out carrier audio; native-delegation openings end after audible speech goes quiet. */
     noteCarrierAudio(audible: boolean) {
       if (
+        closed ||
         !params.finishGreetingOnQuietOutput ||
         !greetingPending ||
         params.isOpening?.() !== true
@@ -417,6 +419,12 @@ export function createRealtimeCallAudioController(params: {
     },
     noteCallerSpeech: () => {
       callerSpeechDetected = true;
+    },
+    /** Idempotent; call teardown must not leave the opening timer armed. */
+    close() {
+      closed = true;
+      clearTimeout(greetingQuietTimer);
+      greetingQuietTimer = undefined;
     },
     acceptUserTranscript(isFinal: boolean) {
       const accept =
