@@ -116,16 +116,22 @@ export async function requireManagedWorktreeHead(
   if (symbolic.code === 0 && symbolic.stdout.trim() === branchRef) {
     return head;
   }
-  const occupied = await requireGit(
+  // for-each-ref patterns also match descendant refs; compare the exact refname.
+  const entries = await requireGit(
     record.repoRoot,
-    ["for-each-ref", "--format=%(worktreepath)", branchRef],
+    ["for-each-ref", "--format=%(refname)%09%(worktreepath)", branchRef],
     options,
   );
-  const diverged = await requireGit(
-    record.repoRoot,
-    ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
-    options,
-  );
+  const occupied = entries
+    .split("\n")
+    .find((line) => line.startsWith(`${branchRef}\t`))
+    ?.slice(branchRef.length + 1);
+  const diverged =
+    (await requireGit(
+      record.repoRoot,
+      ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
+      options,
+    )) === branchRef;
   if (occupied || diverged) {
     throw new WorktreeBranchMovedError(
       occupied
