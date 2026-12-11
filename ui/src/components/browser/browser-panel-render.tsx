@@ -434,6 +434,7 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  const signInActionPending = () => props.controller.login?.pendingAction !== undefined;
   const notice = () =>
     props.controller.noticeText ??
     (props.controller.controlling && !props.controller.login
@@ -546,9 +547,7 @@ export function BrowserPanelChrome(
           </div>
           <button
             class="btn"
-            disabled={
-              !props.controller.login.privateTargetId || !!props.controller.login.pendingAction
-            }
+            disabled={!props.controller.login.privateTargetId || signInActionPending()}
             onClick={() => void props.controller.handBackLogin(true)}
           >
             {t(
@@ -559,7 +558,7 @@ export function BrowserPanelChrome(
           </button>
           <button
             class="btn primary"
-            disabled={!props.controller.view || !!props.controller.login.pendingAction}
+            disabled={!props.controller.view || signInActionPending()}
             onClick={() => void props.controller.handBackLogin()}
           >
             {t(
@@ -593,7 +592,7 @@ export function BrowserPanelChrome(
         ref={(element) => (props.controller.input.elements.viewport = element)}
         id={panelId}
         class="bp-viewport"
-        inert={!!props.controller.login?.pendingAction}
+        inert={signInActionPending()}
         role="tabpanel"
         aria-hidden="false"
         aria-labelledby={
