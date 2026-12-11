@@ -10,6 +10,7 @@ import type {
   PluginDiscoveryResult,
 } from "../../lib/plugins/index.ts";
 import { createOverviewPreviews } from "./plugin-overview-previews.ts";
+import type { PluginDiscoverySelection } from "./route-data.ts";
 
 export type PluginDiscoveryIntent = "all" | "bundled" | "trending" | "official" | "featured";
 export type PluginDiscoveryState = {
@@ -306,6 +307,15 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     await browseTask.run([client, state.intent, state.category, committedQuery, manual]);
   }
 
+  function setSelection(selection: PluginDiscoverySelection): boolean {
+    if (state.intent === selection.intent && state.category === selection.category) {
+      return false;
+    }
+    state.intent = selection.intent;
+    state.category = selection.category;
+    return true;
+  }
+
   onCleanup(cancelSearch);
   onCleanup(() => {
     retireOverview();
@@ -377,15 +387,11 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       categoriesStarted = true;
       await categoriesTask.run([client]);
     },
-    selectIntent(intent: PluginDiscoveryIntent): Promise<void> {
-      state.intent = intent;
-      state.category = null;
-      return loadSelection();
-    },
-    selectCategory(category: string | null): Promise<void> {
-      state.intent = "all";
-      state.category = category;
-      return loadSelection();
+    setSelection,
+    async select(selection: PluginDiscoverySelection): Promise<void> {
+      if (setSelection(selection)) {
+        await loadSelection();
+      }
     },
     updateQuery(query: string): void {
       const previousQuery = state.query.trim();

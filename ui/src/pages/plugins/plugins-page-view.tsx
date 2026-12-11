@@ -489,7 +489,10 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     preview={page().state.catalogDetail?.preview}
                     result={page().state.catalogDetail?.result ?? null}
                     error={page().state.catalogDetail?.error}
-                    backHref={pathForRoute("plugins", page().context.basePath)}
+                    backHref={(() => {
+                      const location = page().discoveryListLocation(discovery());
+                      return `${location.pathname}${location.search}`;
+                    })()}
                     onBack={() => page().closeCatalogDetail()}
                     onRetry={() =>
                       void page().showCatalogDetail(page().state.catalogDetail?.id ?? null)
@@ -540,9 +543,11 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   installProgress={page().consent.read().installProgress}
                   inventory={page().state.result?.plugins}
                   entryHref={(id) => pathForPluginCatalogEntry(id, page().context.basePath)}
-                  onIntentChange={(intent) => void page().discovery.selectIntent(intent)}
-                  onCategoryChange={(category) => void page().discovery.selectCategory(category)}
-                  onQueryChange={(nextQuery) => page().discovery.updateQuery(nextQuery)}
+                  onIntentChange={(intent) => page().selectDiscovery({ intent, category: null })}
+                  onCategoryChange={(category) =>
+                    page().selectDiscovery({ intent: "all", category })
+                  }
+                  onQueryChange={(nextQuery) => page().updateDiscoveryQuery(nextQuery)}
                   onOpenEntry={(id) => {
                     const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;
                     returnPosition = top ? { top, selection: catalogSelection() } : undefined;

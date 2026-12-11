@@ -12,6 +12,7 @@ import { GatewayPageBinding, type GatewayPageChange } from "../../lib/gateway-pa
 import { isComposingKeyboardEvent } from "../../lib/ime.ts";
 import type { PluginListResult, PluginMutationResult } from "../../lib/plugins/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createCredentialPresentation } from "./credential-presentation.ts";
 import { installedPluginDetailTabFromHash } from "./detail-tabs.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
@@ -35,7 +36,14 @@ import {
   pluginMutationBlockedReason,
   type PluginMutationAction,
 } from "./plugins-page-model.ts";
-import type { PluginsInventoryRead, PluginsRouteData } from "./route-data.ts";
+import {
+  pluginDiscoverySearch,
+  pluginDiscoverySelectionFromSearch,
+  pluginsRouteLocation,
+  type PluginDiscoverySelection,
+  type PluginsInventoryRead,
+  type PluginsRouteData,
+} from "./route-data.ts";
 import type { PluginSettingsEditorProps } from "./settings-editor.tsx";
 import type { PluginSettingsTab } from "./settings-view.tsx";
 import { createPluginPreview } from "./skill-preview.tsx";
@@ -277,10 +285,21 @@ export function createPluginsPage(options: {
     });
   });
 
+  const routedDiscoverySelection = projectOwner(
+    context.router,
+    (router) => {
+      const location = pluginsRouteLocation(router.getState().location);
+      return location.pathname === pathForRoute("plugins", context.basePath)
+        ? pluginDiscoverySearch("", pluginDiscoverySelectionFromSearch(location.search))
+        : null;
+    },
+    Object.is,
+  ).read;
+
   // Route changes synchronize the Gateway binding and retire page requests.
   createEffect(
-    () => [options.routeData(), options.surface()] as const,
-    ([nextRouteData, nextSurface]) => {
+    () => [options.routeData(), options.surface(), routedDiscoverySelection()] as const,
+    ([nextRouteData, nextSurface, discoverySearch]) => {
       const previous = routeData;
       // A pending loader has no newly admitted location; keep the accepted page.
       routeData = nextRouteData ?? routeData;
@@ -295,6 +314,8 @@ export function createPluginsPage(options: {
           mcpLogin.reset();
         }
         applyRouteData(routeData, previous?.location.pathname !== routeData.location.pathname);
+      } else if (discoverySearch !== null && surface === "discovery" && routeDataConsumed) {
+        void discovery.select(pluginDiscoverySelectionFromSearch(discoverySearch));
       }
       publish();
     },
@@ -448,6 +469,9 @@ export function createPluginsPage(options: {
     routeDataConsumed = true;
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
+    if (surface === "discovery" && !catalogId) {
+      discovery.setSelection(pluginDiscoverySelectionFromSearch(data.location.search));
+    }
     // Navigation stays usable before Gateway reads settle, including deep links.
     if (surface === "settings" && !detailPluginId) {
       setSettingsTab(
@@ -676,9 +700,30 @@ export function createPluginsPage(options: {
     }
   }
 
+  function discoveryListLocation(selection: PluginDiscoverySelection = discovery.read()) {
+    const current = pluginsRouteLocation(context.router.getState().location);
+    const pathname = pathForRoute("plugins", context.basePath);
+    return {
+      pathname,
+      search: pluginDiscoverySearch(current.pathname === pathname ? current.search : "", selection),
+    };
+  }
+
+  function selectDiscovery(selection: PluginDiscoverySelection) {
+    context.navigate("plugins", discoveryListLocation(selection));
+  }
+
+  function updateDiscoveryQuery(query: string) {
+    discovery.updateQuery(query);
+    const location = discoveryListLocation();
+    if (location.search !== pluginsRouteLocation(context.router.getState().location).search) {
+      context.replace("plugins", location);
+    }
+  }
+
   function closeCatalogDetail() {
     setState({ catalogDetail: null, detail: null });
-    context.navigate("plugins", { pathname: pathForRoute("plugins", context.basePath) });
+    context.navigate("plugins", discoveryListLocation());
   }
 
   const uninstall = createPluginRemoval({
@@ -738,6 +783,9 @@ export function createPluginsPage(options: {
     installCatalogEntry: consent.installCatalogEntry,
     recommendedPrompts: promptLaunch,
     closeCatalogDetail,
+    discoveryListLocation,
+    selectDiscovery,
+    updateDiscoveryQuery,
     uninstall,
     reloadConfig(this: void) {
       pluginConfigEditPending = false;
