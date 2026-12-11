@@ -86,7 +86,8 @@ async function repairDirectGateway() {
   const programArguments = PREVIOUS_ARGS.with(1, "/previous/openclaw-launcher.mjs");
   const files = await captureLaunchAgentInstallFiles(ENV);
   const original = expectDefined(files.originals.get(PLIST)?.snapshot, "saved LaunchAgent");
-  return installNativeLaunchAgent(defaultLaunchAgentFixture(ENV, { programArguments }), {
+  const args = { ...defaultLaunchAgentFixture(ENV), programArguments };
+  return installNativeLaunchAgent(args, {
     files,
     stage: async () => {
       await publishServiceFile({
