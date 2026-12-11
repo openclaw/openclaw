@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
@@ -24,6 +25,11 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { computeBackoff } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import {
+  captureExecRequestOwners,
+  execRequestAbortSignal,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -364,132 +370,147 @@ export function createSessionActivitySummaries(deps: {
       const work = notes.length > 0 || Boolean(restyle && text);
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
-      const admission = work ? await recapAuthority.prepare(entry) : {};
+      const admission = await recapAuthority.prepare(entry);
       if (admission.refused) {
         // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");
         return;
       }
-      publish(state, "updating");
-      if (work) {
-        const controller = new AbortController();
-        state.controller = controller;
-        const timer = setTimeout(
-          () => controller.abort(new Error("Activity recap timed out")),
-          MODEL_TIMEOUT_MS,
-        );
+      const controller = new AbortController();
+      state.controller = controller;
+      const identity = {
+        ...scope(state),
+        runId: randomUUID(),
+        sessionId: state.sessionId,
+        initiatingPersonalOperator: admission.operatorAuthority,
+      };
+      await withExecRequestTurn({ identity }, async () => {
+        const requestSignal = execRequestAbortSignal(captureExecRequestOwners(identity))!;
+        const stop = () => controller.abort(new ActivitySummaryCancelledError());
+        requestSignal.addEventListener("abort", stop, { once: true });
         try {
-          const assertRequestCurrent = () => {
-            if (controller.signal.aborted || state.controller !== controller) {
-              throw controller.signal.reason ?? new ActivitySummaryCancelledError();
+          publish(state, "updating");
+          if (work) {
+            const timer = setTimeout(
+              () => controller.abort(new Error("Activity recap timed out")),
+              MODEL_TIMEOUT_MS,
+            );
+            try {
+              const assertRequestCurrent = () => {
+                if (controller.signal.aborted || state.controller !== controller) {
+                  throw controller.signal.reason ?? new ActivitySummaryCancelledError();
+                }
+                recapAuthority.assertCurrent();
+                assertCurrentEntry(state, state.entry);
+              };
+              const execute = async () => {
+                const { hasAvailableUtilityCompletionAuth } =
+                  await import("../agents/utility-completion.js");
+                assertRequestCurrent();
+                const prepared = await defaultPrepareModel({
+                  cfg,
+                  agentId: state.agentId,
+                  modelRef: ref,
+                  sessionPrimary: route.primary,
+                  useUtilityModel: true,
+                });
+                assertRequestCurrent();
+                const available = await hasAvailableUtilityCompletionAuth(prepared);
+                assertRequestCurrent();
+                if (!available) {
+                  state.retryAt = now() + RETRY_MS;
+                  publish(state, "unavailable");
+                  log.info("recap unavailable: no Gateway model credential", {
+                    agentId: state.agentId,
+                  });
+                  return undefined;
+                }
+                state.calls += 1;
+                const result = await defaultCompleteModel({
+                  ...prepared,
+                  operatorAuthority: admission.operatorAuthority,
+                  purpose: "session-activity-summary",
+                  sessionId: state.sessionId,
+                  sessionKey: state.key,
+                  config: cfg,
+                  systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
+                  prompt: JSON.stringify({
+                    previousRecap: text,
+                    messages: notes,
+                    omittedContent: omitted,
+                  }),
+                  timeoutMs: MODEL_TIMEOUT_MS,
+                  abortSignal: controller.signal,
+                  assertCurrent: assertRequestCurrent,
+                  answerTokenBudget: 240,
+                  streamParams: { temperature: 0.2 },
+                });
+                assertRequestCurrent();
+                return result.text;
+              };
+              const completed = await racePromiseWithAbortSignal(
+                ownedWork.track(execute),
+                controller.signal,
+                (signal) => toErrorObject(signal.reason, "Activity recap cancelled"),
+              );
+              if (completed === undefined) {
+                return;
+              }
+              text = truncateUtf16Safe(completed.replace(/\s+/gu, " ").trim(), 450);
+              if (!text) {
+                throw new Error("Activity recap returned no visible text");
+              }
+            } finally {
+              clearTimeout(timer);
             }
-            recapAuthority.assertCurrent();
-            assertCurrentEntry(state, state.entry);
+          }
+          if (omitted && text && !text.endsWith(OMISSION_NOTICE)) {
+            text = `${truncateUtf16Safe(text, 449 - OMISSION_NOTICE.length)} ${OMISSION_NOTICE}`;
+          }
+          const summary: SessionActivitySummary = {
+            version: 1,
+            formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+            text,
+            updatedAt: now(),
+            sessionId: state.sessionId,
+            lifecycleRevision: state.lifecycleRevision,
+            generation: snapshot.snapshot.generation ?? null,
+            maxSeq: watermark.maxSeq,
+            leafEntryId: snapshot.activeLeafEntryId ?? null,
+            coveredMessages: covered + page.scannedMessages,
+            totalMessages: snapshot.totalMessages,
+            omittedContent: omitted,
           };
-          const execute = async () => {
-            const { hasAvailableUtilityCompletionAuth } =
-              await import("../agents/utility-completion.js");
-            assertRequestCurrent();
-            const prepared = await defaultPrepareModel({
-              cfg,
-              agentId: state.agentId,
-              modelRef: ref,
-              sessionPrimary: route.primary,
-              useUtilityModel: true,
-            });
-            assertRequestCurrent();
-            const available = await hasAvailableUtilityCompletionAuth(prepared);
-            assertRequestCurrent();
-            if (!available) {
-              state.retryAt = now() + RETRY_MS;
-              publish(state, "unavailable");
-              log.info("recap unavailable: no Gateway model credential", {
-                agentId: state.agentId,
-              });
-              return undefined;
-            }
-            state.calls += 1;
-            const result = await defaultCompleteModel({
-              ...prepared,
-              operatorAuthority: admission.operatorAuthority,
-              purpose: "session-activity-summary",
-              sessionId: state.sessionId,
-              sessionKey: state.key,
-              config: cfg,
-              systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
-              prompt: JSON.stringify({
-                previousRecap: text,
-                messages: notes,
-                omittedContent: omitted,
-              }),
-              timeoutMs: MODEL_TIMEOUT_MS,
-              abortSignal: controller.signal,
-              assertCurrent: assertRequestCurrent,
-              answerTokenBudget: 240,
-              streamParams: { temperature: 0.2 },
-            });
-            assertRequestCurrent();
-            return result.text;
-          };
-          const completed = await racePromiseWithAbortSignal(
-            ownedWork.track(execute),
-            controller.signal,
-            (signal) => toErrorObject(signal.reason, "Activity recap cancelled"),
-          );
-          if (completed === undefined) {
+          recapAuthority.assertCurrent();
+          const committed =
+            (await state.completion?.offer({ summary, signal: controller.signal })) ??
+            (await applySessionEntryOperation(
+              scope(state),
+              { kind: "activity-summary", summary, sessionKey: state.key },
+              {
+                preserveActivity: true,
+                workerGuard: {
+                  assertCurrent: recapAuthority.assertCurrent,
+                },
+              },
+            ));
+          if (!committed || !current(state)) {
+            state.dirty = true;
             return;
           }
-          text = truncateUtf16Safe(completed.replace(/\s+/gu, " ").trim(), 450);
-          if (!text) {
-            throw new Error("Activity recap returned no visible text");
+          state.entry = { ...state.entry, activitySummary: committed.activitySummary };
+          state.failures = 0;
+          if (modelBackoffs.get(ref) === priorBackoff) {
+            modelBackoffs.delete(ref);
           }
+          partial = summary.coveredMessages < summary.totalMessages;
+          // A concurrent terminal event or rewrite can leave a stale
+          // optional recap until refresh. Readers compare its saved source watermark.
+          publish(state, partial || state.dirty ? "updating" : "current", true);
         } finally {
-          clearTimeout(timer);
+          requestSignal.removeEventListener("abort", stop);
         }
-      }
-      if (omitted && text && !text.endsWith(OMISSION_NOTICE)) {
-        text = `${truncateUtf16Safe(text, 449 - OMISSION_NOTICE.length)} ${OMISSION_NOTICE}`;
-      }
-      const summary: SessionActivitySummary = {
-        version: 1,
-        formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
-        text,
-        updatedAt: now(),
-        sessionId: state.sessionId,
-        lifecycleRevision: state.lifecycleRevision,
-        generation: snapshot.snapshot.generation ?? null,
-        maxSeq: watermark.maxSeq,
-        leafEntryId: snapshot.activeLeafEntryId ?? null,
-        coveredMessages: covered + page.scannedMessages,
-        totalMessages: snapshot.totalMessages,
-        omittedContent: omitted,
-      };
-      recapAuthority.assertCurrent();
-      const committed =
-        (await state.completion?.offer(summary)) ??
-        (await applySessionEntryOperation(
-          scope(state),
-          { kind: "activity-summary", summary, sessionKey: state.key },
-          {
-            preserveActivity: true,
-            workerGuard: {
-              assertCurrent: recapAuthority.assertCurrent,
-            },
-          },
-        ));
-      if (!committed || !current(state)) {
-        state.dirty = true;
-        return;
-      }
-      state.entry = { ...state.entry, activitySummary: committed.activitySummary };
-      state.failures = 0;
-      if (modelBackoffs.get(ref) === priorBackoff) {
-        modelBackoffs.delete(ref);
-      }
-      partial = summary.coveredMessages < summary.totalMessages;
-      // A concurrent terminal event or rewrite can leave a stale
-      // optional recap until refresh. Readers compare its saved source watermark.
-      publish(state, partial || state.dirty ? "updating" : "current", true);
+      });
     } catch (error) {
       if (current(state)) {
         if (error instanceof ActivitySummaryCancelledError) {

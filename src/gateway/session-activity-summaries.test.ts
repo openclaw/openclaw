@@ -2,10 +2,11 @@ import { mkdir } from "node:fs/promises";
 import { backup } from "node:sqlite";
 import { emitModelTransportError } from "@openclaw/ai/diagnostics";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
+import { withAgentTurnCompletion } from "../auto-reply/reply/agent-runner-completion.js";
 import { normalizePersistedSessionEntryShape } from "../commands/doctor/shared/session-entry-shape.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -35,6 +36,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
+import { createReplyOperation } from "../sessions/session-controller.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -42,8 +44,11 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../state/openclaw-agent-write-admission-state.js";
+import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import {
+  ensureCanonicalGatewayOwnerProfile,
   ensureCanonicalUserProfileForEmail,
   mergeCanonicalUserProfiles,
 } from "../state/user-profile-writes.js";
@@ -52,6 +57,12 @@ import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
+import { handleUsersSetRole } from "./server-methods/users-role.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   createSessionActivitySummaries,
   type SessionActivitySummaryService,
@@ -310,6 +321,140 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(provider).toHaveBeenCalledTimes(2);
     expect(read()?.activitySummary).toMatchObject(summary(4));
   });
+
+  it.each(["direct write", "terminal completion", "taken terminal completion"] as const)(
+    "rejects a held recap after users.setRole removes its owner's access: %s",
+    async (path) => {
+      const { profile } = await operatorRecaps(["test/utility"]);
+      cfg.gateway!.roles!.definitions.revoked = {
+        agents: [],
+        sessions: { others: "none" },
+        scopes: [],
+      };
+      setRuntimeConfigSnapshot(cfg);
+      await assignSessionOwnerInWorker(scope, {
+        expectedSessionId: scope.sessionId,
+        owner: { type: "human", id: profile.id },
+        assignedBy: { type: "system", id: "gateway" },
+      });
+      await messages(2);
+      const { completion, start } = holdCompletion();
+      const work = new AsyncWorkScope();
+      await work.track(start);
+      expect(complete.mock.calls[0]?.[0].operatorAuthority?.profileId).toBe(profile.id);
+      const borrowed =
+        path !== "direct write"
+          ? service.beginCompletion({ ...target, storePath: currentStore() }, read())
+          : undefined;
+      if (borrowed) {
+        expect(borrowed).toBeDefined();
+        await work.track(() => terminal(service));
+      }
+      const context = createContext(
+        [["users.setRole", "operator.admin", "users", handleUsersSetRole]],
+        () => cfg,
+      );
+      context.sessionActivitySummaries = service;
+      const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+      const terminalUpdatedAt = Date.now() + 60_000;
+      let terminalSummary: SessionEntry["activitySummary"];
+      const writeEntered = createDeferred();
+      const releaseWrite = createDeferred();
+      let terminalWrite: Promise<void> | undefined;
+      const captureExecution = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+      const heldWrite = vi
+        .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+        .mockImplementation(async (...args) => {
+          const execution = await captureExecution(...args);
+          return {
+            ...execution,
+            get fileIdentity() {
+              return execution.fileIdentity;
+            },
+            runExisting: (source, run, options) =>
+              execution.runExisting(
+                source,
+                (worker) =>
+                  run({
+                    async execute(command, commandOptions) {
+                      if (
+                        path === "taken terminal completion" &&
+                        command.type === "session.actor.completeTurn"
+                      ) {
+                        writeEntered.resolve();
+                        await withinTest(releaseWrite.promise, testSignal);
+                      }
+                      return worker.execute(command, commandOptions);
+                    },
+                  }),
+                options,
+              ),
+          };
+        });
+      const finishTerminal = async () => {
+        const operation = createReplyOperation({ ...scope, resetTriggered: false });
+        operation.setPhase("running");
+        try {
+          await withAgentTurnCompletion(
+            {
+              ...scope,
+              storePath: currentStore(),
+              entry: read(),
+              operation,
+              activitySummaryCompletion: borrowed,
+              publish: () => {},
+            },
+            async (turn) => {
+              turn?.patch({ kind: "activity", updatedAt: terminalUpdatedAt });
+            },
+          );
+          terminalSummary = read()?.activitySummary;
+          expect(read()?.updatedAt).toBe(terminalUpdatedAt);
+        } finally {
+          operation.complete();
+        }
+      };
+      try {
+        if (path === "taken terminal completion") {
+          completion.resolve(result("Revoked owner's result must not be stored."));
+          await nextEventLoopTurn();
+          terminalWrite = finishTerminal();
+          await withinTest(writeEntered.promise, testSignal);
+        }
+        const revoked = await dispatchGatewayRequestInProcess(
+          "users.setRole",
+          { profileId: profile.id, role: "revoked" },
+          {
+            context,
+            client: createOperatorClient({ profileId: owner.id, scopes: ["operator.admin"] }),
+          },
+        );
+        expect(revoked).toMatchObject({ profile: { id: profile.id, role: "revoked" } });
+        expect((await prepareCurrentUserProfileIdentity(profile.id)).profile?.role).toBe("revoked");
+        completion.resolve(result("Revoked owner's result must not be stored."));
+        if (borrowed && !terminalWrite) {
+          await nextEventLoopTurn();
+          expect(read()?.activitySummary).toBeUndefined();
+          terminalWrite = finishTerminal();
+        }
+        releaseWrite.resolve();
+        await terminalWrite;
+        borrowed?.release();
+        await work.drain();
+        expect({ terminalSummary, persisted: read()?.activitySummary }).toEqual({
+          terminalSummary: undefined,
+          persisted: undefined,
+        });
+      } finally {
+        releaseWrite.resolve();
+        borrowed?.release();
+        completion.resolve(result("Released during cleanup."));
+        await terminalWrite;
+        await work.drain();
+        heldWrite.mockRestore();
+      }
+    },
+  );
 
   it("denies profile-created recaps after a nonhuman assignment while service recaps complete", async () => {
     const { profile, provider } = await operatorRecaps([]);

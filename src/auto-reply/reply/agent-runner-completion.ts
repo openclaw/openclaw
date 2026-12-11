@@ -110,40 +110,59 @@ export async function withAgentTurnCompletion<T>(
           finished = true;
           await refresh();
           let { reducers } = project();
-          const activitySummary = params.activitySummaryCompletion?.take();
+          const recap = params.activitySummaryCompletion?.take();
+          let activitySummary = recap?.signal.aborted ? undefined : recap?.summary;
           if (reducers.length === 0 && !pendingFinalDelivery && !activitySummary) {
             return snapshot.entry!;
           }
           const committed: { receipt?: SessionActorReceipt } = {};
-          const outcome = await runSessionActorCommand(actor, authority, async (current) => {
-            snapshot = current ?? actor.snapshot(authority) ?? (await actor.read(authority));
-            ({ reducers } = project());
-            return actor.completeTurn(
-              {
-                commandId: randomUUID(),
-                phaseId: `complete:${operationKey}`,
-                expected: actor.target.database.kind === "memory" ? undefined : snapshot.version,
-                reducers,
-                activitySummary,
-                bookkeeping: {
-                  sessionId: expected.sessionId,
-                  lifecycleRevision: expected.lifecycleRevision ?? null,
-                  writerRunId: expected.writerRunId,
-                  expectedState: buildSessionTranscriptTurnExpectedState(snapshot.entry!),
+          const completionAuthority: SessionActorAuthority = {
+            ...authority,
+            assertCurrent() {
+              authority.assertCurrent();
+              if (activitySummary) {
+                recap?.signal.throwIfAborted();
+              }
+            },
+          };
+          const commit = () =>
+            runSessionActorCommand(actor, authority, async (current) => {
+              snapshot = current ?? actor.snapshot(authority) ?? (await actor.read(authority));
+              ({ reducers } = project());
+              if (recap?.signal.aborted) {
+                activitySummary = undefined;
+              }
+              return actor.completeTurn(
+                {
+                  commandId: randomUUID(),
+                  phaseId: `complete:${operationKey}`,
+                  expected: actor.target.database.kind === "memory" ? undefined : snapshot.version,
+                  reducers,
+                  activitySummary,
+                  bookkeeping: {
+                    sessionId: expected.sessionId,
+                    lifecycleRevision: expected.lifecycleRevision ?? null,
+                    writerRunId: expected.writerRunId,
+                    expectedState: buildSessionTranscriptTurnExpectedState(snapshot.entry!),
+                  },
+                  pendingFinalDelivery,
                 },
-                pendingFinalDelivery,
-              },
-              authority,
-              {
-                committed: (receipt) => {
-                  committed.receipt = receipt.receipt;
-                  if (activitySummary && receipt.receipt.postimage.entry) {
-                    params.activitySummaryCompletion?.committed(receipt.receipt.postimage.entry);
-                  }
+                completionAuthority,
+                {
+                  committed: (receipt) => {
+                    committed.receipt = receipt.receipt;
+                    if (activitySummary && receipt.receipt.postimage.entry) {
+                      params.activitySummaryCompletion?.committed(receipt.receipt.postimage.entry);
+                    }
+                  },
                 },
-              },
-            );
-          });
+              );
+            });
+          let outcome = await commit();
+          if (outcome.kind === "rolled-back" && activitySummary && recap?.signal.aborted) {
+            activitySummary = undefined;
+            outcome = await commit();
+          }
           if (committed.receipt) {
             snapshot = committed.receipt.postimage;
             params.publish(snapshot.entry!);
