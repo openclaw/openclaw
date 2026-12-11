@@ -510,10 +510,10 @@ export async function finalizeEmbeddedAgentCommand(params: {
         preparedPayloads: ReplyPayload[],
       ) => {
         const producer = deliverySource;
-        if (sessionKey && !sessionReboundDuringRun && producer?.sessionId === runOwnedSessionId) {
+        if (sessionKey && !sessionReboundDuringRun && producer) {
           SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () => ({
             chat: chatRef({ agentId: sessionAgentId, storePath, sessionKey }),
-            sessionId: producer.sessionId,
+            sessionId: runOwnedSessionId,
             lifecycleRevision: producer.lifecycleRevision,
             payloads: selectSourceDeliverablePayloads(preparedPayloads, params.opts),
           }));
