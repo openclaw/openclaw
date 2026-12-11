@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
@@ -13,11 +16,7 @@ import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { createTestGatewayHttpServer } from "./http-server.test-support.js";
 import { handleUserBackgroundHttpRequest } from "./user-background-http.js";
 
-// Configuration and image computation are fixtures; HTTP identity, scope and origin checks are real.
-vi.mock("../config/io.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/io.js")>()),
-  getRuntimeConfig: vi.fn(() => ({})),
-}));
+// Image computation is a fixture; published config, HTTP identity, scope and origin checks are real.
 vi.mock("../state/user-background-image.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-background-image.js")>()),
   normalizeUserBackgroundImage: vi.fn(async () => ({
@@ -29,6 +28,7 @@ vi.mock("../state/user-background-image.js", async (importOriginal) => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   closeOpenClawStateDatabaseForTest();
+  clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
 });
 
@@ -64,7 +64,7 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
       controlUi: { allowedOrigins: ["https://control.example.test"] },
     },
   };
-  vi.mocked(getRuntimeConfig).mockReturnValue(config);
+  setRuntimeConfigSnapshot(config);
   const first = ensureProfileForEmail("one@example.test").id;
   const second = ensureProfileForEmail("two@example.test").id;
   const issuePersonToken = async (profileId: string, email: string, scopes: string[]) => {
@@ -133,7 +133,7 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
   try {
     await expectStatus(403, { headers: headers() });
     const result = await fetch(url, { headers: readerHeaders() });
-    expect(result.status).toBe(200);
+    expect(result.status, result.ok ? undefined : await result.clone().text()).toBe(200);
     expect(Object.fromEntries(result.headers)).toMatchObject({
       "content-type": "image/jpeg",
       "cache-control": "private, no-store",

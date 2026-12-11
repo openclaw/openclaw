@@ -281,12 +281,16 @@ it("models.list selects a native user-home API-key catalog through the prepared 
             const hostConfig = { ...owner.observationConfig, models: { providers: { openai } } };
             await harness.loadModelCatalog({ ...scope, config: hostConfig });
             expect(readiness(hostConfig)).toEqual({ accountType: "apiKey", authMode: "api_key" });
-            // The configured picker may omit a row that the explicit host route
-            // makes unavailable. The all view retains the supplied catalog row.
+            // An explicit host route blocks native-account fallback. A valid unresolved
+            // SecretRef keeps availability unknown; it is not a confirmed missing key.
+            // The all view retains the supplied catalog row in either case.
             const hostRow = (await configured(hostConfig, "all")).models.find(
               (row) => row.provider === "openai" && row.id === model.id,
             );
-            expect(hostRow, `host route ${routeIndex}`).toMatchObject({ available: false });
+            expect(hostRow, `host route ${routeIndex}`).toBeDefined();
+            expect(hostRow?.available, `host route ${routeIndex}`).toBe(
+              routeIndex === 2 ? undefined : false,
+            );
           }
           expect(requests).not.toContain("account/login/start");
           for (const socket of server.clients) {

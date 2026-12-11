@@ -7,7 +7,7 @@ import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../packages/gateway-client/src/device-auth.js";
 import { rawDataToString } from "../packages/gateway-client/src/websocket-data.js";
-import type { ResponseFrame } from "../packages/gateway-protocol/src/schema/frames.js";
+import type { HelloOk, ResponseFrame } from "../packages/gateway-protocol/src/schema/frames.js";
 import { isRetryableGatewayStartupUnavailableError } from "../packages/gateway-protocol/src/startup-unavailable.js";
 import { PROTOCOL_VERSION } from "../packages/gateway-protocol/src/version.js";
 import type { OpenClawConfig } from "../src/config/config.js";
@@ -281,7 +281,13 @@ export async function readRestartTrace(tracePath: string): Promise<string[]> {
  */
 export async function connectProxiedRestartOperator(
   instance: OpenClawTestInstance,
-  params: { user: string; origin: string; scopes: string[]; signal: AbortSignal },
+  params: {
+    user: string;
+    origin: string;
+    scopes: string[];
+    signal: AbortSignal;
+    deviceToken?: string;
+  },
 ) {
   const identity = loadOrCreateDeviceIdentity({
     path: instance.state.path("proxied", params.user, "client", "credentials.sqlite"),
@@ -345,6 +351,7 @@ export async function connectProxiedRestartOperator(
     params.signal.removeEventListener("abort", abort);
     await closeGatewayTestWebSocket(socket);
   };
+  let deviceToken: string | undefined;
   try {
     await acquireGatewayTestWebSocket(socket, 30_000, async () => {
       const nonce = await challenge.promise;
@@ -362,16 +369,17 @@ export async function connectProxiedRestartOperator(
         platform: client.platform,
         role: "operator",
         scopes: params.scopes,
-        token: null,
+        token: params.deviceToken ?? null,
         nonce,
         signedAtMs: signedAt,
       });
-      await call("connect", {
+      const hello = await call<HelloOk>("connect", {
         minProtocol: PROTOCOL_VERSION,
         maxProtocol: PROTOCOL_VERSION,
         client,
         role: "operator",
         scopes: params.scopes,
+        ...(params.deviceToken ? { auth: { deviceToken: params.deviceToken } } : {}),
         device: {
           id: identity.deviceId,
           publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
@@ -380,8 +388,9 @@ export async function connectProxiedRestartOperator(
           nonce,
         },
       });
+      deviceToken = hello.auth.deviceToken;
     });
-    return { call, close };
+    return { call, close, deviceToken };
   } catch (error) {
     await close();
     throw error;

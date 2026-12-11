@@ -522,6 +522,9 @@ it.each([
   vi.spyOn(publicationIdentity, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
   let merged = false;
   let reads = 0;
+  let publicationAction: "inspect" | "merge" | undefined;
+  const readsByAction = { inspect: 0, merge: 0 };
+  const resultsByAction = new Map<string, unknown>();
   const writes: unknown[] = [];
   vi.spyOn(publicationTransport, "runPublicationCommand").mockImplementation(
     async (argv, options) => {
@@ -536,6 +539,7 @@ it.each([
       } else {
         expect(argv).toContain("GET");
         expect(argv).toContain("repos/fixture/repository/pulls/7");
+        readsByAction[expectDefined(publicationAction, "active publication action")]++;
         reads++;
         if (reads === 2) {
           if (
@@ -664,11 +668,16 @@ it.each([
               expectedHeadCommit: publication.headCommit,
               mergeMethod: "merge",
             },
-          ]) {
+          ] as const) {
+            publicationAction = args.action;
             try {
-              results.push(await publish.execute(`scheduled-${args.action}`, args));
+              const result = await publish.execute(`scheduled-${args.action}`, args);
+              results.push(result);
+              resultsByAction.set(args.action, result);
             } catch (error) {
               rejected = String(error);
+            } finally {
+              publicationAction = undefined;
             }
           }
         }
@@ -954,9 +963,16 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      expect(reads).toBe(0);
-      // Local publication lookup may precede the guard; denied actions disclose no result.
-      expect(results).toEqual([]);
+      expect(readsByAction.merge).toBe(0);
+      expect(resultsByAction.has("merge")).toBe(false);
+      // Inspect has its own read/session grant. It must not confer merge authority.
+      // Older policy can refuse it; current policy may return this one public PR.
+      expect(readsByAction.inspect).toBeLessThanOrEqual(1);
+      if (resultsByAction.has("inspect")) {
+        expect(resultsByAction.get("inspect")).toMatchObject({
+          details: { state: "open", publishingSessionKey: SESSION, headCommit: "a".repeat(40) },
+        });
+      }
     }
     if (recurring) {
       const valid = expectDefined((await fixture.read())[0], "stored continuation");

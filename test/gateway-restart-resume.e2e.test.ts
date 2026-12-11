@@ -1116,8 +1116,30 @@ it.skipIf(process.platform === "win32")(
       },
       env: restartResumeEnv,
     });
-    const connectAs = (user: string, requested: string[]) =>
-      connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
+    const deviceTokens = new Map<string, string>();
+    const connectAs = async (user: string, requested: string[]) => {
+      const previous = deviceTokens.get(user);
+      const connection = await connectProxiedRestartOperator(instance, {
+        user,
+        origin,
+        scopes: requested,
+        signal,
+        deviceToken: previous,
+      });
+      // Reconnect as the same issued person credential, as the maintained browser client does.
+      // A fresh sign-in must not silently replace the source retained by accepted work.
+      try {
+        assert(connection.deviceToken, "Trusted-proxy person credential was not issued");
+        if (previous) {
+          expect(connection.deviceToken).toBe(previous);
+        }
+        deviceTokens.set(user, connection.deviceToken);
+        return connection;
+      } catch (error) {
+        await connection.close();
+        throw error;
+      }
+    };
     const sessionKey = key(2, "stream");
     let client: Awaited<ReturnType<typeof connectAs>> | undefined;
     onTestFailed(() => {
