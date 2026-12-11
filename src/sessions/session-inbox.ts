@@ -8,10 +8,6 @@ import type {
   SessionInboxRow,
 } from "./session-inbox.kernel.js";
 
-/**
- * A kind's deliverer receives every due open row of its kind for one target, oldest first, and
- * returns the transitions it made durable. Rows it leaves out stay owed for the next drain.
- */
 export type SessionInboxDeliverer = (
   rows: readonly SessionInboxRow[],
 ) => Promise<readonly SessionInboxMark[]>;
@@ -36,7 +32,6 @@ export function registerSessionInboxDeliverer(
   deliverers.set(kind, deliverer);
 }
 
-/** Deliverers record a transition themselves when it must land before they return. */
 export async function markSessionInboxRows(marks: readonly SessionInboxMark[]): Promise<void> {
   for (const input of marks) {
     await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
@@ -97,7 +92,6 @@ async function drainTarget(targetSessionKey: string): Promise<void> {
   scheduleRetry(await listOpen(targetSessionKey));
 }
 
-/** Drain one target. Calls for the same target run one after another, never concurrently. */
 export function drainSessionInbox(targetSessionKey: string): Promise<void> {
   const previous = lanes.get(targetSessionKey) ?? Promise.resolve();
   const settled = previous
@@ -112,7 +106,6 @@ export function drainSessionInbox(targetSessionKey: string): Promise<void> {
   return settled;
 }
 
-/** Gateway start and the retry timer: every target with owed rows. This is restart recovery. */
 export async function drainAllSessionInboxes(): Promise<void> {
   const targets: string[] = await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
     type: "sessionInbox.listOpenTargets",

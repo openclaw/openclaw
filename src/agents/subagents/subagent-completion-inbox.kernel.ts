@@ -19,7 +19,6 @@ import {
 } from "./registry/subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 
-/** Everything the deliverer needs, frozen at the terminal commit; the run row may retire first. */
 export type SubagentCompletionInboxPayload = {
   runId: string;
   childSessionKey: string;
@@ -33,13 +32,10 @@ export type SubagentCompletionInboxPayload = {
   error?: string;
   result?: string;
   modelRouteChange?: string;
-  startedAt?: number;
-  endedAt?: number;
   spawnMode?: SubagentRunRecord["spawnMode"];
   completionTarget?: "parent";
 };
 
-/** A terminal run owes its requester one completion unless it was closed, killed or collected. */
 export function owesSubagentCompletion(entry: SubagentRunRecord | null | undefined): boolean {
   return Boolean(
     entry &&
@@ -51,14 +47,11 @@ export function owesSubagentCompletion(entry: SubagentRunRecord | null | undefin
     entry.suppressCompletionDelivery !== true &&
     entry.suppressAnnounceReason !== "steer-restart" &&
     !entry.killIntent &&
-    // A provisional kill owes nothing until its confirmation publishes the settled row.
     !entry.killReconciliation &&
-    // A cron run reads its children itself; nothing wakes it.
     !isCronRunSessionKey(entry.requesterSessionKey),
   );
 }
 
-/** The inbox lane for a requester: its agent-scoped session key. */
 export function subagentCompletionInboxTarget(entry: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -91,8 +84,6 @@ export function buildSubagentCompletionInboxRow(
     result: resolveSubagentCompletionResultText(entry),
     modelRouteChange:
       terminalReply?.disposition === "visible" ? terminalReply.modelRouteChange : undefined,
-    startedAt: entry.execution.startedAt,
-    endedAt: entry.execution.endedAt,
     spawnMode: entry.spawnMode,
     completionTarget: entry.completionTarget,
   };
@@ -106,12 +97,10 @@ export function buildSubagentCompletionInboxRow(
   };
 }
 
-/** Rows a registry write moves into an owed completion; the worker inserts them with the write. */
 export function collectSubagentCompletionInboxRows(
   postimages: ReadonlyMap<string, SubagentRunRecord | null>,
   previous: ReadonlyMap<string, SubagentRunRecord>,
 ): SessionInboxInsert[] {
-  // Cleanup closes delivery to not_required; only a still-pending terminal row is newly owed.
   const owed = (entry: SubagentRunRecord | null | undefined) =>
     owesSubagentCompletion(entry) && entry?.delivery?.status === "pending";
   return [...postimages].flatMap(([runId, row]) =>
@@ -122,10 +111,6 @@ export function collectSubagentCompletionInboxRows(
 type ImportDatabase = Pick<DB, "subagent_runs" | "delivery_queue_entries">;
 const LEGACY_OWED_STATUSES = new Set(["pending", "in_progress", "failed", "suspended"]);
 
-/**
- * Boot import of completions an older build left owed on run rows. Moves each into the inbox
- * (insert-or-ignore by key), closes the row's legacy delivery and drops its session-queue row.
- */
 export function importLegacySubagentCompletionsInDatabase(db: EngineConnection): number {
   if (!tableExists(db, "subagent_runs")) {
     return 0;

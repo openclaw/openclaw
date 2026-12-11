@@ -77,7 +77,6 @@ export async function settleRequesterRun(
   assertCurrent: () => void,
 ): Promise<void> {
   if (params.sessionKey) {
-    // Completions that arrived while this turn ran wait for its end.
     void drainSubagentCompletionInbox({
       requesterSessionKey: params.sessionKey,
       requesterAgentId: params.agentId,

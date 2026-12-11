@@ -25,7 +25,7 @@ describe("session inbox drainer", () => {
         write: <T>(write: (target: typeof database) => T) =>
           runSqliteImmediateTransactionSync(db, () => write(database)),
       } as unknown as WorkerOperationContext & WorkerWriteOperationContext;
-      using _worker = vi
+      using workerSpy = vi
         .spyOn(stateWorker, "executeOpenClawStateWorker")
         .mockImplementation(async (_context, command) => {
           const { type, input } = command as { type: string; input: never };
@@ -37,7 +37,6 @@ describe("session inbox drainer", () => {
         delivered.push(...rows.map((row) => row.idempotencyKey));
         return [{ ids: rows.map((row) => row.id), state: "delivered" }];
       });
-      // The producer committed its row, then the Gateway stopped before any drain.
       runSqliteImmediateTransactionSync(db, () =>
         insertSessionInboxRowsInDatabase(db, [
           {
@@ -49,7 +48,6 @@ describe("session inbox drainer", () => {
           },
         ]),
       );
-      // Two Gateway starts, and a producer retry of the same terminal commit in between.
       await drainAllSessionInboxes();
       runSqliteImmediateTransactionSync(db, () =>
         insertSessionInboxRowsInDatabase(db, [
@@ -64,6 +62,7 @@ describe("session inbox drainer", () => {
       );
       await drainAllSessionInboxes();
 
+      expect(workerSpy).toHaveBeenCalled();
       expect(delivered).toEqual(["subagent:run-1:1"]);
       expect(listOpenSessionInboxRowsInDatabase(db, "agent:main:main")).toEqual([]);
     } finally {

@@ -546,7 +546,6 @@ export function activateGatewayScheduledServices(params: {
       ? { resolveGatewayContext: params.resolveGatewayContext }
       : {}),
   });
-  // Restart recovery for every owed session-inbox item, beside session delivery recovery.
   scheduler.schedule({
     id: "delivery:session-inbox",
     delayMs: 1_250,

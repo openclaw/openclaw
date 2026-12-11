@@ -24,7 +24,6 @@ import {
   resolveAnnounceOrigin,
   resolveSubagentCompletionOrigin,
 } from "./announce/subagent-announce-origin.js";
-import { buildCompactAnnounceStatsLine } from "./announce/subagent-announce-output.js";
 import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
@@ -38,7 +37,6 @@ import {
 
 const NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 
-/** A requester waits for its whole wave: any child still running holds the batch. */
 function hasRunningCompletionChild(payload: SubagentCompletionInboxPayload): boolean {
   return listSubagentRunsForRequester(payload.requesterSessionKey, {
     requesterAgentId: payload.requesterAgentId,
@@ -50,11 +48,11 @@ function hasRunningCompletionChild(payload: SubagentCompletionInboxPayload): boo
   );
 }
 
-async function buildCompletionEvent(
+function buildCompletionEvent(
   payload: SubagentCompletionInboxPayload,
   requesterIsSubagent: boolean,
   directOrigin: ReturnType<typeof resolveAnnounceOrigin>,
-): Promise<AgentInternalEvent> {
+): AgentInternalEvent {
   const statusLabel = {
     ok: "completed; ready for parent review",
     timeout: payload.error ? `timed out: ${payload.error}` : "timed out",
@@ -86,24 +84,12 @@ async function buildCompletionEvent(
     result: payload.result || "(no output)",
     ...(payload.result ? {} : { noVisibleResult: true }),
     modelRouteChange: payload.modelRouteChange,
-    statsLine:
-      payload.completionTarget === "parent"
-        ? undefined
-        : await buildCompactAnnounceStatsLine({
-            sessionKey: payload.childSessionKey,
-            childAgentId: payload.childAgentId,
-            startedAt: payload.startedAt,
-            endedAt: payload.endedAt,
-          }).catch(() => undefined),
     replyInstruction,
   };
 }
 
-/** Rows whose input reached history before a restart: one visible line, then delivered. */
-async function settleAppendedRows(
-  rows: readonly SessionInboxRow[],
-  payloads: readonly SubagentCompletionInboxPayload[],
-): Promise<SessionInboxMark[]> {
+async function settleAppendedRows(rows: readonly SessionInboxRow[]): Promise<SessionInboxMark[]> {
+  const payloads = rows.map((row) => row.payload as SubagentCompletionInboxPayload);
   const first = payloads[0]!;
   const requester = await loadRequesterSessionEntry(
     first.requesterSessionKey,
@@ -146,7 +132,6 @@ async function settleAppendedRows(
   return [{ ids: rows.map((row) => row.id), state: "delivered" }];
 }
 
-/** One turn (or one steer into a live public turn) carries every owed completion of a requester. */
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
 ): Promise<readonly SessionInboxMark[]> {
@@ -157,10 +142,7 @@ export async function deliverSubagentCompletions(
   }
   const restored = rows.filter((row) => row.state === "appended");
   if (restored.length > 0) {
-    return await settleAppendedRows(
-      restored,
-      restored.map((row) => row.payload as SubagentCompletionInboxPayload),
-    );
+    return await settleAppendedRows(restored);
   }
   if (hasRunningCompletionChild(first)) {
     return [];
@@ -170,7 +152,6 @@ export async function deliverSubagentCompletions(
   const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
   const sessionId = requester.entry?.sessionId;
   if (!sessionId || !requester.agentId || !requester.storePath) {
-    // A deleted requester has nobody to receive the result.
     return requester.entry ? [] : [{ ids: rows.map((row) => row.id), state: "delivered" }];
   }
   const requesterIsSubagent =
@@ -183,7 +164,6 @@ export async function deliverSubagentCompletions(
   const directOrigin = requesterIsSubagent
     ? requesterOrigin
     : resolveAnnounceOrigin(requester.entry, requesterOrigin);
-  // A mixed batch is visible; only an all-private batch stays private.
   const isPrivate = payloads.every((payload) => payload.completionTarget === "parent");
   const visible = payloads.find((payload) => payload.completionTarget !== "parent");
   const completionDirectOrigin =
@@ -197,12 +177,11 @@ export async function deliverSubagentCompletions(
           expectsCompletionMessage: true,
         })
       : requesterOrigin;
-  const internalEvents = await Promise.all(
-    payloads.map((payload) => buildCompletionEvent(payload, requesterIsSubagent, directOrigin)),
+  const internalEvents = payloads.map((payload) =>
+    buildCompletionEvent(payload, requesterIsSubagent, directOrigin),
   );
   const ids = rows.map((row) => row.id);
   const idempotencyKey = `inbox:${ids.join(",")}`;
-  // A public completion steers into a live requester turn; otherwise it starts one turn.
   const controllerInput = reserveSessionControllerSource(requester.canonicalKey, {
     reservationId: idempotencyKey,
     protocolRunId: idempotencyKey,
@@ -217,7 +196,6 @@ export async function deliverSubagentCompletions(
       incarnation: sessionId,
     }),
   });
-  // pending -> appended once the requester accepted the input; the turn's end delivers it.
   let appended: Promise<void> | undefined;
   const markAppended = () => {
     appended ??= markSessionInboxRows([{ ids, state: "appended" }]);
@@ -248,14 +226,12 @@ export async function deliverSubagentCompletions(
       expectsCompletionMessage: true,
       ...(isPrivate ? { completionTarget: "parent" as const } : {}),
       directIdempotencyKey: idempotencyKey,
-      // Direct delivery steers a live public turn through this input; private never steers.
       controllerInput,
       onAccepted: markAppended,
       onExecutionStarted: markAppended,
     });
     const accepted = appended !== undefined;
     await appended;
-    // A committed input is never replayed: its turn owns the result even without a visible final.
     if (delivery.delivered || delivery.path === "steered" || accepted) {
       return [{ ids, state: "delivered" }];
     }
@@ -267,7 +243,6 @@ export async function deliverSubagentCompletions(
   }
 }
 
-/** The lane key a requester's completions drain on. */
 export function drainSubagentCompletionInbox(entry: {
   requesterSessionKey: string;
   requesterAgentId?: string;

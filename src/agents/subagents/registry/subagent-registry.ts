@@ -156,15 +156,10 @@ const subagentLifecycleController = new SubagentLifecycleController({
     (await loadSubagentBrowserCleanupModule()).cleanupBrowserSessionsForLifecycleEnd(args),
   runSubagentAnnounceFlow: async (params) =>
     (await loadSubagentAnnounceModule()).runSubagentAnnounceFlow(params),
-  // The session inbox owns the requester wake; an armed legacy wake only settles its batch.
   maybeWakeRequesterAfterAllChildrenSettled: async (args) => {
     await args.completeBatch(
       [args.settledEntry],
       args.settledEntry.requesterSettleWake?.rearmGeneration,
-      {
-        delivered: true,
-        path: "direct",
-      },
     );
     return false;
   },
@@ -574,7 +569,6 @@ export const listSwarmRunsForGroup = publicApi.listSwarmRunsForGroup;
 export const resolveSwarmLaunchReplay = publicApi.resolveSwarmLaunchReplay;
 export const countActiveRunsForSession = publicApi.countActiveRunsForSession;
 export async function initSubagentRegistry() {
-  // Owed completions from older builds move to the session inbox before rows load.
   await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
     type: "subagentInbox.importLegacy",
     input: {},

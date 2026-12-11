@@ -18,7 +18,6 @@ export type SessionInboxInsert = {
   kind: SessionInboxKind;
   idempotencyKey: string;
   payload: unknown;
-  /** A legacy import may move an item whose input already reached history. */
   state?: "pending" | "appended";
 };
 
@@ -124,7 +123,6 @@ export function listOpenSessionInboxRowsInDatabase(
   });
 }
 
-/** Every target that still has owed rows: the Gateway-start recovery set. */
 export function listOpenSessionInboxTargetsInDatabase(db: EngineConnection): string[] {
   if (!tableExists(db, "session_inbox")) {
     return [];
@@ -166,7 +164,6 @@ export function markSessionInboxRowsInDatabase(
   );
 }
 
-/** Delivered rows stay as idempotency tombstones until this retention passes. */
 const DELIVERED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function pruneDeliveredSessionInboxRowsInDatabase(db: EngineConnection, now = Date.now()) {
