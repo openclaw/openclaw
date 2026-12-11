@@ -120,15 +120,8 @@ struct ChatModelPickerSheet: View {
         // and turns the grouped rows gray. One opaque grouped background, as on the Pages sheet, keeps the
         // sheet and its rows the same at every height.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
-        // A catalog that failed or came back empty loads again each time the picker opens, showing the
-        // loading state rather than the old failure while it does.
         .task {
-            if self.viewModel.modelChoices.isEmpty {
-                await self.viewModel.retryModelCatalog()
-            } else {
-                // The cached or last list shows now; a fresh one replaces it quietly if it changed.
-                await self.viewModel.fetchModels()
-            }
+            await self.viewModel.presentationModelCatalogRead(session: self.viewModel.currentSessionSnapshot()).value
         }
         .onChange(of: self.path) { previous, current in
             // The native option picker can cover the account page without popping its route.

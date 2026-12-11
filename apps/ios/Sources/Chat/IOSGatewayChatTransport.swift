@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
@@ -479,8 +480,20 @@ ChatPRReaderTransport {
     {
         let request = OpenClawChatGatewayRequests.chatMetadata(
             sessionKey: sessionKey,
-            fallbackAgentID: self.globalAgentId)
-        let response = try await gateway.request(request, ifCurrentRoute: route)
+            fallbackAgentID: self.globalAgentId,
+            includeModels: false)
+        let response: Data
+        do {
+            response = try await self.gateway.request(request, ifCurrentRoute: route)
+        } catch let error as GatewayResponseError
+            where error.method == "chat.metadata" && error.code == "INVALID_REQUEST" &&
+            error.message == "invalid chat.metadata params: at root: unexpected property 'includeModels'"
+        {
+            let legacyRequest = OpenClawChatGatewayRequests.chatMetadata(
+                sessionKey: sessionKey,
+                fallbackAgentID: self.globalAgentId)
+            response = try await self.gateway.request(legacyRequest, ifCurrentRoute: route)
+        }
         return try JSONDecoder().decode(OpenClawChatMetadataCapabilities.self, from: response).swarmEnabled
     }
 
@@ -772,7 +785,7 @@ ChatPRReaderTransport {
         return await self.sourceResourceLoader?.loadContext(ifCurrentRoute: route)
     }
 
-    func loadSourceFavicon(host: String) async -> Data? {
+    func loadSourceFavicon(host: String) async -> CGImage? {
         guard let route = await currentSessionMutationRoute() else { return nil }
         return await self.sourceResourceLoader?.loadFavicon(host: host, ifCurrentRoute: route)
     }
@@ -870,10 +883,12 @@ ChatPRReaderTransport {
             inputRunIDs: inputRunIDs,
             cursor: cursor,
             maxBytes: cursor == nil ? nil : 256 * 1024)
-        let res = try await gateway.request(
-            request,
-            ifCurrentRoute: expectedRoute)
-        return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: res)
+        return try await self.gateway.request(
+            method: request.method,
+            params: request.params,
+            timeoutMs: request.timeoutMs,
+            ifCurrentRoute: expectedRoute,
+            as: OpenClawChatHistoryPayload.self)
     }
 
     static func isUnsupportedHistoryInputRunIDsError(_ error: any Error) -> Bool {

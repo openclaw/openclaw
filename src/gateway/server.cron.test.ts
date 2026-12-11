@@ -1063,6 +1063,65 @@ describe("gateway server cron", () => {
 
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
 
+  test("explains how to keep an automation after its destination gains a worktree", async () => {
+    const ownerKey = "agent:main:dashboard:cron-workspace-owner";
+    const targetKey = "agent:main:dashboard:cron-workspace-target";
+    const foreignTarget = `session:${targetKey}`;
+    const ownerTarget = `session:${ownerKey}`;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [ownerKey]: { sessionId: "workspace-owner", updatedAt: Date.now() },
+        [targetKey]: { sessionId: "workspace-target", updatedAt: Date.now() },
+      },
+    });
+    const { request } = await startCronClient();
+    const job = makeCronJob("workspace target validation", {
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: foreignTarget,
+      payload: { kind: "agentTurn", message: "Check the dashboard." },
+      delivery: { mode: "none" },
+      owner: { agentId: "main", sessionKey: ownerKey },
+    });
+    const id = expectCronJobIdFromResponse(await request("cron.add", job));
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [targetKey]: {
+          sessionId: "workspace-target",
+          updatedAt: Date.now(),
+          worktree: {
+            id: "workspace-target-tree",
+            branch: "workspace-target-tree",
+            repoRoot: caseDir,
+          },
+        },
+      },
+    });
+    const refused = {
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining(
+          "Edit it to run there or choose “Its own session” instead.",
+        ),
+      },
+    };
+    expect(await request("cron.add", job)).toMatchObject(refused);
+    expect(await request("cron.update", { id, patch: { enabled: false } })).toMatchObject({
+      ok: true,
+    });
+    expect(await request("cron.update", { id, patch: { enabled: true } })).toMatchObject(refused);
+    expect(await request("cron.get", { id })).toMatchObject({
+      ok: true,
+      payload: { id, sessionTarget: foreignTarget, enabled: false },
+    });
+    expect(
+      await request("cron.update", { id, patch: { sessionTarget: ownerTarget, enabled: true } }),
+    ).toMatchObject({ ok: true, payload: { id, sessionTarget: ownerTarget, enabled: true } });
+  });
+
   test.for(["success", "error"] as const)(
     "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",
     { timeout: 45_000 },

@@ -116,6 +116,11 @@ const enLogin = {
           "If no token is configured, run openclaw doctor --generate-gateway-token on the gateway host.",
         stepConnect: "Click Connect again after updating the Gateway secret.",
       },
+      deviceTokenRepair: {
+        staleTitle: "The Gateway secret changed",
+        legacyTitle: "This browser’s pairing is out of date",
+        summary: "Pair this browser again to reconnect.",
+      },
       authFailed: {
         title: "Gateway secret rejected",
         summary:

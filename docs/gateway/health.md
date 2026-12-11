@@ -429,11 +429,13 @@ appears as `[async task:...]`, distinct from a sampled call frame. Unnamed work
 remains unattributed. Lower-ranked entries are dropped first to keep each report within 2 KiB;
 `reportTruncated=true` identifies this log-size trimming.
 
-On Node 24, the observer instead captures up to three interrupted JavaScript
-stacks, 250 ms apart, after 500 ms without a heartbeat. It opens no debugger
-listener and starts no CPU profiler. Each stack contains at most 16 frames,
-with bounded symbol/location lengths; at most three stack payloads can wait
-for the main thread. Reports use `sampleMode=interrupt`, `truncated=true`, and
+On Node 24, the observer requests interrupted JavaScript stacks after 500 ms
+without a heartbeat. It requests the first three 250 ms apart, then requests
+one every two seconds while the heartbeat stays stalled. The recorder keeps
+the first and two most recent stacks until the health report, which uses the
+stacks inside the reported interval. It opens no debugger listener and starts
+no CPU profiler. Each stack contains at most 16 frames with bounded symbol and
+location lengths. Reports use `sampleMode=interrupt`, `truncated=true`, and
 `null` self times: these are point observations, not sampled CPU durations.
 Source maps and user-defined stack formatting hooks are not invoked. Native
 calls may defer inspector interrupts until unrelated JavaScript resumes;

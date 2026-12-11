@@ -73,6 +73,7 @@ export type ScribeDefinition = {
   /** Plugin whose tools the scribe reads its source through; the page checks it is connected. */
   plugin?: ScribePlugin;
   modes: readonly ScribeMode[];
+  requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
 };
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
@@ -96,9 +97,34 @@ export const SCRIBES: readonly ScribeDefinition[] = [
     icon: "link",
     tone: "blue",
     modes: ["ongoing"],
+    requiredTools: {
+      core: ["skills_read"],
+      knowledge: [
+        "knowledge_status",
+        "knowledge_ontology",
+        "knowledge_records",
+        "knowledge_grep",
+        "knowledge_record",
+        "knowledge_annotate",
+        "knowledge_supersede",
+        "knowledge_withdraw",
+        "knowledge_edit_body",
+        "knowledge_extract_section",
+        "knowledge_save_page",
+        "knowledge_verify",
+      ],
+    },
   },
   {
     id: "conversations",
+    requiredTools: {
+      core: ["skills_read", "sessions_list", "sessions_history"],
+      knowledge: [
+        "knowledge_status",
+        "knowledge_plan_conversations",
+        "knowledge_finish_conversation",
+      ],
+    },
     title: "Learn from conversations",
     skill: "knowledge-ingest",
     icon: "messageSquare",
@@ -130,6 +156,10 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   },
   {
     id: "memory",
+    requiredTools: {
+      core: ["skills_read"],
+      knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
+    },
     title: "Learn from Memory",
     skill: "knowledge-ingest",
     icon: "brain",

@@ -1,14 +1,23 @@
 import Foundation
+import GRDB
+import os
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
 
 private actor SwitchTranscriptCache: OpenClawChatTranscriptCache {
     let read = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    private let store: OpenClawChatSQLiteTranscriptCache?
+
+    init(store: OpenClawChatSQLiteTranscriptCache? = nil) {
+        self.store = store
+    }
 
     func loadTranscript(sessionKey: String) async -> [OpenClawChatMessage] {
-        if sessionKey == "agent:main:next" { self.read.signal() }
-        return []
+        self.read.signal()
+        defer { self.finished.signal() }
+        return await self.store?.loadTranscript(sessionKey: sessionKey) ?? []
     }
 
     func loadSessions() async -> [OpenClawChatSessionEntry] {
@@ -58,6 +67,44 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertEqual(precedingLeaf, "leaf-before-empty")
         let missingLeaf = await persist(Array(repeating: nil, count: 200))
         XCTAssertEqual(missingLeaf, "leaf-before-empty")
+    }
+
+    func testRapidSwitchOnlyQueriesTheFinalTranscript() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = SwitchTranscriptCache(store: databases.store(gatewayID: "switch-test"))
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: LocalFixtureChatTransport(fixture: .appleReviewDemo),
+            transcriptCache: cache)
+        defer { model.detachTransport() }
+
+        let releaseQueue = DispatchSemaphore(value: 0)
+        defer { releaseQueue.signal() }
+        let reads = OSAllocatedUnfairLock(initialState: [String]())
+        databases.cacheQueue.asyncWriteWithoutTransaction { db in
+            db.trace { @Sendable event in
+                if case let .statement(statement) = event, statement.sql.contains("FROM cached_messages") {
+                    let sql = statement.expandedSQL
+                    reads.withLock { $0.append(sql) }
+                }
+            }
+            _ = releaseQueue.wait(timeout: .now() + 10)
+        }
+
+        for key in ["agent:main:a", "agent:main:b", "agent:main:a"] {
+            model.switchSession(to: key)
+            XCTAssertEqual(cache.read.wait(timeout: .now() + 2), .success)
+        }
+        releaseQueue.signal()
+        for _ in 0..<3 {
+            XCTAssertEqual(cache.finished.wait(timeout: .now() + 2), .success)
+        }
+        let executed = reads.withLock { $0 }
+        XCTAssertEqual(executed.count, 1, "Only the latest selection should reach SQLite")
+        XCTAssertTrue(executed.last?.contains("'agent:main:a'") == true)
     }
 
     func testSwitchStartsTranscriptReadBeforeTheMainActorYields() {

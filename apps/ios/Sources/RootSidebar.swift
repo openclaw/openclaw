@@ -469,7 +469,7 @@ struct RootSidebar: View {
     }
 
     private func visibleSessionSections(categories: [String]) -> [ChatSessionSidebarModel.Section] {
-        RootSidebarModel.sections(
+        self.model.sections(.init(
             sessions: self.model.sessions,
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
@@ -481,7 +481,7 @@ struct RootSidebar: View {
             rosterIsComplete: self.model.isSessionRosterComplete,
             sessionRoutingContract: self.appModel.chatSessionRoutingContract,
             now: self.model.now,
-            personalPins: self.appModel.displayedSidebarPins)
+            personalPins: self.appModel.displayedSidebarPins))
     }
 
     struct SessionLayout: Equatable {

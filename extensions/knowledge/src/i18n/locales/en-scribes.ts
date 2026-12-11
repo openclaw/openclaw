@@ -183,6 +183,8 @@ export default {
     },
     sessionNotCreated: "Couldn’t confirm that the scribe’s session was created.",
     scheduleRequired: "An ongoing scribe needs a schedule.",
+    missingTools:
+      "This agent cannot run this scribe. Required tools are unavailable: {tools}. Choose an agent with these tools enabled, or ask an administrator to review its tool policy. Nothing was started.",
     actionFailed: "Couldn’t complete this action.",
     refusals: {
       stopped: "Couldn’t start the run because the scheduler is stopped.",

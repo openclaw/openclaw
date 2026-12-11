@@ -1,5 +1,6 @@
 import GRDB
 import OpenClawKit
+import os
 import SwiftUI
 import UIKit
 import Vision
@@ -199,6 +200,7 @@ final class SidebarStartupPinsTests: XCTestCase {
             gatewayID: gateway)
         defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
         let binding = try XCTUnwrap(app.sidebarCredentialBinding)
+        await app.prepareClientDatabases()
         let cache = try XCTUnwrap(app.makeChatOfflineStore())
         let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
         let account = GatewaySessionInfo(profileID: "viewer")
@@ -243,6 +245,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         let model = NodeAppModel()
         model.connectedGatewayID = UUID().uuidString
         model.gatewayDefaultAgentId = "main"
+        await model.prepareClientDatabases()
         let cache = try XCTUnwrap(model.makeChatOfflineStore())
         let rows = (0..<2000).map { index in
             OpenClawChatSessionEntry(key: "agent:main:session-\(index)", kind: "direct", updatedAt: Double(index))
@@ -285,6 +288,7 @@ final class SidebarStartupPinsTests: XCTestCase {
             return .init(sessions: [recent, pin], isCached: false)
         }
         await drawer.refresh(appModel: model) { _ in IOSSidebarPins(entries: ["session:\(pin.key)"]) }
+        await model.prepareClientDatabases()
         let cache = try XCTUnwrap(model.makeChatOfflineStore())
         // This is the same cache operation the chat's bounded sessions.list response calls.
         await cache.storeSessions([recent], agentID: "main")
@@ -380,7 +384,10 @@ final class SidebarStartupPinsTests: XCTestCase {
             prefsRead.open()
             return prior
         }
-        XCTAssertEqual(app.displayedSidebarPins?.orderedKeys, [], "The held roster must preserve the acknowledged unpin")
+        XCTAssertEqual(
+            app.displayedSidebarPins?.orderedKeys,
+            [],
+            "The held roster must preserve the acknowledged unpin")
         await checkRelaunch(pins: [])
         server.requestHandler = { _, method, _ in
             guard method == "users.prefs.get" else { return nil }
@@ -393,6 +400,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         await checkRelaunch(pins: [])
         XCTAssertTrue(drawer.isSessionRosterComplete)
 
+        await app.prepareClientDatabases()
         let store = try XCTUnwrap(app.makeChatOfflineStore())
         // Delete this gateway's saved roster as soon as the pin update's first transaction commits.
         try await store.databases.cacheQueue.writeWithoutTransaction { db in
@@ -421,7 +429,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         let principal = try CloudflareAccessPrincipal.verified(
             from: CloudflareAccessTestTokens().session(application: application))
         let origin = application.origin
-        let url = URL(string: "wss://gateway.example.test:8443")!
+        let url = try XCTUnwrap(URL(string: "wss://gateway.example.test:8443"))
         XCTAssertTrue(GatewaySettingsStore.upsertGatewayRegistryEntry(
             .init(
                 stableID: gateway,
@@ -446,6 +454,7 @@ final class SidebarStartupPinsTests: XCTestCase {
             profile: .primary))
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.deviceAuthGatewayID = gateway
+        let ingressIsCurrent = OSAllocatedUnfairLock(initialState: true)
         let config = GatewayConnectConfig(
             url: url,
             stableID: gateway,
@@ -459,7 +468,7 @@ final class SidebarStartupPinsTests: XCTestCase {
                 revision: 1,
                 registrationID: UUID(),
                 headers: { _ in [:] },
-                isCurrent: { true },
+                isCurrent: { ingressIsCurrent.withLock { $0 } },
                 dashboardCookie: { _ in nil },
                 checkResponse: { _ in },
                 load: { request, operation in try await operation(request) }))
@@ -467,6 +476,10 @@ final class SidebarStartupPinsTests: XCTestCase {
         warm.activeGatewayConnectConfig = config
         warm.selectedAgentId = "main"
         let binding = try XCTUnwrap(warm.sidebarCredentialBinding)
+        ingressIsCurrent.withLock { $0 = false }
+        XCTAssertNil(warm.sidebarCredentialBinding, "An expired ingress cannot select the saved sidebar")
+        ingressIsCurrent.withLock { $0 = true }
+        await warm.prepareClientDatabases()
         let store = try XCTUnwrap(warm.makeChatOfflineStore())
         let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
         await store.storeSidebarSessions(
@@ -518,7 +531,7 @@ final class SidebarStartupPinsTests: XCTestCase {
 
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
-            try await exerciseDrawer(scheme: scheme)
+            try await self.exerciseDrawer(scheme: scheme)
         }
     }
 
@@ -665,10 +678,9 @@ final class SidebarStartupPinsTests: XCTestCase {
             selectDestination: { _ in },
             selectSession: { _ in },
             openPagesEditor: {},
-            openSearch: {}
-        )
-        .environment(app).environment(controller).defaultAppStorage(defaults)
-        .environment(\.colorScheme, scheme)
+            openSearch: {})
+            .environment(app).environment(controller).defaultAppStorage(defaults)
+            .environment(\.colorScheme, scheme)
         let host = UIHostingController(rootView: sidebar)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 340, height: 850))
         host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
@@ -742,8 +754,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         attach(dropped, "dropped")
         XCTAssertTrue(
             try Self.words(in: Self.labels(in: dropped)).contains("Atlas"),
-            "Between reconnect attempts, show the cached roster"
-        )
+            "Between reconnect attempts, show the cached roster")
     }
 
     private static func labels(in image: UIImage) throws -> [String: CGRect] {

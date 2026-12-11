@@ -172,7 +172,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sessions-controls a.sessions-new-session.btn.primary {
+.sessions-controls a.sessions-new-session.btn.primary,
+.sessions-controls button.worktrees-new.btn.primary {
   height: 36px;
   margin-inline-start: 4px;
   padding: 0 12px;
@@ -182,10 +183,10 @@
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
-  cursor: pointer;
 }
 
-.sessions-controls .sessions-new-session svg {
+.sessions-controls .sessions-new-session svg,
+.sessions-controls .worktrees-new svg {
   width: 16px;
   height: 16px;
   stroke-width: 2.25px;
@@ -360,7 +361,7 @@
   font-size: 9px;
 }
 
-a.session-row__main {
+.session-row__main {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -368,10 +369,9 @@ a.session-row__main {
   min-width: 0;
   color: inherit;
   text-decoration: none;
-  cursor: pointer;
 }
 
-.session-row__main::after {
+a.session-row__main::after {
   content: "";
   position: absolute;
   z-index: 0;
@@ -432,7 +432,7 @@ a.session-row__main {
 
 .session-row__fact + .session-row__fact::before {
   content: "·";
-  margin-inline: 6px;
+  margin-inline: 6px 2px;
   opacity: 0.7;
 }
 
@@ -530,6 +530,72 @@ a.session-row__main {
 .session-row:not(.session-row--selecting):focus-within .session-row__main,
 .session-row--menu-open .session-row__main {
   padding-inline-end: 28px;
+}
+
+.worktrees-count {
+  margin-inline-start: 6px;
+  opacity: 0.75;
+}
+
+.worktrees-cleanup {
+  margin-inline-start: auto;
+}
+
+.worktree-row__icon {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--icon-interactive);
+}
+
+.worktree-row__name {
+  display: flex;
+  mask-image: none;
+}
+
+.worktree-row__name > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+a.worktree-row__owner {
+  color: var(--muted-strong);
+}
+
+a.worktree-row__owner:hover,
+a.worktree-row__owner:focus-visible {
+  text-decoration: underline;
+}
+
+.worktree-row__warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--warn);
+}
+
+.session-row__end .worktree-row__restore.btn.btn--sm {
+  height: 28px;
+  padding: 0 12px;
+  border-color: var(--border-hover);
+  border-radius: 8px;
+  background: none;
+  color: var(--text-strong);
+  font-size: 13px;
+  pointer-events: auto;
+}
+
+.session-row__end .worktree-row__restore.btn.btn--sm:hover:where(:not(:disabled)) {
+  background: var(--surface-hover);
+}
+
+.session-row__actions .worktree-row__retry {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--muted-strong);
+  font-size: 13px;
 }
 
 .session-row--join-top::before {
@@ -752,7 +818,8 @@ a.session-row__main {
     opacity: 1;
   }
 
-  .session-row__archive {
+  .session-row__archive,
+  .session-row__actions .worktree-row__hover {
     display: none;
   }
 
@@ -1083,7 +1150,7 @@ a.session-row__main {
 }
 
 @media (max-width: 640px) {
-  openclaw-sessions-page .hub-page-header .page-subtitle {
+  :is(openclaw-sessions-page, openclaw-worktrees-page) .hub-page-header .page-subtitle {
     display: none;
   }
 
@@ -1098,18 +1165,18 @@ a.session-row__main {
     display: none;
   }
 
-  openclaw-sessions-page
+  :is(openclaw-sessions-page, openclaw-worktrees-page)
     .content-header.hub-page-header--stacked.sessions-hub-header
     .hub-page-header__tabs {
     min-width: 0;
     margin-block-start: 0;
   }
 
-  openclaw-sessions-page .sessions-hub-header .hub-tabs {
+  :is(openclaw-sessions-page, openclaw-worktrees-page) .sessions-hub-header .hub-tabs {
     gap: 0;
   }
 
-  openclaw-sessions-page .sessions-hub-header .hub-tab {
+  :is(openclaw-sessions-page, openclaw-worktrees-page) .sessions-hub-header .hub-tab {
     flex: 1 1 0;
     justify-content: center;
     padding: 12px 0 13px;
@@ -1168,6 +1235,12 @@ a.session-row__main {
     order: 3;
     flex: 1 1 auto;
     margin-inline-start: 0;
+  }
+
+  .sessions-controls .worktrees-cleanup,
+  .sessions-controls button.worktrees-new.btn.primary {
+    height: 40px;
+    font-size: 15px;
   }
 
   .sessions-state__option {

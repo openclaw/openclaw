@@ -73,6 +73,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const byParent = new Map<string, Set<string>>(),
     byKey = new Map<string, Set<string>>();
   const indexes = { byStore, byAgent, byParent, byKey };
+  let catalogOrder = 0;
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
@@ -233,6 +234,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   }
   function put(row: records.Row) {
     const previous = rows.get(records.identity(row));
+    row.catalogOrder = previous?.catalogOrder ?? catalogOrder++;
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
@@ -848,6 +850,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     isCurrent,
     ...entrySelection,
+    catalogCandidateKeys: (
+      scopes: Parameters<typeof rowIdentities.readSessionCatalogCandidateKeys>[2],
+    ) => rowIdentities.readSessionCatalogCandidateKeys(rows, byKey, scopes),
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),
     snapshot: (query: records.Lookup, options: records.SnapshotOptions = {}) =>

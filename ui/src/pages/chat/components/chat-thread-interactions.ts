@@ -235,7 +235,7 @@ export type ChatThreadProps = Omit<
     ) => void;
     resolveHomeAgentSelection?: (
       sourceNode?: Node | null,
-    ) => ((selection: ChatSelectionSource) => void) | undefined;
+    ) => ((selection: ChatSelectionSource, anchorRect: DOMRect) => void) | undefined;
     onCompanionSelection?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
     onNewSessionSelection?: (selection: ChatSelectionSource) => void;
     /** Shows one of the session's subagents. */
