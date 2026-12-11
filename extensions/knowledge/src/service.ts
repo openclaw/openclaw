@@ -560,7 +560,7 @@ export function createKnowledgeService(
                   return {
                     completed: [],
                     nextAction:
-                      "Retry this file. In date_clause, quote only the event being dated and its date from result.excerpt. Keep any deadline or validity wording. If the date belongs to another event, remove it from both the claim text and its date fields.",
+                      "Retry this file. Copy date_clause word for word from the verified excerpt, including the event, its date and any deadline or validity wording. If the whole excerpt is the right clause, copy it unchanged. If the date belongs to another event, omit it from both the claim text and its date fields.",
                   };
                 }
                 let counts;
@@ -647,13 +647,19 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        if ("nextAction" in result) {
-          return result;
-        }
         const contextWindow = tool.toolBindings?.knowledge_memory_import_context_window;
         const budget = resolveToolResultBudget(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
+        if ("nextAction" in result) {
+          if (suppliedPassage && budget) {
+            const retry = { ...result, excerpt: suppliedPassage };
+            if (toolResultFitsBudget(JSON.stringify(retry), budget)) {
+              return retry;
+            }
+          }
+          return result;
+        }
         const output =
           savedMemoryImport && "files" in result && result.files
             ? { ...result, files: result.files.map(({ path }) => ({ path })) }

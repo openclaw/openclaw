@@ -666,7 +666,8 @@ it("saves paraphrases with their own verified date clauses and recovers an older
   const flight = "The Aster flight was canceled";
   const hotel = "the Bracken hotel closed on April 18, 2023.";
   const meeting = "Alice and Bob met on March 2, 2022.";
-  const excerpt = orchard + " " + flight + " and " + hotel + " " + meeting;
+  const cedar = "The Cedar board assembled.";
+  const excerpt = orchard + " " + flight + " and " + hotel + " " + meeting + " " + cedar;
   const { f, run, check, hits, key, checkpoints } = await registerMemoryImport(() => ({
     entries: [],
   }));
@@ -680,11 +681,29 @@ it("saves paraphrases with their own verified date clauses and recovers an older
     ...(date_clause && { date_clause }),
   });
   const summary = event("The Orchard committee held its meeting.", "2022-03-02");
-  for (const date_clause of [undefined, "on March 2, 2022"]) {
+  const reworded = await run({
+    operation: "complete",
+    file,
+    result: {
+      excerpt: meeting,
+      items: [event("Alice met with Bob.", "2022-03-02", "Alice met with Bob on March 2, 2022")],
+    },
+  });
+  expect(reworded.completed, "A reworded citation must leave the file pending").toEqual([]);
+  expect(reworded).toMatchObject({
+    excerpt: meeting,
+    nextAction: expect.stringContaining("date_clause"),
+  });
+
+  for (const item of [
+    summary,
+    event(summary.text, summary.occurred_at, "on March 2, 2022"),
+    event(cedar, "2022-03-02", "The Cedar board met on March 2, 2022."),
+  ]) {
     const incomplete = await run({
       operation: "complete",
       file,
-      result: { excerpt, items: [event(summary.text, summary.occurred_at, date_clause)] },
+      result: { excerpt, items: [item] },
     });
     expect(incomplete).toMatchObject({
       completed: [],
@@ -714,7 +733,7 @@ it("saves paraphrases with their own verified date clauses and recovers an older
         event("The Aster flight never departed.", "2023-04-18", flight),
         event("The Bracken hotel closed", "2023-04-18", compound),
         event("Bracken lodging shut its doors.", "2023-04-18", hotel),
-        event("The Cedar board assembled.", "2022-03-02", "The Cedar board met on March 2, 2022."),
+        { kind: "event", text: cedar },
       ],
     },
   });

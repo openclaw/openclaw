@@ -207,8 +207,11 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
   }
   function supports(value: string, field: ClaimDateField): boolean | "need-clause" {
     const relevant = source.filter((d) => d.field === field && supportsValue(d.value, value));
-    if (!relevant.length || !assertion || (clause && !spans.length)) {
+    if (!relevant.length || !assertion) {
       return false;
+    }
+    if (clause && !spans.length) {
+      return "need-clause";
     }
     let missingEvent = false;
     let matched = false;
@@ -409,6 +412,7 @@ export const MemoryImportProgressOutput = Type.Object({
     maxItems: MEMORY_IMPORT_CHECK_LIMIT,
   }),
   nextAction: Type.Optional(Type.String()),
+  excerpt: Type.Optional(RememberInput.properties.excerpt),
   nextCall: Type.Optional(
     Type.Object(
       {
