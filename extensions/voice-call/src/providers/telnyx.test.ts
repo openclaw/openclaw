@@ -320,7 +320,7 @@ describe("TelnyxProvider noise suppression", () => {
   const SUPPRESSION_START = request("suppression_start", {
     direction: "outbound",
     noise_suppression_engine: "Krisp",
-    noise_suppression_engine_config: { model: "krisp-viva-tel-lite-v1.kef" },
+    noise_suppression_engine_config: { model: "krisp-viva-tel-v2.kef" },
   });
 
   /** Answer every Telnyx request with a 200 unless `fail` supplies a response or error. */

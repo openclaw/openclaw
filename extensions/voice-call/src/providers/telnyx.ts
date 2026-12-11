@@ -39,7 +39,7 @@ const NOISE_SUPPRESSION_START_TIMEOUT_MS = 5_000;
 const NOISE_SUPPRESSION_START_FIELDS = {
   direction: "outbound",
   noise_suppression_engine: "Krisp",
-  noise_suppression_engine_config: { model: "krisp-viva-tel-lite-v1.kef" },
+  noise_suppression_engine_config: { model: "krisp-viva-tel-v2.kef" },
 } as const;
 
 const HANGUP_REASONS = new Map<string, EndReason>([

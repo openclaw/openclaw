@@ -107,7 +107,7 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
         command_id: expect.stringMatching(/^openclaw-suppression-/),
         direction: "outbound",
         noise_suppression_engine: "Krisp",
-        noise_suppression_engine_config: { model: "krisp-viva-tel-lite-v1.kef" },
+        noise_suppression_engine_config: { model: "krisp-viva-tel-v2.kef" },
       },
     },
     {

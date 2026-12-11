@@ -265,7 +265,7 @@ to turn it on.
 }
 ```
 
-- It runs Krisp with its telephony model (`krisp-viva-tel-lite-v1.kef`) on the audio received from the caller, which reduces background noise and nearby voices before the realtime model hears them. The engine, model, and direction are fixed.
+- It runs Krisp with its telephony model (`krisp-viva-tel-v2.kef`) on the audio received from the caller, which reduces background noise and nearby voices before the realtime model hears them. The engine, model, and direction are fixed.
 - Telnyx bills noise suppression per minute for each call leg, on top of the call itself. See [Telnyx Voice API pricing](https://telnyx.com/pricing/voice-api).
 - Set the number's own noise suppression to `disabled` in Telnyx first (Mission Control Portal, Voice, Phone Numbers, the number, Settings, or `PATCH /v2/phone_numbers/{id}/voice`). A number-level setting engages Telnyx's default engine at answer, and a later `suppression_start` collides with it; Telnyx returns a 500 for that collision rather than a clean 422.
 - Telnyx rejects noise suppression while media streaming is active, so Voice Call answers these calls without the stream, starts suppression, and then starts streaming with the same stream settings.
