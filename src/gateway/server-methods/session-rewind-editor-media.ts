@@ -14,8 +14,9 @@ export async function resolveEditorMediaAttachments(
   refs: Array<{ path: string; contentType: string; fileName?: string }> | undefined,
   cfg: OpenClawConfig,
   inline: readonly EditorAttachment[],
-  remainingWireBytes: number,
+  wireBudgetBytes: number,
 ): Promise<{ attachments: EditorAttachment[]; incomplete: boolean }> {
+  let remainingWireBytes = wireBudgetBytes;
   const policy = resolveChatAttachmentPolicy(cfg);
   const attachments: EditorAttachment[] = [];
   const metadataBytes = (attachment: Omit<EditorAttachment, "data">) =>

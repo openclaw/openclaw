@@ -583,7 +583,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     });
     showToast({
       message: t("chat.outboxRecoveryAttachmentMissing"),
-      anchor: this.element.querySelector(".agent-chat__composer-shell") ?? this.element,
+      anchor: this.composerShell ?? this.element,
       placement: "top-center",
       severity: "warning",
       durationMs: null,
