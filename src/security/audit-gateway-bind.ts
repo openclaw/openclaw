@@ -6,7 +6,6 @@ export function isAuditGatewayBindLoopback(gateway?: GatewayConfig): boolean {
   if (bind !== "custom") {
     return bind === "loopback";
   }
-  // Startup refuses a fallback for custom binds, so no local bindability probe is needed.
   const host = resolveCustomGatewayBindHost(gateway?.customBindHost);
   return host !== undefined && isLoopbackHost(host);
 }

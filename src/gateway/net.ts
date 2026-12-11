@@ -234,7 +234,6 @@ export function resolveRequestClientIpFromHeaders(
 
 export { isContainerEnvironment };
 
-/** Resolve the configured custom IPv4 address without probing local interfaces. */
 export function resolveCustomGatewayBindHost(customHost?: string): string | undefined {
   const host = customHost?.trim();
   return host && isValidIPv4(host) ? host : undefined;
