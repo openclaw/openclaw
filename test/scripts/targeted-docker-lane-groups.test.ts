@@ -154,7 +154,7 @@ it("moves one overflow base survivor into an ordinary slot only for the reduced 
     );
   const base = plan(32);
   expect(plan(48)).toEqual(base);
-  expect(base[63].docker_lanes).toMatch(/^ordinary-/u);
+  expect(base[63]?.docker_lanes).toMatch(/^ordinary-/u);
   const promoted = plan(64);
   expect(promoted.slice(0, 63)).toEqual(base.slice(0, 63));
   expect(cells(promoted.slice(63, 64))).toEqual([["openclaw@2026.10.35", "base"]]);
