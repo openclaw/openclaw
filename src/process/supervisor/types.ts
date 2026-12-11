@@ -1,8 +1,14 @@
 import type { WindowsJobExtinction } from "../../../scripts/lib/managed-windows-job.mts";
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
+import type { StopOutcome } from "./process-target-stop.js";
 
-export type ReleasedProcess = { pid: number; command?: string; ownedBySupervisor?: boolean };
+export type ReleasedProcess = {
+  pid: number;
+  command?: string;
+  ownedBySupervisor?: boolean;
+  startTime?: number;
+};
 
 /** Custody ended without signalling: these processes outlived their command. */
 export type ProcessRelease = { status: "released"; survivors: ReleasedProcess[] };
@@ -48,6 +54,8 @@ export type ManagedRun = {
   /** Join cleanup; unavailable Windows Job certification resolves with an uncertain outcome. */
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
   waitForSurvivors?: () => Promise<ReleasedProcess[] | undefined>;
+  waitForStop?: () => Promise<StopOutcome>;
+  stopTarget?: (target: ReleasedProcess) => Promise<StopOutcome>;
   cancel: (reason?: TerminationReason) => void;
   release?: () => Promise<ReleasedProcess[] | undefined>;
   /**
@@ -119,6 +127,8 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   wait: () => Promise<{ code: number | null; signal: WaitSignal }>;
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
   waitForSurvivors?: () => Promise<ReleasedProcess[] | undefined>;
+  waitForStop?: () => Promise<StopOutcome>;
+  stopTarget?: (target: ReleasedProcess) => Promise<StopOutcome>;
   /** Hand off a running root without signalling; undefined when cancellation already won. */
   release?: () => Promise<ReleasedProcess[] | undefined>;
   readonly cleanupResult?: ProcessCleanupResult;
@@ -235,6 +245,7 @@ export type OwnedRun = {
   cancel: (reason: TerminationReason) => void;
   release?: () => Promise<ReleasedProcess[] | undefined>;
   pending?: Promise<ManagedRun>;
+  waitForStop?: () => Promise<StopOutcome>;
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
   cleanupOwners: ScopeCleanupOwner[];
 };

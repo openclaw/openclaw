@@ -20,6 +20,13 @@ import {
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import { sendReservedProcessSignal, type ProcessSignalReservation } from "./process-signals.js";
+import {
+  isSameLiveProcess,
+  terminateProcessTarget,
+  KILL_CONFIRM_TIMEOUT_MS,
+  type StopOutcome,
+} from "./process-target-stop.js";
 import {
   closeFds,
   commandStdio,
@@ -40,6 +47,7 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
+import type { ReleasedProcess } from "./types.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
 declare const WORKER_DEPLOY_BUILD: boolean;
@@ -50,6 +58,8 @@ export function runServiceChildGroupAnchor(): void {
   let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
   let descendantsReaped = false;
   let retainedOwner = false;
+  const reservations = new Map<number, ProcessSignalReservation>();
+  const stopAttempt = createDeferredCore<StopOutcome>();
   let parentLineageClosed = false;
   let state: AnchorState = "starting";
   let sequence = 0;
@@ -149,6 +159,11 @@ export function runServiceChildGroupAnchor(): void {
         retirementReady.promise,
         delay(Math.max(0, deadline - monotonicNow())).then(() => false),
       ]);
+      stopAttempt.resolve(
+        acknowledged
+          ? { status: "stopped" }
+          : { status: "uncertain", reason: "Command cleanup acknowledgement unavailable" },
+      );
       finish(acknowledged ? 0 : 1);
       return;
     }
@@ -215,6 +230,37 @@ export function runServiceChildGroupAnchor(): void {
     await closeAuthority("lineage-lost", hardKill);
   };
 
+  const stopTarget = (target: ReleasedProcess): Promise<StopOutcome> => {
+    if (state === "closing") {
+      return stopAttempt.promise;
+    }
+    const reservation = reservations.get(target.pid);
+    if (
+      !retainedOwner ||
+      state !== "active" ||
+      target.startTime === undefined ||
+      !reservation ||
+      reservation.startTime !== target.startTime
+    ) {
+      return Promise.resolve({
+        status: "uncertain",
+        reason: "Original process owner or identity unavailable",
+      });
+    }
+    return (reservation.stopping ??= terminateProcessTarget(
+      target,
+      (signal) =>
+        subreaper?.signalTarget(target.pid, reservation, signal) ??
+        sendReservedProcessSignal(target.pid, reservation, signal),
+    ));
+  };
+
+  const reportUnconfirmedStop = async (reason: string) => {
+    const outcome: StopOutcome = { status: "uncertain", reason };
+    stopAttempt.resolve(outcome);
+    await send({ type: "stop-result", outcome });
+  };
+
   const requestCleanup = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     signal: "SIGTERM" | "SIGKILL" = "SIGTERM",
@@ -258,15 +304,52 @@ export function runServiceChildGroupAnchor(): void {
       }
       return;
     }
+    if (retainedOwner && !subreaper && !forceCleanup) {
+      const targets = [...reservations].flatMap(([pid, reservation]) =>
+        reservation.stopping
+          ? [{ pid, startTime: reservation.startTime, stopping: reservation.stopping }]
+          : [],
+      );
+      const outcomes = await Promise.race([
+        Promise.all(targets.map((target) => target.stopping)),
+        forceCleanupRequested.promise.then(() => []),
+      ]);
+      const unconfirmed = targets.filter((_, index) => outcomes[index]?.status === "uncertain");
+      if (!forceCleanup && unconfirmed.length > 0) {
+        await reportUnconfirmedStop(
+          "Target cleanup could not be confirmed before stopping the remaining command processes",
+        );
+      }
+      for (;;) {
+        if (
+          forceCleanup ||
+          (await Promise.all(unconfirmed.map(isSameLiveProcess))).every((live) => live === false)
+        ) {
+          break;
+        }
+        await Promise.race([delay(100, true), forceCleanupRequested.promise]);
+      }
+    }
     const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
     const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
-    if (!start.ownedWorker && !forceCleanup && rootExit && pendingOutput.size > 0) {
+    if (
+      !retainedOwner &&
+      !start.ownedWorker &&
+      !forceCleanup &&
+      rootExit &&
+      pendingOutput.size > 0
+    ) {
       // Preserve inherited diagnostics after root exit within the same cleanup budget.
       await Promise.race([rootSettledDone.promise, termGraceDone, forceCleanupRequested.promise]);
     }
     if (subreaper) {
       try {
+        let reported = false;
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
+          if (!reported && left(deadline + KILL_CONFIRM_TIMEOUT_MS) <= 0) {
+            reported = true;
+            await reportUnconfirmedStop("Command descendants did not exit after SIGKILL");
+          }
           // Yield so the runtime can consume its one direct root. Adopted children stay
           // with the native wait owner even after the caller gives up waiting.
           await delay(10, true);
@@ -306,6 +389,7 @@ export function runServiceChildGroupAnchor(): void {
       } catch (error) {
         // Failed native custody remains owned and unknown. Transport closure must
         // not turn a denied signal or failed durable write into a closing receipt.
+        await reportUnconfirmedStop(error instanceof Error ? error.message : String(error));
         await send({
           type: "result-error",
           error: error instanceof Error ? error.message : String(error),
@@ -457,9 +541,14 @@ export function runServiceChildGroupAnchor(): void {
       closeParentLineage();
       await send({
         type: "survivors",
-        survivors: subreaper
-          ? survivors.map((survivor) => ({ ...survivor, ownedBySupervisor: true }))
-          : survivors,
+        survivors: survivors.map((survivor) => {
+          if (!subreaper && !survivor.ownedBySupervisor) {
+            return survivor;
+          }
+          const startTime = getProcessInstanceStartTime(survivor.pid) ?? undefined;
+          reservations.set(survivor.pid, { startTime });
+          return { ...survivor, ownedBySupervisor: true, startTime };
+        }),
       });
       for (const release of releaseOutput) {
         void release();
@@ -481,6 +570,14 @@ export function runServiceChildGroupAnchor(): void {
         }
         await delay(1_000, true);
       }
+    }
+    const targetOutcomes = await Promise.all(
+      [...reservations.values()].flatMap((reservation) =>
+        reservation.stopping ? [reservation.stopping] : [],
+      ),
+    );
+    if (state !== "active" || targetOutcomes.some((outcome) => outcome.status === "uncertain")) {
+      return;
     }
     state = "closed";
     closingSequence = sequence + 1;
@@ -538,6 +635,16 @@ export function runServiceChildGroupAnchor(): void {
     if (message.type === "stdin-end") {
       inputEndRequested = true;
       finishInput?.();
+      return;
+    }
+    if (message.type === "target-stop") {
+      void stopTarget(message.target).then((outcome) =>
+        send({
+          type: "target-stop-result",
+          requestSequence: message.sequence,
+          outcome,
+        }),
+      );
       return;
     }
     if (message.type === "release") {
@@ -642,7 +749,7 @@ export function runServiceChildGroupAnchor(): void {
         if (!nativeOwner) {
           throw new Error("portable workers require their admitted host-native process owner");
         }
-        subreaper = nativeOwner.acquireLinuxChildSubreaper();
+        subreaper = nativeOwner.acquireLinuxChildSubreaper(reservations);
       } catch (error) {
         await reportStartupFailure(error);
         return;
@@ -652,7 +759,7 @@ export function runServiceChildGroupAnchor(): void {
       await send({
         type: "prepared",
         ...(next.retainOwnerOnRootExit && !next.detachedPayload
-          ? { retainOwnerOnRootExit: true }
+          ? { retainOwnerOnRootExit: true, targetStop: true }
           : {}),
       });
       await Promise.race([launchGrant.promise, retirementReady.promise]);

@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { BrokerError } from "../spawn-broker/protocol.js";
+import type { StopOutcome } from "./process-target-stop.js";
 import type { ReleasedProcess } from "./types.js";
 
 export type ServiceChildStart = {
@@ -43,6 +44,7 @@ export type ServiceChildStart = {
 );
 
 export type ServiceChildControlPayload =
+  | { type: "target-stop"; target: ReleasedProcess }
   | { type: "cancel"; signal: "SIGTERM" | "SIGKILL" }
   | { type: "stdin-end" }
   | { type: "worker-start" }
@@ -59,7 +61,9 @@ export type ServiceChildControlMessage = ServiceChildControlPayload & {
 };
 
 export type ServiceChildAnchorPayload =
-  | { type: "prepared"; retainOwnerOnRootExit?: true }
+  | { type: "prepared"; retainOwnerOnRootExit?: true; targetStop?: true }
+  | { type: "target-stop-result"; requestSequence: number; outcome: StopOutcome }
+  | { type: "stop-result"; outcome: StopOutcome }
   | { type: "stdin-closed" }
   | { type: "worker-message"; message: unknown }
   | {

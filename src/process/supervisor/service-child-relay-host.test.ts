@@ -1139,7 +1139,7 @@ it.each([
   const nativeKill = vi.spyOn(stub.child, "kill");
   const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
   const { emit } = relayPeer(stub);
-  emit({ type: "prepared", retainOwnerOnRootExit: true });
+  emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
   await nextTurn();
   expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toEqual(["launch"]);
   emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
@@ -1199,16 +1199,21 @@ it.each([
   adapter.dispose();
 });
 
-it.each(["linux", "darwin"] as const)(
-  "refuses an unsupported retained owner before launching its payload on %s",
-  async (platform) => {
+it.each([
+  ["linux", undefined],
+  ["linux", true],
+  ["darwin", undefined],
+  ["darwin", true],
+] as const)(
+  "refuses an unsupported retained target owner before launching its payload on %s (retained=%s)",
+  async (platform, retained) => {
     const stub = mockWritableRelay(platform);
     const writes = vi.spyOn(stub.control, "write");
     const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
     void starting.catch(() => {});
     const { start, emit } = relayPeer(stub);
     expect(start.type).toBe("prepare");
-    emit({ type: "prepared" });
+    emit({ type: "prepared", retainOwnerOnRootExit: retained });
     await nextTurn();
     expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toEqual(["cancel"]);
     emit({
@@ -1228,5 +1233,112 @@ it.each(["linux", "darwin"] as const)(
     expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).not.toContain(
       "launch",
     );
+  },
+);
+
+it.each(["manual-first", "stop-first", "control-lost"] as const)(
+  "separates the retained %s Stop attempt from live custody",
+  async (order) => {
+    const stub = mockWritableRelay("darwin");
+    const writes = vi.spyOn(stub.control, "write");
+    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
+    const { emit } = relayPeer(stub);
+    emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
+    await nextTurn();
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    const adapter = await starting;
+    const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
+    emit({ type: "root-result", code: 0, signal: null });
+    emit({ type: "survivors", survivors: [target] });
+    stub.stdout.end();
+    stub.stderr.end();
+    await adapter.wait();
+    await adapter.waitForSurvivors!();
+    const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
+    const frames = () => writes.mock.calls.map(([frame]) => JSON.parse(String(frame)));
+    if (order === "stop-first") {
+      adapter.kill("SIGTERM");
+    }
+    const first = adapter.stopTarget!(target);
+    const concurrent = adapter.stopTarget!(target);
+    expect(first).toBe(concurrent);
+    if (order === "manual-first") {
+      adapter.kill("SIGTERM");
+    }
+    await nextTurn();
+    expect(frames().filter((frame) => frame.type === "target-stop")).toHaveLength(
+      order === "stop-first" ? 0 : 1,
+    );
+    const uncertain = {
+      status: "uncertain" as const,
+      reason: "synthetic target observation unavailable",
+    };
+    if (order === "control-lost") {
+      closeStub(stub);
+      await expect(first).resolves.toMatchObject({ status: "uncertain" });
+      await expect(extinction).rejects.toThrow("cleanup identity lost");
+      await expect(adapter.stopTarget!(target)).resolves.toMatchObject({ status: "uncertain" });
+    } else {
+      emit({ type: "stop-result", outcome: uncertain });
+      await expect(adapter.waitForStop!()).resolves.toEqual(uncertain);
+      await expect(first).resolves.toEqual(uncertain);
+      expect(settled).not.toHaveBeenCalled();
+      await expect(adapter.release!()).resolves.toBeUndefined();
+      expect(frames().some((frame) => frame.type === "release")).toBe(false);
+      closeStub(stub);
+      await expect(extinction).rejects.toThrow("cleanup identity lost");
+      await expect(adapter.waitForStop!()).resolves.toEqual(uncertain);
+    }
+    adapter.dispose();
+  },
+);
+
+it.each(["stopped", "uncertain"] as const)(
+  "keeps accepted target cleanup across a %s one-shot handoff",
+  async (status) => {
+    const stub = mockWritableRelay("darwin");
+    stub.child.unref = vi.fn();
+    const writes = vi.spyOn(stub.control, "write");
+    const frames = () => writes.mock.calls.map(([frame]) => JSON.parse(String(frame)));
+    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
+    const { emit } = relayPeer(stub);
+    emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
+    await nextTurn();
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    const adapter = await starting;
+    const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
+    emit({ type: "root-result", code: 0, signal: null });
+    emit({ type: "survivors", survivors: [target] });
+    stub.stdout.end();
+    stub.stderr.end();
+    await adapter.wait();
+    await adapter.waitForSurvivors!();
+    const stopped = adapter.stopTarget!(target);
+    const released = adapter.release!();
+    const [extinction, extinct] = observeSettlement(adapter.waitForExtinction());
+    await nextTurn();
+    expect(frames().some((frame) => frame.type === "release")).toBe(false);
+    const request = frames().find((frame) => frame.type === "target-stop");
+    expect(request).toBeDefined();
+    emit({
+      type: "target-stop-result",
+      requestSequence: request.sequence,
+      outcome: status === "stopped" ? { status } : { status, reason: "target remains" },
+    });
+    await expect(stopped).resolves.toMatchObject({ status });
+    await nextTurn();
+    if (status === "stopped") {
+      expect(frames().some((frame) => frame.type === "release")).toBe(true);
+      emit({ type: "released", survivors: [{ pid: 1237 }] });
+      await expect(released).resolves.toEqual([{ pid: 1237 }]);
+      await expect(extinction).resolves.toMatchObject({ status: "released" });
+    } else {
+      await expect(released).resolves.toBeUndefined();
+      expect(extinct).not.toHaveBeenCalled();
+      expect(frames().some((frame) => frame.type === "release")).toBe(false);
+      closeStub(stub);
+      await expect(extinction).rejects.toThrow("cleanup identity lost");
+    }
+    adapter.dispose();
   },
 );

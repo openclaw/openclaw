@@ -516,3 +516,71 @@ it.each(["uncertain", "rejected"] as const)(
     await expect.soft(fresh.settle()).resolves.toBeUndefined();
   },
 );
+
+it.each(["extinct", "lost"] as const)(
+  "settles an uncertain retained Stop attempt before the owner becomes %s",
+  async (terminal) => {
+    vi.useFakeTimers();
+    const extinction = createDeferred<ProcessExtinctionResult>();
+    const attempted = createDeferred<{ status: "uncertain"; reason: string }>();
+    const abort = new AbortController();
+    const established = createDeferred();
+    const finishTurn = createDeferred();
+    const session = makeSession({ id: "bounded-attempt", cleanupMs: 60_000 });
+    const identity = {
+      runId: session.id,
+      sessionId: session.id,
+      sessionKey: session.id,
+      agentId: "bounded",
+    };
+    let owners: ReturnType<typeof captureExecRequestOwners>;
+    const turn = withExecRequestTurn({ identity, abortSignal: abort.signal }, async () => {
+      owners = captureExecRequestOwners(identity)!;
+      Object.assign(session, withExecRequestOwners({}, owners), {
+        scopeKey: identity.sessionKey,
+        agentId: identity.agentId,
+      });
+      const run: ManagedRun = {
+        runId: session.id,
+        startedAtMs: Date.now(),
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        wait: vi.fn<ManagedRun["wait"]>(),
+        cancel: vi.fn(),
+        waitForExtinction: () => extinction.promise,
+        waitForStop: () => attempted.promise,
+      };
+      adoptExecSurvivors(session, [], run);
+      markExited(session, 0, null, "completed");
+      established.resolve();
+      await finishTurn.promise;
+    });
+    await established.promise;
+    const cancellation = captureExecRequestCancellation({ runId: session.id });
+    expect(cancellation.cancel()).toBe(true);
+    finishTurn.resolve();
+    const stop = expect(cancellation.settle()).rejects.toThrow(
+      "command cleanup could not be confirmed",
+    );
+    attempted.resolve({ status: "uncertain", reason: "target still unconfirmed" });
+    await stop;
+    await turn;
+    expect(owners![0]!.pendingProcesses.size).toBe(0);
+    expect(owners![0]!.cleanupUncertain).toBe(true);
+    expect(session.requestCleanup!.active).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getFinishedSession(session.id)).toBeUndefined();
+    expect(listExecSessionsForCancellation()).toContain(session);
+    await expect(stopSessionExecProcesses([session.id], () => {})).rejects.toThrow(
+      "cleanup is still draining",
+    );
+    if (terminal === "lost") {
+      extinction.reject(new Error("control lost"));
+    } else {
+      extinction.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.requestCleanup!.active).toBe(false);
+    expect(owners![0]!.cleanupUncertain).toBe(true);
+    expect(listExecSessionsForCancellation()).not.toContain(session);
+  },
+);

@@ -142,7 +142,7 @@ function adoptSurvivor(
           );
         }
         for (const owner of owners ?? []) {
-          owner.cleanupUncertain = outcome.status === "uncertain";
+          owner.cleanupUncertain ||= outcome.status === "uncertain";
         }
         return outcome;
       })().finally(() => {
@@ -211,6 +211,13 @@ export function adoptExecSurvivors(
           }
           retainedRun.cancel();
           try {
+            if (retainedRun.waitForStop) {
+              const outcome = await retainedRun.waitForStop();
+              if (outcome.status === "uncertain") {
+                throw new Error(outcome.reason);
+              }
+              return outcome;
+            }
             const result = await extinction;
             if (result?.status === "released") {
               throw new Error("Command ownership was released without stopping its survivors");
@@ -233,14 +240,21 @@ export function adoptExecSurvivors(
           }
         })()),
       release: () => retainedRun.release?.() ?? Promise.resolve(undefined),
+      stopTarget: (target) =>
+        retainedRun.stopTarget?.(target) ??
+        Promise.resolve({
+          status: "uncertain",
+          reason: "Original process owner unavailable",
+        }),
     };
     parent.requestCleanup = requestCleanup;
     const signal = execRequestAbortSignal(owners);
     const cancel = () => {
-      void requestCleanup!.stop();
+      const attempt = requestCleanup!.stop().then(() => {});
+      retainExecRequestProcess(owners, attempt);
     };
     signal?.addEventListener("abort", cancel, { once: true });
-    const settlement = extinction
+    void extinction
       .then((result) => {
         if (result?.status === "uncertain") {
           markCleanupUncertain();
@@ -253,7 +267,6 @@ export function adoptExecSurvivors(
           settleExecSessionFinalization(parent);
         }
       });
-    retainExecRequestProcess(owners, settlement);
     if (signal?.aborted) {
       cancel();
     }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { expectCollected } from "../../test-utils/retention.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { getProcessCleanupBudget, runWithProcessCleanupBudget } from "./cleanup-budget.js";
 import { createProcessSupervisor } from "./supervisor.js";
 import { createStubChildAdapter, type StubChildAdapter } from "./supervisor.test-support.js";
 import type { SpawnInput } from "./types.js";
@@ -921,4 +922,44 @@ describe("process supervisor", () => {
     await replacement.wait();
     await supervisor.shutdown();
   });
+});
+
+it("keeps retained grace with its owner while a later hard budget and memory force stay independent", async () => {
+  vi.useFakeTimers();
+  const { adapter, extinction } = owned();
+  const attempted = createDeferred<{ status: "uncertain"; reason: string }>();
+  adapter.waitForSurvivors = async () => [];
+  adapter.waitForStop = () => attempted.promise;
+  const observedBudgets: Array<ReturnType<typeof getProcessCleanupBudget>> = [];
+  const kill = adapter.kill;
+  vi.spyOn(adapter, "kill").mockImplementation((signal) => {
+    observedBudgets.push(getProcessCleanupBudget());
+    kill(signal);
+  });
+  const run = await spawn({
+    scopeKey: "retained-budget",
+    releaseOnRootExit: true,
+    retainOwnerOnRootExit: true,
+  });
+  adapter.settle(0);
+  await run.wait();
+  run.cancel();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"]]);
+  attempted.resolve({ status: "uncertain", reason: "target exit unconfirmed" });
+  const closeScope = supervisor.acquireScopeCleanup("retained-budget", {
+    processTree: "owned-only",
+  });
+  await expect(closeScope()).rejects.toThrow("target exit unconfirmed");
+  expect(adapter.disposeMock).not.toHaveBeenCalled();
+  const budget = { deadline: performance.now() + 1_000, warn: vi.fn() };
+  runWithProcessCleanupBudget(budget, () => run.cancel());
+  expect(observedBudgets.at(-1)).toBe(budget);
+  expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"], ["SIGTERM"]]);
+  run.cancel("memory-limit");
+  expect(adapter.killMock.mock.calls.at(-1)).toEqual(["SIGKILL"]);
+  extinction.resolve();
+  await run.waitForExtinction!();
+  expect(adapter.disposeMock).toHaveBeenCalledOnce();
+  await supervisor.shutdown();
 });

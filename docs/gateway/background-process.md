@@ -323,7 +323,17 @@ after TERM grace can receive KILL directly. On macOS it signals the original
 group, including forks during grace, not escaped processes. Tracking observed
 escapees remains separate. A listed survivor's `process kill` stops only that
 process. Lost owner/control means unconfirmed cleanup, never PID-based recovery.
-A one-shot CLI deliberately releases survivors. Timeout, pre-completion
+Manual kill and request Stop share the original owner's signal reservation. On
+macOS, Stop waits for an already accepted manual kill to confirm that its target
+is gone before signaling the remaining group, which then receives its full normal
+TERM grace. This can add the remaining manual-cleanup time to Stop. If the target's
+exit cannot be confirmed, Stop reports cleanup unconfirmed and keeps custody;
+it does not send another TERM to that target or hard-kill siblings that have not
+received TERM. The owner preserves this uncertainty even if its control channel
+is lost. Explicit force, memory protection, and hard shutdown budgets remain
+separate authorities.
+A one-shot CLI deliberately releases survivors, but cannot discard an accepted
+manual cleanup whose result is still unconfirmed. Timeout, pre-completion
 cancellation, and failed launch keep their existing tree cleanup.
 Scopes that require full cleanup (the local TUI shell and managed workers) also still stop
 everything when the command exits. To continue ordinary work across turns, let the

@@ -16,6 +16,7 @@ import {
 } from "../spawn-broker/relay-integration.js";
 import { createProcessAdapterEvents } from "./adapters/process-events.js";
 import { getInheritedProcessLineageFds } from "./inherited-process-lineage.js";
+import type { StopOutcome } from "./process-target-stop.js";
 import {
   createCleanupExpiryError,
   createServiceChildCleanupDeadline,
@@ -150,6 +151,28 @@ export async function createServiceChildRelayAdapter(
 
   let state: "starting" | "active" | "closing" | "closed" | "identity-lost" = "starting";
   let retainedOwner = false;
+  const stopAttempt = createDeferredCore<StopOutcome>();
+  const targetStops = new Map<
+    number,
+    {
+      target: ReleasedProcess;
+      completion: ReturnType<typeof createDeferredCore<StopOutcome>>;
+    }
+  >();
+  void cleanup.promise.then(
+    () =>
+      stopAttempt.resolve(
+        handOff.receipt
+          ? { status: "uncertain", reason: "Command ownership was released" }
+          : { status: "stopped" },
+      ),
+    (error: unknown) => stopAttempt.resolve({ status: "uncertain", reason: String(error) }),
+  );
+  void stopAttempt.promise.then((outcome) => {
+    for (const { completion } of targetStops.values()) {
+      completion.resolve(outcome);
+    }
+  });
   const survivors = createDeferredCore<ReleasedProcess[] | undefined>();
   void cleanup.promise.then(() => survivors.resolve(undefined), survivors.reject);
   void survivors.promise.catch(() => {});
@@ -511,7 +534,7 @@ export async function createServiceChildRelayAdapter(
     }
     inboundSequence = message.sequence;
     if (message.type === "prepared" && state === "starting" && start.type === "prepare") {
-      if (start.retainOwnerOnRootExit && !message.retainOwnerOnRootExit) {
+      if (start.retainOwnerOnRootExit && (!message.retainOwnerOnRootExit || !message.targetStop)) {
         cleanupDeadline.begin();
         startup.reject(
           new Error(
@@ -549,6 +572,10 @@ export async function createServiceChildRelayAdapter(
       anchorPid = useLinuxSubreaper && !retainNativeCustody ? child.pid : message.anchorPid;
       state = "active";
       startup.resolve();
+    } else if (message.type === "target-stop-result") {
+      targetStops.get(message.requestSequence)?.completion.resolve(message.outcome);
+    } else if (message.type === "stop-result") {
+      stopAttempt.resolve(message.outcome);
     } else if (message.type === "root-result") {
       stdin?.destroy?.();
       if (!resultError && !rootResult) {
@@ -848,9 +875,53 @@ export async function createServiceChildRelayAdapter(
     },
     ...(useLinuxSubreaper ? { treeOwnership: "linux-subreaper" as const } : {}),
     waitForExtinction: () => cleanup.promise.then(() => handOff.receipt),
-    ...(start.retainOwnerOnRootExit ? { waitForSurvivors: () => survivors.promise } : {}),
+    ...(start.retainOwnerOnRootExit
+      ? {
+          waitForSurvivors: () => survivors.promise,
+          waitForStop: () => stopAttempt.promise,
+          stopTarget: (target: ReleasedProcess) => {
+            if (requestedSignal) {
+              return stopAttempt.promise;
+            }
+            if (
+              !retainedOwner ||
+              state !== "active" ||
+              handOff.requested ||
+              target.startTime === undefined
+            ) {
+              return Promise.resolve<StopOutcome>({
+                status: "uncertain",
+                reason: "Original process owner or identity unavailable",
+              });
+            }
+            for (const pending of targetStops.values()) {
+              if (
+                pending.target.pid === target.pid &&
+                pending.target.startTime === target.startTime
+              ) {
+                return pending.completion.promise;
+              }
+            }
+            const completion = createDeferredCore<StopOutcome>();
+            const requestSequence = outboundSequence + 1;
+            targetStops.set(requestSequence, { target, completion });
+            void sendControlMessage({ type: "target-stop", target }).catch((error: unknown) => {
+              recordAuthorityError(error, "target cancellation failed");
+              completion.resolve({ status: "uncertain", reason: String(error) });
+            });
+            return completion.promise;
+          },
+        }
+      : {}),
     ...(preparation.releaseOnRootExit && {
-      release: () => handOff.request(state === "active", cleanup.outcome),
+      release: async () => {
+        const outcomes = await Promise.all(
+          [...targetStops.values()].map(({ completion }) => completion.promise),
+        );
+        return outcomes.some((outcome) => outcome.status === "uncertain")
+          ? undefined
+          : handOff.request(state === "active" && !requestedSignal, cleanup.outcome);
+      },
     }),
     confirmExtinction: () =>
       state === "closed" ||

@@ -163,6 +163,9 @@ export interface ProcessSession {
     readonly extinction: Promise<ProcessExtinctionResult>;
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
     release: () => Promise<ReleasedProcess[] | undefined>;
+    stopTarget: (
+      target: ReleasedProcess,
+    ) => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
   /** A process a completed command left running, tracked by identity instead of a run. */
   adopted?: {

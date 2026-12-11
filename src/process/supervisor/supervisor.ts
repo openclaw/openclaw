@@ -18,6 +18,7 @@ import { beginProcessExecution } from "../process-execution-witness.js";
 import { createChildAdapter } from "./adapters/child.js";
 import { createPtyAdapter } from "./adapters/pty.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, isTimeoutReason } from "./cancellation-policy.js";
+import { getProcessCleanupBudget } from "./cleanup-budget.js";
 import { loadSupervisorLogRuntime, stopReleasedProcesses } from "./released-processes.js";
 import {
   appendSupervisorCapturedOutput,
@@ -101,7 +102,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return [];
         }
         observed.add(current);
-        return [current.waitForExtinction()];
+        return [
+          current.waitForStop
+            ? current.waitForStop().then((outcome) => {
+                if (outcome.status === "uncertain") {
+                  throw new Error(outcome.reason);
+                }
+              })
+            : current.waitForExtinction(),
+        ];
       });
       if (starts.length === 0 && owned.length === 0) {
         if (firstFailure) {
@@ -544,6 +553,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
 
       cancelAdapter = (reason: TerminationReason) => {
         if (
+          !cleanupSettled &&
+          cancelRequested &&
+          adapter.waitForStop &&
+          getProcessCleanupBudget()
+        ) {
+          adapter.kill("SIGTERM");
+        }
+        if (
           cleanupSettled ||
           (cancelRequested &&
             reason !== "memory-limit" &&
@@ -573,6 +590,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return;
         }
         adapter.kill("SIGTERM");
+        if (adapter.waitForStop) {
+          return;
+        }
         forceKillTimer = setTimeout(() => {
           if (!cleanupSettled) {
             adapter.kill("SIGKILL");
@@ -634,6 +654,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       });
       void waitPromise.catch(() => undefined);
 
+      owner.waitForStop = adapter.waitForStop;
       const adapterRelease = adapter.release;
       if (adapterRelease) {
         owner.release = async () => {
@@ -671,6 +692,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         wait: () => waitPromise,
         waitForExtinction: () => cleanup.promise,
         ...(adapter.waitForSurvivors ? { waitForSurvivors: adapter.waitForSurvivors } : {}),
+        ...(adapter.waitForStop ? { waitForStop: adapter.waitForStop } : {}),
+        ...(adapter.stopTarget ? { stopTarget: adapter.stopTarget } : {}),
         cancel: (reason = "manual-cancel") => {
           requestCancel(reason);
         },

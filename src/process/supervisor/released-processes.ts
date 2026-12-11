@@ -1,11 +1,14 @@
-import { readProcessIdentity, isSupported } from "@openclaw/proc-safe/identity";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
-import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
-import { sleep } from "../../utils/sleep.js";
-import { readCommandProcessStartTime } from "../command-process-identity.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
+import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import {
+  isSameLiveProcess,
+  readProcessTargetStartTime,
+  terminateProcessTarget,
+  type StopOutcome,
+} from "./process-target-stop.js";
 import type { ProcessExtinctionResult, ReleasedProcess } from "./types.js";
+export type { StopOutcome } from "./process-target-stop.js";
 
 /** Gateway startup loads this: host stop can report after an update replaced its chunk. */
 export const loadSupervisorLogRuntime = createLazyRuntimeModule(
@@ -15,12 +18,14 @@ export const loadSupervisorLogRuntime = createLazyRuntimeModule(
 const REAP_INTERVAL_MS = 5_000;
 
 /** A process a command left running, pinned to its start time so a reused PID is never signalled. */
-type AdoptedProcess = ReleasedProcess & {
+type AdoptedProcess = Omit<ReleasedProcess, "startTime"> & {
   scopeKey: string;
   startTime?: number | Promise<number | undefined>;
   onExit: () => void;
   stopping?: Promise<StopOutcome>;
   stopOwner?: () => Promise<StopOutcome>;
+  stopTarget?: () => Promise<StopOutcome>;
+  retainsCustody?: () => boolean;
 };
 
 const state = resolveGlobalSingleton<{
@@ -32,35 +37,6 @@ const state = resolveGlobalSingleton<{
   reaping: undefined,
   reaper: undefined,
 }));
-
-function startTimeOf(pid: number): number | undefined | Promise<number | undefined> {
-  if (process.platform === "linux" || process.platform === "android") {
-    return Promise.resolve(readCommandProcessStartTime(pid)).then((birth) => birth ?? undefined);
-  }
-  try {
-    const identity = isSupported() ? readProcessIdentity(pid) : null;
-    return identity && !identity.exited
-      ? (identity.startTimeSinceBootMicros ?? identity.startTimeMicros)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Undefined means inspection could not prove either the recorded process or its exit. */
-async function isSameLiveProcess(
-  entry: Pick<AdoptedProcess, "pid" | "startTime">,
-): Promise<boolean | undefined> {
-  const startTime = await entry.startTime;
-  if (await isPidDefinitelyDeadAsync(entry.pid)) {
-    return false;
-  }
-  if (startTime === undefined) {
-    return undefined;
-  }
-  const current = await startTimeOf(entry.pid);
-  return current === undefined ? undefined : current === startTime;
-}
 
 function settle(entry: AdoptedProcess): void {
   if (state.adopted.delete(entry)) {
@@ -88,65 +64,10 @@ function reap(): Promise<void> {
   }));
 }
 
-/** Stopping is confirmed only by observing that the recorded process identity is gone. */
-export type StopOutcome = { status: "stopped" } | { status: "uncertain"; reason: string };
-
-const KILL_CONFIRM_TIMEOUT_MS = 2_000;
-
-async function waitForExit(entry: Pick<AdoptedProcess, "pid" | "startTime">, timeoutMs: number) {
-  const deadline = Date.now() + timeoutMs;
-  while ((await isSameLiveProcess(entry)) !== false && Date.now() < deadline) {
-    await sleep(100);
-  }
-  return (await isSameLiveProcess(entry)) === false;
-}
-
-/** SIGTERM, then SIGKILL after the cancel grace; each signal re-checks process identity. */
-async function terminate(entry: Pick<AdoptedProcess, "pid" | "startTime">): Promise<StopOutcome> {
-  // "sent", "gone", or the reason the signal failed.
-  const signal = async (
-    name: NodeJS.Signals,
-  ): Promise<{ result: "sent" | "gone" } | { failed: string }> => {
-    const live = await isSameLiveProcess(entry);
-    if (live === false) {
-      return { result: "gone" };
-    }
-    if (live === undefined) {
-      return { failed: "process identity unavailable" };
-    }
-    try {
-      process.kill(entry.pid, name);
-      return { result: "sent" };
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? String(error.code) : String(error);
-      return code === "ESRCH" ? { result: "gone" } : { failed: `${name} failed (${code})` };
-    }
-  };
-  const term = await signal("SIGTERM");
-  if ("result" in term && term.result === "gone") {
-    return { status: "stopped" };
-  }
-  if ("result" in term && (await waitForExit(entry, GRACEFUL_CANCEL_TIMEOUT_MS))) {
-    return { status: "stopped" };
-  }
-  const kill = await signal("SIGKILL");
-  if (
-    ("result" in kill && kill.result === "gone") ||
-    (await waitForExit(entry, KILL_CONFIRM_TIMEOUT_MS))
-  ) {
-    return { status: "stopped" };
-  }
-  const reason =
-    "failed" in kill
-      ? kill.failed
-      : "failed" in term
-        ? term.failed
-        : "it did not exit after SIGKILL";
-  return { status: "uncertain", reason };
-}
-
 function stopEntry(entry: AdoptedProcess): Promise<StopOutcome> {
-  return (entry.stopping ??= terminate(entry).then((outcome) => {
+  return (entry.stopping ??= (
+    entry.stopTarget ? entry.stopTarget() : terminateProcessTarget(entry)
+  ).then((outcome) => {
     if (outcome.status === "stopped") {
       settle(entry);
     } else {
@@ -165,10 +86,15 @@ export function adoptReleasedProcess(
   scopeKey: string,
   survivor: ReleasedProcess,
   onExit: () => void,
-  owner?: { stop: () => Promise<StopOutcome>; extinction: Promise<ProcessExtinctionResult> },
+  owner?: {
+    readonly active: boolean;
+    stop: () => Promise<StopOutcome>;
+    stopTarget: (target: ReleasedProcess) => Promise<StopOutcome>;
+    extinction: Promise<ProcessExtinctionResult>;
+  },
 ): { stop: () => Promise<StopOutcome> } | undefined {
-  const startTime = startTimeOf(survivor.pid);
-  if (startTime === undefined && isPidDefinitelyDead(survivor.pid)) {
+  const startTime = owner ? survivor.startTime : readProcessTargetStartTime(survivor.pid);
+  if (!owner && startTime === undefined && isPidDefinitelyDead(survivor.pid)) {
     return undefined;
   }
   // Publish custody before Linux birth I/O settles; shutdown and Stop join the same capture.
@@ -178,6 +104,8 @@ export function adoptReleasedProcess(
     startTime,
     onExit,
     stopOwner: owner?.stop,
+    stopTarget: owner ? () => owner.stopTarget(survivor) : undefined,
+    retainsCustody: owner ? () => owner.active : undefined,
   });
   state.adopted.add(entry);
   void owner?.extinction.then(
@@ -201,6 +129,7 @@ export async function forgetReleasedProcesses(scopeKey: string): Promise<Release
   for (const entry of state.adopted) {
     if (
       entry.scopeKey === scopeKey &&
+      !entry.retainsCustody?.() &&
       !entry.stopping &&
       (await isSameLiveProcess(entry)) !== false &&
       !entry.stopping &&

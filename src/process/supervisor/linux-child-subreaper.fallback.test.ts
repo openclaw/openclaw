@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as identity from "../../shared/pid-alive.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import { sendReservedProcessSignal, type ProcessSignalReservation } from "./process-signals.js";
 
 const SELF = process.pid;
 
@@ -175,4 +177,85 @@ it("still fails when the owner's own stat read reports ESRCH", () => {
     return enoent();
   });
   expect(() => acquireLinuxChildSubreaper()).toThrow("no such process");
+});
+
+it.each(["target-first", "drain-first"] as const)(
+  "shares native signal reservations when cleanup is %s and retires them before PID reuse",
+  (order) => {
+    installProcWithoutChildrenFiles();
+    let children: number[] = [];
+    let birth = 10;
+    const reservations = new Map<number, ProcessSignalReservation>();
+    vi.spyOn(identity, "getProcessInstanceStartTime").mockImplementation(() => birth);
+    fs.readdir.mockReturnValue(["1"]);
+    fs.readFile.mockImplementation(() => children.join(" "));
+    native.inspectChildWaitState.mockImplementation((pid) => {
+      if (pid === undefined) {
+        return children.length > 0 ? { kind: "exited" } : { kind: "none" };
+      }
+      return children.includes(pid) ? { kind: "running" } : { kind: "none" };
+    });
+    const delivered: string[] = [];
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      delivered.push(`${pid}:${signal}`);
+      return true;
+    });
+    const owner = acquireLinuxChildSubreaper(reservations);
+    children = [1234];
+    const target = { startTime: birth };
+    reservations.set(1234, target);
+    if (order === "target-first") {
+      expect(owner.signalTarget(1234, target, "SIGTERM")).toEqual({ result: "sent" });
+    }
+    owner.drain("SIGTERM");
+    owner.signalTarget(1234, target, "SIGTERM");
+    owner.drain("SIGTERM");
+    owner.drain("SIGKILL");
+    owner.signalTarget(1234, target, "SIGKILL");
+    expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGKILL"]);
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "exited" }));
+    owner.drain();
+    expect(reservations.has(1234)).toBe(false);
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
+    expect(owner.signalTarget(1234, target, "SIGKILL")).toEqual({ result: "gone" });
+    birth = 20;
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "running" }));
+    owner.drain("SIGTERM");
+    expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGKILL", "1234:SIGTERM"]);
+    expect(owner.signalTarget(1234, target, "SIGKILL")).toEqual({ result: "gone" });
+    expect(kill).toHaveBeenCalledTimes(3);
+    children = [];
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
+    expect(owner.drain()).toBe(true);
+  },
+);
+
+it("qualifies an observational target reservation when a nested child becomes native-owned", () => {
+  installProcWithoutChildrenFiles();
+  let children: number[] = [];
+  let birth = 10;
+  const reservations = new Map<number, ProcessSignalReservation>();
+  vi.spyOn(identity, "getProcessInstanceStartTime").mockImplementation(() => birth);
+  fs.readdir.mockReturnValue(["1"]);
+  fs.readFile.mockImplementation(() => children.join(" "));
+  native.inspectChildWaitState.mockImplementation((pid) =>
+    pid === undefined || children.includes(pid) ? { kind: "running" } : { kind: "none" },
+  );
+  const delivered: string[] = [];
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    delivered.push(`${pid}:${signal}`);
+    return true;
+  });
+  const owner = acquireLinuxChildSubreaper(reservations);
+  const target = { startTime: birth };
+  reservations.set(1234, target);
+  expect(owner.signalTarget(1234, target, "SIGTERM")).toBeUndefined();
+  sendReservedProcessSignal(1234, target, "SIGTERM");
+  children = [1234];
+  birth = 20;
+  owner.drain("SIGTERM");
+  expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGTERM"]);
+  expect(reservations.get(1234)?.startTime).toBe(20);
+  native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
+  expect(owner.drain()).toBe(true);
 });
