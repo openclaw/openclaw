@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -112,14 +113,22 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     { type: "message.processed" | "message.dispatch.completed" }
   >[];
   let unsubscribe: () => void;
+  let file: string;
+  async function resolverWarnings() {
+    await flushLogger();
+    return (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n") : []).filter(
+      (line) => line.includes("reply resolver failed") && /"logLevelName":"WARN"/i.test(line),
+    );
+  }
 
   beforeEach(() => {
     resetLogger();
     setVerbose(false);
     vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
     vi.stubEnv("OPENCLAW_TEST_FILE_LOG", "1");
+    file = path.join(tempDirs.make("dispatch-diagnostics-"), "gateway.log");
     applyLoggingConfig({
-      file: path.join(tempDirs.make("dispatch-diagnostics-"), "gateway.log"),
+      file,
       consoleLevel: "silent",
     });
     failureEvents = [];
@@ -191,7 +200,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     { name: "debug", logging: { level: "debug" }, detail: true },
   ] as const)("recovers a visible partial with $name diagnostics", async ({ logging, detail }) => {
     applyLoggingConfig({
-      file: path.join(tempDirs.make("dispatch-diagnostic-level-"), "gateway.log"),
+      file,
       consoleLevel: "silent",
       ...logging,
       redactPatterns: ["private-start-.*?-private-end"],
@@ -226,7 +235,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     const result = await dispatchReplyFromConfig(dispatchParams);
     expect(textReads).toEqual(["", "partial telegram reply"]);
     expectFailure(replyOperation, resolverError);
-    expect(result.queuedFinal).toBe(true);
+    expect(result.queuedFinal).toBe(false);
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
     expect(failureEvents.map((event) => event.type).toSorted()).toEqual([
       "message.dispatch.completed",
@@ -245,12 +254,69 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
         expect(event.error?.isWellFormed()).toBe(true);
       }
     }
-    expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: expect.stringContaining("Check the conversation before trying again"),
-      }),
-    );
+    expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    const warnings = await resolverWarnings();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).not.toContain(secret);
+    expect(warnings[0]).not.toContain("x".repeat(64));
   });
+
+  it.each([
+    { delivery: "tool", mode: "automatic", fails: true },
+    { delivery: "tool", mode: "message_tool_only", fails: true },
+    { delivery: "none", mode: "automatic", fails: true },
+    { delivery: "tool", mode: "message_tool_only", fails: false },
+    { delivery: "text", mode: "automatic", fails: false },
+  ] as const)(
+    "settles $delivery delivery in $mode (resolver failure=$fails)",
+    async ({ delivery, mode, fails }) => {
+      const params = createVisibleDispatchParams(
+        async (_ctx, options) => {
+          await options?.turnAdoptionLifecycle?.onAdopted();
+          if (delivery === "tool") {
+            // The transport has settled the source send, before dispatch observes completion.
+            options?.replyOperation?.markSourceReplyDelivered();
+          }
+          options?.onAgentRunTerminalOutcome?.("completed");
+          if (fails) {
+            throw Object.assign(new Error("settlement timed out: private diagnostic fixture"), {
+              code: "ETIMEDOUT",
+            });
+          }
+          return delivery === "text" ? { text: "direct answer" } : undefined;
+        },
+        {
+          replyOptions: {
+            ...adoptedOptions(),
+            sourceReplyDeliveryMode: mode,
+          },
+        },
+      );
+      const result = await dispatchReplyFromConfig(params);
+      expect(readAgentRunTerminalOutcome(result)).toBe(fails ? "failed" : "completed");
+      if (delivery === "tool") {
+        expect(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+        if (fails) {
+          expect(result.observedReplyDelivery).toBe(true);
+        }
+      } else {
+        expect(params.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
+          fails
+            ? expect.objectContaining({
+                isError: true,
+                text: expect.stringContaining("couldn't finish"),
+              })
+            : { text: "direct answer" },
+        );
+      }
+      const warnings = await resolverWarnings();
+      expect(warnings).toHaveLength(fails ? 1 : 0);
+      if (fails) {
+        expect(warnings[0]).toContain('"failureKind":"timeout"');
+        expect(warnings[0]).not.toContain("private diagnostic fixture");
+      }
+    },
+  );
 
   it("rethrows post-run dispatch errors after a completed run with no visible reply", async () => {
     const resolverError = new Error("final delivery failed after completion");

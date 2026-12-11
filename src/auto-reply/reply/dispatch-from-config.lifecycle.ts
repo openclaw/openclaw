@@ -699,8 +699,13 @@ export function createDispatchReplyOperationCoordinator(
     }
   };
 
-  const failDispatchReplyOperation = (error: unknown, terminalOutcome?: "failed") => {
-    if (terminalOutcome === "failed") {
+  const failDispatchReplyOperation = (
+    error: unknown,
+    recovery?: { visibleReplyDelivered: boolean },
+  ) => {
+    if (recovery) {
+      // Finalization and the channel must not infer an empty turn after recovery.
+      observedReplyDelivery ||= recovery.visibleReplyDelivered;
       agentRunTerminalOutcome = "failed";
     }
     dispatchReplyOperation?.freezeAbort();

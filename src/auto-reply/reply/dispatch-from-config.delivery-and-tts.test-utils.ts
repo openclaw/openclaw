@@ -3,7 +3,6 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/delivery-result.js";
 import {
@@ -2712,13 +2711,9 @@ describe("dispatchReplyFromConfig", () => {
     await dispatchReplyFromConfig({ ctx, cfg: captionedTtsConfig, dispatcher, replyResolver });
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
-    expect(firstFinalReplyPayload(dispatcher)).toEqual({ text: "Partial useful answer." });
-    expect(
-      vi.mocked(dispatcher.sendFinalReply).mock.calls.map(([payload]) => payload.text),
-    ).toEqual([
-      "Partial useful answer.",
-      expect.stringContaining(GENERIC_EXTERNAL_RUN_FAILURE_TEXT),
-    ]);
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
+      text: "Partial useful answer.",
+    });
   });
 
   it.each([
