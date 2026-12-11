@@ -41,6 +41,22 @@ export const securityReviewContracts = {
       },
     },
   },
+  wording: {
+    context: "openclaw/wording-change-review",
+    commentMarker: "<!-- openclaw:wording-change-guard -->",
+    approvalCommand: "/approve-wording-change",
+    requireCommand: true,
+    success: {
+      clear: {
+        description: "No model-facing wording changes require approval",
+        requiresApproval: false,
+      },
+      approved: {
+        description: "Model-facing wording changes approved by a maintainer",
+        requiresApproval: true,
+      },
+    },
+  },
   combined: {
     context: "openclaw/ci-gate",
     success: "CI and applicable security review requirements passed",
@@ -113,7 +129,11 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
   await assertGuardUnchanged(review);
   const guardStatusIds = [];
   const approvals = [];
-  for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
+  for (const contract of [
+    securityReviewContracts.dependency,
+    securityReviewContracts.sensitive,
+    securityReviewContracts.wording,
+  ]) {
     const status = latest(contract.context);
     const description = inspect(status, contract.context, "success");
     const decision = Object.values(contract.success).find(
@@ -385,12 +405,15 @@ export async function readGuardReview(previousReview) {
   return review;
 }
 
-export async function openGuard({ context, commentMarker, approvalCommand }, prepared) {
+export async function openGuard(
+  { context, commentMarker, approvalCommand, requireCommand = false },
+  prepared,
+) {
   const review = prepared ?? (await readGuardReview());
   if (!review) {
     return null;
   }
-  const guard = { ...review, context, commentMarker, approvalCommand };
+  const guard = { ...review, context, commentMarker, approvalCommand, requireCommand };
   // Invalidate previous approval before any fallible file or authority reads.
   await publishGuardStatus(guard, "pending", "Security review has not completed");
   review.guards?.push(guard);
@@ -398,7 +421,6 @@ export async function openGuard({ context, commentMarker, approvalCommand }, pre
     if (review.fileSnapshot) {
       await assertGuardUnchanged(review);
     } else {
-      // Both guards must evaluate the same complete file list for this attempt.
       review.fileSnapshot = readGuardFileSnapshot(review);
     }
     const { pullRequest, files } = await review.fileSnapshot;
@@ -544,7 +566,10 @@ export function withApprovalRequest(guard, body) {
 export async function findMaintainerApproval(guard) {
   const { pullRequest } = guard;
   const sha = pullRequest.head.sha;
-  const authorRole = await approverRole(guard, pullRequest.user, { author: true });
+  const requireCommand = guard.requireCommand === true;
+  const authorRole = requireCommand
+    ? null
+    : await approverRole(guard, pullRequest.user, { author: true });
   if (authorRole) {
     return { kind: "author", login: pullRequest.user.login, role: authorRole, sha };
   }
@@ -559,7 +584,7 @@ export async function findMaintainerApproval(guard) {
       !parseApprovalCommands(comment.body).includes(guard.approvalCommand) ||
       !(Date.parse(comment.created_at) > since) ||
       comment.updated_at !== comment.created_at ||
-      comment.user?.id === pullRequest.user.id
+      (!requireCommand && comment.user?.id === pullRequest.user.id)
     ) {
       continue;
     }

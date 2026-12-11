@@ -21,6 +21,8 @@ const PROTECTED = new Set([
   "clawsweeper:needs-security-review",
   "security-review-required",
   "security-sensitive-changed",
+  "wording-review-required",
+  "wording-changed",
   SECURITY_BOUNDARY,
 ]);
 const ROLES = new Set(["admin", "maintain", "write"]);

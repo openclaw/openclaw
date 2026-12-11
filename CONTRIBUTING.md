@@ -177,6 +177,13 @@ Normal project review and release-owner requirements still apply.
 The existing maintainer CI bypass can override a missing command approval, but
 does not bypass the separate code-owner review requirement.
 
+## Model-facing wording changes
+
+Changes to shared rendered prompts, tool descriptions, workspace instructions or
+bundled skill text need a new PR comment with `/approve-wording-change` on its
+own line. Wait for the notice on the current commit. A maintainer or admin can
+approve their own PR, but must repeat the command after a push.
+
 See [security review checks](https://docs.openclaw.ai/ci/pipeline#security-review-checks)
 for check behavior and enforcement setup.
 

@@ -519,7 +519,7 @@ describePosix("explicit prior-CI admin landing", () => {
         combinedStatusId: 801,
         runId: 901,
         runAttempt: 1,
-        guardStatusIds: [802, 803],
+        guardStatusIds: [802, 803, 804],
       });
     }
   });

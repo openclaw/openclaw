@@ -403,6 +403,7 @@ describe("automatic security review event resolution", () => {
 
   it.each<[string, string, boolean?, string?, boolean?]>([
     ["created", " \r\n /allow-dependencies-change \r\n/allow-security-sensitive-change\n"],
+    ["created", "/approve-wording-change"],
     ["edited", "Removed", true, "/allow-dependencies-change"],
     ["edited", "/allow-dependencies-change", true, "Thanks"],
     ["deleted", "/allow-security-sensitive-change"],

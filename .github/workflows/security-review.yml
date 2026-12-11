@@ -40,10 +40,12 @@ jobs:
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request &&
       (contains(github.event.comment.body, '/allow-security-sensitive-change') ||
       contains(github.event.comment.body, '/allow-dependencies-change') ||
+      contains(github.event.comment.body, '/approve-wording-change') ||
       (github.event.action == 'created' && contains(github.event.comment.body, '/refresh-security-review ')) ||
       (github.event.action == 'edited' &&
       (contains(github.event.changes.body.from, '/allow-security-sensitive-change') ||
-      contains(github.event.changes.body.from, '/allow-dependencies-change')))))) &&
+      contains(github.event.changes.body.from, '/allow-dependencies-change') ||
+      contains(github.event.changes.body.from, '/approve-wording-change')))))) &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request' ||
       github.event.workflow_run.event == 'workflow_dispatch') &&
       (github.event_name != 'workflow_dispatch' ||
@@ -171,6 +173,7 @@ jobs:
             /scripts/github/security-review-policy.mjs
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
+            /scripts/github/wording-change-guard.mjs
             /scripts/lib/bounded-response.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
@@ -199,6 +202,7 @@ jobs:
             /scripts/github/security-review-policy.mjs
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
+            /scripts/github/wording-change-guard.mjs
             /scripts/lib/bounded-response.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
