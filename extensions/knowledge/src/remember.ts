@@ -7,6 +7,7 @@ import {
   recordOccurrence,
 } from "./claim-occurrence.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
+import { parseYaml } from "./files.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -22,6 +23,7 @@ import {
   type RememberResult,
 } from "./remember-contract.js";
 import { exactLookup } from "./retrieval.js";
+import { hydrateMetadata, readSourceDescriptor } from "./source-records.js";
 import { historicalInferenceKey, inferSubject, resolveHint } from "./subject-infer.js";
 import type { SampleVault } from "./vault.js";
 
@@ -76,7 +78,8 @@ export function claimsCitingImport(
   input: { attribution: string; excerpt: string; items: readonly RetainedRememberItem[] },
   root: string,
   file: string,
-  sameCreationAgent: (id: string) => boolean,
+  creation: (id: string) => { agent_id: string | null; raw: string } | undefined,
+  agentId: string,
 ) {
   const texts = new Set(input.items.map((item) => normalize(item.text)));
   const inspector = new EvidenceInspector(root);
@@ -96,6 +99,7 @@ export function claimsCitingImport(
     const date = recordOccurrence(record.metadata, occurrence);
     const partial = occurrence?.originalPeriod || isOccurrencePeriod(date);
     let sameObservation = false;
+    let created: ReturnType<typeof creation>;
     let legacyAgent: boolean | undefined;
     for (const citation of record.metadata.evidence ?? []) {
       const attributed = citation.attribution === input.attribution;
@@ -107,7 +111,10 @@ export function claimsCitingImport(
         ) {
           continue;
         }
-        legacyAgent ??= sameCreationAgent(record.id);
+        if (legacyAgent === undefined) {
+          created = creation(record.id);
+          legacyAgent = !created?.agent_id || created.agent_id === agentId;
+        }
         if (!legacyAgent) {
           continue;
         }
@@ -135,13 +142,30 @@ export function claimsCitingImport(
       continue;
     }
     let sameOccurrence = false;
-    const primary = date && occurrenceEvidence(record.metadata, occurrence?.citation);
+    let primary = date ? occurrenceEvidence(record.metadata, occurrence?.citation) : undefined;
+    if (date && !primary && !occurrence?.citation && record.revision > 1) {
+      created ??= creation(record.id);
+      const header =
+        created && /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(created.raw);
+      if (header) {
+        const original = hydrateMetadata(parseYaml(header[1]!), (path) =>
+          readSourceDescriptor(root, path),
+        );
+        const citation = occurrenceEvidence(original);
+        const key = citation && citationKey(citation, original.attribution);
+        if (key && recordOccurrence(original) === date) {
+          primary = occurrenceEvidence(record.metadata, key);
+        }
+      }
+    }
     if (primary) {
       const passage = inspector.inspect(primary, quote.length);
       sameOccurrence =
         (!passage.excerptTruncated &&
           Boolean(passage.excerpt.trim()) &&
-          quote.includes(passage.excerpt)) ||
+          (partial
+            ? `\n${quote}\n`.includes(`\n${passage.excerpt}\n`)
+            : quote.includes(passage.excerpt))) ||
         (!partial && citationContains(inspector, primary, passage, quote));
     }
     if (!partial || sameOccurrence) {

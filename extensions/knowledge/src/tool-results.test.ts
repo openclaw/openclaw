@@ -94,7 +94,8 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
       file,
       result: {
         excerpt,
-        observations: [{ quote, ...(occurredAt ? { occurred_at: occurredAt } : {}) }],
+        observation: quote,
+        ...(occurredAt ? { occurred_at: occurredAt } : {}),
       },
     });
   await expect.soft(save(old)).rejects.toThrow(new RegExp(`${legacyId}.*knowledge_resume`));
@@ -137,8 +138,11 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   ).toEqual([fresh, fresh, later].toSorted());
   const text = "Release risk felt low.";
   const entries = [`First rehearsal. ${text}`, `Second rehearsal. ${text}`] as const;
+  writeFileSync(path.join(f.stateRoot, file.path), entries[0]);
+  expect((await save(text, text, "2026-12")).saved).toBe(1);
+  expect((await save(text, entries[0], "2026-12")).alreadyKnown).toBe(1);
   writeFileSync(path.join(f.stateRoot, file.path), entries.join("\n"));
-  expect((await save(text, entries[0], "2026-12")).saved).toBe(1);
+  await expect(save(text, text, "2026-12")).rejects.toThrow(/more than once/);
   const { hits } = await tool("knowledge_grep", { query: text, kind: "claim" });
   await write("knowledge_annotate", {
     ...fence(hits[0]),
@@ -150,6 +154,13 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   const [first, second] = entries.map((entry) => entry.replace(text, daily));
   writeFileSync(path.join(f.stateRoot, file.path), [first, second].join("\n"));
   expect((await save(daily, first, "2026-12-01")).saved).toBe(1);
+  const day = (await tool("knowledge_grep", { query: daily, kind: "claim" })).hits[0];
+  await write("knowledge_annotate", {
+    ...fence(day),
+    addEvidence: [await attach(second!, "Independent notes")],
+    reason: "Additional rehearsal notes.",
+  });
+  expect((await save(daily, first)).alreadyKnown).toBe(1);
   expect((await save(daily, second)).saved).toBe(1);
 });
 

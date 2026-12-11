@@ -8,6 +8,9 @@ import { Check } from "typebox/value";
 import { MEMORY_IMPORT_CHECK_LIMIT, MemoryImportPath } from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
+const ambiguousPassage =
+  "This passage occurs more than once in the diary. Include surrounding text that identifies the entry.";
+
 export function hasMemorySourceSelection(
   scope: unknown,
 ): scope is { kind: "memory"; sources: string[] } {
@@ -94,40 +97,69 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-) {
+): Promise<{ path: string; sha256?: string; excerpt?: string } | undefined> {
+  const diary = file.path === "DREAMS.md" && excerpt !== undefined;
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
       argv: [
         "sh",
         "-c",
-        `set -eu
+        String.raw`set -eu
 case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 [ ! -L "$1" ] || exit 1
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
-[ "$2" = hash ] || LC_ALL=C awk '
-  FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
-    tail = substr(window, length(window) - length(quote) + 2) }
-  END { exit !found }' - "$1"`,
+[ "$2" != hash ] || exit 0
+LC_ALL=C awk -v mode="$2" -v limit="$3" -v size="$(wc -c < "$1")" '
+  FILENAME == "-" { input = input sep $0; sep = "\n"; next }
+  FNR == 1 { quote = substr(input, 1, length(input) - 1) }
+  {
+    consumed += length($0)
+    window = tail $0
+    if (consumed < size) { window = window "\n"; consumed++ }
+    start = length(tail) - length(quote) + 2; if (start < 1) start = 1
+    foundAt = index(substr(window, start), quote)
+    if (foundAt) {
+      at = start + foundAt - 1
+      if (mode == "quote") { found = 1; exit }
+      if (found || index(substr(window, at + 1), quote)) { ambiguous = 1; exit }
+      found = 1
+      before = substr(window, 1, at - 1); sub(/^.*\n/, "", before)
+      after = substr(quote, length(quote)) == "\n" ? "" : substr(window, at + length(quote)); sub(/\n.*$/, "", after)
+      expanded = before quote after
+      passage = length(expanded) <= limit ? expanded : quote
+    }
+    cut = length(window) - length(quote) + 2 - (mode == "diary" ? limit : 0)
+    tail = substr(window, cut > 1 ? cut : 1)
+  }
+  END { if (ambiguous) exit 4; if (!found) exit 1; if (mode == "diary") printf "%s", passage }' - "$1"`,
         "memory-import",
         file.path,
-        excerpt === undefined ? "hash" : "quote",
+        excerpt === undefined ? "hash" : diary ? "diary" : "quote",
+        String(REMEMBER_EXCERPT_MAX_BYTES),
       ],
-      input: excerpt,
+      input: excerpt === undefined ? undefined : excerpt + ".",
+      maxOutputBytes: REMEMBER_EXCERPT_MAX_BYTES + 256,
       signal,
     });
     if (result.code === 3) {
       return undefined;
+    }
+    if (result.code === 4) {
+      throw new Error(ambiguousPassage);
     }
     if (result.code !== 0) {
       throw new Error(
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
+    return {
+      path: file.path,
+      sha256: result.stdout.trim().split(/\s+/, 1)[0],
+      ...(diary ? { excerpt: result.stdout.slice(result.stdout.indexOf("\n") + 1) } : {}),
+    };
   }
   if (!workspace || tool.sandboxed) {
     return file;
@@ -156,20 +188,50 @@ sha256sum < "$1"
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let matched = !needle;
+  let passage: string | undefined;
+  let cursor = 0;
+  const padding = diary ? REMEMBER_EXCERPT_MAX_BYTES : 0;
+  const search = (window: Buffer, final: boolean) => {
+    if (!needle || (matched && !diary)) {
+      return;
+    }
+    const end = Math.max(cursor, window.length - needle.length + 1 - (final ? 0 : padding));
+    const at = window.indexOf(needle, cursor);
+    if (at >= cursor && at < end) {
+      const next = diary ? window.indexOf(needle, at + 1) : -1;
+      if (diary && (matched || (next >= 0 && next < end))) {
+        throw new Error(ambiguousPassage);
+      }
+      matched = true;
+      if (diary) {
+        const start = at === 0 ? 0 : window.lastIndexOf(10, at - 1) + 1;
+        const lineEnd =
+          needle.at(-1) === 10 ? at + needle.length : window.indexOf(10, at + needle.length);
+        const stop = lineEnd < 0 ? window.length : lineEnd;
+        passage = stop - start <= padding ? window.toString("utf8", start, stop) : excerpt;
+      }
+    }
+    const discard = Math.max(0, end - padding);
+    tail = window.subarray(discard);
+    cursor = end - discard;
+  };
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
-    if (needle && !matched) {
-      const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      matched = window.includes(needle);
-      tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+    if (needle && (diary || !matched)) {
+      search(Buffer.concat([tail, bytes]), false);
     }
   }
+  search(tail, true);
   if (!matched) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return { path: file.path, sha256: hash.digest("hex") };
+  return {
+    path: file.path,
+    sha256: hash.digest("hex"),
+    ...(passage !== undefined ? { excerpt: passage } : {}),
+  };
 }
 
 export async function verifyMemoryImportSource(
@@ -198,7 +260,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return;
+    return excerpt;
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
@@ -208,4 +270,5 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
+  return found.excerpt ?? excerpt;
 }

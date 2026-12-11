@@ -4,6 +4,8 @@ type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
+  saved?: number;
+  alreadyKnown?: number;
   noDurableFacts?: string;
   noGroundedObservations?: string;
   unchanged?: true;
@@ -20,7 +22,11 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
+    {
+      sha256?: string;
+      retained?: boolean;
+      state: "unverified" | "skipped" | "processed" | "reviewed";
+    }
   >();
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
@@ -41,22 +47,28 @@ export class MemoryScribeWork {
 
   observe = async (
     progress: ImportProgress,
-    completedFile?: ImportFile,
+    writtenFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
-    if (completedFile) {
-      const checked = this.files.get(completedFile.path);
+    if (writtenFile) {
+      const checked = this.files.get(writtenFile.path);
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
-        checked.sha256 === completedFile.sha256
+        (checked.sha256 === writtenFile.sha256 ||
+          (!writtenFile.sha256 && !progress.completed.length))
       ) {
-        checked.state = progress.unchanged
-          ? "skipped"
-          : progress.noDurableFacts || progress.noGroundedObservations
-            ? "reviewed"
-            : "processed";
+        if (progress.saved || progress.alreadyKnown) {
+          checked.retained = true;
+        }
+        if (progress.completed.includes(writtenFile.path)) {
+          checked.state = progress.unchanged
+            ? "skipped"
+            : !checked.retained && (progress.noDurableFacts || progress.noGroundedObservations)
+              ? "reviewed"
+              : "processed";
+        }
       }
     } else if (progress.files) {
       const paths = requestedPaths ?? progress.files.map((file) => file.path);
@@ -84,8 +96,11 @@ export class MemoryScribeWork {
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
         if (
-          (previous?.state === "processed" || previous?.state === "reviewed") &&
-          previous.sha256 === sha256
+          previous &&
+          previous.sha256 === sha256 &&
+          (previous.state === "processed" ||
+            previous.state === "reviewed" ||
+            (previous.retained && !completed.has(path)))
         ) {
           continue;
         }
@@ -110,7 +125,10 @@ export class MemoryScribeWork {
       const diary = path === "DREAMS.md";
       const noteDate = /^memory\/(\d{4}-\d{2}-\d{2})\b/.exec(path)?.[1];
       const result = diary
-        ? { observations: [] }
+        ? {
+            observation: "<exact words of the diary observation>",
+            excerpt: "<supporting passage from the entry>",
+          }
         : {
             excerpt: "<exact passage>",
             items: [
@@ -123,9 +141,9 @@ export class MemoryScribeWork {
           };
       const complete = { operation: "complete", file: { path, sha256: file.sha256 }, result };
       const guidance = diary
-        ? "The observations list can be empty. For each grounded observation worth keeping, copy its exact words into quote and preserve any stated date. Give the shared excerpt when a batch contains several quotes. An empty list explicitly reports no grounded observations."
+        ? "Retain a grounded reflection even when it is tentative. Quote the observation with its stated uncertainty and include its dated context when available. If the diary contains no grounded observations, give result.noGroundedObservations with the reason."
         : `Give the durable items in the passage, including those already known. If the file has none, explain why in result.noDurableFacts.${noteDate ? " Use the note’s date for each item unless the text gives another date." : ""}`;
-      return `${read} Use knowledge_memory_import_progress with operation "save" for earlier batches and ${JSON.stringify(complete)} for the final batch only. ${guidance}`;
+      return `${read} ${guidance} Use knowledge_memory_import_progress with ${JSON.stringify(complete)} for the final result. Use operation "save" for earlier passages.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

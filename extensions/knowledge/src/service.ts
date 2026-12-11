@@ -380,7 +380,8 @@ export function createKnowledgeService(
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
-        const decision = finishing && memoryImportResult(finishing);
+        const decision =
+          finishing?.result && memoryImportResult(finishing.file.path, finishing.result);
         const learning = decision && "items" in decision ? decision : undefined;
         const diary = finishing?.file.path === "DREAMS.md";
         const reviewed = decision && !("items" in decision) ? decision : undefined;
@@ -402,11 +403,12 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
+            let verifiedExcerpt = learning?.excerpt;
             if (finishing && decision) {
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import workflow for this source.");
               }
-              await verifyMemoryImportSource(
+              verifiedExcerpt = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -442,17 +444,18 @@ export function createKnowledgeService(
                 }
                 if (!learning && !reviewed && hasMemorySourceSelection(selection)) {
                   const outcome = diary
-                    ? "Give result.observations, using an empty list if there are no grounded observations."
+                    ? "Give result.observation and result.excerpt, or explain why there are no grounded observations in result.noGroundedObservations."
                     : "Give result.excerpt and result.items, or explain why there are no durable facts in result.noDurableFacts.";
                   throw new Error(`Cannot complete ${path} without a source outcome. ${outcome}`);
                 }
                 let counts;
                 if (learning) {
+                  const verified = { ...learning, excerpt: verifiedExcerpt ?? learning.excerpt };
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
+                    canonical(["memory-import", sourceKey, sha256, verified]),
                   );
                   const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
+                    value: { ...verified, attribution: path, requestId },
                     ...(diary ? { assertion: { kind: "belief", origin: "agent_inference" } } : {}),
                   });
                   if (
@@ -509,7 +512,7 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
-            input.operation === "complete" ? input.file : undefined,
+            finishing?.file,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );

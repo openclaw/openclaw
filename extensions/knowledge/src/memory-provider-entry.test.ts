@@ -399,7 +399,7 @@ it.each([
   const complete = { operation: "complete" as const, file };
   const result =
     scenario.source === "dreams"
-      ? { excerpt: passages.at(-1)!, observations: [{ quote: text }] }
+      ? { excerpt: passages.at(-1)!, observation: text }
       : { excerpt: passages.at(-1)!, items: [{ kind: "fact" as const, text }] };
   if (scenario.source === "dreams") {
     await expect(
@@ -419,12 +419,12 @@ it.each([
         },
         f.tool,
       ),
-    ).rejects.toThrow(/observations/);
+    ).rejects.toThrow(/observation/);
     await f.service.memory_import_progress(
       {
         operation: "save",
         file,
-        result: { excerpt: passages[0]!, observations: [{ quote: text }] },
+        result: { excerpt: passages[0]!, observation: text },
       },
       f.tool,
     );

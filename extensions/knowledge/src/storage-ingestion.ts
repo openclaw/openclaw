@@ -519,23 +519,21 @@ export class StorageIngestion extends StorageLifecycle {
             input,
             path.join(this.config.root, scope),
             value.attribution,
-            (id) => {
-              const creator = this.store.withDatabase(
-                (db) =>
-                  executeSqliteQueryTakeFirstSync(
-                    db,
-                    getNodeSqliteKysely<StorageTables>(db)
-                      .selectFrom("history")
-                      .select("agent_id")
-                      .where("scope", "=", scope)
-                      .where("id", "=", id)
-                      .where("revision", "=", 1)
-                      .orderBy("sequence", "asc")
-                      .limit(1),
-                  )?.agent_id,
-              );
-              return !creator || creator === access.agentId;
-            },
+            (id) =>
+              this.store.withDatabase((db) =>
+                executeSqliteQueryTakeFirstSync(
+                  db,
+                  getNodeSqliteKysely<StorageTables>(db)
+                    .selectFrom("history")
+                    .select(["agent_id", "raw"])
+                    .where("scope", "=", scope)
+                    .where("id", "=", id)
+                    .where("revision", "=", 1)
+                    .orderBy("sequence", "asc")
+                    .limit(1),
+                ),
+              ),
+            access.agentId,
           )
         : undefined;
       const decisions = planRemember(data, active, input, withdrawn, evidence?.cited);
