@@ -730,8 +730,9 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 Graceful shutdown marks each running child, then cancels it through the ordinary
 abort path. Its run record stays open. At startup the child resumes under its saved
-requester's current authority, and the resumed run takes over the record, so its parent
-receives one completion. A refused resume (for example, no saved requester source) or a
+requester's current authority. The record stays open while the accepted resume waits
+or starts, so the resumed run can take it over and its parent receives one completion.
+A refused resume (for example, no saved requester source) or a
 failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
 child whose open record still names its orphaned run resumes the same way, under the
 requester source saved at spawn. A child with a pending stop request is not resumed.

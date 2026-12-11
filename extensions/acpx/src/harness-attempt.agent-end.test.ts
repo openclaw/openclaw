@@ -13,6 +13,7 @@ import {
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
@@ -20,10 +21,15 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({
   consume: vi.fn(),
+  createElicitationHandler: vi.fn(),
 }));
 vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>();
-  return { ...actual, consumeAcpTurnStream: streamMock.consume };
+  return {
+    ...actual,
+    consumeAcpTurnStream: streamMock.consume,
+    createLazyAcpElicitationHandler: streamMock.createElicitationHandler,
+  };
 });
 
 const sessionMock = vi.hoisted(() => ({
@@ -51,6 +57,12 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   };
 });
 
+const containedMock = vi.hoisted(() => ({ prepare: vi.fn() }));
+vi.mock("./agy-contained.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agy-contained.js")>();
+  return { ...actual, prepareAgyContainedLaunch: containedMock.prepare };
+});
+
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -66,6 +78,10 @@ beforeEach(async () => {
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
   streamMock.consume.mockReset();
+  containedMock.prepare.mockReset().mockResolvedValue({
+    command: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
+    cwd: "/contained/cwd",
+  });
   toolsMock.open.mockReset().mockImplementation(async () => loopback());
   toolsMock.close.mockReset().mockResolvedValue(undefined);
   sessionMock.openModelContext.mockReset();
@@ -98,6 +114,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   resetGlobalHookRunner();
   vi.restoreAllMocks();
   await testState.cleanup();
@@ -511,10 +528,9 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
   });
 });
 
-it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+it("sends only the screenshots a native session has missed", async () => {
   const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
-  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
-  const currentImage = { ...savedImage, data: "current-image" };
+  const currentImage = { type: "image" as const, mimeType: "image/png", data: "current-image" };
   const input = makeInput({
     images: [currentImage],
     model: { api: "acp", id: "test-model" },
@@ -522,9 +538,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   input.hostCapabilities = {
     ...input.hostCapabilities,
     prepareBoundedSeed: async () => [historical],
-    prepareContextMedia: async ({ maxChars }) => {
+    prepareContextMedia: async ({ message, maxChars }) => {
       assert(Number.isFinite(maxChars) && maxChars > 0);
-      return { text: "Saved screenshot", images: [savedImage] };
+      return { images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }] };
     },
   };
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
@@ -533,7 +549,7 @@ it("sends saved images to a fresh native session without replaying them on conti
   const first = streamMock.consume.mock.calls[0]?.[0];
   assert(first, "The first prompt must reach the ACP boundary");
   expect(first.turn.attachments).toEqual([
-    { data: "saved-image", mediaType: "image/png" },
+    { data: "saved-image-1", mediaType: "image/png" },
     { data: "current-image", mediaType: "image/png" },
   ]);
   expect(first.turn.text).toContain("Earlier screenshot");
@@ -542,9 +558,17 @@ it("sends saved images to a fresh native session without replaying them on conti
     models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
     lastRequestId: "previous-user:acp:completed",
   });
+  const missed: AgentMessage = {
+    role: "user",
+    content: "Screenshot for another model",
+    timestamp: 2,
+  };
   sessionMock.openModelContext.mockResolvedValue({
-    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
-    buildSessionContext: () => ({ messages: [historical] }),
+    getBranch: () => [
+      { type: "message", id: "previous-user", message: historical },
+      { type: "message", id: "missed", parentId: "previous-user", message: missed },
+    ],
+    buildSessionContext: () => ({ messages: [historical, missed] }),
   });
   await runAttempt(
     { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
@@ -552,7 +576,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   );
   const continuation = streamMock.consume.mock.calls[1]?.[0];
   assert(continuation, "The continuation must reach the ACP boundary");
-  expect(continuation.turn.attachments).toBeUndefined();
+  expect(continuation.turn.attachments).toEqual([
+    { data: "saved-image-2", mediaType: "image/png" },
+  ]);
 });
 
 it("bounds restored attachments together without a host-bounded seed", async () => {
@@ -824,28 +850,314 @@ describe("runAcpHarnessAttempt native permission requests", () => {
   });
 });
 
+describe("runAcpHarnessAttempt native elicitation", () => {
+  it("answers the agent's question through the turn's ACP question flow", async () => {
+    const answer = { action: "accept", content: { q1: "2" } };
+    const handler = vi.fn(async () => answer);
+    streamMock.createElicitationHandler.mockReset().mockReturnValue(handler);
+    const question = { sessionId: "native-session-1", mode: "form", message: "Which file?" };
+    const abort = new AbortController();
+    let response: unknown;
+    let activeDuringTurn: boolean | undefined;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        response = await params.turn.onElicitation?.(question, {
+          requestId: "1",
+          signal: abort.signal,
+        });
+        activeDuringTurn = streamMock.createElicitationHandler.mock.calls[0]?.[0].isActive();
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(makeInput());
+    expect(response).toBe(answer);
+    expect(handler).toHaveBeenCalledWith(question, { requestId: "1", signal: abort.signal });
+    expect(streamMock.createElicitationHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSessionKey: "agent:agent-1:session-1",
+        agentId: "agent-1",
+        runId: "run-1",
+        delivery: expect.objectContaining({ hostCapabilities: expect.any(Object) }),
+      }),
+    );
+    expect(activeDuringTurn).toBe(true);
+  });
+});
+
+describe("runAcpHarnessAttempt contained turns", () => {
+  const nativeRequest = {
+    sessionId: "native-session-1",
+    inferredKind: "execute",
+    raw: {
+      sessionId: "native-session-1",
+      toolCall: { toolCallId: "tool-1", title: "run_command" },
+      options: [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "reject", kind: "reject_once", name: "Reject" },
+      ],
+    },
+  };
+  const openclawRequest = {
+    ...nativeRequest,
+    raw: {
+      ...nativeRequest.raw,
+      toolCall: { toolCallId: "tool-2", title: "mcp_openclaw_message" },
+    },
+  };
+
+  function containedRuntime(modes: string[]) {
+    const mode = (currentValue = "default") => ({
+      configOptions: [
+        {
+          id: "mode",
+          category: "mode",
+          type: "select",
+          currentValue,
+          options: [{ value: "default" }, { value: "auto" }],
+        },
+      ],
+    });
+    return Object.assign(toolsRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+        details: mode(modes[0]),
+      })),
+      setConfigOption: vi.fn(async () => mode(modes[1])),
+    });
+  }
+
+  async function runContained(input: AgentHarnessAttemptParamsV2, runtime: CompleteAcpRuntime) {
+    return await runInHarnessToolAuthorityForTest(withTools(input), "acpx", async (prepared) =>
+      runAcpHarnessAttempt({
+        input: prepared as AgentHarnessAttemptParamsV2,
+        runtime,
+        agent: "antigravity",
+        harnessId: "acp-antigravity",
+        label: "Google Antigravity",
+        command: ["agy", "acp"],
+        generationSignal: new AbortController().signal,
+        containment: { stateDir: "/state" },
+      }),
+    );
+  }
+
+  it.each([
+    ["a restricted turn", { pluginHarnessToolPolicyRestricted: true }],
+    ["a turn with safe-denied tools", { pluginHarnessToolPolicySafeDeniedTools: ["exec"] }],
+  ])("runs %s in the contained twin and refuses native tools", async (_label, overrides) => {
+    const input = makeInput(overrides);
+    const requestApproval = vi.fn();
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval };
+    const decisions: unknown[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        for (const request of [nativeRequest, openclawRequest]) {
+          decisions.push(
+            await params.turn.onPermissionRequest(request, {
+              signal: new AbortController().signal,
+            }),
+          );
+        }
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    const runtime = containedRuntime(["default"]);
+    await runContained(input, runtime);
+    expect(containedMock.prepare).toHaveBeenCalledWith({
+      stateDir: "/state",
+      command: ["agy", "acp"],
+    });
+    expect(vi.mocked(runtime.ensureSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      sessionKey: "agent:agent-1:harness:acp-antigravity:session-1:contained",
+      agentCommand: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
+      cwd: "/contained/cwd",
+      bridgeSession: expect.objectContaining({ contained: true }),
+    });
+    expect(toolsMock.open).toHaveBeenCalledWith({
+      hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
+      excludedTools: ["sessions_yield"],
+    });
+    expect(decisions).toEqual([{ outcome: "reject_once" }, { outcome: "allow_once" }]);
+    expect(requestApproval).not.toHaveBeenCalled();
+  });
+
+  it("fails before the prompt when Antigravity will not leave auto mode", async () => {
+    const runtime = containedRuntime(["auto", "auto"]);
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      runtime,
+    );
+    expect(runtime.setConfigOption).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "mode", value: "default" }),
+    );
+    assert.ok(result.terminal.kind === "failed");
+    expect(result.terminal.error).toMatchObject({
+      userMessage: expect.stringContaining('stayed in permission mode "auto"'),
+    });
+    expect(streamMock.consume).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unrestricted turn in its normal session", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = containedRuntime(["auto"]);
+    await runContained(makeInput(), runtime);
+    expect(containedMock.prepare).not.toHaveBeenCalled();
+    expect(runtime.setConfigOption).not.toHaveBeenCalled();
+    expect(vi.mocked(runtime.ensureSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      sessionKey: "agent:agent-1:harness:acp-antigravity:session-1",
+      agentCommand: ["agy", "acp"],
+    });
+  });
+});
+
+describe("runAcpHarnessAttempt thinking level", () => {
+  function effortRuntime(values?: string[]) {
+    const effort = (currentValue: string) => ({
+      configOptions: values
+        ? [
+            {
+              id: "effort",
+              category: "thought_level",
+              type: "select",
+              currentValue,
+              options: values.map((value) => ({ value })),
+            },
+          ]
+        : [],
+    });
+    return Object.assign(makeRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model" },
+        details: effort("low"),
+      })),
+      setConfigOption: vi.fn(async ({ value }: { value: string }) => effort(value)),
+    });
+  }
+
+  it("applies the requested level on any agent that advertises thought_level", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime(["low", "high"]);
+    const result = await runAttempt(makeInput({ requestedThinkLevel: "high" }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "effort", value: "high" }),
+    );
+  });
+
+  it.each([
+    ["a level the agent does not list", ["low"], "Choose one of: low."],
+    ["a listed level the session no longer offers", undefined, "Choose a supported"],
+  ])("fails visibly on %s", async (_label, values, choices) => {
+    const runtime = effortRuntime(values);
+    const result = await runAttempt(
+      makeInput({
+        requestedThinkLevel: "high",
+        model: {
+          api: "acp",
+          id: "test-model",
+          compat: { thinkingLevels: ["high"], defaultThinkingLevel: "high" },
+        },
+      }),
+      runtime,
+    );
+    assert.ok(result.terminal.kind === "failed");
+    expect(String(result.terminal.error)).toContain(
+      `does not offer thinking level high for this model. ${choices}`,
+    );
+    expect(streamMock.consume).not.toHaveBeenCalled();
+  });
+
+  it("runs a configured level unchanged on a model without thinking control", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime();
+    const result = await runAttempt(makeInput({ requestedThinkLevel: "medium" }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).not.toHaveBeenCalled();
+  });
+});
+
 describe("runAcpHarnessAttempt host liveness and continuations", () => {
-  it("owns liveness only while its native turn is streaming", async () => {
-    const owned: boolean[] = [];
+  it("owns liveness only while its native turn shows ACP activity or waits on the user", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const owned: Array<[string, boolean]> = [];
     let handle: { ownsLiveness?: () => boolean } | undefined;
+    const record = (label: string) => owned.push([label, handle?.ownsLiveness?.() === true]);
+    const elapse = (ms: number) => vi.setSystemTime(Date.now() + ms);
     vi.spyOn(
       await import("openclaw/plugin-sdk/agent-harness-runtime"),
       "setActiveEmbeddedRun",
     ).mockImplementation((_sessionId, registered) => {
       handle = registered;
-      owned.push(registered.ownsLiveness?.() === true);
+      record("registered");
       return undefined as never;
     });
+    const approval = Promise.withResolvers<{ decision: "allow-once"; terminalReason: "user" }>();
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      requestApproval: vi.fn(async () => ({ id: "approval-1" })),
+      waitForApproval: vi.fn(() => approval.promise),
+    };
     streamMock.consume.mockImplementation(
-      async (params: { onPromptStarted?: (params: { authoritative: boolean }) => void }) => {
-        params.onPromptStarted?.({ authoritative: true });
-        owned.push(handle?.ownsLiveness?.() === true);
-        return { sawOutput: false, terminalStatus: "completed" };
+      async (params: {
+        onPromptStarted: (params: { authoritative: boolean }) => void;
+        onEvent: (event: Record<string, unknown>) => Promise<void> | void;
+        onOutputEvent: (event: Record<string, unknown>) => Promise<void>;
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        const tool = async (status: string) => {
+          const event = { type: "tool_call", toolCallId: "sleep-1", title: "sleep", status };
+          await params.onOutputEvent(event);
+          await params.onEvent(event);
+        };
+        params.onPromptStarted({ authoritative: true });
+        record("prompt started");
+        elapse(61_000);
+        record("silent for a minute");
+        await params.onEvent({ type: "status", text: "usage updated", tag: "usage_update" });
+        record("usage update");
+        await tool("in_progress");
+        elapse(14 * 60_000);
+        record("command quiet for 14 minutes");
+        elapse(2 * 60_000);
+        record("command quiet for 16 minutes");
+        await tool("completed");
+        const decision = params.turn.onPermissionRequest(
+          {
+            inferredKind: "execute",
+            raw: {
+              toolCall: { toolCallId: "rm-1", title: "rm notes.md" },
+              options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        elapse(30 * 60_000);
+        record("waiting 30 minutes on the user");
+        await vi.waitFor(() => expect(input.hostCapabilities.waitForApproval).toHaveBeenCalled());
+        approval.resolve({ decision: "allow-once", terminalReason: "user" });
+        await decision;
+        record("user answered");
+        return { sawOutput: true, terminalStatus: "completed" };
       },
     );
-    await runAttempt(makeInput());
-    owned.push(handle?.ownsLiveness?.() === true);
-    expect(owned).toEqual([false, true, false]);
+    await runAttempt(input);
+    record("settled");
+    expect(owned).toEqual([
+      ["registered", false],
+      ["prompt started", true],
+      ["silent for a minute", false],
+      ["usage update", true],
+      ["command quiet for 14 minutes", true],
+      ["command quiet for 16 minutes", false],
+      ["waiting 30 minutes on the user", true],
+      ["user answered", true],
+      ["settled", false],
+    ]);
   });
 
   it("runs an internal transcript continuation without a user-turn recorder", async () => {
@@ -863,5 +1175,72 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     );
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual(["Resumed"]);
+  });
+});
+
+it.each([
+  [undefined, 1_048_576, "runtime"],
+  [200_000, 200_000, "runtime-configured"],
+])(
+  "reports the window the agent advertised (authored cap %s)",
+  async (cap, contextTokens, source) => {
+    streamMock.consume.mockImplementation(
+      async (params: { onEvent?: (event: AcpRuntimeEvent) => void }) => {
+        params.onEvent?.({ type: "status", text: "usage updated", used: 0, size: 1_048_576 });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput({ authoredContextTokenCap: cap }));
+    expect([result.contextTokens, result.contextTokensSource]).toEqual([contextTokens, source]);
+  },
+);
+
+describe("runAcpHarnessAttempt Antigravity account verification", () => {
+  it("fails the turn instead of replying with Google's verification notice", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => Promise<void>;
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        await params.onPromptStarted?.();
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "assistant",
+          text: "\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onPartialReply = vi.fn();
+    const input = makeInput({ onPartialReply });
+
+    const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+      runAcpHarnessAttempt({
+        input: prepared as AgentHarnessAttemptParamsV2,
+        runtime: makeRuntime(),
+        agent: "antigravity",
+        harnessId: "acp-antigravity",
+        label: "Antigravity",
+        command: ["agy", "acp"],
+        generationSignal: new AbortController().signal,
+      }),
+    );
+
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    const error = (result.terminal as { error: Error }).error;
+    expect(error.message).toContain("HTTP 403");
+    expect(error.message).toContain("validation_url");
+    expect(error.cause).toBeInstanceOf(ProviderAuthFailure);
+    const signIn = error.cause as ProviderAuthFailure;
+    expect(signIn.recovery).toBe("wait");
+    expect(signIn.message).toContain(
+      "Antigravity needs its Google account verified before it can answer.",
+    );
+    expect(signIn.message).toContain("choose another model or add a fallback model");
+    expect(signIn.message).toContain("validation link from Antigravity's log");
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.replayMetadata).toMatchObject({ replaySafe: true });
   });
 });
