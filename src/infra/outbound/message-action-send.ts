@@ -1,9 +1,9 @@
-import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
+import { resolveManagedMediaRoot } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
   copyReplyPayloadMetadata,
@@ -43,7 +43,6 @@ import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
-import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
@@ -570,18 +569,12 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
-    const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && workspaceRoots.length > 0) {
+    if (mediaUrls?.length) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          if (
-            !localPath ||
-            !workspaceRoots.some((root) =>
-              isPathInside(path.resolve(root), path.resolve(localPath)),
-            )
-          ) {
+          if (!localPath || resolveManagedMediaRoot(localPath)) {
             return mediaUrl;
           }
           return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;

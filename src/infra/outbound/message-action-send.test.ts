@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { resolveConfigDir } from "../../utils.js";
 import {
   createActionPluginBase,
   createGatewayActionPlugin,
@@ -345,14 +347,34 @@ describe("runMessageAction plugin dispatch", () => {
       expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/preview.txt");
     });
 
+    it("reads host media under the turn's access before gateway dispatch", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-host-media" });
+      mocks.loadWebMedia.mockImplementationOnce(async (_mediaUrl, options) => {
+        expect(options).toMatchObject({ localRoots: ["/managed-media"] });
+        throw Object.assign(new Error("Local media path is not under an allowed directory"), {
+          code: "path-not-allowed",
+        });
+      });
+
+      await expect(
+        gatewaySend(
+          { media: "/workspace/plans.txt" },
+          { mediaAccess: { localRoots: ["/managed-media"] } },
+        ),
+      ).rejects.toThrow("not under an allowed directory");
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    });
+
     it("applies TTS before gateway-executed plugin sends", async () => {
       registerGatewayChat(vi.fn(async () => jsonResult({ ok: true, local: true })));
       mocks.callGatewayLeastPrivilege.mockResolvedValue({
         ok: true,
         messageId: "gw-send-tts",
       });
+      const voice = path.join(resolveConfigDir(), "media", "outbound", "openclaw-voice.ogg");
       mocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
-        mediaUrl: "file:///tmp/openclaw-voice.ogg",
+        mediaUrl: voice,
         audioAsVoice: true,
         spokenText: "hello there",
       });
@@ -371,8 +393,8 @@ describe("runMessageAction plugin dispatch", () => {
         gatewayMessageParams(),
         {
           message: "",
-          media: "file:///tmp/openclaw-voice.ogg",
-          mediaUrl: "file:///tmp/openclaw-voice.ogg",
+          media: voice,
+          mediaUrl: voice,
           asVoice: true,
           audioAsVoice: true,
         },
