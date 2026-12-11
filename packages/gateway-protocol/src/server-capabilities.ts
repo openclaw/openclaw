@@ -52,6 +52,7 @@ export const GATEWAY_SERVER_CAPS = {
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
   SESSION_APPROVAL_RECIPIENTS,
+  SESSION_ROSTER_EVENT_DEMAND: "session-roster-event-demand-v1",
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",
   PERSONAL_SESSION_PINS: "personal-session-pins",

@@ -312,6 +312,18 @@ export function createGatewayBroadcaster(params: {
       : recipientConnIds
         ? params.clients.getByConnectionIds(recipientConnIds)
         : params.clients;
+    const prepareSessionProjection = (canSkipSourcePayload: boolean) => {
+      projectSession = params.prepareSessionEventProjection?.(event, payload, {
+        sessionKeys,
+        agentId,
+        singleRecipient: (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
+        ...(opts?.prepareSessionProjection
+          ? { prepareSessionProjection: opts.prepareSessionProjection }
+          : {}),
+      });
+      skipSourcePayload = canSkipSourcePayload && projectSession !== undefined;
+      sessionProjectionPrepared = true;
+    };
     for (const c of recipients) {
       // Closing nodes remain discoverable until their owner drains admitted lifecycle work.
       if (
@@ -424,6 +436,29 @@ export function createGatewayBroadcaster(params: {
       const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
       const slow = bufferedAmount > MAX_BUFFERED_BYTES;
+      if (
+        slow &&
+        c.eventSessionKeys &&
+        !retained &&
+        (event === "sessions.changed" || event === "session.message") &&
+        isPlainEventPayload(payload)
+      ) {
+        try {
+          if (!sessionProjectionPrepared) {
+            getFrameFields();
+            prepareSessionProjection(true);
+          }
+          if (projectSession && !projectSession(c)) {
+            continue;
+          }
+        } catch (err) {
+          deliveryLost(c);
+          log.error(
+            `broadcast serialization failed for event ${event}: ${formatErrorMessage(err)}`,
+          );
+          return;
+        }
+      }
       if (!slow) {
         reportedSlowPayloadClients.delete(c);
       } else if (!reportedSlowPayloadClients.has(c)) {
@@ -590,17 +625,7 @@ export function createGatewayBroadcaster(params: {
           if (!canSkipSourcePayload) {
             getDeliveryFrameBase();
           }
-          projectSession = params.prepareSessionEventProjection?.(event, payload, {
-            sessionKeys,
-            agentId,
-            singleRecipient:
-              (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
-            ...(opts?.prepareSessionProjection
-              ? { prepareSessionProjection: opts.prepareSessionProjection }
-              : {}),
-          });
-          skipSourcePayload = canSkipSourcePayload && projectSession !== undefined;
-          sessionProjectionPrepared = true;
+          prepareSessionProjection(canSkipSourcePayload);
         }
         const base = skipSourcePayload ? getFrameFields() : getDeliveryFrameBase();
         let payloadFragment: FramePayload = skipSourcePayload

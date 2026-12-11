@@ -29,9 +29,14 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    const { includeMessageBodies, ...listParams } = params;
+    const { eventSessionKeys, includeMessageBodies, ...listParams } = params;
     const connId = client?.connId?.trim();
     if (client && connId) {
+      if (eventSessionKeys !== undefined) {
+        client.eventSessionKeys = new Set(eventSessionKeys);
+      } else if (includeMessageBodies === undefined || Object.keys(listParams).length > 0) {
+        client.eventSessionKeys = undefined;
+      }
       if (includeMessageBodies !== undefined) {
         client.includeSessionMessageBodies = includeMessageBodies;
       }

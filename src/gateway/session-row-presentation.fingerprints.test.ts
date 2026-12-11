@@ -184,6 +184,7 @@ it("retains nested publication facts across real transcript writes without hidin
           resolveAgentScope: () => [query.agentId, query.agentId, undefined],
           forgetAncestors: () => {},
           references: (client) => histories.get(client)!,
+          hasExactObserver: () => false,
           createRunProjector: () => projectRun,
         },
       )!;
