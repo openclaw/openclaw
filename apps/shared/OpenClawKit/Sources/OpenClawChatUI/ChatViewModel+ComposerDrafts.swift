@@ -176,6 +176,33 @@ extension OpenClawChatViewModel {
             attachmentPositions: attachments.compactMap { self.composerDraftAttachmentPositions[$0.id] })
     }
 
+    func retireSubmittedSuggestionDraft(_ text: String, key: String, revision: UInt64, stored: Bool) async {
+        if stored, self.composerDraftSync.loadingKey == key { await self.composerDraftSync.load?.value }
+        guard !self.isTransportDetached else { return }
+        if self.visibleComposerKey == key, self.composerRevisionsBySession[key] == revision,
+           self.input.utf8.elementsEqual(text.utf8)
+        {
+            self.input = ""
+            if self.composerDraftKey == key {
+                self.flushComposerDraftText()
+                return
+            }
+        }
+        if self.savedDraftRevisionsBySession[key] == revision || self.composerDraftSync
+            .unsavedDraftRevisions[key] == revision,
+            self.draftsBySession[key]?.utf8.elementsEqual(text.utf8) == true
+        {
+            self.draftsBySession[key] = nil
+            self.savedDraftRevisionsBySession[key] = nil
+            self.composerDraftSync.unsavedDraftRevisions[key] = nil
+        }
+        if stored, let store = self.composerDraftStore {
+            self.chainComposerDraftWrite {
+                await store.retireSubmittedDraftText(text, key: key, revision: revision)
+            }
+        }
+    }
+
     /// The enqueue transaction already removed the attachments it consumed.
     func noteComposerDraftConsumed(_ consumption: OpenClawChatComposerDraftConsumption) {
         guard self.composerDraftKey == consumption.draftKey else { return }

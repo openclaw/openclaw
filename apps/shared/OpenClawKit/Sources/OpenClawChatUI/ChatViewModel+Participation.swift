@@ -166,7 +166,9 @@ extension OpenClawChatViewModel {
         guard self.canSubmitSuggestion, let lease = self.sessionParticipation.suggestions.addLease else { return nil }
         let session = self.currentSessionSnapshot()
         let text = self.input
+        let key = self.visibleComposerKey
         let revision = self.composerRevision(for: session.key)
+        let stored = self.composerDraftKey == key
         self.sessionParticipation.suggestions.isAdding = true
         self.errorText = nil
         return Task {
@@ -183,9 +185,8 @@ extension OpenClawChatViewModel {
             defer { if isCurrent() { self.sessionParticipation.suggestions.isAdding = false } }
             do {
                 let result = try await lease.request(request, as: OpenClawSessionSuggestionResult.self)
-                guard isCurrent() else { return }
-                self.sessionParticipation.suggestions.apply(result.suggestion)
-                if self.composerRevision(for: session.key) == revision { self.input = "" }
+                if isCurrent() { self.sessionParticipation.suggestions.apply(result.suggestion) }
+                await self.retireSubmittedSuggestionDraft(text, key: key, revision: revision, stored: stored)
             } catch {
                 guard isCurrent() else { return }
                 self.errorText = String(localized: "Couldn’t send the suggestion. Try again.")
