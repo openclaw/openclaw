@@ -4,6 +4,8 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
+  canArchiveSessionRow,
+  resolveUiConfiguredMainKey,
   resolveUiDefaultAgentId,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -116,6 +118,14 @@ export function createSessionsArchive(host: {
     if (!scope || rows.length === 0) {
       return;
     }
+    const mainKey = resolveUiConfiguredMainKey({
+      agentsList: scope.context.agents.state.agentsList,
+      hello: scope.gateway.snapshot.hello,
+    });
+    const eligibleRows = rows.filter((row) => canArchiveSessionRow(row, mainKey));
+    if (eligibleRows.length === 0) {
+      return;
+    }
     host.clearError();
     try {
       const operations = await loadOperations();
@@ -124,7 +134,7 @@ export function createSessionsArchive(host: {
       }
       return operations.archiveSessionsWithUndo(
         actionHost(scope),
-        rows.map((row) => actionRow(row)),
+        eligibleRows.map((row) => actionRow(row)),
         mutationScopeFor(scope),
       );
     } catch (error) {
