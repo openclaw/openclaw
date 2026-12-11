@@ -112,41 +112,37 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
-saved by `/new` or `/reset`.
+Use the selected files in the agent’s workspace. Leave the originals intact.
 
-Start from the selected sources on every run, including after a restart. A
-path reported as completed by the check is already covered. Leave all originals intact.
-
-1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
-   The tool checks private write access and returns the selected workspace files and hashes.
-   Pass each returned `nextCursor` as `cursor` to `check` for the next page.
-   If the workspace cannot be listed here, use `ls` and supply the selected
-   paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. A daily note’s date dates its facts unless
-   the text gives another.
-3. For `MEMORY.md` and daily notes, finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`, the returned `file: {path, sha256}`, and
-   `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
-   the excerpt. Give each supported decision, preference, fact, commitment or
-   lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
-   citation, then records completion. For a large source, use `operation: "save"`
-   with `file: {path}` for earlier batches and `"complete"` with the checked hash for the last. If a hash is unavailable,
-   `"save"` can retain a passage the writer can verify in the workspace without a checkpoint. Only for a source that
-   contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. Read the whole selected `DREAMS.md`. Skip reflections. Record only
-   grounded observations as agent inferences. For each one, call
-   `knowledge_memory_import_progress` with
+1. On each run, including after a restart, call `knowledge_memory_import_progress`
+   with `{"operation":"check"}`. Follow each `nextCursor` to list the remaining
+   files. If the workspace cannot be listed, use `ls` and pass selected paths
+   in `files` in groups of up to 100. A sandbox can supply observed hashes.
+   Skip completed paths. Read each pending file through its final continuation.
+2. For selected `DREAMS.md`, skip reflections, wishes, imagined possibilities,
+   and comments about the diary itself. A reflective entry can still report an observed result or a tentative
+   comparison grounded in experience or in the writer’s records. Retain that passage as an agent
+   inference. Quote the exact subject and observation, preserving negation and uncertainty.
+   Call `knowledge_memory_import_progress` with
    `{"operation":"record_observation","about":"<exact subject>","observation":"<exact observation>"}`.
-   Preserve negation and uncertainty. Include a verbatim `excerpt` when the
-   subject or repeated wording needs context. Add the checked `sha256` only
-   on the final observation. If a retained citation is ambiguous, leave the
-   diary pending and report why. If there are no grounded observations,
-   call `no_grounded_observations` on the same tool with the checked `sha256`
-   and a reason. For file-only imports that expose `knowledge_remember`, save ordinary claims with it
-   and cite grounded diary inferences with `knowledge_create_claim`. Complete a file
-   with its path and hash after all its saves succeed.
-5. Follow each `nextAction`. Finish the other files if a source cannot be read
-   and report the gap. End with `done` only when all selected files are accounted for.
+   Include a verbatim `excerpt` when more context is needed to locate the subject
+   or distinguish repeated words. Add the checked `sha256` only on the final
+   observation, including when there is just one. If the entire diary contains
+   only reflections or diary-status notes, finish with
+   `{"operation":"no_grounded_observations","sha256":"<checked hash>","reason":"<why no observation qualified>"}`.
+   If a retained citation is ambiguous, leave the diary pending and report why.
+3. For `MEMORY.md` and daily notes, retain durable decisions, preferences, facts,
+   commitments and lessons. A daily note’s filename dates its facts unless the
+   text gives another date. Include both `memory/YYYY-MM-DD.md` and the
+   `memory/YYYY-MM-DD-slug.md` notes saved by `/new` or `/reset` when daily notes
+   are selected. Quote a verbatim excerpt and include all supported items, even
+   those already known. Use `operation: "save"` with `file: {path}` and
+   `result: {excerpt, items}` for an earlier batch or a verified hashless save.
+   For the final batch use `operation: "complete"` with the checked `file: {path, sha256}`.
+   For a note with no durable facts, complete it with `result: {noDurableFacts: "reason"}`.
+4. For file-only imports that expose `knowledge_remember`, use it for ordinary
+   claims and use `knowledge_create_claim` for grounded diary inferences with an
+   entry citation. Complete each hashed file with its path and hash after all its saves.
+5. Follow each `nextAction`. Finish the other selected files when a source
+   cannot be verified. Report the gap and use `done` only when every selected
+   file is accounted for.

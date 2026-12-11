@@ -64,21 +64,18 @@ export type DiaryObservation = { item: RememberItem; entry: DiaryPosition };
 function matchesLegacyDiaryCitation(
   inspector: EvidenceInspector,
   citation: Evidence,
-  body: string,
   observation: DiaryObservation | undefined,
   pending: () => never,
 ) {
   const range = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
   const passage = citation.quote ?? range.excerpt;
-  const authored = body.trim().replaceAll("\r\n", "\n");
   const prose = passage
     .split("\n")
     .map((line) => (diaryMarker(line) === undefined ? line : ""))
     .join("\n")
     .trim()
     .split(/\n[ \t]*\n+/);
-  const words =
-    authored && passage.includes(authored) ? authored : prose.length === 1 ? prose[0] : undefined;
+  const words = prose.length === 1 ? prose[0] : undefined;
   const within = range.excerpt.indexOf(passage);
   const offset = words ? passage.indexOf(words) : -1;
   if (
@@ -96,7 +93,11 @@ function matchesLegacyDiaryCitation(
   }
   const { item, entry } = observation;
   const quote = item.text.trim().replaceAll("\r\n", "\n");
-  if (!quote.includes(words) && !words.includes(quote)) {
+  const quotedAt = words.indexOf(quote);
+  if (quotedAt >= 0 && words.includes(quote, quotedAt + 1)) {
+    return pending();
+  }
+  if (quotedAt < 0 && !quote.includes(words)) {
     return false;
   }
   let prefix = range.excerpt.slice(0, within + offset);
@@ -193,7 +194,6 @@ export function planDiaryObservations(
     if (!fromDiary(retained)) {
       return false;
     }
-    const body = (header ? original.raw.slice(header[0].length) : record.body).trim();
     const request =
       retained.attribution === source.attribution &&
       /^artifacts\/([a-f0-9-]{36})\/excerpt\.txt$/.exec(retained.path)?.[1];
@@ -203,6 +203,7 @@ export function planDiaryObservations(
         return false;
       }
       const { item, entry } = observation;
+      const body = (header ? original.raw.slice(header[0].length) : record.body).trim();
       const quote = item.text.trim();
       if (
         !sameSubject ||
@@ -224,9 +225,7 @@ export function planDiaryObservations(
       narrowed && narrowed.path === retained.path && narrowed.sha256 === retained.sha256
         ? narrowed
         : retained;
-    return (
-      matchesLegacyDiaryCitation(inspector, citation, body, observation, pending) && sameSubject
-    );
+    return matchesLegacyDiaryCitation(inspector, citation, observation, pending) && sameSubject;
   });
   if (matches.length > 1) {
     throw new Error(

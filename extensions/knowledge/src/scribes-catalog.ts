@@ -422,7 +422,7 @@ const PURPOSE: Record<ScribeId, string> = {
     "This scribe reads the owner's Granola meetings through the Granola plugin and turns each one into a meeting page, updated people and project pages, and the decisions and commitments in it.",
   mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
   memory:
-    "This scribe brings what Memory already knows into Knowledge. Memory itself is left as it is.",
+    "This scribe learns from the selected Memory files. Ordinary notes supply durable facts. A Dreaming diary supplies grounded observations from the writer or their records, saved as agent inferences.",
   notion:
     "This scribe reads the owner's Notion pages, read-only, through one Notion connection of this Gateway (the settings name it; a connection belongs to the Gateway, not to one person), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
   slack:
@@ -439,7 +439,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
+    'First call knowledge_memory_import_progress with {"operation":"check"}. Follow nextAction for each pending file and nextCursor for additional pages. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
   notion:
     'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:

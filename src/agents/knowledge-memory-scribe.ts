@@ -109,17 +109,12 @@ export class MemoryScribeWork {
       }
       const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
       if (path === "DREAMS.md") {
-        const record = JSON.stringify({
-          operation: "record_observation",
-          about: "",
-          observation: "",
-        });
         const empty = JSON.stringify({
           operation: "no_grounded_observations",
           sha256: file.sha256,
-          reason: "",
+          reason: "<why no grounded observation was found>",
         });
-        return `${read} Skip reflections. Record only grounded observations as agent inferences. Call knowledge_memory_import_progress with ${record} for each observation. Quote its exact subject in about and its exact words in observation, preserving negation and uncertainty. Include a verbatim excerpt when needed to locate the passage. Add sha256 "${file.sha256}" only on the final observation. If a retained citation is ambiguous, leave the diary pending and report why. If the diary has no grounded observations, use ${empty} and explain why.`;
+        return `${read} Skip reflections, wishes, imagined possibilities and diary-status notes. Judge the passage by what it reports, including inside an entry labeled Reflection. Keep an observation about a specific subject based on a past event or recorded experience. A tentative comparison based on those observations qualifies as an agent inference. In a mixed entry, quote only that grounded detail. If none qualifies, finish with knowledge_memory_import_progress ${empty}, giving the reason. For each grounded observation call knowledge_memory_import_progress with {"operation":"record_observation","about":"<exact subject>","observation":"<exact observation>"}. Copy both from the entry text, preserving negation and uncertainty. Include a verbatim excerpt when needed to locate them. Add "sha256":"${file.sha256}" on the final observation. A single observation completes the file in one call with that hash. Leave an ambiguous retained citation pending and report why.`;
       }
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;

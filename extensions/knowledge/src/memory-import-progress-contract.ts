@@ -50,13 +50,13 @@ export const MemoryImportProgressInput = Type.Union([
       about: Type.String({
         minLength: 1,
         maxLength: 200,
-        description: "Short, exact subject phrase from the diary.",
+        description: "Exact subject phrase from the entry text.",
       }),
       observation: Type.String({
         minLength: 1,
         maxLength: 500,
         description:
-          "Quote a grounded observation about the subject, preserving negation and uncertainty. Skip reflections.",
+          "Quote the observed result or experience-based impression about the subject. Preserve negation and uncertainty.",
       }),
       excerpt: Type.Optional(RememberInput.properties.excerpt),
       occurred_at: RememberItem.properties.occurred_at,

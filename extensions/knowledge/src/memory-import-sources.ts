@@ -210,9 +210,19 @@ async function inspectDiary(
       if (!excerpt.includes(about) && window.length <= REMEMBER_EXCERPT_MAX_BYTES) {
         excerpt = new TextDecoder("utf-8", { fatal: true }).decode(window).trim();
       }
+      if (
+        previous !== entry &&
+        anchor.startsWith("*") &&
+        anchor.includes(about) &&
+        !window.toString("utf8").replace(anchor, "").includes(about)
+      ) {
+        throw new Error(
+          "The date heading alone cannot supply the subject. Quote a subject from the entry text. If the diary only describes itself, use no_grounded_observations with the checked hash and a reason.",
+        );
+      }
       if (!about.trim() || !excerpt.includes(about) || !excerpt.includes(observation)) {
         throw new Error(
-          "Quote a passage from the same diary entry that includes the observation and its exact subject.",
+          "Copy one contiguous subject phrase exactly as it occurs in the entry. Retry the observation with that phrase in about and a verbatim excerpt containing both.",
         );
       }
       selected = { anchor, excerpt, start: position - tail.length + at + within };

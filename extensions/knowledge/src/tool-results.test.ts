@@ -32,7 +32,12 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
     expect(mode("knowledge_status")).toBe("direct-only");
     expect(mode(checkpoint)).toBe("direct-only");
     if (typeof scribe === "object") {
-      const writers = ["knowledge_remember", "knowledge_create_claim", "knowledge_publish_batch"];
+      const writers = [
+        "knowledge_remember",
+        "knowledge_create_claim",
+        "knowledge_publish_batch",
+        "knowledge_scribe_checkpoint",
+      ];
       expect(fileOnly).toEqual(expect.arrayContaining(writers));
       expect(t.registeredTools().map((tool) => tool.name)).toEqual(
         fileOnly.filter((name) => !writers.includes(name)),
@@ -223,6 +228,14 @@ it("replays a month-dated observation by its diary entry across quote widths and
       occurred_at: "2026-12",
     });
   const search = () => tool("knowledge_grep", { query: "gate stuck", kind: "claim" });
+  await expect(
+    progress({
+      operation: "record_observation",
+      about: "December 1, 2026",
+      observation,
+      excerpt: first,
+    }),
+  ).rejects.toThrow(/date heading/);
   expect((await save(first)).saved).toBe(1);
   const { hits } = await search();
   expect(hits).toHaveLength(1);
