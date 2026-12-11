@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -12,6 +14,7 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import { readProcessInstance } from "./current-process-instance.js";
 import {
   GatewayLockNamespaceError,
   readGatewayLockProcessNamespace,
@@ -706,6 +709,46 @@ describe("Gateway state ownership", () => {
       }
     },
   );
+
+  it("recognizes its own maintenance record without OS boot evidence and still refuses a colliding one", async () => {
+    const pathname = markerPath(databasePath);
+    const worker = new Worker(
+      new URL("./gateway-state-owner.process-instance.worker.test-support.mjs", import.meta.url),
+      { execArgv: [], workerData: { sourceLoaderUrl: import.meta.resolve("tsx/esm/api") } },
+    );
+    const checkFromWorker = async (processInstance: string | undefined) => {
+      fs.writeFileSync(
+        pathname,
+        JSON.stringify({
+          ...ownerPayload(root),
+          processNamespace: null,
+          role: "sqlite-maintenance",
+          processInstance,
+        }),
+      );
+      const reply = once(worker, "message");
+      worker.postMessage({ databasePath, ownerPath: pathname }, []);
+      return (await reply)[0];
+    };
+    try {
+      await expect(checkFromWorker(readProcessInstance())).resolves.toEqual({ allowed: true });
+      expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
+        StateDatabaseMaintenanceScopeError,
+      );
+      for (const foreign of ["another-process", undefined]) {
+        await expect(checkFromWorker(foreign)).resolves.toMatchObject({
+          allowed: false,
+          message: expect.stringContaining("offline maintenance"),
+        });
+        expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
+          StateDatabaseOfflineMaintenanceError,
+        );
+      }
+    } finally {
+      await worker.terminate();
+      fs.rmSync(pathname, { force: true });
+    }
+  });
 
   it.each(["exited", "unverified"] as const)(
     "keeps a changing owner observation bounded until death is proven: %s",
