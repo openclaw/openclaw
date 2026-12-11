@@ -496,6 +496,11 @@ it("keeps dates in their cited temporal roles", async () => {
         },
         { text: due, kind: "commitment", due_at: "2026-12-15", date_clause: due },
         {
+          text: "The committee promised to file its application.",
+          kind: "commitment",
+          date_clause: due,
+        },
+        {
           text: window,
           date_clause: window,
           kind: "fact",
@@ -518,6 +523,7 @@ it("keeps dates in their cited temporal roles", async () => {
       "saved claim",
     ).metadata;
   expect(metadata(due).due_at).toBe("2026-12-15");
+  expect(metadata("The committee promised to file its application.").due_at).toBe("2026-12-15");
   const commitment = metadata(summary);
   expect(commitment.due_at).toBe("2026-12-15");
   expect(commitment.occurred_at).toBeUndefined();

@@ -213,13 +213,7 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
     let matched = false;
     for (const { start, end } of spans) {
       const local = relevant.filter((d) => start <= d.start && d.end <= end);
-      if (
-        !local.length ||
-        source.some(
-          (d) =>
-            d.field === field && d.start >= start && d.end <= end && !supportsValue(d.value, value),
-        )
-      ) {
+      if (!local.length) {
         if (clause) {
           return false;
         }
@@ -251,6 +245,10 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
         }
       } else if (
         !clause ||
+        source.some(
+          (d) =>
+            d.field === field && d.start >= start && d.end <= end && !supportsValue(d.value, value),
+        ) ||
         /\S\s+(?:and|or|but|while|whereas)\s+\S/iu.test(event) ||
         /[;\n]|[.!?]\s+\p{Lu}/u.test(excerpt.slice(start, end))
       ) {
@@ -264,7 +262,10 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
     }
     return missingEvent || (!clause && !literalEvent) ? "need-clause" : false;
   }
-  return { body, supports };
+  const first = spans[0];
+  const quoted =
+    clause && first ? source.filter((d) => d.start >= first.start && d.end <= first.end) : [];
+  return { body, quoted, supports };
 }
 
 export function importClaimDates<
@@ -291,7 +292,8 @@ export function importClaimDates<
   let usedClause = false;
   for (const field of dateFields) {
     const stated = evidence?.body.filter((d) => d.field === field) ?? [];
-    const value = item[field] ?? (clause && stated.length === 1 ? stated[0]?.value : undefined);
+    const dates = evidence?.quoted.filter((d) => d.field === field) ?? [];
+    const value = item[field] ?? (dates.length === 1 ? dates[0]?.value : undefined);
     if (value === undefined) {
       continue;
     }
