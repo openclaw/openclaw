@@ -1,3 +1,10 @@
+import type { AssistantHistoryMessage } from "../llm/types.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "./assistant-display-content.js";
+import {
+  extractAssistantPhaseText,
+  prepareAssistantTranscriptText,
+} from "./chat-message-content.js";
+import type { ClawHubRecommendation } from "./clawhub-recommendations.js";
 import type { Locale } from "./control-ui-locale.js";
 
 type FirstRunWelcomeCopy = {
@@ -14,7 +21,7 @@ const welcomeCopy = {
   en: {
     title: "Welcome to OpenClaw",
     intro:
-      "Hey, I’m {name}, your OpenClaw assistant. I can help directly or create other agents for you.",
+      "Hey, I’m {name}, your OpenClaw agent. I can help directly or create other agents for you.",
     fallback:
       "You can connect apps like Notion, Granola, and Dropbox through ClawHub. Whatever you need, just ask me to install the plugin.",
     question: "What would you like help with?",
@@ -25,7 +32,7 @@ const welcomeCopy = {
   },
   "zh-CN": {
     title: "欢迎使用 OpenClaw",
-    intro: "你好，我是 {name}，你的 OpenClaw 助手。我可以直接帮你，也可以为你创建其他智能体。",
+    intro: "你好，我是 {name}，你的 OpenClaw 智能体。我可以直接帮你，也可以为你创建其他智能体。",
     fallback:
       "你可以通过 ClawHub 连接 Notion、Granola 和 Dropbox 等应用。你想用哪个应用，告诉我一声，我来安装对应的插件。",
     question: "你想让我帮你做什么？",
@@ -35,7 +42,8 @@ const welcomeCopy = {
   },
   "zh-TW": {
     title: "歡迎使用 OpenClaw",
-    intro: "你好，我是 {name}，你的 OpenClaw 助理。我可以直接幫你，也可以為你建立其他代理程式。",
+    intro:
+      "你好，我是 {name}，你的 OpenClaw 代理程式。我可以直接幫你，也可以為你建立其他代理程式。",
     fallback:
       "你可以透過 ClawHub 連接 Notion、Granola 和 Dropbox 等 App。想用哪個 App，告訴我一聲，我就能幫你安裝對應的外掛程式。",
     question: "你想讓我幫忙做什麼？",
@@ -46,7 +54,7 @@ const welcomeCopy = {
   "pt-BR": {
     title: "Boas-vindas ao OpenClaw",
     intro:
-      "Oi, sou {name}, seu assistente do OpenClaw. Posso ajudar diretamente ou criar outros agentes para você.",
+      "Oi, sou {name}, seu agente do OpenClaw. Posso ajudar diretamente ou criar outros agentes para você.",
     fallback:
       "Você pode conectar aplicativos como Notion, Granola e Dropbox pelo ClawHub. É só me dizer de qual aplicativo você precisa e pedir que eu instale o plugin.",
     question: "Em que posso ajudar?",
@@ -58,7 +66,7 @@ const welcomeCopy = {
   de: {
     title: "Willkommen bei OpenClaw",
     intro:
-      "Hallo, ich bin {name}, dein OpenClaw-Assistent. Ich kann dir direkt helfen oder weitere Agenten für dich erstellen.",
+      "Hallo, ich bin {name}, dein OpenClaw-Agent. Ich kann dir direkt helfen oder weitere Agenten für dich erstellen.",
     fallback:
       "Über ClawHub kannst du Apps wie Notion, Granola und Dropbox verbinden. Sag mir einfach, welches Plugin du brauchst, dann installiere ich es für dich.",
     question: "Wobei kann ich dir helfen?",
@@ -70,7 +78,7 @@ const welcomeCopy = {
   es: {
     title: "Te damos la bienvenida a OpenClaw",
     intro:
-      "Hola, soy {name}, tu asistente de OpenClaw. Puedo ayudarte directamente o crear otros agentes para ti.",
+      "Hola, soy {name}, tu agente de OpenClaw. Puedo ayudarte directamente o crear otros agentes para ti.",
     fallback:
       "Puedes conectar aplicaciones como Notion, Granola y Dropbox a través de ClawHub. Solo tienes que pedirme que instale el plugin que necesites.",
     question: "¿En qué te gustaría que te ayudara?",
@@ -82,7 +90,7 @@ const welcomeCopy = {
   "ja-JP": {
     title: "OpenClaw へようこそ",
     intro:
-      "こんにちは、OpenClaw アシスタントの {name} です。私が直接お手伝いすることも、あなたのために別のエージェントを作ることもできます。",
+      "こんにちは、OpenClaw エージェントの {name} です。私が直接お手伝いすることも、あなたのために別のエージェントを作ることもできます。",
     fallback:
       "ClawHub を使えば、Notion、Granola、Dropbox などのアプリと連携できます。使いたいアプリがあれば、プラグインのインストールを頼んでください。",
     question: "どんなことをお手伝いしましょうか？",
@@ -94,7 +102,7 @@ const welcomeCopy = {
   ko: {
     title: "OpenClaw에 오신 것을 환영합니다",
     intro:
-      "안녕하세요, OpenClaw 어시스턴트 {name}예요. 제가 직접 도와드리거나 다른 에이전트를 만들어 드릴 수 있어요.",
+      "안녕하세요, OpenClaw 에이전트 {name}예요. 제가 직접 도와드리거나 다른 에이전트를 만들어 드릴 수 있어요.",
     fallback:
       "ClawHub를 통해 Notion, Granola, Dropbox 같은 앱을 연결할 수 있어요. 어떤 앱이든 필요한 플러그인을 설치해 달라고 말씀해 주세요.",
     question: "무엇을 도와드릴까요?",
@@ -105,7 +113,7 @@ const welcomeCopy = {
   fr: {
     title: "Bienvenue sur OpenClaw",
     intro:
-      "Bonjour, je m’appelle {name}, votre assistant OpenClaw. Je peux vous aider directement ou créer d’autres agents pour vous.",
+      "Bonjour, je m’appelle {name}, votre agent OpenClaw. Je peux vous aider directement ou créer d’autres agents pour vous.",
     fallback:
       "Vous pouvez connecter des applications comme Notion, Granola et Dropbox via ClawHub. Il suffit de me demander d’installer le plugin dont vous avez besoin.",
     question: "Comment puis-je vous aider ?",
@@ -117,7 +125,7 @@ const welcomeCopy = {
   hi: {
     title: "OpenClaw में आपका स्वागत है",
     intro:
-      "नमस्ते, मेरा नाम {name} है। मैं आपका OpenClaw सहायक हूँ। मैं सीधे आपकी मदद कर सकता हूँ या आपके लिए दूसरे एजेंट बना सकता हूँ।",
+      "नमस्ते, मेरा नाम {name} है। मैं आपका OpenClaw एजेंट हूँ। मैं सीधे आपकी मदद कर सकता हूँ या आपके लिए दूसरे एजेंट बना सकता हूँ।",
     fallback:
       "आप ClawHub के ज़रिए Notion, Granola और Dropbox जैसे ऐप कनेक्ट कर सकते हैं। आपको जिस भी प्लगइन की ज़रूरत हो, बस मुझसे उसे इंस्टॉल करने के लिए कहें।",
     question: "आपको किस काम में मदद चाहिए?",
@@ -127,7 +135,7 @@ const welcomeCopy = {
   },
   ar: {
     title: "مرحبًا بك في OpenClaw",
-    intro: "مرحبًا، أنا {name}، مساعدك في OpenClaw. يمكنني مساعدتك مباشرةً أو إنشاء وكلاء آخرين لك.",
+    intro: "مرحبًا، أنا {name}، وكيلك في OpenClaw. يمكنني مساعدتك مباشرةً أو إنشاء وكلاء آخرين لك.",
     fallback:
       "يمكنك ربط تطبيقات مثل Notion وGranola وDropbox عبر ClawHub. ما عليك سوى أن تطلب مني تثبيت الإضافة التي تحتاج إليها.",
     question: "ما الذي تود أن أساعدك فيه؟",
@@ -138,7 +146,7 @@ const welcomeCopy = {
   it: {
     title: "Ti diamo il benvenuto su OpenClaw",
     intro:
-      "Ciao, sono {name}, il tuo assistente OpenClaw. Posso aiutarti direttamente o creare altri agenti per te.",
+      "Ciao, sono {name}, il tuo agente OpenClaw. Posso aiutarti direttamente o creare altri agenti per te.",
     fallback:
       "Puoi collegare app come Notion, Granola e Dropbox tramite ClawHub. Chiedimi pure di installare il plugin che ti serve.",
     question: "In cosa posso aiutarti?",
@@ -150,7 +158,7 @@ const welcomeCopy = {
   tr: {
     title: "OpenClaw’a hoş geldin",
     intro:
-      "Merhaba, ben {name}, OpenClaw asistanınım. Sana doğrudan yardımcı olabilir veya senin için başka ajanlar oluşturabilirim.",
+      "Merhaba, ben {name}, OpenClaw ajanınım. Sana doğrudan yardımcı olabilir veya senin için başka ajanlar oluşturabilirim.",
     fallback:
       "ClawHub üzerinden Notion, Granola ve Dropbox gibi uygulamaları bağlayabilirsin. Hangi eklentiye ihtiyacın varsa onu yüklememi istemen yeterli.",
     question: "Hangi konuda yardım istersin?",
@@ -162,7 +170,7 @@ const welcomeCopy = {
   uk: {
     title: "Вітаю в OpenClaw",
     intro:
-      "Привіт, я {name}, твій помічник в OpenClaw. Можу допомогти тобі безпосередньо або створити для тебе інших агентів.",
+      "Привіт, я {name}, твій агент в OpenClaw. Можу допомогти тобі безпосередньо або створити для тебе інших агентів.",
     fallback:
       "Через ClawHub можна підключити такі програми, як Notion, Granola та Dropbox. Просто попроси мене встановити потрібний плагін.",
     question: "Із чим тобі допомогти?",
@@ -174,7 +182,7 @@ const welcomeCopy = {
   id: {
     title: "Selamat datang di OpenClaw",
     intro:
-      "Halo, saya {name}, asisten OpenClaw Anda. Saya bisa membantu secara langsung atau membuat agen lain untuk Anda.",
+      "Halo, saya {name}, agen OpenClaw Anda. Saya bisa membantu secara langsung atau membuat agen lain untuk Anda.",
     fallback:
       "Anda bisa menghubungkan aplikasi seperti Notion, Granola, dan Dropbox melalui ClawHub. Apa pun yang Anda butuhkan, cukup minta saya memasang pluginnya.",
     question: "Apa yang bisa saya bantu?",
@@ -186,7 +194,7 @@ const welcomeCopy = {
   pl: {
     title: "Witaj w OpenClaw",
     intro:
-      "Cześć, mam na imię {name}. Jestem twoim asystentem OpenClaw. Mogę ci pomóc bezpośrednio lub utworzyć dla ciebie innych agentów.",
+      "Cześć, mam na imię {name}. Jestem twoim agentem OpenClaw. Mogę ci pomóc bezpośrednio lub utworzyć dla ciebie innych agentów.",
     fallback:
       "Przez ClawHub możesz połączyć aplikacje takie jak Notion, Granola i Dropbox. Po prostu poproś mnie o zainstalowanie potrzebnej wtyczki.",
     question: "W czym mogę ci pomóc?",
@@ -197,7 +205,7 @@ const welcomeCopy = {
   },
   th: {
     title: "ยินดีต้อนรับสู่ OpenClaw",
-    intro: "สวัสดี ฉันชื่อ {name} เป็นผู้ช่วย OpenClaw ของคุณ ฉันช่วยคุณได้โดยตรงหรือจะสร้างเอเจนต์อื่นให้คุณก็ได้",
+    intro: "สวัสดี ฉันชื่อ {name} เป็นเอเจนต์ OpenClaw ของคุณ ฉันช่วยคุณได้โดยตรงหรือจะสร้างเอเจนต์อื่นให้คุณก็ได้",
     fallback:
       "คุณเชื่อมต่อแอปอย่าง Notion, Granola และ Dropbox ผ่าน ClawHub ได้ อยากใช้แอปไหนก็บอกให้ฉันติดตั้งปลั๊กอินที่ต้องการได้เลย",
     question: "อยากให้ฉันช่วยเรื่องอะไรบ้าง",
@@ -208,7 +216,7 @@ const welcomeCopy = {
   vi: {
     title: "Chào mừng bạn đến với OpenClaw",
     intro:
-      "Chào bạn, mình là {name}, trợ lý OpenClaw của bạn. Mình có thể giúp bạn trực tiếp hoặc tạo các tác nhân khác cho bạn.",
+      "Chào bạn, mình là {name}, tác nhân OpenClaw của bạn. Mình có thể giúp bạn trực tiếp hoặc tạo các tác nhân khác cho bạn.",
     fallback:
       "Bạn có thể kết nối các ứng dụng như Notion, Granola và Dropbox qua ClawHub. Bạn cần plugin nào thì cứ bảo mình cài nhé.",
     question: "Bạn muốn mình giúp việc gì?",
@@ -220,7 +228,7 @@ const welcomeCopy = {
   nl: {
     title: "Welkom bij OpenClaw",
     intro:
-      "Hoi, ik ben {name}, je OpenClaw-assistent. Ik kan je direct helpen of andere agents voor je maken.",
+      "Hoi, ik ben {name}, je OpenClaw-agent. Ik kan je direct helpen of andere agents voor je maken.",
     fallback:
       "Via ClawHub kun je apps zoals Notion, Granola en Dropbox koppelen. Vraag me gewoon om de plugin te installeren die je nodig hebt.",
     question: "Waar wil je hulp bij?",
@@ -231,7 +239,7 @@ const welcomeCopy = {
   fa: {
     title: "به OpenClaw خوش آمدید",
     intro:
-      "سلام، من {name} هستم، دستیار OpenClaw شما. می‌توانم مستقیماً کمکتان کنم یا برایتان عامل‌های دیگری بسازم.",
+      "سلام، من {name} هستم، عامل OpenClaw شما. می‌توانم مستقیماً کمکتان کنم یا برایتان عامل‌های دیگری بسازم.",
     fallback:
       "از طریق ClawHub می‌توانید برنامه‌هایی مثل Notion، Granola و Dropbox را متصل کنید. هر افزونه‌ای که لازم دارید، کافی است از من بخواهید آن را نصب کنم.",
     question: "دوست دارید در چه کاری کمکتان کنم؟",
@@ -243,7 +251,7 @@ const welcomeCopy = {
   ru: {
     title: "Добро пожаловать в OpenClaw",
     intro:
-      "Здравствуйте, я {name}, ваш помощник в OpenClaw. Я могу помочь вам напрямую или создать для вас других агентов.",
+      "Здравствуйте, я {name}, ваш агент в OpenClaw. Я могу помочь вам напрямую или создать для вас других агентов.",
     fallback:
       "Через ClawHub можно подключить такие приложения, как Notion, Granola и Dropbox. Просто попросите меня установить нужный плагин.",
     question: "С чем вам помочь?",
@@ -255,7 +263,7 @@ const welcomeCopy = {
   sv: {
     title: "Välkommen till OpenClaw",
     intro:
-      "Hej, jag heter {name} och är din OpenClaw-assistent. Jag kan hjälpa dig direkt eller skapa andra agenter åt dig.",
+      "Hej, jag heter {name} och är din OpenClaw-agent. Jag kan hjälpa dig direkt eller skapa andra agenter åt dig.",
     fallback:
       "Via ClawHub kan du ansluta appar som Notion, Granola och Dropbox. Be mig bara installera det insticksprogram du behöver.",
     question: "Vad vill du ha hjälp med?",
@@ -267,7 +275,7 @@ const welcomeCopy = {
   ca: {
     title: "Et donem la benvinguda a OpenClaw",
     intro:
-      "Hola, soc {name}, el teu assistent d’OpenClaw. Puc ajudar-te directament o crear altres agents per a tu.",
+      "Hola, soc {name}, el teu agent d’OpenClaw. Puc ajudar-te directament o crear altres agents per a tu.",
     fallback:
       "Pots connectar aplicacions com Notion, Granola i Dropbox a través de ClawHub. Només cal que em demanis que instal·li el connector que necessitis.",
     question: "En què t’agradaria que t’ajudés?",
@@ -292,5 +300,41 @@ export function firstRunWelcomeCopy(locale: Locale, agentName: string): FirstRun
     ...copy,
     title: `🦞 ${copy.title}`,
     intro: copy.intro.replace("{name}", () => agentName),
+  };
+}
+
+export function firstRunWelcomePrompt(copy: FirstRunWelcomeCopy, hasCards: boolean): string {
+  return [
+    "Do not use tools. Reply with the following welcome message verbatim in plain text. Preserve its language and paragraph breaks. Do not add markup or any other text.",
+    copy.intro,
+    ...(hasCards
+      ? [copy.matching, copy.secondary, copy.invitation]
+      : [copy.fallback, copy.question]),
+  ].join("\n\n");
+}
+
+export function withFirstRunWelcomeCards<T extends AssistantHistoryMessage>(
+  message: T,
+  matching: string,
+  cards: ClawHubRecommendation[],
+): T {
+  if (!cards.length || message.stopReason !== "stop") {
+    return message;
+  }
+  const text = prepareAssistantTranscriptText(message, extractAssistantPhaseText(message));
+  if (!text?.trim()) {
+    return message;
+  }
+  const paragraphs = text.split(/(\r?\n[ \t]*\r?\n)/u);
+  const anchor = paragraphs.findIndex((paragraph) => paragraph.trim() === matching);
+  const before = anchor < 0 ? text : paragraphs.slice(0, anchor + 1).join("");
+  const after = anchor < 0 ? "" : paragraphs.slice(anchor + 2).join("");
+  return {
+    ...message,
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]: [
+      { type: "text", text: before },
+      ...cards,
+      ...(after ? [{ type: "text", text: after }] : []),
+    ],
   };
 }
