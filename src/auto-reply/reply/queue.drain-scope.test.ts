@@ -14,9 +14,10 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import type { GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
-import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { enqueueFollowupRun, reserveSteerCandidate, scheduleFollowupDrain } from "./queue.js";
 import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
@@ -27,10 +28,16 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
+it.each([false, true])("checkpoints deferred history (restored=%s)", async (restored) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
-  const makeRequest = (senderId: string, bodies: string[], limit: number) => {
+  let captured: GroupHistorySnapshot | undefined;
+  const makeRequest = (
+    senderId: string,
+    bodies: string[],
+    limit: number,
+    restoredHistory?: GroupHistorySnapshot,
+  ) => {
     const entries = bodies.map((body) => ({ sender: "Room", body }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
       { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
@@ -42,7 +49,11 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
+        restored: restoredHistory,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
+        capture: async (history) => {
+          captured = history;
+        },
       },
     );
     const run = createRun(
@@ -58,7 +69,12 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
+  const evicted = restored
+    ? makeRequest("Alice", [], 1, {
+        entries: [{ line: "Room: quiet", senderIds: ["quiet"] }],
+        truncated: true,
+      })
+    : makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
   const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
@@ -70,11 +86,19 @@ it("carries visible quiet rows across speakers without replacing the queued repl
   });
   const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
   try {
-    expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
+    const reservation = reserveSteerCandidate(
+      key,
+      makeRequest("Carol", [], 2),
+      settings,
+      async () => {},
+    );
+    expect(reservation).toBeDefined();
+    expect(enqueueFollowupRun(key, evicted, settings, "none", undefined, false)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
-    expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
+    expect(enqueueFollowupRun(key, survivor, settings, "none", undefined, false)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
+    reservation!.consume();
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
@@ -87,6 +111,12 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
     expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(captured?.entries.map(({ line }) => line).join("\n")).toMatch(
+      /Room: quiet[\s\S]*Room: newest/,
+    );
+    expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
+    expect(captured?.entries).toHaveLength(2);
+    expect(captured?.truncated).toBe(true);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);

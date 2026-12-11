@@ -20,6 +20,7 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
+  capturePendingGroupHistory,
   carryPendingGroupHistory,
   preserveAmbientOverflowContext,
   preview,
@@ -178,6 +179,7 @@ export function enqueueFollowupRun(
     if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
+    capturePendingGroupHistory(run);
     const front =
       options.position === "front" && (!deferOverflow || options.steerCandidate === true);
     queue.lastEnqueuedAt = performance.now();
@@ -476,6 +478,9 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
   for (const item of items) {
     if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
+        if (!queue.inFlight.has(item)) {
+          capturePendingGroupHistory(item);
+        }
         item.controllerInput.payload = "ready";
       }
     }

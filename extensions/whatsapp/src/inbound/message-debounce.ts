@@ -14,6 +14,51 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   receiveOrder?: number;
 };
 
+function partitionWhatsAppReplayBatches<T extends WhatsAppQueuedInboundMessage>(
+  entries: T[],
+): T[][] {
+  const byId = new Map(
+    entries.flatMap((entry) => {
+      const id = entry.turnAdoptionLifecycle?.groupHistory?.ingressId;
+      return id ? [[id, entry] as const] : [];
+    }),
+  );
+  const membership = new Map<T, T[]>();
+  for (const entry of entries) {
+    const ids = entry.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds;
+    if (!ids?.length) {
+      continue;
+    }
+    const batch = ids.flatMap((id) => {
+      const member = byId.get(id);
+      return member ? [member] : [];
+    });
+    for (const member of batch) {
+      membership.set(member, batch);
+    }
+  }
+  const batches: T[][] = [];
+  const emitted = new Set<T[]>();
+  let ordinary: T[] | undefined;
+  for (const entry of entries) {
+    const batch = membership.get(entry);
+    if (batch) {
+      if (!emitted.has(batch)) {
+        emitted.add(batch);
+        batches.push(batch);
+        ordinary = undefined;
+      }
+    } else {
+      if (!ordinary) {
+        ordinary = [];
+        batches.push(ordinary);
+      }
+      ordinary.push(entry);
+    }
+  }
+  return batches;
+}
+
 export function createWhatsAppInboundMessageDebouncer(options: {
   resolveDebounceMs: () => number;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
@@ -91,7 +136,39 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         : entry.debounceMs,
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
     shouldDebounce,
-    onFlush: (entries, createFlush) => {
+    onFlush: function flushBatch(entries, createFlush): ReturnType<typeof createFlush> {
+      const restoring = entries.some(
+        (entry) => entry.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds?.length,
+      );
+      const batches = restoring ? partitionWhatsAppReplayBatches(entries) : [entries];
+      if (batches.length > 1) {
+        const first = flushBatch(batches[0]!, createFlush);
+        const next = () => flushBatch(batches.slice(1).flat(), createFlush);
+        const following = first.admission.then(next, next);
+        return {
+          admission: following.then((flush) => flush.admission),
+          completion: Promise.allSettled([
+            first.admission,
+            first.completion,
+            following.then((flush) => flush.completion),
+          ]).then((settled) => {
+            const errors = settled.flatMap((result) =>
+              result.status === "rejected" ? [result.reason] : [],
+            );
+            if (errors.length) {
+              throw new AggregateError(errors, "WhatsApp replay batch failed");
+            }
+          }),
+        };
+      }
+      const deliveries = restoring
+        ? (batches[0] ?? entries)
+        : entries.toSorted((a, b) => {
+            const timestampDiff = (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0);
+            return timestampDiff !== 0
+              ? timestampDiff
+              : (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
+          });
       for (const entry of entries) {
         if (!entry.debounceKey || entry.debounceKeyTracked !== true) {
           continue;
@@ -103,13 +180,14 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           pendingKeys.delete(entry.debounceKey);
         }
       }
-      const deliveries = entries.toSorted((a, b) => {
-        const timestampDiff = (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0);
-        return timestampDiff !== 0 ? timestampDiff : (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
-      });
       const { lifecycle, settle, abandon } = fanInChannelIngressLifecycles(
         deliveries.map((entry) => entry.turnAdoptionLifecycle),
       );
+      const history = deliveries.at(-1)?.turnAdoptionLifecycle?.groupHistory;
+      const ingressIds = deliveries.flatMap((entry) => {
+        const id = entry.turnAdoptionLifecycle?.groupHistory?.ingressId;
+        return id ? [id] : [];
+      });
       const flush = createFlush({
         lifecycle,
         dispatch: async (admissionLifecycle) => {
@@ -122,6 +200,18 @@ export function createWhatsAppInboundMessageDebouncer(options: {
             if (!last) {
               return;
             }
+            const turnLifecycle: WhatsAppIngressLifecycle | undefined = admissionLifecycle
+              ? {
+                  ...admissionLifecycle,
+                  groupHistory: history
+                    ? {
+                        ...history,
+                        capture: (sessionKey, snapshot) =>
+                          history.capture(sessionKey, snapshot, ingressIds),
+                      }
+                    : undefined,
+                }
+              : undefined;
             let message: WhatsAppQueuedInboundMessage = last;
             if (orderedEntries.length > 1) {
               const mentioned = new Set<string>();
@@ -147,7 +237,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 );
               message = {
                 ...last,
-                turnAdoptionLifecycle: admissionLifecycle,
+                turnAdoptionLifecycle: turnLifecycle,
                 payload: {
                   ...last.payload,
                   channelStructuredContext: earlierContext.length
@@ -186,7 +276,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 event: { ...last.event, isBatched: true },
               };
             }
-            await options.onMessage(attachWhatsAppIngressLifecycle(message, admissionLifecycle));
+            await options.onMessage(attachWhatsAppIngressLifecycle(message, turnLifecycle));
             await settle();
             await Promise.all(deliveries.map((entry) => options.markRead(entry.readReceipt)));
           } catch (error) {

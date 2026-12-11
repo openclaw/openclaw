@@ -563,7 +563,7 @@ export function buildInboundUserContext(
   const window = pending && Math.min(limit, resolvePromptHistoryLimit(pending.limit, 0));
   const pendingGroupHistory: QueuedGroupHistory | undefined =
     pending &&
-    window &&
+    window !== undefined &&
     !chatWindowCoversHistory &&
     pending.rowCount === (ctx.InboundHistory?.length ?? 0) &&
     (ctx.InboundHistory ?? []).every((entry) => pending.senders.has(entry))
@@ -571,13 +571,26 @@ export function buildInboundUserContext(
           owner: pending.owner,
           key: pending.key,
           includesSender: pending.includesSender,
+          capture: pending.capture,
           own: [],
+          ownTruncated: window > 0 && truncated ? true : undefined,
           carried: [],
           spare: Math.max(0, window - boundedHistory.length),
         }
       : undefined;
-  if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
-    const historyLines = boundedHistory.flatMap((entry, index) => {
+  let historyLines: string[] = [];
+  let restoredTruncated = false;
+  const restored = !hasHistory ? pending?.restored : undefined;
+  if (restored && pendingGroupHistory && pending && window !== undefined) {
+    const visible = restored.entries.filter(({ senderIds }) => pending.includesSender(senderIds));
+    const selected = window > 0 ? visible.slice(-window) : [];
+    restoredTruncated = window > 0 && (restored.truncated || visible.length > window);
+    pendingGroupHistory.own = selected;
+    pendingGroupHistory.ownTruncated = restoredTruncated || undefined;
+    pendingGroupHistory.spare = Math.max(0, window - selected.length);
+    historyLines = selected.map(({ line }) => line);
+  } else if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
+    historyLines = boundedHistory.flatMap((entry, index) => {
       const mediaTypes = [
         ...new Set(
           entry.media?.flatMap((media) => {
@@ -607,10 +620,18 @@ export function buildInboundUserContext(
       }
       return line ? [line] : [];
     });
-    if (historyLines.length > 0) {
-      blocks.push([markInboundContextLabel(historyLabel), ...historyLines].join("\n"));
-      hasHistory = true;
-    }
+  }
+  if (historyLines.length > 0 || restoredTruncated) {
+    blocks.push(
+      [
+        markInboundContextLabel(historyLabel),
+        ...(restoredTruncated
+          ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+          : []),
+        ...historyLines,
+      ].join("\n"),
+    );
+    hasHistory = true;
   }
 
   const activeGoalContext = formatActiveGoalContext(sessionEntry);

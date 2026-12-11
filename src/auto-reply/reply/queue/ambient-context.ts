@@ -33,7 +33,7 @@ export function carryPendingGroupHistory(
   }
   const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(input));
   const room = roomKey(source);
-  const target = candidates.find(
+  const recipient = candidates.find(
     (item) =>
       item.pendingGroupHistory?.owner === history.owner &&
       !item.pendingGroupHistory.attached &&
@@ -45,7 +45,8 @@ export function carryPendingGroupHistory(
       item.controllerInput.sequence > input.sequence &&
       matchesGateway(item.controllerInput) &&
       !isFollowupRunAborted(item),
-  )?.pendingGroupHistory;
+  );
+  const target = recipient?.pendingGroupHistory;
   if (!target) {
     return;
   }
@@ -57,14 +58,32 @@ export function carryPendingGroupHistory(
       return;
     }
     const combined = [...older, ...target.carried];
-    if (combined.length > target.spare) {
+    if (combined.length > target.spare || history.truncated || history.ownTruncated) {
       target.truncated = true;
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
+    if (recipient?.controllerInput?.payload === "ready") {
+      capturePendingGroupHistory(recipient);
+    }
   } catch {
     // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
+}
+
+export function capturePendingGroupHistory(run: InternalFollowupRun): void {
+  const history = run.pendingGroupHistory;
+  if (!history?.capture) {
+    return;
+  }
+  void history
+    .capture({
+      entries: [...history.carried, ...history.own],
+      ...(history.truncated || history.ownTruncated ? { truncated: true } : {}),
+    })
+    .catch((error: unknown) => {
+      diagnosticLogger.warn("followup queue could not persist group history: " + String(error));
+    });
 }
 
 /** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
