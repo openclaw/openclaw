@@ -7,7 +7,15 @@ let cachedCommands: ChatCommandDefinition[] | null = null;
 
 /** Returns the built-in command registry with runtime thinking-level choices. */
 export function getChatCommands(): ChatCommandDefinition[] {
-  return (cachedCommands ??= buildBuiltinChatCommands({ listThinkingLevels }));
+  if (!cachedCommands) {
+    const commands = buildBuiltinChatCommands({ listThinkingLevels });
+    const usage = commands.find((command) => command.key === "usage");
+    if (usage) {
+      usage.activeRunSafe = (args) => normalizeOptionalLowercaseString(args) === "cost";
+    }
+    cachedCommands = commands;
+  }
+  return cachedCommands;
 }
 
 /** Lists slash command names reserved by built-in chat commands and callers. */
