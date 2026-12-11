@@ -1390,7 +1390,8 @@ struct ChatViewModelSessionActionTests {
 
         #expect(viewModel.sessionKey == "agent:main:forked")
         #expect(viewModel.input == "continue here")
-        #expect(viewModel.composerNotice == String(localized: "Couldn’t load this attachment. Try again."))
+        #expect(viewModel.composerNotice == String(
+            localized: "An attachment could not be loaded. Review the message and reattach the file before sending."))
         #expect(viewModel.attachments.count == 2)
         #expect(viewModel.attachments.first?.data == imageData)
         #expect(viewModel.attachments.first?.mimeType == "image/webp")
@@ -1415,7 +1416,8 @@ struct ChatViewModelSessionActionTests {
         ])
         #expect(viewModel.attachments.map(\.fileName) == ["within.png"])
         #expect(viewModel.attachments.first?.data == image)
-        #expect(viewModel.composerNotice == String(localized: "Couldn’t load this attachment. Try again."))
+        #expect(viewModel.composerNotice == String(
+            localized: "An attachment could not be loaded. Review the message and reattach the file before sending."))
         viewModel.input = "Another draft"
         #expect(viewModel.composerNotice == nil)
     }
