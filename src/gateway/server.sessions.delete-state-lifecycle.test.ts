@@ -47,6 +47,7 @@ import { writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   getGatewayConfigModule,
+  seedLinearSessionTranscript,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -156,11 +157,24 @@ test.each(["sessions.reset", "sessions.delete"] as const)(
   },
 );
 
-test("permanent purge deletes stored transcript without a deletion archive", async () => {
+test("permanent purge removes indexed history without deleting a same-key successor", async () => {
   const { sessionKey, sessionId, storePath } = await createStoredSession();
-  await replaceTranscriptEvents({ storePath, sessionKey, sessionId }, [
-    { type: "session", version: 3, id: sessionId, timestamp: "2026-01-01T00:00:00Z", cwd: "/" },
-  ]);
+  const query = "PurgeIndexNeedle";
+  await seedLinearSessionTranscript({ sessionKey, sessionId, storePath, contents: [query] });
+  const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path;
+  if (!databasePath) {
+    throw new Error("Purge fixture has no physical agent database");
+  }
+  using database = new DatabaseSync(databasePath, { readOnly: true });
+  const matches = database.prepare(
+    "SELECT session_id FROM session_transcript_fts WHERE session_id = ? AND session_transcript_fts MATCH ?",
+  );
+  const search = () => directSessionReq("sessions.search", { query, sessionKeys: [sessionKey] });
+  expect(matches.all(sessionId, query)).toEqual([{ session_id: sessionId }]);
+  expect(await search()).toMatchObject({
+    ok: true,
+    payload: { results: [{ sessionKey, sessionId }] },
+  });
   const params = { key: sessionKey, purge: true, expectedSessionId: sessionId };
   for (const rejected of [
     { key: sessionKey, purge: true },
@@ -178,10 +192,19 @@ test("permanent purge deletes stored transcript without a deletion archive", asy
     payload: { deleted: true, archived: [], purgeStatus: "purged" },
   });
   expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(matches.all(sessionId, query)).toEqual([]);
+  expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
   expect(await directSessionReq("sessions.delete", params)).toMatchObject({
     ok: true,
     payload: { deleted: false, archived: [], purgeStatus: "already-absent" },
   });
+  const successor = sessionStoreEntry("successor-generation");
+  replaceSessionEntrySync({ sessionKey, storePath }, successor);
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: false,
+    error: { details: { reason: "session-changed" } },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(successor.sessionId);
 });
 
 test("repository ownership survives reset and archive, then permanent deletion releases it", async () => {

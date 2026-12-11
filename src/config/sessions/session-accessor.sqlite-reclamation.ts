@@ -43,6 +43,7 @@ import { reclaimSessionMaintenanceInTransaction } from "./session-accessor.sqlit
 import { deleteSessionDeliveryArtifacts } from "./session-accessor.sqlite-node-artifacts.js";
 import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session-accessor.sqlite-projection-state.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { hasSessionColdResetCustody } from "./session-cold-storage-purge.worker.js";
 
 const reclamationQueue = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteSessionReclamationQueue"),
@@ -225,6 +226,13 @@ function reclaimSqliteRowsInTransaction(
           undefined,
           plan.deleteParams.reclaimColdWithoutArchive ? custody : undefined,
         );
+        if (
+          plan.deleteParams.reclaimColdWithoutArchive &&
+          !custody.coldFilesPending &&
+          hasSessionColdResetCustody(transactionDb)
+        ) {
+          custody.coldFilesPending = true;
+        }
         const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
           transactionDb,
           plan.deleteParams.target,
