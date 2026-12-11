@@ -23,10 +23,10 @@ const mocks = vi.hoisted(() => ({
   summarizeDeviceTokens: vi.fn(),
 }));
 const { runtime, callGateway, listDevicePairing, approveDevicePairing } = mocks;
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.callGateway,
   formatGatewayTransportErrorJson: mocks.formatGatewayTransportErrorJson,
-  isGatewayCredentialsRequiredError: () => false,
   buildGatewayConnectionDetails: () => ({
     url: "ws://127.0.0.1:18789",
     urlSource: "local loopback",
