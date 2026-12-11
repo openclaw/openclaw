@@ -118,6 +118,7 @@ function createResponsesTransportExecutor(config: {
   pricingOptions?: (
     options: OpenAIResponsesOptions | undefined,
     model: Model,
+    baseUrl: string,
   ) => Pick<
     NonNullable<Parameters<typeof processResponsesStream>[4]>,
     "serviceTier" | "applyServiceTierPricing"
@@ -489,7 +490,7 @@ function createResponsesTransportExecutor(config: {
                 hasOnlyResponsesFunctionTools(
                   transport === "websocket" ? websocketBaseline : continuationBaseline,
                 ),
-              ...config.pricingOptions?.(responsesOptions, model),
+              ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
               resolveServiceTier: (responseTier) =>
                 responseTier ?? normalizeOpenAIServiceTier(requestedTier),
@@ -579,12 +580,12 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
       return createOpenAIResponsesClient(...args);
     },
     buildRequest: buildOpenAIResponsesParams,
-    pricingOptions: (options, model) => ({
+    pricingOptions: (options, model, baseUrl) => ({
       serviceTier: options?.serviceTier,
       // One canonical service-tier pricing table; a transport-local copy drifted
       // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
+        applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
 }
