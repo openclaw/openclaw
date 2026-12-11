@@ -14,6 +14,7 @@ import {
   isCodexAppServerIndeterminateTransportError,
   type CodexAppServerClient,
 } from "./client.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import type { CodexUserInput } from "./protocol.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
@@ -112,6 +113,14 @@ type CodexSteeringCommitItem = Pick<
   "isInboundUserMessage" | "isInboundUserReply" | "userTurnTranscriptRecorder"
 >;
 
+function countTextCodePoints(text: string): number {
+  let chars = 0;
+  for (let offset = 0; offset < text.length; chars += 1) {
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return chars;
+}
+
 /**
  * Creates a queue that batches steer messages while still serializing
  * app-server `turn/steer` requests.
@@ -130,7 +139,8 @@ export function createCodexSteeringQueue(params: {
     options: CodexSteeringQueueOptions,
     assertCurrent: () => void,
   ) => Promise<{
-    buildInput: () => CodexUserInput[];
+    buildRequiredInput: () => CodexUserInput[];
+    attachmentNote?: string;
     message: AgentMessage;
   }>;
   beforeSubmit?: (items: readonly CodexSteeringCommitItem[]) => Promise<void>;
@@ -359,7 +369,28 @@ export function createCodexSteeringQueue(params: {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
       for (const item of liveItems) {
-        item.submittedInput = item.prepared.buildInput();
+        item.submittedInput = item.prepared.buildRequiredInput();
+      }
+      if (liveItems.some((item) => item.prepared.attachmentNote)) {
+        let remainingChars = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+        for (const item of liveItems) {
+          for (const input of item.submittedInput) {
+            if (input.type === "text") {
+              remainingChars -= countTextCodePoints(input.text);
+            }
+          }
+        }
+        for (const item of liveItems) {
+          const first = item.submittedInput[0];
+          const note = item.prepared.attachmentNote;
+          if (first?.type === "text" && note) {
+            const noteChars = countTextCodePoints(note) + 2;
+            if (noteChars <= remainingChars) {
+              first.text += `\n\n${note}`;
+              remainingChars -= noteChars;
+            }
+          }
+        }
       }
       const request = {
         threadId: params.threadId,

@@ -383,29 +383,12 @@ export function activateCodexAttemptTurn(
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
       return {
-        buildInput: () => {
-          const currentInputText = prependCurrentInboundContext(text, currentInboundContext);
-          let finalInputText = attachmentNote
-            ? `${currentInputText}\n\n${attachmentNote}`
-            : currentInputText;
-          let textChars = finalInputText.length;
-          if (attachmentNote && textChars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
-            for (
-              let index = 0;
-              index < finalInputText.length && textChars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
-              index += 1
-            ) {
-              if (finalInputText.codePointAt(index)! > 0xffff) {
-                textChars -= 1;
-                index += 1;
-              }
-            }
-            if (textChars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
-              finalInputText = currentInputText;
-            }
-          }
-          return buildCodexUserInput(finalInputText, result.images);
-        },
+        attachmentNote,
+        buildRequiredInput: () =>
+          buildCodexUserInput(
+            prependCurrentInboundContext(text, currentInboundContext),
+            result.images,
+          ),
         message: {
           ...source,
           role: "user",

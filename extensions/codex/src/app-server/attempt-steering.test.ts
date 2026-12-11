@@ -51,7 +51,7 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
   return { accepted, pending: queue.queue(text, { debounceMs, onQueueAccepted: accepted }) };
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
-  buildInput: () => buildCodexUserInput(text, options.images),
+  buildRequiredInput: () => buildCodexUserInput(text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
@@ -343,6 +343,7 @@ describe("Codex app-server steering queue", () => {
 
   it("keeps the first submitted input unchanged across overload retry", async () => {
     let context = "The delivery is Friday.";
+    const attachmentNote = "Attachment file: /fixture/managed/delivery.csv";
     const harness = createClientHarness({
       onWrite: (line, send) => {
         const request = JSON.parse(line);
@@ -357,7 +358,8 @@ describe("Codex app-server steering queue", () => {
     const queue = createQueue(harness.client, {
       prepareMessage: async (text, options, assertCurrent) => ({
         ...(await prepareMessage(text, options, assertCurrent)),
-        buildInput: () => buildCodexUserInput(context),
+        buildRequiredInput: () => buildCodexUserInput(context),
+        attachmentNote,
       }),
     });
     const delivery = queue.queue("Which day?", { debounceMs: 0 });
@@ -365,7 +367,9 @@ describe("Codex app-server steering queue", () => {
       await tick(1_000);
       expect(harness.writes).toHaveLength(2);
       for (const line of harness.writes) {
-        expect(JSON.parse(line).params.input).toEqual(textInput("The delivery is Friday."));
+        expect(JSON.parse(line).params.input).toEqual(
+          textInput(`The delivery is Friday.\n\n${attachmentNote}`),
+        );
       }
       confirm(queue, harness.writes[1]!);
       await delivery;
