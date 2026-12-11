@@ -253,7 +253,10 @@ it("reports truncated text streams without a terminal messageStop", async () => 
 });
 describe("Bedrock thinking request composition", () => {
   const context = userContext("Think carefully.");
-  const profile = claudeModel(opaqueProfile, { name: "US Claude Fable 5.1" });
+  const profile = claudeModel(opaqueProfile, {
+    name: "US production",
+    params: { canonicalModelId: "claude-fable-5-1" },
+  });
   const opus = claudeModel("global.anthropic.claude-opus-5", {
     thinkingLevelMap: { xhigh: "xhigh", max: "max" },
   });
@@ -262,7 +265,11 @@ describe("Bedrock thinking request composition", () => {
   });
   const legacy = claudeModel("anthropic.claude-haiku-4-5-v1:0", { maxTokens: 1024 });
   const adaptive = claudeModel("us.anthropic.claude-opus-4-8");
-  const named = bedrockModel({ id: opaqueProfile, name: "Claude Production Opus 4.8" });
+  const named = bedrockModel({
+    id: opaqueProfile,
+    name: "Production",
+    params: { canonicalModelId: "claude-opus-4-8" },
+  });
   const alias = (canonicalModelId: string, enabled: boolean) =>
     bedrockModel({
       id: "production-claude",
