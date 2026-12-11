@@ -192,6 +192,64 @@ describe("process supervisor", () => {
     },
   );
 
+  it("logs a retained workload memory limit without reopening the completed root output", async () => {
+    const log = await import("./supervisor-log.runtime.js");
+    const warning = vi.spyOn(log, "warnProcessSupervisorFailure").mockImplementation(() => {});
+    vi.useFakeTimers();
+    mockProcessPlatform("linux");
+    vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+    vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
+    readMemory.mockReturnValue(Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
+    const { adapter, extinction } = owned();
+    adapter.memoryRootPid = 4321;
+    const stdout = vi.fn();
+    const stderr = vi.fn();
+    const stderrRaw = vi.fn();
+    const run = await spawn({
+      runId: "retained-memory",
+      executionIntent: "agent-tool",
+      onStdout: stdout,
+      onStderr: stderr,
+      onStderrRaw: stderrRaw,
+    });
+    try {
+      adapter.emitStdout("root stdout");
+      adapter.emitStderr("root stderr");
+      adapter.settle(0);
+      const result = await run.wait();
+      const completedOutputAtMs = run.activity.lastOutputAtMs;
+      expect(result).toMatchObject({ reason: "exit", exitCode: 0 });
+      expect(adapter.disposeMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(readMemory).toHaveBeenCalledWith("/proc/4321/status");
+      expect(adapter.killMock).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /runId=retained-memory.*pid=4321.*Command killed because the shared host exec memory budget was exceeded/,
+        ),
+      );
+      adapter.emitStdout("late stdout");
+      adapter.emitStderr("late stderr");
+      await expect(run.wait()).resolves.toMatchObject({
+        reason: "exit",
+        exitCode: 0,
+        stdout: "root stdout",
+        stderr: "root stderr",
+        timedOut: false,
+      });
+      expect(stdout).toHaveBeenCalledExactlyOnceWith("root stdout");
+      expect(stderr).toHaveBeenCalledExactlyOnceWith("root stderr");
+      expect(stderrRaw).toHaveBeenCalledExactlyOnceWith(Buffer.from("root stderr"));
+      expect(run.activity.lastOutputAtMs).toBe(completedOutputAtMs);
+    } finally {
+      extinction.resolve();
+      await run.waitForExtinction!();
+      await supervisor.shutdown();
+    }
+  });
+
   it("passes private secret input and exact environment to the child adapter", async () => {
     const adapter = prepare();
     const secretInput = { fd: 3, createData: () => Buffer.from("secret") };

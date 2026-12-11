@@ -586,7 +586,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         stopMemoryWatch = watchHostExecMemory({
           pid: memoryRootPid,
           onLimit: () => requestCancel("memory-limit"),
-          onDiagnostic: withOutputFence((chunk: string) => {
+          onDiagnostic: (chunk) => {
+            if (outputDetached) {
+              void loadSupervisorLogRuntime()
+                .then(({ warnProcessSupervisorFailure }) => {
+                  warnProcessSupervisorFailure(
+                    `memory guard: runId=${runId} pid=${memoryRootPid} ${chunk.trim()}`,
+                  );
+                })
+                .catch(() => undefined);
+              return;
+            }
             if (captureOutput) {
               captured.stderr = appendSupervisorCapturedOutput(
                 captured.stderr,
@@ -596,7 +606,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
               );
             }
             input.onStderr?.(chunk);
-          }, false),
+          },
         });
       }
 
