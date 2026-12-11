@@ -275,7 +275,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         ]) {
           expect(prompt).toContain(rule);
         }
-        // docs/install/updating.md owns the per-install matrix; the prompt no longer restates it.
         expect(prompt).not.toContain("exact revision");
         expect(prompt.includes("`gateway` runs `update.run` (built-in-updater installs)")).toBe(
           toolNames.includes("gateway"),
@@ -325,7 +324,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       buildAgentHarnessBasePrompt({ toolNames }),
     ]) {
       expect(prompt).toContain("models/providers go through `openclaw`.");
-      // The `openclaw` tool description owns the exact config commands.
       expect(prompt).not.toContain("config set <path> <value>");
     }
   });

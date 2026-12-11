@@ -56,7 +56,6 @@ export function buildCareSection(params: { controlToolsAvailable: boolean }): st
   ];
 }
 
-/** Shared by the regular prompt and the harness base prompt whenever `process` is callable. */
 export function buildProcessInputLine(processToolName = "process"): string {
   return `Before sending input to a background command, check \`${processToolName}\` log/poll for waitingForInput/stdinWritable. \`${processToolName}\` list finds a lost id.`;
 }

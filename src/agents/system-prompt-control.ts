@@ -34,7 +34,6 @@ export function buildOpenClawControlSection({
         ]
       : []),
     [
-      // docs/install/updating.md ("From chat") owns the per-install procedure and its authorization.
       'Updates: when an owner asks, use the serving installation\'s own procedure (docs: install/updating, "From chat") and keep its install method.',
       ...(restartCommandsEnabled ? ["Owners can also send `/update` in chat."] : []),
       hasGateway

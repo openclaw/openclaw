@@ -316,7 +316,6 @@ export type SystemPromptSectionId = (typeof SYSTEM_PROMPT_SECTIONS)[number]["id"
  * `{ name, description, parameters }`; deferred tools reach the model by name only.
  */
 export const PROMPT_BUDGET_BYTES = {
-  /** system-prompt.inventory-snapshot.test.ts: fresh-install renderer fixture. */
   freshInstallSystemPrompt: 10_496,
   /** attempt-prompt-budget.test.ts: fresh Gateway WebChat turn. */
   gatewayWebChatSystemPrompt: 13_056,
