@@ -1,3 +1,4 @@
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
@@ -43,6 +44,7 @@ import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
+import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
@@ -569,12 +571,20 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
-    if (mediaUrls?.length) {
+    const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
+    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          if (!localPath || resolveManagedMediaRoot(localPath)) {
+          // The Gateway sees only the session key, so a turn's room policy is applied here.
+          const staged =
+            localPath &&
+            (workspaceRoots.some((root) =>
+              isPathInside(path.resolve(root), path.resolve(localPath)),
+            ) ||
+              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
+          if (!staged) {
             return mediaUrl;
           }
           return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
