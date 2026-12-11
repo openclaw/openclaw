@@ -289,10 +289,11 @@ export async function hasAwsCredentials(
     return false;
   }
   try {
+    // A single slow IMDSv2 exchange must not report "no credentials" for embeddings.
     const credentials = await defaultProvider({
       ignoreCache: true,
-      timeout: 1000,
-      maxRetries: 0,
+      timeout: 5000,
+      maxRetries: 2,
     })();
     return typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0;
   } catch {

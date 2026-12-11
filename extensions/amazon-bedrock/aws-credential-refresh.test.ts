@@ -6,9 +6,10 @@ import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
 import { bedrockModel, streamEvents, stopEvent, userContext } from "./bedrock.test-support.js";
 import { loadBedrockControlPlaneSdk } from "./control-plane.js";
-import { createBedrockEmbeddingProvider } from "./embedding-provider.js";
+import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -242,4 +243,57 @@ describe("Bedrock credential resolution cancellation", () => {
       expect(onPayload).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
     },
   );
+});
+
+it("retries a transient IMDSv2 token rejection before failing credential resolution", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-retry-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  const server: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      if (tokenRequests === 1) {
+        // A dropped IMDSv2 token exchange: the SDK falls back to v1, which this
+        // fixture refuses, so the first whole-chain attempt fails.
+        res.destroy();
+        return;
+      }
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.headers["x-aws-ec2-metadata-token"] !== "synthetic-token") {
+      res.statusCode = 401;
+      res.end("token required");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_RETRY",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(server, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    const credentials = await bedrockCredentialDefaultProvider({})();
+    expect(credentials.accessKeyId).toBe("TEST_RETRY");
+    expect(tokenRequests).toBeGreaterThanOrEqual(2);
+  });
+});
+
+it("gives the embedding credential probe a retry budget and longer timeout", async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const provider = ((options: Record<string, unknown>) => {
+    calls.push(options);
+    return async () => ({ accessKeyId: "TEST_PROBE", secretAccessKey: "synthetic-secret" });
+  }) as unknown as typeof defaultProvider;
+  await expect(hasAwsCredentials({}, async () => provider)).resolves.toBe(true);
+  expect(calls[0]).toMatchObject({ ignoreCache: true, timeout: 5000, maxRetries: 2 });
 });
