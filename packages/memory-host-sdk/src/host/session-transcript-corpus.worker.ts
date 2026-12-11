@@ -2,7 +2,6 @@ import path from "node:path";
 import { resolveSessionAgentId } from "../../../../src/agents/agent-scope.js";
 import { parseUsageCountedSessionIdFromFileName } from "../../../../src/config/sessions/artifacts.js";
 import { canonicalizeMainSessionAlias } from "../../../../src/config/sessions/main-session.js";
-import { isPrivateSessionKey } from "../../../../src/config/sessions/private-session.js";
 import { listSessionEntriesReadOnly } from "../../../../src/config/sessions/session-accessor.sqlite-entry-list.read.js";
 import { readTranscriptStatsBatchReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import type { CanonicalSessionReaderContinuation } from "../../../../src/config/sessions/session-canonical-key.js";
@@ -58,7 +57,6 @@ function toArtifactCorpusEntry(
   sessionId: string,
   primaryEntry?: SessionTranscriptCorpusEntry,
   contentRevision?: string,
-  memoryExcluded?: boolean,
 ): SessionTranscriptCorpusEntry {
   return {
     agentId,
@@ -68,7 +66,7 @@ function toArtifactCorpusEntry(
     ...(contentRevision ? { contentRevision } : {}),
     ...(primaryEntry?.generatedByDreamingNarrative ? { generatedByDreamingNarrative: true } : {}),
     ...(primaryEntry?.generatedByCronRun ? { generatedByCronRun: true } : {}),
-    ...(memoryExcluded || primaryEntry?.memoryExcluded ? { memoryExcluded: true } : {}),
+    ...(primaryEntry?.memoryExcluded ? { memoryExcluded: true } : {}),
     sessionKind: primaryEntry?.sessionKind ?? "unknown",
   };
 }
@@ -130,11 +128,6 @@ function projectSessionTranscriptCorpusEntries(
       archiveNames: artifacts.map((artifact) => path.basename(artifact.path)),
       storePath: databasePath,
     }).map((archive) => [archive.archiveName, archive]),
-  );
-  const privateSessionKeys = new Set(
-    [...retainedInstances, ...sessionEntries].flatMap(({ entry, sessionKey }) =>
-      entry.privateSession === true ? [sessionKey] : [],
-    ),
   );
   const cronGeneratedSessionKeys = collectCronGeneratedSessionKeys([
     ...retainedInstances.map(({ entry, sessionKey }) => ({ entry, sessionKey })),
@@ -268,9 +261,6 @@ function projectSessionTranscriptCorpusEntries(
         primarySessionId,
         primaryEntry,
         contentRevision,
-        archivedIdentity !== undefined &&
-          (privateSessionKeys.has(archivedIdentity.sessionKey) ||
-            isPrivateSessionKey(archivedIdentity.sessionKey)),
       ),
       ...(archivedIdentity?.sessionKey ? { sessionKey: archivedIdentity.sessionKey } : {}),
       ...(archivedIdentity ? { storePath } : {}),

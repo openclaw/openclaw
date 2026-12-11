@@ -245,7 +245,7 @@ describe("session deletion and native owner state", () => {
   });
 
   it("archives a deleted session's transcript but never a private session's", async () => {
-    const privateKey = "agent:main:private:deleted";
+    const privateKey = "agent:main:subagent:private-child";
     const historicalId = "private-historical";
     for (const [key, id, privateSession] of [
       [privateKey, historicalId, true],

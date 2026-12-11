@@ -4,10 +4,7 @@ import {
   setChannelConversationBindingMaxAgeBySessionKeyAsync,
 } from "../../channels/plugins/conversation-bindings.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import {
-  buildPrivateSessionKey,
-  isSharedMainDmSession,
-} from "../../config/sessions/private-session.js";
+import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
@@ -82,7 +79,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       const { createGatewaySession } = await import("../../gateway/session-create-service.js");
       const created = await createGatewaySession({
         cfg: params.cfg,
-        key: buildPrivateSessionKey(params.agentId, randomUUID()),
+        key: `agent:${params.agentId}:private:${randomUUID()}`,
         agentId: params.agentId,
         displayName: "Private session",
         privateSession: true,

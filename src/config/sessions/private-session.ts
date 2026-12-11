@@ -8,14 +8,6 @@ export type PrivateLineageEntry = Pick<
 
 const MAX_LINEAGE_HOPS = 16;
 
-export function buildPrivateSessionKey(agentId: string, id: string): string {
-  return `agent:${agentId}:private:${id}`;
-}
-
-export function isPrivateSessionKey(sessionKey: string): boolean {
-  return /^agent:[^:]+:private:/i.test(sessionKey.trim());
-}
-
 export function isPrivateOrIncognitoEntry(
   entry: Pick<SessionEntry, "incognito" | "privateSession"> | undefined,
 ): boolean {

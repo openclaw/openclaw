@@ -269,6 +269,21 @@ describe("SQLite historical session disk budget", () => {
     },
   );
 
+  it("never evicts a private session's history into an archive", async () => {
+    await seed("private", "private history", 1);
+    await entry("agent:main:private", {
+      sessionId: "private-live",
+      updatedAt: 2,
+      privateSession: true,
+    });
+    settlePhysicalUsage();
+
+    await enforce();
+
+    expectSessions({ "private-old": true });
+    expect(readArchiveNames("private-old")).toEqual([]);
+  });
+
   it("evicts bulk historical generations without analyzing unchanged session entries", async () => {
     for (let index = 0; index < 65; index++) {
       await seed(`bulk-${index}`, "Historical generation " + index, index + 1);
