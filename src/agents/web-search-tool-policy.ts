@@ -25,6 +25,7 @@ export type WebSearchToolPolicyParams = {
   messageProvider?: string;
   agentAccountId?: string | null;
   groupId?: string | null;
+  chatType?: string;
   groupChannel?: string | null;
   groupSpace?: string | null;
   spawnedBy?: string | null;
@@ -95,6 +96,7 @@ export function resolveWebSearchToolPolicy(
       ? params.messageProvider
       : (callerContext.channel ?? undefined),
     groupId: params.groupId,
+    chatType: params.chatType,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,

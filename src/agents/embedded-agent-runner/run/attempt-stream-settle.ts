@@ -616,6 +616,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,
     agentAccountId: attempt.agentAccountId,
     groupId: attempt.groupId,
+    chatType: attempt.chatType,
     groupChannel: attempt.groupChannel,
     groupSpace: attempt.groupSpace,
     spawnedBy: attempt.spawnedBy,

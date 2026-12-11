@@ -14,6 +14,7 @@ import {
 } from "./agent-tools.policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 const sessionConversation = vi.hoisted(() => ({
   parents: {} as Record<string, { base: string; parents: string[] }>,
@@ -134,6 +135,19 @@ describe("resolveGroupToolPolicy group context validation", () => {
         chatType: "group",
       }),
     ).toEqual({ allow: ["read"] });
+  });
+
+  it("denies hosted web search in a forked session of a group that denies it", () => {
+    const searchPolicy = (chatType?: string) =>
+      resolveWebSearchToolPolicy({
+        config: whatsapp({ "no-search": { tools: { deny: ["web_search"] } } }),
+        sessionKey: "agent:main:fork:7a0f6c7e-61b5-4d0e-9d1f-0a4f2f1f3c55",
+        messageProvider: "whatsapp",
+        groupId: "no-search",
+        chatType,
+      }).allowed;
+    expect(searchPolicy("group")).toBe(false);
+    expect(searchPolicy()).toBe(true);
   });
 
   it("prefers the topic policy over the base group for a topic-sender session", () => {
