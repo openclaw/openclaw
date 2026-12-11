@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64url } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
@@ -63,8 +64,13 @@ describe("Gateway invites (spec section 6.3)", () => {
         issuerUrl: "https://issuer.example.test/api/auth",
       });
       await service.linkStatus();
-      await vi.waitFor(() => expect(requests).toHaveLength(1));
-      const [request] = requests;
+      const received = (index: number) =>
+        vi.waitFor(() => {
+          const request = requests[index];
+          assert(request, "Waiting for the Gateway to publish");
+          return request;
+        });
+      const request = await received(0);
       expect(request.url).toBe(`https://issuer.example.test/invite-recipients/${claw.clawId}`);
       const publication = await request.json();
       expect(publication.recipients).toEqual({
@@ -77,8 +83,8 @@ describe("Gateway invites (spec section 6.3)", () => {
       expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
       const denied = await claw.sign({ op: "deny_invite", invite_id: invite.inviteId });
       expect(await service.submitStatement("tunnel", denied)).toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(requests).toHaveLength(2));
-      expect((await requests[1].json()).recipients).toEqual({});
+      const withdrawal = await received(1);
+      expect((await withdrawal.json()).recipients).toEqual({});
     } finally {
       send.mockRestore();
     }
