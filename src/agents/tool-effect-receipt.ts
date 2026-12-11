@@ -4,6 +4,7 @@ import {
   copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import type { AgentToolResult } from "../../packages/agent-core/src/types.js";
 
 export type ToolEffectReceipt = Readonly<{
   state: "not_started" | "read_completed" | "failed_no_effect" | "mutation_committed" | "uncertain";
@@ -15,8 +16,7 @@ type ToolExecutionRefusal = Readonly<{
   reason: string;
   pureGate?: true;
   cause?: "participation";
-  /** The gate may hold the call for a decision; this returns its refusal without holding. */
-  held?: () => object;
+  held?: () => AgentToolResult<unknown>;
 }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
