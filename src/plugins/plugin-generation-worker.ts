@@ -1,5 +1,5 @@
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as nextTimer } from "node:timers/promises";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
@@ -319,6 +319,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   let pending = 0;
   let drained: ReturnType<typeof createDeferredCore<void>> | undefined;
   let closing: Promise<void> | undefined;
+  let captureTimedOut = false;
   const pendingNativeLoads = new Set<string>();
   const waitSignal = new Int32Array(new SharedArrayBuffer(4));
   const stopObserving = subscribePluginNativeLoads((filename) => {
@@ -369,6 +370,34 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       }
     },
   });
+  const CAPTURE_SETTLEMENT_GRACE_MS = 30_000;
+  const retireStuckPreparationWorker = () => {
+    if (!owner.closing) {
+      void shared.pool
+        .close(new Error("Plugin preparation worker was stuck in a timed-out capture"))
+        .catch(() => {});
+    }
+  };
+  async function settleWithinCaptureGrace(operation: { result: Promise<unknown> }) {
+    const grace = new AbortController();
+    try {
+      const outcome = await Promise.race([
+        operation.result.then(
+          () => "settled" as const,
+          () => "settled" as const,
+        ),
+        nextTimer(CAPTURE_SETTLEMENT_GRACE_MS, undefined, { signal: grace.signal }).then(
+          () => "settlement-grace" as const,
+          () => "settled" as const,
+        ),
+      ]);
+      if (outcome === "settlement-grace") {
+        retireStuckPreparationWorker();
+      }
+    } finally {
+      grace.abort();
+    }
+  }
   const close = () =>
     (closing ??= (async () => {
       stopObserving();
@@ -378,7 +407,11 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         }
         // Retained artifacts and recovery leases belong to the worker; dispose
         // them before the pool joins its physical execution lifetime.
-        await pool.closeResources(String(captureId));
+        if (captureTimedOut) {
+          await settleWithinCaptureGrace(pool.startCloseResources(String(captureId)));
+        } else {
+          await pool.closeResources(String(captureId));
+        }
         // Also release when construction failed before the pool registered custody.
         await releaseRoot();
         shared.clients.delete(captureId);
@@ -508,6 +541,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         reply = await task.result;
       } catch (error) {
         if (captureBudget && error instanceof WorkerTaskError && error.code === "timeout") {
+          captureTimedOut = true;
           throw captureTimeoutError(error);
         }
         throw error;
@@ -520,7 +554,11 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     } finally {
       try {
         if (task) {
-          await shared.release(task).result;
+          if (captureTimedOut) {
+            await settleWithinCaptureGrace(shared.release(task));
+          } else {
+            await shared.release(task).result;
+          }
         }
       } finally {
         if (metrics) {
@@ -569,10 +607,10 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       }
     };
     try {
-      // Recovery and custody copies have the same owner-controlled lifetime as
-      // initial capture. Keep ordinary synchronous methods bounded.
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
+        // Recovery and custody copies have the same owner-controlled lifetime as
+        // initial capture. Keep ordinary synchronous methods bounded.
         {
           progressSignal: waitSignal,
           timeoutMs: sourceCapture ? PLUGIN_CAPTURE_TIMEOUT_MS : 30_000,
@@ -584,6 +622,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         reply = join(task);
       } catch (error) {
         if (sourceCapture && error instanceof WorkerTaskError && error.code === "timeout") {
+          captureTimedOut = true;
           throw captureTimeoutError(error);
         }
         throw error;
@@ -592,7 +631,26 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     } finally {
       try {
         if (task) {
-          join(shared.release(task));
+          if (captureTimedOut) {
+            const graceDeadline = Date.now() + CAPTURE_SETTLEMENT_GRACE_MS;
+            try {
+              for (;;) {
+                const observed = Atomics.load(waitSignal, 0);
+                shared.release(task).service();
+                shared.service();
+                if (
+                  shared.release(task).read().status !== "pending" ||
+                  Date.now() >= graceDeadline
+                ) {
+                  break;
+                }
+                Atomics.wait(waitSignal, 0, observed, 2);
+              }
+            } catch {}
+            retireStuckPreparationWorker();
+          } else {
+            join(shared.release(task));
+          }
         }
       } finally {
         if (metrics) {
