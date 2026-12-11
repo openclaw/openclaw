@@ -1,6 +1,7 @@
 export type SessionTitleDisplay = {
   title?: string;
   onTitle: (title: string | undefined) => void;
+  onConfirmed?: (title: string | null, sessionKey?: string, lookupReference?: string) => void;
 };
 
 // Producers can mount before the app's lazy hovercard bootstrap has loaded.

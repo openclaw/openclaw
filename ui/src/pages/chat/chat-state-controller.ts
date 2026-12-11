@@ -32,6 +32,7 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { clearChatSessionLinkDisplay } from "./history-merge.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -200,6 +201,7 @@ export function createChatState<TState extends ChatPageHost>(
         chatOutboxOwner(stateValue).admissions.cancelRequests(stateValue);
         privateDraftReview?.controller.abort();
         disposeSelectedSessionMessageSubscription(stateValue);
+        clearChatSessionLinkDisplay(stateValue);
         releaseChatMediaResourceOwner(stateValue);
         attachmentReadsValue.abortReads();
         composerPersistence.stop();
@@ -683,6 +685,7 @@ export function createChatState<TState extends ChatPageHost>(
     if (state) {
       state.accessPreferences?.disconnect();
       disposeSelectedSessionMessageSubscription(state);
+      clearChatSessionLinkDisplay(state);
       releaseChatMediaResourceOwner(state);
       chatRunPresentation(state).cancelFrame();
       cancelChatScroll(state);

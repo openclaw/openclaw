@@ -4,7 +4,7 @@ import type { ChatItem, MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { persistedMessageEntryId, transcriptMessageSourceKey } from "../chat-thread-items.ts";
 import type { LoadedReplySource } from "./chat-reply-preview.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
@@ -152,7 +152,10 @@ export function transcriptContextDependencies(
       ) {
         dependencies.push(presented);
       }
-      const display = props.displayFacts?.forRow(persistedMessageEntryId(source.message))?.read();
+      const messageId = persistedMessageEntryId(source.message);
+      const display = props.displayFacts
+        ?.forRow(messageId, transcriptMessageSourceKey(source.message))
+        ?.read();
       dependencies.push(display?.scope, display?.facts);
       if (source.replyTarget?.kind === "id") {
         const id = source.replyTarget.id;

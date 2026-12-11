@@ -1,6 +1,12 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
+import {
+  confirmSessionLinkDisplayTitle,
+  readSessionLinkDisplayTitle,
+  sessionLinkDisplayIdentity,
+  type SessionLinkTitleConfirmation,
+} from "../../components/markdown-link-display.ts";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
@@ -15,6 +21,10 @@ import {
   type ChatMessageRecovery,
 } from "./chat-message-recovery.ts";
 import { subagentCompletionText } from "./chat-spawned-subagent.ts";
+import {
+  persistedMessageEntryId,
+  transcriptMessageSourceKey,
+} from "./chat-thread-item-identity.ts";
 import {
   createSearchHighlightMatcher,
   type SearchHighlightMatcher,
@@ -51,7 +61,11 @@ export type TranscriptSearchQuery = {
 
 export function compileTranscriptSearch(
   query: string,
-  readSessionTitle?: (sessionKey: string, href: string) => string | undefined,
+  readSessionTitle?: (
+    sessionKey: string,
+    href: string,
+    confirm?: SessionLinkTitleConfirmation,
+  ) => string | null | undefined,
 ): TranscriptSearchQuery {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const literal = normalizedQuery && phraseQueryPattern(query);
@@ -71,17 +85,42 @@ export function compileTranscriptSearch(
   const titleContext = /\P{ASCII}/u.test(normalizedQuery)
     ? Infinity
     : normalizedQuery.replace(/\s+/gu, " ").length - 1;
-  const visibleMatches = ({
-    texts,
-    readSessionProjections,
-  }: ReturnType<typeof markdownVisibleTexts>) => {
+  const visibleMatches = (
+    { texts, readSessionProjections }: ReturnType<typeof markdownVisibleTexts>,
+    message: unknown,
+    recovery?: ChatMessageRecovery,
+  ) => {
     if (texts.some(phraseMatches)) {
       return true;
     }
-    if (!readSessionTitle || !readSessionProjections) {
+    if (!readSessionProjections) {
       return false;
     }
-    for (const { text, start, end } of readSessionProjections(readSessionTitle)) {
+    const messageId = persistedMessageEntryId(message);
+    const display = recovery?.displayFacts?.forRow(messageId, transcriptMessageSourceKey(message));
+    const row = display?.read();
+    const links = row?.facts?.links;
+    if (!links && !readSessionTitle) {
+      return false;
+    }
+    const readTitle = (key: string, href: string) => {
+      const identity = sessionLinkDisplayIdentity(key, href);
+      const value = identity && links?.[identity.key];
+      const read = () =>
+        readSessionTitle?.(key, href, (title, sessionKey, lookupReference) => {
+          if (identity && row) {
+            confirmSessionLinkDisplayTitle(
+              display,
+              identity.key,
+              title,
+              sessionKey,
+              lookupReference,
+            );
+          }
+        });
+      return value ? readSessionLinkDisplayTitle(value, read) : (read() ?? undefined);
+    };
+    for (const { text, start, end } of readSessionProjections(readTitle)) {
       if (phraseMatches(text.slice(Math.max(0, start - titleContext), end + titleContext))) {
         return true;
       }
@@ -126,6 +165,8 @@ export function compileTranscriptSearch(
             assistant: role === "assistant",
             userSkillCommands: role === "user" ? skillCommands : undefined,
           }),
+          message,
+          recovery,
         )
       );
     }
@@ -139,6 +180,8 @@ export function compileTranscriptSearch(
         assistant: prepared.normalizedMessage.role === "assistant",
         userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
       }),
+      message,
+      recovery,
     );
   };
   return {

@@ -56,18 +56,25 @@ export function createTranscriptActions(
       : undefined,
     displayFacts: displayFacts
       ? {
-          forRow: (id) => {
-            const original = displayFacts.forRow(id);
+          forRow: (id, sourceKey) => {
+            const original = displayFacts.forRow(id, sourceKey);
             return original
               ? {
+                  confirmSessionLinks: (confirmation, confirm) => {
+                    const current = context.actions?.displayFacts?.forRow(id, sourceKey);
+                    const scope = original.read()?.scope;
+                    if (scope && current?.read()?.scope === scope) {
+                      current.confirmSessionLinks?.(confirmation, confirm);
+                    }
+                  },
                   read: () => {
-                    const current = context.actions?.displayFacts?.forRow(id)?.read();
+                    const current = context.actions?.displayFacts?.forRow(id, sourceKey)?.read();
                     return current && current.scope === original.read()?.scope
                       ? current
                       : undefined;
                   },
                   write: (update) => {
-                    const current = context.actions?.displayFacts?.forRow(id);
+                    const current = context.actions?.displayFacts?.forRow(id, sourceKey);
                     const scope = original.read()?.scope;
                     // An old row must not write into a different session's display cache.
                     if (scope && current?.read()?.scope === scope) {
