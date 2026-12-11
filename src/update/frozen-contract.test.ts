@@ -6,11 +6,13 @@ import { runInNewContext } from "node:vm";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   beginStateUpgradeRestore,
   publishStateUpgradeRestore,
 } from "../state/state-upgrade-restore.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { frozenContractCandidateEntrypoint } from "./frozen-contract-runtime.test-support.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 import { createTrialPending, readTrial, resolvePrefix, writeTrial, type Trial } from "./store.js";
@@ -145,18 +147,7 @@ it("exchanges real candidate ready and stop frames with a pinned format-4 peer",
   const frames: unknown[] = [];
   const child = spawn(
     process.execPath,
-    [
-      "--import",
-      "tsx",
-      "--input-type=module",
-      "--eval",
-      `import { announceReady } from ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
-       import { captureGatewayInstallationTrial } from ${JSON.stringify(new URL("../gateway/stale-install.ts", import.meta.url).href)};
-       await captureGatewayInstallationTrial(Object.assign(() => ({ ready: true }), { prepare: async () => ({}) }));
-       process.stdin.resume();
-       await announceReady("wire-build");
-       process.send({ fixture: "returned" });`,
-    ],
+    resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(frozenContractCandidateEntrypoint)),
     {
       env: {
         ...Object.fromEntries(
