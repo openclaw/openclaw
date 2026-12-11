@@ -3,6 +3,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { makeProviderModelsConfigFixture } from "../agents/test-helpers/provider-model-fixture.js";
+import * as openClawRoot from "../infra/openclaw-root.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { VERSION } from "../version.js";
@@ -131,6 +132,64 @@ describe("gateway startup log", () => {
           ),
         );
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("openclaw update"));
+      });
+    },
+  );
+
+  // #218601: a converted install keeps its bootstrap package's PATH link, whose openclaw.mjs
+  // forwards through the launcher marker to the release this Gateway serves.
+  it.skipIf(process.platform === "win32")(
+    "attributes a PATH link to the release its package tree forwards to",
+    async () => {
+      await withTestDir({ prefix: "startup-cli-forward-" }, async (home) => {
+        const prefix = path.join(home, "git-install");
+        const release = path.join(prefix, "releases", "r2", "openclaw");
+        await fs.mkdir(path.join(release, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(release, "package.json"),
+          JSON.stringify({ name: "openclaw", version: VERSION }),
+        );
+        await fs.writeFile(path.join(release, "dist", "index.js"), "");
+        await fs.symlink(path.relative(prefix, release), path.join(prefix, "openclaw"));
+        const launcher = path.join(prefix, "openclaw-launcher.mjs");
+        await fs.writeFile(launcher, "");
+        const tree = path.join(home, "lib", "node_modules", "openclaw");
+        await fs.mkdir(tree, { recursive: true });
+        await fs.writeFile(
+          path.join(tree, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2020.1.1" }),
+        );
+        await fs.writeFile(path.join(tree, "openclaw.mjs"), "", { mode: 0o755 });
+        await fs.writeFile(path.join(tree, "release-launcher-forward.mjs"), "");
+        const bin = path.join(home, "bin");
+        await fs.mkdir(bin);
+        await fs.symlink("../lib/node_modules/openclaw/openclaw.mjs", path.join(bin, "openclaw"));
+        const gatewayRoot = vi
+          .spyOn(openClawRoot, "resolveOpenClawPackageRoot")
+          .mockResolvedValue(release);
+        const pathCliWarnings = async () =>
+          (await startup({ env: { PATH: bin } })).warn.mock.calls
+            .flat()
+            .filter((line) => String(line).startsWith("PATH CLI "));
+        try {
+          await fs.writeFile(path.join(tree, ".openclaw-launcher"), `${launcher}\n`);
+          await expect(pathCliWarnings()).resolves.toEqual([]);
+
+          // Genuine drift still warns: a marker naming no launcher, or no marker at all.
+          await fs.writeFile(
+            path.join(tree, ".openclaw-launcher"),
+            `${path.join(prefix, "missing.mjs")}\n`,
+          );
+          await expect(pathCliWarnings()).resolves.toEqual([
+            expect.stringContaining(`PATH CLI 2020.1.1 at ${await fs.realpath(tree)} differs`),
+          ]);
+          await fs.rm(path.join(tree, ".openclaw-launcher"));
+          await expect(pathCliWarnings()).resolves.toEqual([
+            expect.stringContaining(`PATH CLI 2020.1.1 at ${await fs.realpath(tree)} differs`),
+          ]);
+        } finally {
+          gatewayRoot.mockRestore();
+        }
       });
     },
   );
