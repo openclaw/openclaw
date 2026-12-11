@@ -211,7 +211,6 @@ export type EmbeddedAgentRunMeta = {
       | "hook_block";
     message: string;
     code?: string;
-    /** Provider failover class of the typed prompt error, kept for consumers that cannot reparse text. */
     reason?: FailoverReason;
     /** True only when model fallback can retry this terminal error without repeating side effects. */
     fallbackSafe?: boolean;

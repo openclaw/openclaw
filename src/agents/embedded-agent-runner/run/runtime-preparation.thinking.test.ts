@@ -161,7 +161,6 @@ describe("selected route thinking metadata at runtime preparation", () => {
       rateLimitResetAt: undefined,
     },
     {
-      // Shape the Codex harness records from its usage-limit windows.
       name: "a Codex usage-limit block",
       usage: {
         blockedUntil,

@@ -443,7 +443,6 @@ async function completeEmbeddedRun(
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
   const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
-  // Classify the typed error or failed assistant here; once rendered, the message is display text only.
   const failoverReason =
     resolveFailoverReasonFromError(promptError, input.provider) ??
     classifyAssistantFailoverReason(terminalAssistant, { provider: input.provider });

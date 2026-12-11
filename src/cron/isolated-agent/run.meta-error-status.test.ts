@@ -139,7 +139,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         assistant,
         attemptOverrides: {
           terminal: { kind: "failed", source: "prompt", error: usageLimit },
-          // Tools already ran, so the runner finishes instead of throwing for failover.
           replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
         },
       }),
@@ -158,7 +157,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
 
   it("classifies a provider overload returned after tools ran as overloaded, not unknown (#205881)", async () => {
     await useRealOutcome();
-    // The second model call of a scheduled run fails after its first tool batch ran.
     const assistant = emptyAssistant({
       stopReason: "error",
       errorMessage: "Codex error: Our servers are currently overloaded. Please try again later.",
