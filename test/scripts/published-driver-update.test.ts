@@ -121,6 +121,7 @@ it("resolves the exact candidate through the extended-stable selector without a 
         selector: "extended-stable",
         version,
         packageSpec: "openclaw@2026.10.33",
+        metadata: { version, nodeEngine: null },
       });
       const manifest = await (await fetch(registryUrl + "/openclaw/2026.10.33")).json();
       const archive = await fetch(manifest.dist.tarball);
