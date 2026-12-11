@@ -244,6 +244,7 @@ patchedDependencies:
   '@homebridge/ciao@1.3.12': 1aa69b0c9796f4c7f3255bcc8cdae0c2409c3ad040ecac5e915160f0e58e49ae
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@openclaw/crabline@0.2.0': 87093d75728e71110a39bd4729df86642a7974ebbbd2155fec2e074ce9a90f3d
+  '@openclaw/fs-safe@0.28.2': 80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   '@solidjs/signals@2.0.0-rc.18': 421b418083c0218bb54ceb3e12bd0eb74a84e86474ca26cc1f1114abbe58de48
   '@solidjs/web@2.0.0-rc.18': 6d6b2e52e607edf3c9cfcc1a26f331d013537d051f43bbb4f3e7877ed08fa5cf
@@ -321,7 +322,7 @@ importers:
         version: link:packages/ai
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       '@openclaw/proc-safe':
         specifier: 0.6.0
         version: 0.6.0
@@ -717,7 +718,7 @@ importers:
         version: 2.3.0
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       acpx:
         specifier: 0.21.1
         version: 0.21.1
@@ -1050,7 +1051,7 @@ importers:
         version: 0.175.0
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       acorn:
         specifier: 8.19.0
         version: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
@@ -1112,7 +1113,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       '@trycua/cua-driver':
         specifier: 0.37.0
         version: 0.37.0
@@ -1388,7 +1389,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -1598,7 +1599,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       dompurify:
         specifier: 3.4.17
         version: 3.4.17
@@ -1673,7 +1674,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -1729,7 +1730,7 @@ importers:
         version: 18.9.0
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       fake-indexeddb:
         specifier: 6.2.7
         version: 6.2.7
@@ -1785,7 +1786,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       '@solidjs/web':
         specifier: 2.0.0-rc.18
         version: 2.0.0-rc.18(patch_hash=6d6b2e52e607edf3c9cfcc1a26f331d013537d051f43bbb4f3e7877ed08fa5cf)(solid-js@2.0.0-rc.18)
@@ -1910,7 +1911,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2205,7 +2206,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -2286,7 +2287,7 @@ importers:
         version: 0.2.0(patch_hash=87093d75728e71110a39bd4729df86642a7974ebbbd2155fec2e074ce9a90f3d)
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       json5:
         specifier: 2.2.3
         version: 2.2.3
@@ -2433,7 +2434,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.28.2
-        version: 0.28.2
+        version: 0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -13572,7 +13573,7 @@ snapshots:
       '@openclaw/fs-safe-win32-x64-msvc': 0.27.1
       jszip: 3.10.2
 
-  '@openclaw/fs-safe@0.28.2':
+  '@openclaw/fs-safe@0.28.2(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)':
     optionalDependencies:
       '@openclaw/fs-safe-darwin-arm64': 0.28.2
       '@openclaw/fs-safe-darwin-x64': 0.28.2

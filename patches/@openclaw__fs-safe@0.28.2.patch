@@ -1,0 +1,35 @@
+diff --git a/dist/guest.js b/dist/guest.js
+index a0fa922..8b9b502 100644
+--- a/dist/guest.js
++++ b/dist/guest.js
+@@ -68,12 +68,12 @@ export const GUEST_FILESYSTEM_PYTHON = [
+     "        os.close(current_fd)",
+     "        raise",
+     "",
+-    "def create_temp_file(parent_fd):",
++    "def create_temp_file(parent_fd, mode=0o600):",
+     "    prefix = '.openclaw-write-'",
+     "    for _ in range(128):",
+     "        candidate = prefix + os.urandom(6).hex()",
+     "        try:",
+-    "            fd = os.open(candidate, WRITE_FLAGS, 0o600, dir_fd=parent_fd)",
++    "            fd = os.open(candidate, WRITE_FLAGS, mode, dir_fd=parent_fd)",
+     "            return candidate, fd",
+     "        except FileExistsError:",
+     "            continue",
+@@ -172,10 +172,14 @@ export const GUEST_FILESYSTEM_PYTHON = [
+     "",
+     "def write_atomic(parent_fd, basename, stdin_buffer):",
+     "    target_mode = existing_regular_file_mode(parent_fd, basename)",
++    "    # A new file is created with mode 0o666 so the kernel applies the",
++    "    # process umask and any default ACL of the target directory, exactly",
++    "    # as an ordinary create would. An existing file keeps its mode.",
++    "    create_mode = target_mode if target_mode is not None else 0o666",
+     "    temp_fd = None",
+     "    temp_name = None",
+     "    try:",
+-    "        temp_name, temp_fd = create_temp_file(parent_fd)",
++    "        temp_name, temp_fd = create_temp_file(parent_fd, create_mode)",
+     "        while True:",
+     "            chunk = stdin_buffer.read(65536)",
+     "            if not chunk:",
