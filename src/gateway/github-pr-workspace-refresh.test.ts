@@ -782,6 +782,13 @@ describe("imported PR source refresh", () => {
     expect(failed).toBe(true);
     // The host merge completed, so the imported file stays staged at its pre-refresh entry.
     expect(await f.guestGit("status", "--porcelain", "pr.txt")).toBe("AM pr.txt");
+    // A version the guest stages before the retry is its own work; the retry would restage it.
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "staged by the guest\n");
+    await f.guestGit("add", "pr.txt");
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "advanced PR\n");
+    await expect(f.invoke()).rejects.toThrow("Commit the staged changes");
+    expect(await f.guestGit("show", ":pr.txt")).toBe("staged by the guest");
+    await f.guestGit("add", "pr.txt");
     expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: acceptedHead });
     expect(runtime.isPaused()).toBe(false);
     for (const name of paths) {

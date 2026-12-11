@@ -386,38 +386,23 @@ async function integrate(
         );
       }
       let head = await git(["rev-parse", "HEAD"]);
-      // The Gateway stages the entries of its last integration commit. A staged entry that
-      // differs from them is guest index-only work, which restaging would lose; an uncommitted
-      // edit beside it is not.
-      const unmatched = async (commit: string, staged: typeof guest.partiallyStaged) => {
-        if (!staged.length) {
-          return staged;
+      // The Gateway stages only objects from this repository. A staged object it lacks was
+      // written by the guest and exists nowhere else, so restaging would lose it; an
+      // uncommitted edit beside a Gateway-staged entry is kept in the working file.
+      let indexOnlyWork = false;
+      for (const { object } of guest.partiallyStaged) {
+        if (
+          !object ||
+          (
+            await policy.run(cwd, ["cat-file", "-e", object], {
+              env: { ...env, GIT_NO_LAZY_FETCH: "1" },
+            })
+          ).code !== 0
+        ) {
+          indexOnlyWork = true;
+          break;
         }
-        const listed = await git([
-          "ls-tree",
-          "-z",
-          commit,
-          "--",
-          ...staged.map(({ path }) => `:(literal)${path}`),
-        ]);
-        const entries = new Map<string, string>();
-        for (const line of listed.split("\0").filter(Boolean)) {
-          const tab = line.indexOf("\t");
-          const [mode, , oid] = line.slice(0, tab).split(" ");
-          entries.set(line.slice(tab + 1), `${mode} ${oid}`);
-        }
-        return staged.filter(({ path, entry }) => entries.get(path) !== entry);
-      };
-      let indexOnly = await unmatched(head, guest.partiallyStaged);
-      // A pending HEAD may be the workspace save commit; the guest index holds its parent's entries.
-      if (
-        pending &&
-        indexOnly.length &&
-        (await probe(["rev-parse", "--verify", "--quiet", `${head}^`])).code === 0
-      ) {
-        indexOnly = await unmatched(`${head}^`, indexOnly);
       }
-      const indexOnlyWork = indexOnly.length > 0;
       if (!pending) {
         // A restart after an initial import installed the source, but before its completion
         // was recorded, leaves host HEAD and the projection at the source. That import is
@@ -429,11 +414,12 @@ async function integrate(
             throw new Error(PRISTINE_ERROR);
           }
         } else {
-          if ((await probe(["merge-base", "--is-ancestor", source, "HEAD"])).code === 0) {
-            return { status: "current", changedPaths: [], conflictPaths: [] };
-          }
+          // Refuse before a current result too: a retried prepare_pr restages after it.
           if (indexOnlyWork) {
             throw new Error(STAGED_ERROR);
+          }
+          if ((await probe(["merge-base", "--is-ancestor", source, "HEAD"])).code === 0) {
+            return { status: "current", changedPaths: [], conflictPaths: [] };
           }
           const workspaceTree = await snapshot();
           if (workspaceTree !== (await git(["rev-parse", "HEAD^{tree}"]))) {
@@ -684,16 +670,17 @@ async function readSandboxGitState(workspace: PreparationWorkspace) {
     .slice(head.length + 1)
     .split("\0")
     .filter(Boolean);
-  // Index entries ("<mode> <oid>") that differ from both the guest HEAD and the working file.
-  // Unmerged entries carry no single entry and always count as guest work.
-  const partiallyStaged: Array<{ path: string; entry: string }> = [];
+  // Staged objects of files whose index differs from both the guest HEAD and the working
+  // file. The guest is untrusted, so only a well-formed object id reaches host Git; unmerged
+  // entries carry no single object and always count as guest work.
+  const partiallyStaged: Array<{ object?: string }> = [];
   for (const record of records) {
     const fields = record.split(" ");
     const [kind, xy] = fields;
     if (kind === "u" || ((kind === "1" || kind === "2") && xy?.[0] !== "." && xy?.[1] !== ".")) {
+      const object = kind === "u" ? undefined : fields[7];
       partiallyStaged.push({
-        path: fields.slice(kind === "1" ? 8 : kind === "2" ? 9 : 10).join(" "),
-        entry: kind === "u" ? "" : `${fields[4]} ${fields[7]}`,
+        object: object && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(object) ? object : undefined,
       });
     }
   }
