@@ -61,4 +61,5 @@ export const SESSION_FIELD_LABELS: Record<string, string> = {
   "session.maintenance.maxDiskBytes": "Session Max Disk Budget",
   "session.maintenance.highWaterBytes": "Session Disk High-water Target",
   "session.maintenance.trajectoryMaxBytes": "Session Trajectory Byte Budget",
+  "session.maintenance.trajectoryArchiveGuard": "Trajectory Archive Guard",
 };
