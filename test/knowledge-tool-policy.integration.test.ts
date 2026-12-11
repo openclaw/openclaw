@@ -671,7 +671,7 @@ it("saves paraphrases with their own verified date clauses and recovers an older
     const incomplete = await run({
       operation: "complete",
       file,
-      result: { excerpt, items: [{ ...summary, date_clause }] },
+      result: { excerpt, items: [event(summary.text, summary.occurred_at, date_clause)] },
     });
     expect(incomplete).toMatchObject({
       completed: [],
