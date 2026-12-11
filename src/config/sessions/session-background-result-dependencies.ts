@@ -8,6 +8,10 @@ import {
  * Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost.
  * The reserved boundary stands for all earlier history: it outranks newer rows, but never a
  * required payload.
+ *
+ * A placement whose payload is no longer among the candidates degrades instead of aborting the
+ * read: the dangling reference is reported through `unavailablePlacementResultIds` so the caller
+ * can log it, and the rest of the context is assembled normally (openclaw/openclaw#218237).
  */
 export function fitBackgroundResultDependencies(
   selected: readonly { seq: number; serialized_bytes: number }[],
@@ -19,6 +23,7 @@ export function fitBackgroundResultDependencies(
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
   truncated: boolean;
+  unavailablePlacementResultIds: readonly string[];
 } {
   return fitBackgroundResultDependencyFacts(
     selected,
@@ -56,8 +61,10 @@ function fitBackgroundResultDependencyFacts(
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
   truncated: boolean;
+  unavailablePlacementResultIds: readonly string[];
 } {
   const placements = new Map<number, readonly string[]>();
+  const unavailablePlacementResultIds = new Set<string>();
   const sources = new Map<string, (typeof candidates)[number]>();
   const pending = new Map<string, (typeof candidates)[number]>();
   for (const row of candidates) {
@@ -81,6 +88,7 @@ function fitBackgroundResultDependencyFacts(
       serializedBytes:
         headerBytes + selected.reduce((total, row) => total + row.serialized_bytes, 0),
       truncated: false,
+      unavailablePlacementResultIds: [],
     };
   }
   const retained = new Map<number, { seq: number; serialized_bytes: number }>();
@@ -109,7 +117,12 @@ function fitBackgroundResultDependencyFacts(
     for (const id of placements.get(row.seq) ?? []) {
       const source = sources.get(id);
       if (!source) {
-        throw new Error(`Background result placement payload is unavailable: ${id}`);
+        // The payload was pruned, compacted away, or rewritten after its placement was
+        // recorded. Failing every later context build for the session is disproportionate
+        // (openclaw/openclaw#218237): drop the reference from this window and report it so
+        // the loss stays visible instead of silent.
+        unavailablePlacementResultIds.add(id);
+        continue;
       }
       if (!retained.has(source.seq)) {
         additions.set(source.seq, source);
@@ -132,5 +145,6 @@ function fitBackgroundResultDependencyFacts(
     rows: [...retained.values()].toSorted((left, right) => left.seq - right.seq),
     serializedBytes,
     truncated,
+    unavailablePlacementResultIds: [...unavailablePlacementResultIds],
   };
 }

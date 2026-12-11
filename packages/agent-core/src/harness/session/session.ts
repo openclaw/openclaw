@@ -198,13 +198,19 @@ function* iterateContextSource<T extends ContextEntry>(
     const sourcesById = (byId ??= new Map(
       pathEntries.map((candidate) => [candidate.id, candidate]),
     ));
-    return placement.map((id) => {
+    const resolved: T[] = [];
+    for (const id of placement) {
       const result = sourcesById.get(id);
+      // A payload pruned, compacted away, or rewritten after its placement was recorded must
+      // not abort every later context build for the session (openclaw/openclaw#218237).
+      // Degrade to "this result is no longer placeable" and skip the dangling reference;
+      // the SQLite active-context reader reports dropped references while fitting the window.
       if (result?.type !== "message" || !source.pending(result)) {
-        throw new Error(`Background result placement payload is unavailable: ${id}`);
+        continue;
       }
-      return result;
-    });
+      resolved.push(result);
+    }
+    return resolved;
   };
   const resetKept =
     boundary?.type === "reset"

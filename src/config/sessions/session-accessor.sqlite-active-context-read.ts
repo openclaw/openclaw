@@ -11,6 +11,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { currentSqliteOperationTiming } from "../../infra/sqlite-reader-lifecycle.js";
+import { getLogger } from "../../logging/logger.js";
 import {
   readBoundedRetentionRanges,
   transcriptPositionSet,
@@ -516,6 +517,19 @@ export function createSessionTranscriptActiveContextReader(
       limits?.maxBytes,
       boundaryReserved ? boundary?.seq : undefined,
     );
+    if (fitted.unavailablePlacementResultIds.length > 0) {
+      // A placement whose payload is gone must not brick the session (openclaw/openclaw#218237),
+      // but the dropped reference stays visible in the gateway log.
+      try {
+        getLogger().warn({
+          event: "background-result-placement-unavailable",
+          sessionId: projection.resolved.sessionId,
+          resultEntryIds: [...fitted.unavailablePlacementResultIds],
+        });
+      } catch {
+        /* Diagnostic emission is best effort and never fails the read. */
+      }
+    }
     contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
     const serializedBytes = fitted.serializedBytes;
     if (

@@ -67,9 +67,59 @@ it("streams long full-fidelity contexts and closes early readers", () =>
       expect(retained.next().value).toEqual(messages[0]);
     });
     expect(retained?.next().done).toBe(true);
-    expect(() => readSessionTranscriptContextMessages(scope, (context) => [...context])).toThrow(
-      "Background result placement payload is unavailable",
+    // A placement whose payload never existed degrades instead of aborting the read: the
+    // dangling reference is dropped and the remaining context assembles normally
+    // (openclaw/openclaw#218237).
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
     );
+  }));
+
+it("keeps later reads working when a background-result placement payload is unavailable", () =>
+  withOpenClawTestState({ label: "dangling-placement-recovery" }, async (state) => {
+    const scope = await seedScope(state, "dangling");
+    const messages = [
+      { role: "user" as const, content: "First", timestamp: 1 },
+      { role: "user" as const, content: "Second", timestamp: 2 },
+      { role: "user" as const, content: "Third", timestamp: 3 },
+    ];
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...messages.map((message, index) => ({
+        type: "message",
+        id: `entry-${index}`,
+        parentId: index ? `entry-${index - 1}` : null,
+        message,
+      })),
+      {
+        type: "custom",
+        id: "dangling-placement",
+        parentId: "entry-2",
+        customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+        data: { afterEntryId: "entry-2", resultEntryIds: ["never-persisted-result"] },
+      },
+    ]);
+    // The reported failure bricked every later turn of the session. Reads must degrade
+    // instead: the dangling reference is dropped, the remaining context assembles, and
+    // repeated bounded and full reads keep working (openclaw/openclaw#218237).
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
+    );
+    const bounded = await SessionManager.openBoundedAsync(scope, {
+      maxBytes: 16384,
+      maxEvents: 10,
+    });
+    expect(bounded.buildSessionContext().messages.map(({ role }) => role)).toEqual([
+      "user",
+      "user",
+      "user",
+    ]);
+    expect(
+      (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+    ).toHaveLength(3);
+    expect(
+      (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+    ).toHaveLength(3);
   }));
 
 it("retains accepted background artifacts across bounded placement and compaction without rewriting legacy history", () =>
