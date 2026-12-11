@@ -29,6 +29,7 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import * as pluginManifestRegistry from "../plugins/manifest-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -51,6 +52,7 @@ import {
 } from "./apply.test-support.js";
 import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
+import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
 
 const { prepareSecretsRuntimeSnapshotMock } = vi.hoisted(() => ({
   prepareSecretsRuntimeSnapshotMock: vi.fn(
@@ -372,6 +374,73 @@ describe("secrets apply", () => {
       "UNRELATED=value\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n",
     );
   });
+
+  it.each(["existing", "upserted", "deleted"] as const)(
+    "preserves surviving %s exec provider passEnv sources",
+    async (mode) => {
+      const command = path.join(fixture.rootDir, "resolver.sh");
+      await fs.writeFile(command, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      const provider = { source: "exec" as const, command, passEnv: ["GH_TOKEN"] };
+      await writeConfig({
+        secrets: { providers: mode === "upserted" ? {} : { execmain: provider } },
+        models: { providers: { openai: createOpenAiProviderConfig() } },
+      });
+      await fs.appendFile(fixture.envPath, "GH_TOKEN=sk-openai-plaintext\n");
+      await apply(
+        createPlan({
+          targets: [createOpenAiProviderTarget()],
+          options: SCRUB_OPTIONS,
+          ...(mode === "upserted" ? { providerUpserts: { execmain: provider } } : {}),
+          ...(mode === "deleted" ? { providerDeletes: ["execmain"] } : {}),
+        }),
+        true,
+        true,
+      );
+      expect(await readText(fixture.envPath)).toBe(
+        mode === "deleted"
+          ? "UNRELATED=value\n"
+          : "UNRELATED=value\nGH_TOKEN=sk-openai-plaintext\n",
+      );
+    },
+  );
+
+  it.each(["active", "unavailable", "deleted"] as const)(
+    "retains only available %s plugin-managed passEnv sources",
+    async (mode) => {
+      const integration = createPluginSecretProviderFixture();
+      try {
+        const plugin = expectDefined(integration.manifestRegistry.plugins[0], "fixture plugin");
+        expectDefined(plugin.secretProviderIntegrations?.vault, "fixture integration").passEnv = [
+          "GH_TOKEN",
+        ];
+        vi.spyOn(pluginManifestRegistry, "loadPluginManifestRegistryCore").mockReturnValue(
+          integration.manifestRegistry,
+        );
+        await writeConfig({
+          ...integration.config,
+          ...(mode === "unavailable"
+            ? { plugins: { entries: { [plugin.id]: { enabled: false } } } }
+            : {}),
+          models: { providers: { openai: createOpenAiProviderConfig() } },
+        });
+        await fs.appendFile(fixture.envPath, "GH_TOKEN=sk-openai-plaintext\n");
+        await apply(
+          createPlan({
+            targets: [createOpenAiProviderTarget()],
+            options: SCRUB_OPTIONS,
+            ...(mode === "deleted" ? { providerDeletes: ["vault"] } : {}),
+          }),
+        );
+        expect(await readText(fixture.envPath)).toBe(
+          mode === "active"
+            ? "UNRELATED=value\nGH_TOKEN=sk-openai-plaintext\n"
+            : "UNRELATED=value\n",
+        );
+      } finally {
+        await fs.rm(integration.rootDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([
     [

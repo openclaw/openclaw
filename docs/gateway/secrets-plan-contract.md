@@ -128,7 +128,7 @@ No writes are committed for an invalid plan: target resolution and path validati
 
 - Ref-only SQLite auth-profile entries (`keyRef`/`tokenRef`) are included in runtime credential resolution and audit coverage.
 - `secrets apply` writes supported `openclaw.json` targets and SQLite auth-profile targets. Two optional scrub passes are on by default:
-  - `scrubEnv` removes migrated plaintext values from `.env` files in the effective state and active-config directories.
+  - `scrubEnv` removes migrated plaintext values from `.env` files in the effective state and active-config directories, except variables declared in the remaining exec providers' `passEnv`. This includes active trusted plugin-managed exec providers. Those variables remain plaintext and can still appear in secrets audit findings.
   - `scrubAuthProfilesForProviderTargets` clears plaintext in auth stores for providers a plan just migrated only when the profile has a valid `keyRef` or `tokenRef`. Profiles without a replacement ref keep their credentials and produce a warning; add an explicit auth-profile target for each intended account rather than reusing another account’s provider key.
 
   Set either option to `false` in the plan to skip that pass.
