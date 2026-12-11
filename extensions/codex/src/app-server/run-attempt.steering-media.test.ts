@@ -590,7 +590,6 @@ describe("Codex active-run steering media", () => {
         if (method === "turn/steer") {
           const first = (params as SteerRequest).input[0];
           wireText = first?.type === "text" ? first.text : "";
-          // The prompt and all staged paths in this fixture are ASCII.
           if (wireText.length > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
             throw new CodexAppServerRpcError({ code: -32602, message: "input too large" }, method);
           }

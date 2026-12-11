@@ -389,7 +389,6 @@ export function createCodexSteeringQueue(params: {
           // Rebuild only surviving material immediately before each physical write.
           liveItems = liveItems.filter(isCurrent);
           request.input = liveItems.flatMap((item) => {
-            // A retry may lose a steer, but must resend each survivor's first submitted input.
             item.submittedInput ??= item.prepared.buildInput();
             return item.submittedInput;
           });

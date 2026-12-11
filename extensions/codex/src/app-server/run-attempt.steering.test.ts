@@ -695,7 +695,6 @@ it("fits whole local notes for surviving steers after a final authority refusal"
     ...params.hostCapabilities,
     prepareInputAttachments: async (request) => (request.turn ? note : undefined),
   };
-  // The two surviving prompts leave room for exactly one note when counted as Unicode scalars.
   const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
   const first = "🦞".repeat(64) + "a".repeat(half - 64);
   const second = "b".repeat(half - note.length - 2);
