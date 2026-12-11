@@ -7,8 +7,8 @@ import { TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { message, stubRailVisibility } from "./chat-position-rail.test-support.ts";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
+import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
-import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -32,7 +32,7 @@ it("follows native midpoint crossings and the final virtual range", async () => 
   transcriptDomState.measuredRowHeight = 120;
   const host = new RailScrollTestHost();
   const container = host.transcriptRoot;
-  const recordViewport = vi.spyOn(TranscriptViewport.prototype, "recordViewport");
+  const recordViewport = vi.spyOn(TranscriptEndAnchor.prototype, "recordViewport");
   const transcript = host.transcript;
   const sessionKey = "agent:main:rail-notification";
   const messageElements = transcript.renderSession(

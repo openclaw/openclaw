@@ -78,7 +78,7 @@ describe("chat composer sizing", () => {
   });
 
   it.each(["end", "history"] as const)(
-    "leaves the transcript offset to its owner while reading at %s",
+    "only publishes composer viewport changes while reading at %s",
     (position) => {
       const container = renderChatView({ draft: "Short draft" });
       const textarea = getComposerTextarea(container);
@@ -87,7 +87,7 @@ describe("chat composer sizing", () => {
         "composer transcript",
       );
       let draftHeight = 42;
-      const scrollTop = position === "end" ? 642 : 100;
+      let scrollTop = position === "end" ? 642 : 100;
       textarea.style.height = "42px";
       Object.defineProperties(textarea, {
         scrollHeight: { configurable: true, get: () => draftHeight },
@@ -100,22 +100,77 @@ describe("chat composer sizing", () => {
           configurable: true,
           get: () => 600 - (Number.parseFloat(textarea.style.height) || 42),
         },
-        scrollTop: { configurable: true, get: () => scrollTop, set: vi.fn() },
+        scrollTop: {
+          configurable: true,
+          get: () => Math.min(scrollTop, thread.scrollHeight - thread.clientHeight),
+          set: (value: number) => {
+            scrollTop = Math.max(0, Math.min(value, thread.scrollHeight - thread.clientHeight));
+          },
+        },
       });
-      const observed = vi.fn();
-      const unsubscribe = subscribeTranscriptScroll(thread, (observation) =>
-        observed(observation.type),
-      );
+      const onTranscriptScroll = vi.fn();
+      const unsubscribe = subscribeTranscriptScroll(thread, (observation) => {
+        if (observation.type === "resize") {
+          onTranscriptScroll(observation);
+        }
+      });
       onTestFinished(() => {
         unsubscribe();
         cleanupSolid();
       });
 
+      inputDraft(container, "Short draft edited");
+      expect(onTranscriptScroll).not.toHaveBeenCalled();
+      expect(textarea.style.height).toBe("42px");
+      expect(textarea.style.overflowY).toBe("hidden");
+
       draftHeight = 180;
       inputDraft(container, "A long draft\n".repeat(10));
       expect(textarea.style.height).toBe("150px");
-      expect(observed.mock.calls).toEqual([["before-resize"], ["composer-resized"]]);
-      expect(thread.scrollTop).toBe(scrollTop);
+      expect(textarea.style.overflowY).toBe("auto");
+      expect(thread.clientHeight).toBe(450);
+      expect(thread.scrollTop).toBe(position === "end" ? 750 : 100);
+      expect(onTranscriptScroll).toHaveBeenCalledExactlyOnceWith({
+        type: "resize",
+        viewport: {
+          clientHeight: 450,
+          scrollHeight: 1200,
+          scrollTop: position === "end" ? 750 : 100,
+        },
+        ...(position === "end" ? { scrollCorrection: { before: 642, after: 750 } } : {}),
+      });
+      onTranscriptScroll.mockClear();
+
+      draftHeight = 220;
+      inputDraft(container, "A longer capped draft\n".repeat(12));
+      expect(onTranscriptScroll).not.toHaveBeenCalled();
+
+      if (position === "end") {
+        thread.scrollTop -= 4;
+        inputDraft(container, "Another capped draft\n".repeat(12));
+        expect(thread.clientHeight).toBe(450);
+        expect(thread.scrollTop).toBe(750);
+        expect(onTranscriptScroll).toHaveBeenCalledExactlyOnceWith({
+          type: "resize",
+          viewport: { clientHeight: 450, scrollHeight: 1200, scrollTop: 750 },
+          scrollCorrection: { before: 746, after: 750 },
+        });
+        onTranscriptScroll.mockClear();
+      }
+
+      draftHeight = 42;
+      inputDraft(container, "Short again");
+      expect(thread.clientHeight).toBe(558);
+      expect(thread.scrollTop).toBe(position === "end" ? 642 : 100);
+      expect(onTranscriptScroll).toHaveBeenCalledExactlyOnceWith({
+        type: "resize",
+        viewport: {
+          clientHeight: 558,
+          scrollHeight: 1200,
+          scrollTop: position === "end" ? 642 : 100,
+        },
+        ...(position === "end" ? { scrollCorrection: { before: 750, after: 642 } } : {}),
+      });
     },
   );
 

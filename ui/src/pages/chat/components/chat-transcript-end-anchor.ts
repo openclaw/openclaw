@@ -3,6 +3,7 @@ import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
 import {
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
+  writeTranscriptScroll,
 } from "./chat-transcript-scroll-events.ts";
 
 /** Sample an owned end journey through the range owner's existing frame queue. */
@@ -41,37 +42,15 @@ export function createTranscriptEndSettlement(
   };
 }
 
-export type TranscriptWriteSource = "command" | "maintenance";
-
-export class TranscriptViewport {
+/** Geometric end anchoring; the pane still owns permission to follow. */
+export class TranscriptEndAnchor {
   private offset: number | null = null;
   private capturedMax: number | null = null;
   private frame: number | null = null;
   private pendingReconcile: (() => void) | null = null;
   private lastObservedContentSize: number | null = null;
-  recordWrite: ((before: number, after: number, source: TranscriptWriteSource) => void) | null =
-    null;
 
   constructor(private readonly afterCommit: (effect: () => void) => void) {}
-
-  /**
-   * The only writer of the transcript's scrollTop. Sourced writes are recorded here;
-   * unsourced corrections publish their own resize receipt.
-   */
-  write(
-    element: HTMLElement,
-    top: number,
-    source?: TranscriptWriteSource,
-    behavior?: ScrollBehavior,
-  ): void {
-    const before = element.scrollTop;
-    if (source) {
-      element.scrollTo({ top, behavior });
-      this.recordWrite?.(before, element.scrollTop, source);
-    } else {
-      element.scrollTop = top;
-    }
-  }
 
   private readonly flushReconcile = () => {
     const reconcile = this.pendingReconcile;
@@ -176,7 +155,7 @@ export class TranscriptViewport {
     const resumeFollow =
       !canFollow && atPreviousEnd && this.lastOffset !== null && before > this.lastOffset;
     if (preserveEnd || (atPreviousEnd && (canFollow || resumeFollow))) {
-      this.write(element, max);
+      writeTranscriptScroll(element, max);
       // A following structural commit must inherit this corrected edge, not
       // mistake the native editor displacement for reader movement.
       this.offset = element.scrollTop;

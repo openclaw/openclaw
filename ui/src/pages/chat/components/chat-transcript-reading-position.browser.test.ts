@@ -3,7 +3,6 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
-import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 
 function readingPosition(offset: number, presented = () => true) {
   const viewport = document.body.appendChild(document.createElement("div"));
@@ -41,7 +40,6 @@ function readingPosition(offset: number, presented = () => true) {
     virtualizer,
     layout: new TranscriptLayoutOwner(() => {}),
     offsetState: new TranscriptOffsetState(),
-    viewport: new TranscriptViewport(() => {}),
     renderer: {
       columnElement: column,
       queueAfterCommit: (effect) => presented() && queued.push(effect),

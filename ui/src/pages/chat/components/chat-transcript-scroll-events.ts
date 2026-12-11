@@ -31,7 +31,6 @@ export type TranscriptScrollObservation =
   | { type: "composer-input" }
   | { type: "composer-layout"; changed: boolean }
   | { type: "before-resize" }
-  | { type: "composer-resized" }
   | {
       type: "resize";
       viewport: TranscriptViewportMeasurement;
@@ -73,5 +72,18 @@ export function publishTranscriptScroll(
 ): void {
   for (const observer of transcriptObservers.get(element) ?? []) {
     observer(event);
+  }
+}
+
+/** The only writer of a transcript scrollTop. */
+export function writeTranscriptScroll(
+  element: HTMLElement,
+  top: number,
+  behavior?: ScrollBehavior,
+) {
+  if (behavior) {
+    element.scrollTo({ top, behavior });
+  } else {
+    element.scrollTop = top;
   }
 }

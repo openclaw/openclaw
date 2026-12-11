@@ -15,9 +15,9 @@ import type { ChatWidgetLayout } from "../session-message-cache.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import type { ChatTranscript } from "./chat-transcript-controller.ts";
+import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
-import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import { requireElement, threadProps } from "./chat-transcript.test-support.ts";
 
@@ -719,7 +719,7 @@ it("reconciles the streaming end only when native row geometry changes", async (
       (row) => row.dataset.virtualRowKey,
     );
   const initialKeys = keys();
-  const reconcile = vi.spyOn(TranscriptViewport.prototype, "scheduleReconcile");
+  const reconcile = vi.spyOn(TranscriptEndAnchor.prototype, "scheduleReconcile");
   for (const text of ["First delta", "Second delta", "Third delta"]) {
     host.fixtureStream = text;
     await settleLayout();
