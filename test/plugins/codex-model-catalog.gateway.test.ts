@@ -191,8 +191,8 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           const harness = owner?.pluginRegistry?.agentHarnesses.find(
             (entry) => entry.harness.id === "codex",
           )?.harness;
-          const loadModelCatalog = harness?.loadModelCatalog;
-          if (!owner || !loadModelCatalog || !harness.readModelCatalogReadiness) {
+          const loadModelCatalog = harness?.loadModelCatalog?.bind(harness);
+          if (!owner || !loadModelCatalog || !harness?.readModelCatalogReadiness) {
             throw new Error("Gateway did not publish the bundled native harness owner");
           }
           const scope = {
