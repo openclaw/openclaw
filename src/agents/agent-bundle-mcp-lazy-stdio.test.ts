@@ -182,7 +182,11 @@ function readFixtureTree(pidPath: string) {
   const argument = fs
     .readFileSync(`/proc/${parentPid}/cmdline`, "utf8")
     .split("\0")
-    .find((arg) => path.isAbsolute(arg) && /^service-child-group-anchor\.(?:[cm]?js|ts)$/.test(path.basename(arg)));
+    .find(
+      (arg) =>
+        path.isAbsolute(arg) &&
+        /^service-child-group-anchor\.(?:[cm]?js|ts)$/.test(path.basename(arg)),
+    );
   const statOptions = { bigint: true, throwIfNoEntry: false } as const;
   const selected = argument ? fs.statSync(argument, statOptions) : undefined;
   const manifest = fs.statSync(
@@ -279,31 +283,55 @@ it.skipIf(process.platform !== "linux").each([false, true])(
         await expect(pending).rejects.toMatchObject({ name: "AbortError", cause: discarded });
         expect(fs.readFileSync(log, "utf8")).not.toContain("recv tools/call");
         answerList();
-        await vi.waitFor(() => expect(runtime.peekCatalog()?.tools[0]?.description).toBe("issued"), {
-          timeout: 15_000,
-        });
+        await vi.waitFor(
+          () => expect(runtime.peekCatalog()?.tools[0]?.description).toBe("issued"),
+          {
+            timeout: 15_000,
+          },
+        );
         if (survivor) {
           expect((await survivor).content).toEqual([{ type: "text", text: "probe answered" }]);
         }
         await runtime.joinCleanup?.();
         const requests = fs.readFileSync(log, "utf8").trim().split("\n");
-        const count = (method: string) => requests.filter((line) => line === "recv " + method).length;
+        const count = (method: string) =>
+          requests.filter((line) => line === "recv " + method).length;
         expect([count("initialize"), count("tools/list"), count("tools/call")]).toEqual([
           1,
           1,
           survives ? 1 : 0,
         ]);
+        await vi.waitFor(
+          () =>
+            expect(sameProcesses(issued)).toEqual(survives ? [issued.server, issued.parent] : []),
+          { timeout: 15_000 },
+        );
         const open = sameProcesses(issued);
         expect(manager.totalActiveLeasesForSession(sessionId)).toBeGreaterThan(0);
+        let successor: ReturnType<typeof readFixtureTree> | undefined;
         if (survives) {
           expect(Number(fs.readFileSync(pidPath, "utf8"))).toBe(issued.server.pid);
-          expect(open).toEqual([issued.server, issued.parent]);
+        } else {
+          expect((await tool.execute("next", {})).content).toEqual([
+            { type: "text", text: "probe answered" },
+          ]);
+          successor = readFixtureTree(pidPath);
+          expect(successor.server).not.toEqual(issued.server);
         }
         await manager.disposeSession(sessionId);
-        await vi.waitFor(() => expect(sameProcesses(issued)).toEqual([]), { timeout: 15_000 });
+        const finalTree = successor ?? issued;
+        await vi.waitFor(() => expect(sameProcesses(finalTree)).toEqual([]), { timeout: 15_000 });
         console.info(
           "MCP_FIRST_USE",
-          JSON.stringify({ survives, cold, issued, open, calls: count("tools/call"), retired: sameProcesses(issued) }),
+          JSON.stringify({
+            survives,
+            cold,
+            issued,
+            open,
+            calls: count("tools/call"),
+            successor,
+            retired: sameProcesses(finalTree),
+          }),
         );
       } finally {
         answerList();
