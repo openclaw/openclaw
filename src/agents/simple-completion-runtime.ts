@@ -41,12 +41,12 @@ import {
 } from "./model-auth.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
-import { resolveOpenAIModelRoutes } from "./openai-model-routes.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   type PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.js";
+import { resolveProviderModelAuthRoutes } from "./provider-model-route-fence.js";
 import { applyPreparedRuntimeAuthToModel } from "./provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-protection.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
@@ -271,7 +271,7 @@ async function prepareModelWithCredentialsCore(
           resolveProfileAuthMode,
           resolveProfileAuthFlow,
         });
-    const routeResolution = resolveOpenAIModelRoutes({
+    const routeResolution = resolveProviderModelAuthRoutes({
       provider: initialModel.provider,
       modelId: initialModel.id,
       api: initialModel.api,
@@ -381,6 +381,7 @@ async function prepareModelWithCredentialsCore(
   } catch (err) {
     return {
       error: `Auth lookup failed for provider "${initialModel.provider}": ${formatErrorMessage(err)}`,
+      cause: err,
     };
   }
   assertCurrent?.();
@@ -484,6 +485,7 @@ async function prepareModelWithCredentialsCore(
             cfg: params.cfg,
             auth: { mode: resolvedAuth.mode, authFlow: resolvedAuth.authFlow },
             agentId: params.agentId,
+            agentDir: params.agentDir,
           }),
           providerRuntimeHandle,
         );
@@ -520,7 +522,8 @@ type AcquiredSimpleCompletionModelForAgent =
 
 /** Keeps prepared facts in use until the internal completion owner releases its lease. */
 export async function acquireSimpleCompletionModelForAgent(
-  params: PrepareSimpleCompletionModelForAgentParams & { profileFailover?: boolean },
+  params: PrepareSimpleCompletionModelForAgentParams &
+    Pick<SimpleCompletionAcquisitionParams, "profileFailover" | "assertSelectionAllowed">,
 ): Promise<AcquiredSimpleCompletionModelForAgent> {
   return await acquireSimpleCompletionModelWithSelection(params, (manifestPlugins) =>
     resolveSimpleCompletionSelectionRequest({ ...params, manifestPlugins }),
@@ -530,12 +533,15 @@ export async function acquireSimpleCompletionModelForAgent(
 type SimpleCompletionAcquisitionParams = Omit<
   PrepareSimpleCompletionModelForAgentParams,
   "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
-> & { agentId?: string; profileFailover?: boolean };
+> & {
+  agentId?: string;
+  profileFailover?: boolean;
+  assertSelectionAllowed?: (selection: AgentSimpleCompletionSelection) => void;
+};
 
-type SimpleCompletionRequestResolver = (manifestPlugins?: PluginMetadataSnapshot) => {
-  selection: Omit<AgentSimpleCompletionSelection, "agentDir">;
-  shorthandModelId?: string;
-} | null;
+type SimpleCompletionRequestResolver = (
+  manifestPlugins?: PluginMetadataSnapshot,
+) => ReturnType<typeof resolveSimpleCompletionSelectionRequest>;
 
 /**
  * Captures metadata before the caller selects the model to materialize.
@@ -612,6 +618,7 @@ async function acquireCommittedSimpleCompletionModel(
       return { error: `No model configured for agent ${agentId}.` };
     }
   }
+  params.assertSelectionAllowed?.(selection);
   const { cfg: config, signal, modelResolver } = params;
   const requestedWorkspaceDir = resolveAgentWorkspaceDir(config, agentId);
   let releaseRuntime: (() => Promise<void>) | undefined;
@@ -668,6 +675,7 @@ async function acquireCommittedSimpleCompletionModel(
       preparedModelRuntime: lease.snapshot,
       workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
       modelResolver,
+      selectedModelStores: !modelResolver,
     });
     const preparationParams: PrepareSimpleCompletionModelParams = {
       ...params,

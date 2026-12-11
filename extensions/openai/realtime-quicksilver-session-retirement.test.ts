@@ -1,4 +1,4 @@
-import { ServerResponse } from "node:http";
+import { IncomingMessage, ServerResponse } from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openAIRealtimeHost } from "./realtime-host.js";
@@ -375,6 +375,105 @@ describe("GA Realtime call retirement", () => {
       if (replacement) {
         await releaseBroker(replacement);
       }
+    }
+  });
+});
+
+describe("plugin reload generation binding", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const pluginInstanceUnavailable = () => {
+    const error = new Error("Plugin openai was reloaded or disabled; use its current tools.");
+    error.name = "PluginInstanceUnavailableError";
+    return error;
+  };
+
+  const retiredHostContext = (retiredHeaders?: () => void): typeof openAIRealtimeHost => {
+    const retired: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(openAIRealtimeHost)) {
+      retired[key] =
+        typeof value === "function"
+          ? key === "resolveProviderRequestHeaders" && retiredHeaders
+            ? retiredHeaders
+            : () => {
+                throw pluginInstanceUnavailable();
+              }
+          : value;
+    }
+    return retired as typeof openAIRealtimeHost;
+  };
+
+  const postOfferThrough = async (
+    handler: (req: IncomingMessage, res: ServerResponse) => Promise<boolean> | boolean,
+    token: string,
+  ) => {
+    const response = createResponseHarness();
+    await handler(createRequest({ token, body: AUDIO_ONLY_SDP }), response.res);
+    return response;
+  };
+
+  it("binds new browser offers to the serving plugin generation after a reload", async () => {
+    const servingHeaders = vi.fn(openAIRealtimeHost.resolveProviderRequestHeaders);
+    const servingContext = {
+      ...openAIRealtimeHost,
+      resolveProviderRequestHeaders: servingHeaders,
+    };
+    const retiredHeaders = vi.fn(() => {
+      throw pluginInstanceUnavailable();
+    });
+    const params = { getConfig: () => undefined, logger: { debug: vi.fn(), warn: vi.fn() } };
+    vi.stubGlobal(
+      "fetch",
+      retirementFetch(() => new Response(null, { status: 204 })),
+    );
+    const first = acquireBroker(params, retiredHostContext(retiredHeaders));
+    try {
+      const second = acquireBroker(params, servingContext);
+      expect(second).toBe(first);
+      const reloadHandler = second.bindHandler(servingContext);
+      const reservation = await reserveGaSession(second, () => retirementBridge());
+      const response = await postOfferThrough(reloadHandler, reservation.clientSecret);
+      expect(response.res.statusCode).toBe(201);
+      expect(servingHeaders).toHaveBeenCalled();
+      expect(retiredHeaders).not.toHaveBeenCalled();
+    } finally {
+      await releaseBroker(first);
+    }
+  });
+
+  it("keeps the previous generation serving when a reload registration is discarded", async () => {
+    const servingHeaders = vi.fn(openAIRealtimeHost.resolveProviderRequestHeaders);
+    const servingContext = {
+      ...openAIRealtimeHost,
+      resolveProviderRequestHeaders: servingHeaders,
+    };
+    const params = { getConfig: () => undefined, logger: { debug: vi.fn(), warn: vi.fn() } };
+    vi.stubGlobal(
+      "fetch",
+      retirementFetch(() => new Response(null, { status: 204 })),
+    );
+    const first = acquireBroker(params, servingContext);
+    try {
+      const servingHandler = first.bindHandler(servingContext);
+      const discardedHandler = first.bindHandler(retiredHostContext());
+      const reservation = await reserveGaSession(first, () => retirementBridge());
+      const response = await postOfferThrough(servingHandler, reservation.clientSecret);
+      expect(response.res.statusCode).toBe(201);
+      expect(servingHeaders).toHaveBeenCalledOnce();
+
+      const discardedReservation = await reserveGaSession(first, () => retirementBridge());
+      const discardedResponse = await postOfferThrough(
+        discardedHandler,
+        discardedReservation.clientSecret,
+      );
+      expect(discardedResponse.res.statusCode).toBe(502);
+      expect(servingHeaders).toHaveBeenCalledOnce();
+    } finally {
+      await releaseBroker(first);
     }
   });
 });

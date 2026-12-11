@@ -9,6 +9,7 @@ import {
   releaseChildSpec,
   releaseCompositeJobsSha256,
   validateReleaseChildRunProvenance,
+  terminalPolicyPass,
 } from "./full-release-validation-policy.mjs";
 import { canonicalizeJsonValue } from "./lib/canonical-json.mjs";
 import {
@@ -82,11 +83,13 @@ async function seal() {
     throw new Error("Child evidence publisher is not in the current active workflow attempt");
   }
   const targetInput =
-    role === "npmTelegram"
-      ? "harness_ref"
-      : role.startsWith("releaseChecks")
-        ? "ref"
-        : "target_ref";
+    role === "stableClientCompatibility"
+      ? "target_sha"
+      : role === "npmTelegram"
+        ? "harness_ref"
+        : role.startsWith("releaseChecks")
+          ? "ref"
+          : "target_ref";
   if (inputs[targetInput] !== targetSha) {
     throw new Error("Child evidence target differs from the exact dispatched product source");
   }
@@ -107,9 +110,19 @@ async function seal() {
       }
       publisher = publishers[0];
     }
-    const jobs = resolvedJobs.filter((job) => job.name !== PUBLISHER_JOB);
-    if (jobs.some((job) => job.status !== "completed")) {
-      throw new Error("Child evidence cannot seal while predecessor jobs are active");
+    const activeJobs = resolvedJobs.filter(
+      (job) => job.name !== PUBLISHER_JOB && job.status !== "completed",
+    );
+    if (activeJobs.length > 0) {
+      const examples = activeJobs
+        .slice(0, 5)
+        .map(
+          (job) =>
+            `${JSON.stringify(job.name.slice(0, 160))} (id=${JSON.stringify(job.id)}, status=${JSON.stringify(job.status)})`,
+        );
+      throw new Error(
+        `Child evidence cannot seal while predecessor jobs are active in attempt ${attempt} (${activeJobs.length}): ${examples.join(", ")}`,
+      );
     }
     attempts.push({ runAttempt: attempt, jobs: allJobs });
   }
@@ -138,11 +151,17 @@ async function seal() {
     dispatchId,
     sourceParentRunId: parent[1],
     sourceParentAttempt: Number(parent[2]),
-    workloadConclusion: composite.jobs.every((job) =>
-      ["success", "neutral"].includes(job.conclusion),
-    )
-      ? "success"
-      : "failure",
+    workloadConclusion:
+      (role !== "stableClientCompatibility" ||
+        terminalPolicyPass({
+          key: role,
+          jobs: composite.jobs,
+          status: "completed",
+          conclusion: "success",
+        })) &&
+      composite.jobs.every((job) => ["success", "neutral"].includes(job.conclusion))
+        ? "success"
+        : "failure",
     inputs: inputsWithoutDispatch,
     publisher: { jobId: String(publisher.id), jobName: PUBLISHER_JOB },
     ...composite,

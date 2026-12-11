@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
@@ -18,7 +19,10 @@ import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { retainConversationBindingFacts } from "./conversation-binding-facts.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
-import { normalizeStoredConversationRef } from "./conversation-record-policy.js";
+import {
+  isUnobservedDirectParticipant,
+  normalizeStoredConversationRef,
+} from "./conversation-record-policy.js";
 import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { withConversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
@@ -30,6 +34,7 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 const conversationAuthority = { assertCurrent() {}, authorize() {} };
@@ -586,14 +591,31 @@ export async function resolveCurrentConversationSessionAsync(
     : undefined;
 }
 
-/** Finds an unambiguous live owner using recorded delivery coordinates, never inferred peer kind. */
+/** Finds the one chat session (inbound or exact route bound) for recorded delivery coordinates. */
 export async function resolveCurrentConversationByDelivery(
   scope: ConversationRegistryScope,
   address: { channel: string; accountId: string; target: string; threadId?: string },
-): Promise<{ conversation?: ConversationRecord; ambiguous?: true }> {
+): Promise<
+  | { conversation?: ConversationRecord; ambiguous?: false }
+  | { ambiguous: true; primaryToConfirm?: ConversationRecord }
+> {
+  const canonical = canonicalTelegramGeneralTopicAddress({
+    channel: address.channel,
+    kind: "group",
+    peerId: normalizeConversationPeerId(address.channel, address.target),
+    deliveryTarget: address.target,
+    threadId: address.threadId,
+  });
   const conversations = await readConversationsAsync(scope, {
     channel: address.channel,
-    deliveryAddress: address,
+    deliveryAddress: {
+      accountId: address.accountId,
+      targets:
+        canonical && canonical.deliveryTarget !== address.target
+          ? [address.target, canonical.deliveryTarget]
+          : [address.target],
+      threadId: address.threadId,
+    },
     currentBindingOnly: true,
   });
   const conversation = conversations[0];
@@ -605,6 +627,15 @@ export async function resolveCurrentConversationByDelivery(
         candidate.conversationRef !== conversation?.conversationRef,
     )
   ) {
+    // Only an exact channel route can distinguish a group or channel from a stale DM hint.
+    // Two primary bindings, two DMs, or an observed participant are genuinely ambiguous.
+    const primary = conversations.find((row) => row.role === "primary" && row.kind !== "direct");
+    if (
+      primary &&
+      conversations.every((row) => row === primary || isUnobservedDirectParticipant(row))
+    ) {
+      return { ambiguous: true, primaryToConfirm: primary };
+    }
     return { ambiguous: true };
   }
   return { conversation };

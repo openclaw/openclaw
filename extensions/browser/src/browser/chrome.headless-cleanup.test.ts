@@ -312,6 +312,20 @@ it.each(["unavailable", "ambiguous"])(
   },
 );
 
+it.each(["", " backup", " --user-data-dir=/other"])(
+  "stops Linux Chrome with a rewritten process title only for the exact profile (suffix %j)",
+  async (suffix) => {
+    const owned = setupOwnedBrowser("cache", true, true, "linux");
+    const proc = path.join(fixture.root, "proc", "4321");
+    fs.symlinkSync(owned.chrome, path.join(proc, "exe"));
+    fs.writeFileSync(
+      path.join(proc, "cmdline"),
+      `${owned.chrome} --remote-debugging-port=${owned.profile.cdpPort} --user-data-dir=${owned.userDataDir}${suffix} --no-first-run\0`,
+    );
+    await expectStop(owned, suffix ? "unverified" : "stopped", suffix ? 0 : 1);
+  },
+);
+
 it("does not release a lockless full Chrome profile while its CDP port is occupied", async () => {
   const { resolved, profile, kill, userDataDir } = setupOwnedBrowser("cache", true, true);
   fs.unlinkSync(path.join(userDataDir, "SingletonLock"));

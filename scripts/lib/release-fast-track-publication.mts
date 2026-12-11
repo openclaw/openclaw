@@ -21,7 +21,7 @@ export function releaseFastTrackDigest(value: unknown): string {
     .update(JSON.stringify(canonicalizeJsonValue(value)))
     .digest("hex")}`;
 }
-export function parseFastTrackPacket(value: unknown) {
+function parseFastTrackPacket(value: unknown) {
   const packet = packetSchema.parse(typeof value === "string" ? JSON.parse(value) : value);
   const request = parseFastTrackRequest(packet.request);
   if (packet.digest !== fastTrackRequestDigest(request)) {
@@ -130,6 +130,14 @@ export async function authenticateFastTrackPolicy(input: {
   manifest: FastTrackManifest;
   jobs: FastTrackJob[];
   repositoryRoot: string;
+  readComparison: (
+    reference: string,
+    candidate: string,
+  ) => {
+    status: string;
+    ahead_by: number;
+    merge_base_commit: { sha: string };
+  };
   readPublishedRelease: (tag: string) => {
     draft?: boolean;
     published_at?: string;
@@ -144,28 +152,42 @@ export async function authenticateFastTrackPolicy(input: {
   );
   const { request } = packet;
   if (request.policy === "approved-fast-track-v1") {
-    // A shipped, non-fast-tracked release already passed its own publication gates.
-    // Do not replay its historical validation evidence under current tooling.
-    const release = input.readPublishedRelease(request.reference.releaseTag);
-    if (
-      release.draft !== false ||
-      !release.published_at ||
-      release.targetSha !== request.reference.targetSha ||
-      release.fastTracked
-    ) {
-      throw new Error(
-        "Fast-track baseline must be a published release that was not itself fast-tracked.",
-      );
+    // The request schema omits reference/delta only for beta prereleases, which have
+    // no delta ceiling. Everything else is measured against a shipped baseline.
+    if (request.reference) {
+      // A shipped, non-fast-tracked release already passed its own publication gates.
+      // Do not replay its historical validation evidence under current tooling.
+      const release = input.readPublishedRelease(request.reference.releaseTag);
+      if (
+        release.draft !== false ||
+        !release.published_at ||
+        release.targetSha !== request.reference.targetSha ||
+        release.fastTracked
+      ) {
+        throw new Error(
+          "Fast-track baseline must be a published release that was not itself fast-tracked.",
+        );
+      }
+      const delta = collectFastTrackEligibility({
+        repositoryRoot: input.repositoryRoot,
+        request,
+        validatedReference: {
+          repository: request.repository,
+          ...request.reference,
+          published: true,
+        },
+      });
+      // The local boundary check prevents undercounting; GitHub's complete graph
+      // also detects old shared commits exposed only by a candidate-side merge.
+      const comparison = input.readComparison(request.reference.targetSha, request.candidateSha);
+      if (
+        (comparison.status !== "ahead" && comparison.status !== "identical") ||
+        comparison.merge_base_commit?.sha !== request.reference.targetSha ||
+        comparison.ahead_by !== delta.commits
+      ) {
+        throw new Error("Fast-track delta does not match the complete GitHub comparison.");
+      }
     }
-    collectFastTrackEligibility({
-      repositoryRoot: input.repositoryRoot,
-      request,
-      validatedReference: {
-        repository: request.repository,
-        ...request.reference,
-        published: true,
-      },
-    });
   } else {
     const actual = fastTrackValidationSnapshot(input.manifest, input.jobs);
     const expected = request.validationSnapshot;

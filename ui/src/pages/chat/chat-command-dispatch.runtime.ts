@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -18,7 +19,6 @@ import {
   type ChatCommandHost,
   type ChatCommandTarget,
 } from "./chat-commands.ts";
-import { clearChatHistory } from "./chat-history-actions.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -72,7 +72,10 @@ export async function dispatchCapturedChatSlashCommand(
       if (confirmation !== "confirmed") {
         return confirmation;
       }
-      if (!isChatCommandTargetCurrent(host, target)) {
+      const { clearChatHistory } = await retryControlUiImport(
+        () => import("./chat-history-clear.runtime.ts"),
+      );
+      if (!isCurrent() || !isChatCommandTargetCurrent(host, target)) {
         setChatError(host, t("chat.commandResults.connectionChanged"));
         return "failed";
       }
@@ -128,7 +131,9 @@ export async function dispatchCapturedChatSlashCommand(
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
-    const { executeSlashCommand } = await import("./chat-command-executor.ts");
+    const { executeSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-executor.ts"),
+    );
     if (!targetIsCurrent()) {
       return "failed";
     }

@@ -52,52 +52,71 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
   );
 }
 
+const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
+
 /**
  * A platform-selected recent window keeps its own rows, except rows the model
  * already answered as user turns of this session: the conversation (and a
  * native runtime thread fed by it) holds them, so quoting them again on every
- * later turn only duplicates context. Only completed answers cover the preceding
- * request. Changed platform text and requests with incomplete output stay eligible.
+ * later turn only duplicates context. Completed answers cover their admitted run
+ * inputs, or the preceding request when run identity is unavailable. Changed
+ * platform text and requests with incomplete output stay eligible.
  */
-async function omitAnsweredRecentHistory(params: {
+export async function filterAnsweredChannelHistory(params: {
   agentId: string;
-  ctx: FinalizedMsgContext;
+  history: HistoryEntry[];
   sessionKey: string;
   storePath: string;
-}): Promise<void> {
-  const history = params.ctx.InboundHistory ?? [];
-  let candidates = 0;
-  for (const entry of history) {
-    candidates += entry.messageId ? 1 : 0;
+}): Promise<HistoryEntry[]> {
+  const history = params.history;
+  const candidates = history.filter((entry) => entry.messageId);
+  if (candidates.length === 0) {
+    return history;
   }
-  if (candidates === 0) {
-    return;
-  }
-  // Roughly one user row and one reply per answered turn; a shorter read only keeps rows.
+  const timestamps = candidates.map((entry) => entry.timestamp);
+  // Internal runtime activity is not a channel candidate; follow the selected identities.
+  // A session row is never older than its platform message, give or take clock skew,
+  // so the oldest candidate bounds the lookup.
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    limit: candidates * 2,
+    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    ...(timestamps.every((timestamp) => timestamp !== undefined)
+      ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
+      : {}),
     includeMessageToolSourceReplies: true,
   });
-  // A reply proves only the user row right before it; earlier rows in the same gap
-  // (a failed turn, or collected extras) stay, since a duplicate beats lost context.
+  // Accepted steering belongs to the completed run even with intervening user rows.
+  // Without that identity, retain the conservative nearest-user fallback: an
+  // unrelated earlier request must not disappear merely because a later one finished.
   const answered = new Map<string, string>();
+  const completedRuns = new Set<string>();
   let replied = false;
+  let unidentifiedReply = false;
   for (let index = turns.length - 1; index >= 0; index--) {
     const turn = turns[index]!;
     if (turn.role === "assistant") {
       replied ||= turn.isCompletedAnswer === true;
+      if (turn.isCompletedAnswer && turn.runId) {
+        completedRuns.add(turn.runId);
+      }
+      unidentifiedReply ||= turn.isCompletedAnswer === true && !turn.runId;
       continue;
     }
-    if (replied && turn.messageId && !answered.has(turn.messageId)) {
+    const runId = turn.steerTargetRunId ?? turn.runId;
+    if (
+      ((replied && (!runId || unidentifiedReply)) || (runId && completedRuns.has(runId))) &&
+      turn.messageId &&
+      !answered.has(turn.messageId)
+    ) {
       answered.set(turn.messageId, turn.text);
     }
     replied = false;
+    unidentifiedReply = false;
   }
   if (answered.size > 0) {
-    params.ctx.InboundHistory = history.filter(
+    return history.filter(
       // Text equality cannot prove that historical attachments are unchanged.
       (entry) =>
         !entry.messageId ||
@@ -105,6 +124,7 @@ async function omitAnsweredRecentHistory(params: {
         answered.get(entry.messageId) !== entry.body.trim(),
     );
   }
+  return history;
 }
 
 /** Merges active canonical transcript turns into the prepared channel history in place. */
@@ -128,8 +148,12 @@ export async function mergeSessionTranscriptContext(params: {
   // explicitly scoped owner. Unscoped keys without routing context fail closed.
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
   if (options?.historyKind === "recent") {
-    if (agentId) {
-      await omitAnsweredRecentHistory({ ...params, agentId });
+    if (agentId && params.ctx.InboundHistory?.length) {
+      params.ctx.InboundHistory = await filterAnsweredChannelHistory({
+        ...params,
+        agentId,
+        history: params.ctx.InboundHistory,
+      });
     }
     return;
   }

@@ -11,7 +11,10 @@ import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -19,6 +22,7 @@ import {
   applySidebarChildSessionSnapshot,
   finishSidebarChildSessionLoad,
   type SidebarChildSessionQuery,
+  type SidebarChildSessionScope,
   retireStaleChildSessionRows,
   retrySidebarChildSessions,
   scheduleSidebarChildSessions,
@@ -114,7 +118,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private observedCanonicalListError: string | null | undefined;
   private filteredSessionScope: string | null = null;
   private unsubscribeFilteredSessions: (() => void) | null = null;
-  childSessionScope = {};
+  childSessionScope: SidebarChildSessionScope = { pendingParents: new Set() };
   private childSessionCanonicalListRevision: number | null = null;
   private readonly childSessionQueries = new Map<string, SidebarChildSessionQuery>();
   private gatewaySource: ApplicationContext["gateway"] | null = null;
@@ -458,7 +462,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation?.dispose();
     }
     this.childSessionQueries.clear();
-    this.childSessionScope = {};
+    this.childSessionScope.cancelQueued?.();
+    this.childSessionScope = { pendingParents: new Set() };
     this.loadedChildSessionKeys = new Set();
     this.loadingChildSessionKeys = new Set();
     this.childSessionErrorsByParent = new Map();
@@ -633,6 +638,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return refreshSidebarSessionList(this, { affectedAgentId });
   }
 
+  /** Gateway time crossed a saved pin's wake outside the sidebar window. */
+  wakeSidebarSessions = (): void =>
+    this.inputs.sidebarAgentsMode === "roster"
+      ? rosterActivityStore(this.context).wake()
+      : this.context.sessions.wakeList(this.sessionListQuery(this.inputs.expandedAgentId()));
+
   scheduleSidebarSessions(): Promise<void> {
     this.bindFilteredSessions();
     return scheduleFilteredSidebarSessions(this, () => this.unsubscribeFilteredSessions);
@@ -674,7 +685,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       await existing.hydration;
       return;
     }
-    const scope = { ...childSessionListQuery(parentKey), source: "sidebar" as const };
+    const scope = {
+      ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      source: "sidebar" as const,
+    };
     const query: SidebarChildSessionQuery = {};
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
@@ -699,8 +713,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation.dispose();
       return;
     }
-    query.refresh = query.observation
-      .refresh()
+    query.refresh = sessions
+      .refreshList(scope)
       .catch(() => undefined)
       .finally(() => {
         query.refresh = undefined;

@@ -16,12 +16,12 @@ import {
   GitHubPublicationBranchChangedError,
   GitHubPublicationCreditChangedError,
   GitHubPublicationKnownFailure,
+  GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
+  gitHubPublicationWorkerReadFailure,
   GitHubPublicationWorkspaceChangedError,
   recordGitHubPublicationFailure,
-  gitHubPublicationWorkerReadFailure,
 } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
 import {
   githubPublicationApiArgs,
   gitHubPublicationObjectSha as objectSha,
@@ -29,12 +29,14 @@ import {
   requirePublicationCommand,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
+import { assertParticipantPullRequestReuse } from "./github-publication-inspect.js";
 import {
   findGitHubPublicationPullRequest,
   readPublishedGitHubPullRequest,
   type PublishedGitHubPullRequest,
 } from "./github-publication-pull-requests.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
+import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
 import { readRepositoryGitHubPublicationInputAsync } from "./github-publication-store-async.js";
 import type { RepositoryGitHubPublicationExecutionAsync } from "./github-publication-store-async.js";
 import {
@@ -84,6 +86,8 @@ export async function executeRepositoryGitHubPublication(params: {
   signal?: AbortSignal;
   prepareIntegration?: PrepareRepositoryPublicationIntegration;
   requesterProfileId?: string;
+  participantDisplayName?: string;
+  requester?: GitHubPublicationRequesterPolicyV2;
   storePath: string;
   assertWorkspace: () => void;
   readCurrentEntry: () => InternalSessionEntry | undefined;
@@ -338,11 +342,9 @@ export async function executeRepositoryGitHubPublication(params: {
     if (snapshot.workspaceTree === objectSha(comparison.tree)) {
       throw new GitHubPublicationKnownFailure("GitHub publication has no changes to publish.", {
         code: "no_changes",
-        nextAction: "Make or restore a repository change, then retry.",
       });
     }
     const pushOwner = pushRepository.split("/")[0]!;
-    const marker = "<!-- openclaw-publication:" + row.request_id + " -->";
     const findPullRequest = () =>
       findGitHubPublicationPullRequest({
         repository,
@@ -350,7 +352,9 @@ export async function executeRepositoryGitHubPublication(params: {
         branch,
         baseBranch,
         headCommit: headCommit ?? snapshot.baseCommit,
-        marker,
+        marker: "<!-- openclaw-publication:" + row.request_id + " -->",
+        assertReuse: (url) =>
+          assertParticipantPullRequestReuse(params.requester, url, assertCurrent),
         publishedPullRequest,
         host: identity.host ?? resolveGitHubHost(),
         refreshIdentity,
@@ -425,13 +429,13 @@ export async function executeRepositoryGitHubPublication(params: {
     const content = await prepareGitHubPublicationContent({
       row,
       requesterProfileId: params.requesterProfileId,
+      participantDisplayName: params.participantDisplayName,
       storePath: params.storePath,
       accountId: identity.account.accountId,
       host: identity.host ?? resolveGitHubHost(),
       assertCurrent: assertPublicationAction,
       readCurrentEntry: params.readCurrentEntry,
-      description:
-        row.body?.trim() || "Published by the Gateway from the accepted repository checkpoint.",
+      defaultDescription: "Published by the Gateway from the accepted repository checkpoint.",
     });
     const { assertAction } = content;
     assertAction();
@@ -698,7 +702,7 @@ export async function executeRepositoryGitHubPublication(params: {
       }
       return projectGitHubPublicationResult(interrupted);
     }
-    const failure = recordGitHubPublicationFailure(error, row);
+    const failure = recordGitHubPublicationFailure(error);
     return projectGitHubPublicationResult(
       await execution.complete({
         requestId: row.request_id,

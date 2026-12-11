@@ -27,6 +27,7 @@ import {
   validateReleaseChildDispatchBinding,
 } from "../full-release-validation-policy.mjs";
 import { restoreOriginalPublicationAdmission } from "../release-ci-summary.mjs";
+import { QUALIFICATION_ADMISSION_FILE } from "../release-qualification-admission.mjs";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
 import { assertRequestPath } from "./full-release-dispatch-request.mts";
 import {
@@ -46,6 +47,13 @@ function requireValue(value, message) {
     throw new Error("Receipt recovery: " + message);
   }
 }
+function assertPolicySha(expected, actual) {
+  requireValue(
+    expected === undefined || expected === actual,
+    `--policy-sha ${expected} does not match policy Q ${actual} from --policy-admission-run`,
+  );
+}
+
 export function parseReceiptRecoveryArgs(args) {
   const options = { command: "recover", repository: REPOSITORY, runId: "", json: false };
   const names = {
@@ -92,14 +100,18 @@ export function parseReceiptRecoveryArgs(args) {
         (options.preparePolicyAdmission ? !options.requestFile : options.requestFile),
       "recover requires --run ORIGINAL --workflow-sha P and a request file unless preparing policy admission",
     );
-    requireValue(
-      options.preparePolicyAdmission
-        ? /^[a-f0-9]{40}$/u.test(options.policySha ?? "") && !options.policyAdmissionRun
-        : (!options.policySha && !options.policyAdmissionRun) ||
-            (/^[a-f0-9]{40}$/u.test(options.policySha ?? "") &&
-              /^[1-9][0-9]*$/u.test(options.policyAdmissionRun ?? "")),
-      "policy recovery requires --policy-sha Q and --policy-admission-run ID (or --prepare-policy-admission)",
-    );
+    if (options.preparePolicyAdmission) {
+      requireValue(
+        /^[a-f0-9]{40}$/u.test(options.policySha ?? "") && !options.policyAdmissionRun,
+        "--prepare-policy-admission requires --policy-sha Q without --policy-admission-run",
+      );
+    } else if (options.policyAdmissionRun || options.policySha) {
+      requireValue(
+        /^[1-9][0-9]*$/u.test(options.policyAdmissionRun ?? "") &&
+          (options.policySha === undefined || /^[a-f0-9]{40}$/u.test(options.policySha)),
+        "policy recovery requires --policy-admission-run ID; optional --policy-sha must be a full Q SHA",
+      );
+    }
   }
   return options;
 }
@@ -231,6 +243,7 @@ export async function discoverReceiptRecoveryRequest(
     jobs,
     client,
     plan?.candidate,
+    admission.request.inputs,
   );
   const requestId = randomUUID();
   let policyQualification;
@@ -241,16 +254,27 @@ export async function discoverReceiptRecoveryRequest(
       Number.isSafeInteger(admissionRunId) && run.id === admissionRunId && run.run_attempt === 1,
       "waiver policy admission must identify its current first attempt",
     );
-    policyQualification = {
-      sha: policyOptions.policySha,
-      admission: client.resolveQualificationAdmissionDescriptor({
-        repository: REPOSITORY,
-        runId: admissionRunId,
-        runAttempt: 1,
-        workflowRef: run.head_branch,
-        workflowSha: run.head_sha,
-      }),
-    };
+    const descriptor = client.resolveQualificationAdmissionDescriptor({
+      repository: REPOSITORY,
+      runId: admissionRunId,
+      runAttempt: 1,
+      workflowRef: run.head_branch,
+      workflowSha: run.head_sha,
+    });
+    // The archive locates Q; the verifier below authenticates the exact admission and policy.
+    const { value } = await artifactJson(
+      client,
+      run,
+      descriptor.artifactName,
+      QUALIFICATION_ADMISSION_FILE,
+    );
+    const sha = value?.request?.qualificationSha;
+    requireValue(
+      typeof sha === "string" && /^[a-f0-9]{40}$/u.test(sha),
+      "policy admission receipt is missing a full qualification SHA",
+    );
+    assertPolicySha(policyOptions.policySha, sha);
+    policyQualification = { sha, admission: descriptor };
   }
   const policy = await verifyReceiptRecoveryPolicy(
     { requestId, policyQualification },
@@ -519,13 +543,21 @@ export async function reconcileReceiptRecovery(path, client) {
       "recovery attempt changed during observation",
     );
   }
+  // The original command can advance after our phase read. A matching run always
+  // goes through the same authentication, even if this observer read "prepared".
+  const prepared = phase === "prepared" && !run;
+  const pendingAction = prepared ? "recovery-prepared" : "recovery-unconfirmed";
   return {
     requestAuthenticated,
     action: authenticated
       ? "recovery-authenticated"
       : requestAuthenticated
         ? "recovery-observed"
-        : "recovery-unconfirmed",
+        : pendingAction,
+    ...(prepared && {
+      guidance:
+        "No dispatch attempt was recorded when reconciliation started. Wait for the original command to exit, then reconcile again. If the request is still prepared with no matching run, resolve the original error before starting a fresh recovery with a new --request-file.",
+    }),
     authenticated,
     phase,
     requestId: request.requestId,
@@ -548,7 +580,7 @@ export async function dispatchReceiptRecovery(options, client) {
       parent.status === "completed" && ["success", "failure"].includes(parent.conclusion),
       "original parent is not terminal",
     );
-    await verifyWaiverPolicyCommit(client, parent.head_sha, options.policySha);
+    await verifyWaiverPolicyCommit(client, admission, options.policySha, { preparing: true });
     return {
       qualificationRequest: receiptRecoveryPolicyRequest(
         admission,
@@ -563,11 +595,11 @@ export async function dispatchReceiptRecovery(options, client) {
     requireValue(
       retained.request.originalParent.runId === options.runId &&
         retained.request.workflowSha === options.workflowSha &&
-        retained.request.policyQualification?.sha === options.policySha &&
         retained.request.policyQualification?.admission.runId ===
           (options.policyAdmissionRun ? Number(options.policyAdmissionRun) : undefined),
       "existing request differs from requested original run, P or policy admission",
     );
+    assertPolicySha(options.policySha, retained.request.policyQualification?.sha);
     return reconcileReceiptRecovery(options.requestFile, client);
   }
   const request = await discoverReceiptRecoveryRequest(
@@ -603,8 +635,14 @@ export async function dispatchReceiptRecovery(options, client) {
   await verifyReceiptRecoveryPolicy(request, originalAdmission, client);
   const ref = await client.getRef("refs/heads/main");
   requireValue(
-    ref.object?.type === "commit" && ref.object.sha === request.workflowSha,
-    "main moved from exact P; retained request was not sent",
+    ref.object?.type === "commit" && /^[a-f0-9]{40}$/u.test(ref.object.sha),
+    "cannot resolve exact P from main; retained request was not sent",
+  );
+  requireValue(
+    ref.object.sha === request.workflowSha,
+    "main moved from exact P; retained request was not sent. Fetch origin, then retry from trusted main with --workflow-sha " +
+      ref.object.sha +
+      " and a new --request-file; keep the original run and any policy admission unchanged.",
   );
   // A crash after this durable transition is uncertain, including before send.
   // An empty run inventory never proves non-execution.

@@ -4,9 +4,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { createShellConfig } from "../../app/app-shell-gateway.test-support.ts";
 import { t } from "../../i18n/index.ts";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
-import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
+import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   gatewaySnapshot,
@@ -62,6 +64,44 @@ async function startSave(container: ParentNode) {
 describe("DevicesPage policy saves", () => {
   setupDevicesPageFixtures();
 
+  it("keeps the saved Gateway default separate from a Full host rule and unsaved config", async () => {
+    const host = { security: "full", ask: "off", askFallback: "deny", autoAllowSkills: false };
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "exec.approvals.get"
+          ? {
+              path: "/synthetic/approvals",
+              exists: true,
+              hash: "saved",
+              file: { version: 1 },
+              resolvedDefaults: host,
+            }
+          : responseFor(method),
+      ),
+    );
+    const fixture = gatewayFixture(gatewaySnapshot(client, true, [], ["operator.admin"]));
+    const page = mountPage(fixture);
+    page.config.configSnapshot = { valid: true, config: { tools: { exec: { security: "deny" } } } };
+    page.config.configForm = { tools: { exec: { mode: "full" } } };
+    page.publishConfig();
+    const defaults = () =>
+      getDeviceSettingsRow(page.container, "Gateway command defaults").querySelector(
+        ".settings-row__control",
+      )?.textContent;
+    await waitForSolid(() => expect(defaults()).toBe("Deny"));
+    openDeviceDisclosures(page.container);
+    expect(
+      page.container.querySelector<HTMLSelectElement>('select[aria-label="Security"]')?.value,
+    ).toBe("full");
+    page.config.configRecoveryError = "The saved config could not be verified.";
+    page.publishConfig();
+    await waitForSolid(() => expect(defaults()).toBe("Unknown"));
+    page.config.configRecoveryError = null;
+    page.config.configSnapshot = { valid: false, config: {} };
+    page.publishConfig();
+    await waitForSolid(() => expect(defaults()).toBe("Unknown"));
+  });
+
   it("refreshes known configuration without holding inventory on the fresh read", async () => {
     const refresh = createDeferred<unknown>();
     let configReads = 0;
@@ -83,6 +123,65 @@ describe("DevicesPage policy saves", () => {
     await waitForSolid(() => expect(configReads).toBe(2));
     expect(page.container.textContent).toContain("Available node");
     refresh.resolve(responseFor("config.get"));
+  });
+
+  it("shows Unknown after a changed Gateway config cannot be reread, until recovery", async () => {
+    const full = configSnapshot({ tools: { exec: { security: "full", node: "worker" } } }, "full");
+    const deny = configSnapshot({ tools: { exec: { security: "deny", node: "worker" } } }, "deny");
+    const get = vi.fn<() => Promise<ConfigSnapshot>>().mockResolvedValue(full);
+    const { client, runtimeConfig, owner } = createShellConfig(async (method) =>
+      method === "config.get" ? get() : responseFor(method),
+    );
+    cleanups.push(() => {
+      owner.dispose();
+      runtimeConfig.dispose();
+    });
+    vi.spyOn(owner, "scheduleAgentRosterRefresh").mockImplementation(() => {});
+    await runtimeConfig.ensureLoaded();
+    const page = mountPage(
+      gatewayFixture(gatewaySnapshot(client, true, [], ["operator.admin"])),
+      {
+        gatewayHostDefaults: {
+          security: "full",
+          ask: "off",
+          askFallback: "deny",
+          autoAllowSkills: false,
+        },
+        execApprovalsSnapshot: {
+          path: "/synthetic/approvals",
+          exists: true,
+          hash: "host",
+          file: { version: 1 },
+        },
+      },
+      undefined,
+      runtimeConfig,
+    );
+    const value = () =>
+      getDeviceSettingsRow(page.container, "Gateway command defaults").querySelector(
+        ".settings-row__control",
+      )?.textContent;
+    await waitForSolid(() => expect(value()).toBe("Full"));
+
+    const changed = () =>
+      owner.handleGatewayEvent({
+        type: "event",
+        event: "config.changed",
+        payload: { changedPaths: ["tools.exec.security"] },
+      });
+    get.mockRejectedValueOnce(new Error("Config read interrupted"));
+    changed();
+    await waitForSolid(() => expect(runtimeConfig.state.lastError).toBe("Config read interrupted"));
+    expect(runtimeConfig.state.configForm).toEqual(full.config);
+    expect(value()).toBe("Unknown");
+
+    const retry = createDeferred<ConfigSnapshot>();
+    get.mockReturnValueOnce(retry.promise);
+    changed();
+    await waitForSolid(() => expect(runtimeConfig.state.lastError).toBeNull());
+    expect(value()).toBe("Unknown");
+    retry.resolve(deny);
+    await waitForSolid(() => expect(value()).toBe("Deny"));
   });
 
   it.each(["accepted", "rejected"])(

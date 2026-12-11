@@ -581,7 +581,12 @@ export async function createVerifiedSqliteSnapshot(
           options.onProgress,
         );
       }),
-    );
+    ).catch((error: unknown) => {
+      throw new Error(
+        `SQLite database cannot be snapshotted safely: ${options.sourcePath}. ${formatErrorMessage(error)}`,
+        { cause: error },
+      );
+    });
     return withPreparedSqliteSnapshot(prepared, async (privateSourcePath) => {
       if (options.onStage) {
         options.onStage("online-copy", "done", (await fs.stat(privateSourcePath)).size);
@@ -629,9 +634,15 @@ async function verifyAndPublishSqliteSnapshot(
             // Compaction and transforms must always verify the raw acquired pages.
             if (autoVacuum !== 0 && autoVacuum !== 2) {
               options.onStage?.("source-integrity", "start", sourceBytes);
-              assertSqliteIntegrity(source, options.sourcePath, options.integrity);
+              const { staleFts } = assertSqliteIntegrity(
+                source,
+                options.sourcePath,
+                options.integrity,
+              );
               options.onStage?.("source-integrity", "done", sourceBytes);
-              recordSourceIntegrity?.();
+              if (!staleFts) {
+                recordSourceIntegrity?.();
+              }
             }
             options.validate?.(source, options.sourcePath);
           } finally {

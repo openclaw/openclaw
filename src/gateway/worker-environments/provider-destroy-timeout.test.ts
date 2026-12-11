@@ -1,6 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as support from "./service.test-support.js";
 
@@ -16,6 +16,23 @@ async function prepareEntrance(entrance: "destroy" | "bootstrap-failure", id: st
     entrance === "destroy"
       ? service.destroy(id)
       : service.createWithRequest({ profileId: "development", idempotencyKey: id });
+}
+
+async function waitForProviderStart(
+  started: Promise<void>,
+  operation: Promise<unknown>,
+  signal: AbortSignal,
+) {
+  // Keep timer turns moving while real SQLite I/O prepares the provider call.
+  vi.setTimerTickMode("interval");
+  try {
+    await racePromiseWithAbortSignal(
+      awaitGateBeforeSettlement(started, operation, "Teardown settled before the provider started"),
+      signal,
+    );
+  } finally {
+    vi.setTimerTickMode("manual");
+  }
 }
 
 support.setupWorkerEnvironmentServiceSuite();
@@ -54,7 +71,7 @@ it.for([
         settled = true;
       });
     try {
-      await support.waitForFast(() => started.promise);
+      await waitForProviderStart(started.promise, operation, signal);
       if (!override) {
         await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
         expect(settled).toBe(false);
@@ -124,7 +141,7 @@ it("keeps timed-out teardown queued and rejects a stale owner before retry side 
   const first = service.destroy(initial.environmentId).catch((error: unknown) => error);
   let second: Promise<unknown> | undefined;
   try {
-    await support.waitForFast(() => started.promise);
+    await waitForProviderStart(started.promise, first, signal);
     await vi.advanceTimersByTimeAsync(21);
     expect(await first).toMatchObject({ code: "provider_failure" });
     expect(support.testState.store.get(initial.environmentId)?.lastError).toBe(

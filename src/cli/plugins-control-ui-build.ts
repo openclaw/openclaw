@@ -58,6 +58,7 @@ export async function buildPluginControlUi(params: {
   const presentation = normalizeManifestControlUi(
     isRecord(authored) ? authored.controlUi : undefined,
     isRecord(authored) ? authored.channels : undefined,
+    isRecord(authored) ? authored.id : undefined,
   );
   if (!presentation.ok) {
     throw new Error(presentation.error);
@@ -103,6 +104,9 @@ export async function buildPluginControlUi(params: {
   const outputDir = path.join(rootDir, output);
   const declaration = {
     ...(presentation.value?.panelIcon ? { panelIcon: presentation.value.panelIcon } : {}),
+    ...(presentation.value?.navigationIcon
+      ? { navigationIcon: presentation.value.navigationIcon }
+      : {}),
     ...(presentation.value?.activation ? { activation: presentation.value.activation } : {}),
     ...(presentation.value?.settingsViews
       ? { settingsViews: presentation.value.settingsViews }

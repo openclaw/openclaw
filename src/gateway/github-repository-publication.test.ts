@@ -8,7 +8,6 @@ import {
   personalPublicationAccount,
   expectPersonalPublicationReplay,
 } from "./github-personal-publication.test-support.js";
-import { createGitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import { claimRepositoryGitHubPublicationAsync } from "./github-publication-store-async.js";
 import {
   SESSION_ID,
@@ -19,6 +18,7 @@ import {
   installGitHubPublicationTestHarness,
 } from "./github-publication.test-support.js";
 import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
+import { createGitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
 import { captureCheckpoint } from "./github-repository-publication-workspace.js";
 import {
@@ -318,7 +318,7 @@ it("distinguishes an unchanged published tree from a complete revert to the PR b
   expect(await f.publish("foreign-head-after-revert")).toMatchObject({
     status: "failed",
     code: "push_rejected",
-    nextAction: expect.stringContaining("published head"),
+    nextAction: expect.stringContaining("published branch has commits"),
   });
   expect(f.casRequests).toHaveLength(2);
   expect(
@@ -374,8 +374,7 @@ it("settles unreadable repository publication without replaying its dispatched p
   const coordinator = createTestGitHubPublicationCoordinator({
     placements: f.placements,
     recovery: {
-      shared: createGitHubPublicationRecoveryBackoff(),
-      repository: createGitHubPublicationRecoveryBackoff(),
+      repository: createGitHubRepositoryPublicationRecoveryBackoff(),
     },
   });
   for (const waitMs of [0, 60_000, 120_000]) {
@@ -385,7 +384,7 @@ it("settles unreadable repository publication without replaying its dispatched p
   expect(readReceipt(first.requestId)).toMatchObject({
     status: "failed",
     error_code: "unavailable",
-    next_action: expect.stringContaining("unconfirmed"),
+    next_action: expect.stringContaining("Publication was accepted"),
     head_commit: before.head_commit,
     last_effect: "push",
     effect_state: "dispatched",
@@ -445,7 +444,7 @@ it.each([
   const startTunnel = vi.fn(async () => {
     throw new Error("Synthetic capture tunnel failure");
   });
-  const backoff = createGitHubPublicationRecoveryBackoff();
+  const backoff = createGitHubRepositoryPublicationRecoveryBackoff();
   const age = vi.spyOn(Date, "now");
   onTestFinished(() => age.mockRestore());
   const coordinator = createTestGitHubPublicationCoordinator({
@@ -466,7 +465,6 @@ it.each([
       ensureRetainedRunning: async () => {},
     },
     recovery: {
-      shared: createGitHubPublicationRecoveryBackoff(),
       repository: {
         ...backoff,
         run: (row, operation, settle) =>
@@ -500,7 +498,7 @@ it.each([
     await expect(coordinator.resumeSessionRequests()).rejects.toThrow(error);
     expect(await coordinator.readAsync(first.requestId)).toMatchObject({
       status: "requested",
-      message: expect.stringContaining("next attempt in 60 seconds"),
+      message: expect.stringContaining("Retrying in 60 seconds"),
     });
     // A cooldown tick must neither retry capture nor consume another attempt.
     await expect(coordinator.resumeSessionRequests()).resolves.toBeUndefined();
@@ -524,7 +522,7 @@ it.each([
     repository: original.repository,
     status: "failed",
     error_code: "unavailable",
-    next_action: expect.stringContaining("Inspect the original target"),
+    next_action: expect.stringMatching(/^Recovery stopped: .+ Retry the publication\.$/u),
     checkpoint_ref: null,
     last_effect: null,
   });
@@ -551,8 +549,7 @@ it("keeps waiting for the first accepted checkpoint without exhausting recovery"
   const coordinator = createTestGitHubPublicationCoordinator({
     placements: f.placements,
     recovery: {
-      shared: createGitHubPublicationRecoveryBackoff(),
-      repository: createGitHubPublicationRecoveryBackoff(),
+      repository: createGitHubRepositoryPublicationRecoveryBackoff(),
     },
   });
   for (const waitMs of [0, 60_000, 120_000, 3_600_000]) {
@@ -750,8 +747,7 @@ it.each(["pending result", "reservation", "active claim", "identity mismatch"] a
       const coordinator = createTestGitHubPublicationCoordinator({
         placements: valid.placements,
         recovery: {
-          shared: createGitHubPublicationRecoveryBackoff(),
-          repository: createGitHubPublicationRecoveryBackoff(),
+          repository: createGitHubRepositoryPublicationRecoveryBackoff(),
         },
       });
       let now = performance.now();
@@ -806,8 +802,9 @@ it.each([
     await f.placements.markWorkspaceResultPending(claim);
     await f.coordinator.prepareClaimWorkspace(claim);
     await f.placements.acceptWorkspaceResult(claim);
+    await f.placements.completeWorkspaceResultAndReleaseTurn(claim);
     if (publication === "unavailable") {
-      expect(await f.coordinator.processClaim(claim)).toEqual([]);
+      await f.coordinator.resumeSessionRequests();
       expect(readReceipt(requested.requestId)).toMatchObject({
         status: "failed",
         error_code: "unavailable",
@@ -817,9 +814,8 @@ it.each([
       expect(f.runtime.effects).toEqual([]);
       return;
     }
-    expect(await f.coordinator.processClaim(claim)).toMatchObject([
-      { requestId: requested.requestId, status: "published" },
-    ]);
+    await f.coordinator.resumeSessionRequests();
+    expect(readReceipt(requested.requestId)).toMatchObject({ status: "published" });
     expect(f.runtime.uploaded.get(accepted.sha)).toEqual(Buffer.from("completed turn change\n"));
     expect(f.runtime.uploaded.has(f.first.sha)).toBe(false);
     expect(f.runtime.effects).toEqual(["push", "pull_request"]);
@@ -913,7 +909,7 @@ it.each(["placement_generation", "environment_id", "owner_epoch"] as const)(
     ).run(column === "environment_id" ? "different-worker" : 999, accepted.requestId);
     await f.coordinator.prepareClaimWorkspace(claim);
     expect(readReceipt(accepted.requestId)?.checkpoint_ref).toBeNull();
-    expect(await f.coordinator.processClaim(claim)).toEqual([]);
+    await f.coordinator.resumeSessionRequests();
     await f.coordinator.deferClaimPreparationAsync(claim);
     expect(readReceipt(accepted.requestId)?.claim_id).toBe(claim.claimId);
     await expect(f.coordinator.deferOrphanedRequestsAsync()).resolves.toBeUndefined();

@@ -14,6 +14,7 @@ const previous = {
   buildId: build.buildId,
   commit: build.commit,
   schema: manifest.openclaw.schemaVersions.state,
+  agentSchema: manifest.openclaw.schemaVersions.agent,
 };
 assert(previous.buildId && previous.commit, "T must carry its source/build identity");
 assert.equal(
@@ -37,11 +38,13 @@ const patch = (file, before, after) => {
   fs.writeFileSync(filename, source.replace(before, after));
 };
 const schema = previous.schema + 1;
+const agentSchema = previous.agentSchema + 1;
 const version = /^(\d+)\.(\d+)\.(\d+)(?:-[\w.-]+)?$/u.exec(manifest.version);
 assert(version, "T must have a release version");
 manifest.version = `${version[1]}.${version[2]}.${Number(version[3]) + 1}-beta.1`;
 sourceManifest.version = manifest.version;
 sourceManifest.openclaw.schemaVersions.state = schema;
+sourceManifest.openclaw.schemaVersions.agent = agentSchema;
 fs.writeFileSync(path.join(tree, "package.json"), `${JSON.stringify(sourceManifest, null, 2)}\n`);
 const ddl =
   "CREATE TABLE IF NOT EXISTS fixture_update_migration (\n  fixture_id TEXT NOT NULL PRIMARY KEY,\n  migrated_to INTEGER NOT NULL\n) STRICT;\n";
@@ -73,15 +76,13 @@ patch(
   'import type { DatabaseSync } from "node:sqlite";',
   'import type { DatabaseSync } from "node:sqlite";\nimport { fixtureUpdateMigration } from "./openclaw-state-db-schema-fixture.js";',
 );
-patch(
-  maintenance,
-  "  stateApprovalProfileMigration,\n] as const;",
-  "  stateApprovalProfileMigration,\n  fixtureUpdateMigration,\n] as const;",
+patch(maintenance, /^export const versionedStateMigrations = \[[\s\S]*?^\] as const;$/mu, (list) =>
+  list.replace(/\n\] as const;$/u, "\n  fixtureUpdateMigration,\n] as const;"),
 );
 patch(
   maintenance,
-  "    stateApprovalProfileMigration,\n  ];",
-  "    stateApprovalProfileMigration,\n    fixtureUpdateMigration,\n  ];",
+  "  ];\n  const pending = migrations.filter",
+  "    fixtureUpdateMigration,\n  ];\n  const pending = migrations.filter",
 );
 patch(
   "src/state/openclaw-state-schema-runtime.ts",
@@ -105,8 +106,70 @@ patch(
 );
 patch(
   "src/infra/database-engine/state-port-descriptor.ts",
-  "38, 39, 40].includes(sourceVersion)",
-  `38, 39, 40, ${previous.schema}].includes(sourceVersion)`,
+  `, ${previous.schema - 1}].includes(`,
+  `, ${previous.schema - 1}, ${previous.schema}].includes(`,
+);
+// The agent migration adds only a feature-local table and keeps its reader floor.
+patch(
+  "src/state/openclaw-schema-versions.ts",
+  `export const OPENCLAW_AGENT_SCHEMA_VERSION = ${previous.agentSchema};`,
+  `export const OPENCLAW_AGENT_SCHEMA_VERSION = ${agentSchema};`,
+);
+patch(
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  `OPENCLAW_AGENT_SCHEMA_VERSION !== ${previous.agentSchema}`,
+  `OPENCLAW_AGENT_SCHEMA_VERSION !== ${agentSchema}`,
+);
+patch(
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  `, ${previous.agentSchema - 1},\n      ].includes(`,
+  `, ${previous.agentSchema - 1}, ${previous.agentSchema},\n      ].includes(`,
+);
+patch(
+  "src/state/openclaw-agent-db-session-migrations.ts",
+  "}\n\nfunction migrateSessionArchiveUndoMarker(",
+  `  if (crossesVersion(${agentSchema})) {
+    db.exec("CREATE TABLE IF NOT EXISTS fixture_agent_addition (id INTEGER PRIMARY KEY) STRICT");
+  }
+}
+
+function migrateSessionArchiveUndoMarker(`,
+);
+// State preparation has committed; the candidate has not opened its listener.
+patch(
+  "src/gateway/server-start.ts",
+  "    const transport = await createGatewayHttpTransport({",
+  `
+    {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      const { resolveOpenClawStateSqlitePath } = await import("../state/openclaw-state-db.paths.js");
+      const database = resolveOpenClawStateSqlitePath();
+      const marker = path.join(path.dirname(database), "crash-after-migration.json");
+      if (fs.existsSync(marker)) {
+        const { DatabaseSync } = await import("node:sqlite");
+        const db = new DatabaseSync(database, { readOnly: true });
+        const schema = db.prepare("PRAGMA user_version").get();
+        const rows = db.prepare("SELECT * FROM fixture_update_migration").all();
+        db.close();
+        const stateDir = path.dirname(path.dirname(database));
+        const agentPath = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+        const agent = new DatabaseSync(agentPath, { readOnly: true });
+        const agentSchema = agent.prepare("SELECT schema_version, min_reader FROM schema_meta WHERE meta_key = 'primary'").get();
+        const added = Boolean(agent.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fixture_agent_addition'").get());
+        agent.close();
+        const { dev, ino } = fs.statSync(agentPath);
+        const images = fs.readdirSync(path.dirname(agentPath)).filter((name) => name.startsWith(path.basename(agentPath) + ".pre-"));
+        const prefix = path.join(stateDir, "git-install");
+        const trial = JSON.parse(fs.readFileSync(path.join(prefix, "releases", ".trial"), "utf8"));
+        const restore = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(prefix, trial.target)), ".restore"), "utf8"));
+        const restoreEntries = restore.files.filter(({ live }: { live: string }) => live === agentPath || live.startsWith(agentPath + "-"));
+        fs.writeFileSync(marker, JSON.stringify({ schema, rows, pid: process.pid,
+          agent: { schema: agentSchema, added, dev, ino, images, restoreEntries } }));
+        process.exit(1);
+      }
+    }
+    const transport = await createGatewayHttpTransport({`,
 );
 const env = {
   ...process.env,
@@ -135,7 +198,7 @@ fs.writeFileSync(
   JSON.stringify(
     {
       previous,
-      next: { version: manifest.version, buildId: nextBuild.buildId, schema },
+      next: { version: manifest.version, buildId: nextBuild.buildId, schema, agentSchema },
     },
     null,
     2,

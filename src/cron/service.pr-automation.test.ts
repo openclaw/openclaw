@@ -51,7 +51,7 @@ it("native read-only edit retains the linked-account refusal for a source-less s
   runEmbeddedAgentMock.mockImplementation((params) =>
     fixture.modelTools(params, async ({ publication }) => {
       await expect(publication.execute("read-only-control", { action: "edit" })).rejects.toThrow(
-        "verified linked GitHub account",
+        "This channel cannot confirm who you are",
       );
       return agentResult();
     }),
@@ -343,11 +343,10 @@ it.each([
       }
       revokedAtWrite = true;
     }
+    // Authority is checked once before the first write; writes carry no per-call hook.
+    options?.beforeRun?.();
     if (remoteWrite) {
-      expectDefined(options?.beforeRun, "native write authority")();
       writes.push(argv);
-    } else {
-      options?.beforeRun?.();
     }
     if (argv[0] === "git") {
       if (argv.includes("push")) {

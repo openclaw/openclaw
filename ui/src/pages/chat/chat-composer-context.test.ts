@@ -23,7 +23,7 @@ function renderComposer({
 }: ComposerOverrides & {
   session?: Partial<GatewaySessionRow>;
   authProfileId?: string | null;
-} = {}) {
+}) {
   const controls = createComposerControlsFixture();
   controls.model.accountSelection = {
     kind: "shared",
@@ -88,7 +88,7 @@ function planProvider(
 const planUsage = (providers: ModelAuthStatusProvider[]) => ({
   modelAuthStatusResult: { ts: Date.now(), providers },
 });
-const assistant = (overrides: Record<string, unknown> = {}) => ({
+const assistant = (overrides: Record<string, unknown>) => ({
   role: "assistant",
   content: "hello",
   provider: "openai",
@@ -600,5 +600,33 @@ describe("renderChatComposer context usage", () => {
         expect(container.textContent).not.toContain("Compact");
       }
     }
+  });
+
+  it("shows the prompt cache time as a usage row, never beside the ring", () => {
+    const now = Date.now();
+    const cacheRow = (root: ParentNode) =>
+      root.querySelector('.context-usage__usage [data-chat-usage-row="prompt-cache"]');
+    const cell = (root: ParentNode) => cacheRow(root)?.querySelector<HTMLElement>('[role="cell"]');
+    const render = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) =>
+      renderComposer({ sessions: defaultSessions() as never, ...overrides });
+
+    const warm = render({ session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 } });
+    expect(warm.querySelector(".context-usage > :not(details)")).toBeNull();
+    expect(cacheRow(warm)?.querySelector('[role="rowheader"]')?.textContent).toBe("Prompt cache");
+    expect(cell(warm)?.textContent).toMatch(/^warm for 3:1[12]$/);
+    expect(cell(warm)?.tagName).toBe("B");
+
+    const long = render({ session: { promptCacheExpiresAt: now + 2 * 3_600_000 } });
+    expect(cell(long)?.textContent).toMatch(/^warm until \d/);
+
+    for (const [overrides, text] of [
+      [{ session: { promptCacheExpiresAt: now - 1 } }, "expired"],
+      [{ session: { promptCacheExpiresAt: now + 60_000 }, runActive: true }, "—"],
+    ] as const) {
+      const container = render(overrides);
+      expect(cell(container)?.textContent).toBe(text);
+      expect(cell(container)?.tagName).toBe("SPAN");
+    }
+    expect(cacheRow(render({ session: {} }))).toBeNull();
   });
 });

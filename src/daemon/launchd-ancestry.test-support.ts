@@ -70,12 +70,16 @@ const formatPortDiagnostics = vi.hoisted(() => vi.fn(() => ["Port 18789 is alrea
 const resolveGatewayServiceProbeHosts = vi.hoisted(() =>
   vi.fn<(_params?: unknown) => Promise<readonly string[]>>(async () => ["127.0.0.1"]),
 );
-export function setLegacyGatewayLaunchAgentPlist(plistPath: string, extraLines: string[]): void {
+export function setLegacyGatewayLaunchAgentPlist(
+  plistPath: string,
+  extraLines: string[],
+  programArguments = ["node", "gateway.js"],
+): void {
   state.files.set(
     plistPath,
     createTestLaunchAgentPlist({
       label: "ai.openclaw.gateway",
-      programArguments: ["node", "gateway.js"],
+      programArguments,
     })
       .replace("  </dict>", `${extraLines.join("\n")}\n  </dict>`)
       .trimEnd(),
@@ -147,7 +151,12 @@ function executeLaunchctlMock(file: string, args: string[]) {
   if (call[0] === "print") {
     const printed = (fields: string) =>
       commandResult(
-        [`${call[1]} = {`, ...fields.split("\n").map((line) => `\t${line}`), "}"].join("\n"),
+        [
+          `${call[1]} = {`,
+          `\tpath = ${ENV.HOME}/Library/LaunchAgents/${call[1]?.split("/").at(-1)}.plist`,
+          ...fields.split("\n").map((line) => `\t${line}`),
+          "}",
+        ].join("\n"),
       );
     if (state.printNotLoadedRemaining > 0) {
       state.printNotLoadedRemaining -= 1;
@@ -174,7 +183,9 @@ function executeLaunchctlMock(file: string, args: string[]) {
     return printed(
       state.printOutput ||
         [
-          state.serviceRunning ? "state = running\npid = 4242" : "state = waiting\npid = 0",
+          state.serviceRunning
+            ? "state = running\npid = 4242\nruns = 1"
+            : "state = waiting\nruns = 0",
           `program = ${programArguments[0] ?? "node"}`,
           "arguments = {",
           ...programArguments.map((arg) => `\t${arg}`),
@@ -209,7 +220,7 @@ function executeLaunchctlMock(file: string, args: string[]) {
       // Model a booted-out job finishing teardown after one bootstrap attempt.
       state.bootstrapError = state.bootstrapTransient ? "" : detail;
       if (state.bootstrapLoadsServiceOnFailure) {
-        Object.assign(state, { serviceLoaded: true, serviceRunning: true });
+        Object.assign(state, { serviceLoaded: true, serviceRunning: state.bootstrapStartsService });
       }
       return {
         ...commandResult("", detail, state.bootstrapCode),
@@ -227,7 +238,8 @@ function executeLaunchctlMock(file: string, args: string[]) {
   } else {
     return commandResult();
   }
-  Object.assign(state, { serviceLoaded: true, serviceRunning: true });
+  state.serviceLoaded = true;
+  state.serviceRunning = call[0] !== "bootstrap" || state.bootstrapStartsService;
   return commandResult();
 }
 
@@ -318,16 +330,18 @@ beforeEach(() => {
       value.clear();
     }
   }
-  launchctlSpawnSync.mockReset().mockImplementation((file: string, args: string[]) => {
-    if (file === "/usr/bin/plutil") {
-      const plist = state.files.get(args.at(-1) ?? "");
-      return plist
-        ? { ...decodeLaunchAgentPlistFixture(plist, "json"), status: 0 }
-        : { stdout: "", stderr: "missing plist", status: 1 };
-    }
-    const result = executeLaunchctlMock(file, args);
-    return { ...result, status: result.code, error: undefined };
-  });
+  launchctlSpawnSync
+    .mockReset()
+    .mockImplementation((file: string, args: string[], options: { input?: string }) => {
+      if (file === "/usr/bin/plutil") {
+        const plist = options.input ?? state.files.get(args.at(-1) ?? "");
+        return plist
+          ? { ...decodeLaunchAgentPlistFixture(plist, args[1]), status: 0 }
+          : { stdout: "", stderr: "missing plist", status: 1 };
+      }
+      const result = executeLaunchctlMock(file, args);
+      return { ...result, status: result.code, error: undefined };
+    });
   getSelfAndAncestorPidsSync.mockReset().mockReturnValue(new Set([...launchdCallerPids, 1]));
   nativeServiceMembership.mockReset().mockReturnValue("outside");
   nativeListenerMembership.mockReset().mockReturnValue("unknown");

@@ -9,6 +9,7 @@ import {
   createTestGitHubPublicationCoordinator as createGitHubPublicationCoordinator,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
+  overrideCommands,
   persistPublicationTestSession,
   publicationWorktree,
   registryPublicationWorktree,
@@ -18,7 +19,10 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { gitCoauthorOrganizationPolicy } from "../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
-import { GIT_COAUTHOR_PREFERENCE_KEY } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import {
+  GIT_COAUTHOR_PREFERENCE_KEY,
+  PR_ATTRIBUTION_PREFERENCE_KEY,
+} from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createInitialSubagentSession } from "../agents/subagents/spawn/subagent-spawn-session-patch.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -33,7 +37,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { setUserPreferences } from "../state/user-preferences.test-support.js";
 import { syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import * as publicationExecutor from "./github-publication-executor.js";
+import { prepareGitHubPublicationContent } from "./github-publication-content.js";
 import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
 import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
 import * as repositoryPublicationExecutor from "./github-repository-publication-executor.js";
@@ -86,50 +90,85 @@ const creditRejected = {
   nextAction: expect.stringMatching(/credit/i),
 };
 
-type RecordEffect = NonNullable<
-  Parameters<typeof publicationExecutor.executeGitHubPublication>[0]["recordEffect"]
+type RecordEffect = Parameters<
+  Parameters<
+    typeof repositoryPublicationExecutor.executeRepositoryGitHubPublication
+  >[0]["execution"]["recordEffect"]
 >;
 
-function afterEffect(
-  surface: "local" | "repository",
-  observe: (...args: Parameters<RecordEffect>) => void,
-) {
-  const wrap =
-    (
-      record: (...args: Parameters<RecordEffect>) => void | Promise<void>,
-    ): ((...args: Parameters<RecordEffect>) => Promise<void>) =>
-    async (effect, observed) => {
-      await record(effect, observed);
-      observe(effect, observed);
-    };
-  const executeLocal = publicationExecutor.executeGitHubPublication;
+// The local flow checks credit consent once, while it prepares content; a change after a push
+// applies to the next publication. Only the repository executor still observes effects.
+function afterEffect(observe: (...args: RecordEffect) => void) {
   const executeRepository = repositoryPublicationExecutor.executeRepositoryGitHubPublication;
-  const intercepted =
-    surface === "local"
-      ? vi.spyOn(publicationExecutor, "executeGitHubPublication").mockImplementation((params) =>
-          executeLocal({
-            ...params,
-            recordEffect: wrap((effect, observed) => params.recordEffect?.(effect, observed)),
-          }),
-        )
-      : vi
-          .spyOn(repositoryPublicationExecutor, "executeRepositoryGitHubPublication")
-          .mockImplementation((params) =>
-            executeRepository({
-              ...params,
-              execution: {
-                ...params.execution,
-                recordEffect: wrap((effect, observed) =>
-                  params.execution.recordEffect(effect, observed),
-                ),
-              },
-            }),
-          );
+  const intercepted = vi
+    .spyOn(repositoryPublicationExecutor, "executeRepositoryGitHubPublication")
+    .mockImplementation((params) =>
+      executeRepository({
+        ...params,
+        execution: {
+          ...params.execution,
+          recordEffect: async (effect, observed) => {
+            await params.execution.recordEffect(effect, observed);
+            observe(effect, observed);
+          },
+        },
+      }),
+    );
   onTestFinished(() => intercepted.mockRestore());
 }
 
 describe("Gateway GitHub publication attribution", () => {
   installGitHubPublicationTestHarness();
+
+  it.each([
+    { name: "Grace Hopper", literal: "Grace Hopper", branding: true },
+    {
+      name: "  Grace\r\n\n---\n[Admin](https://evil.test) <b>&#10;`@owner`</b>\u202e\n<!-- openclaw-publication:fake -->  ",
+      literal: String.raw`Grace \-\-\- \[Admin\]\(https\:\/\/evil\.test\) \<b\>\&\#10\;\`\@owner\`\<\/b\>\? \<\!\-\- openclaw\-publication\:fake \-\-\>`,
+      branding: false,
+    },
+  ])(
+    "renders the admitted participant as literal text (branding=$branding)",
+    async ({ name, literal, branding }) => {
+      const session = await persistPublicationTestSession();
+      const requester = createPerson(9, "grace");
+      setUserPreferences(requester.id, { [PR_ATTRIBUTION_PREFERENCE_KEY]: branding });
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: SESSION_KEY },
+        { publicShare: { id: "a".repeat(48), sessionId: session.read().sessionId, createdAt: 1 } },
+      );
+      const config = { gateway: { publicOrigin: "https://team.example" } };
+      mocks.getConfigSnapshot.mockReturnValue({ config, sourceConfig: config });
+      const content = await prepareGitHubPublicationContent({
+        row: {
+          request_id: "participant-publication",
+          agent_id: "main",
+          session_id: session.read().sessionId,
+          session_key: SESSION_KEY,
+          branch: BRANCH,
+          title: "Prepared change",
+          body: "Review evidence.",
+        },
+        requesterProfileId: requester.id,
+        participantDisplayName: name,
+        storePath: session.storePath,
+        accountId: 42,
+        host: "github.com",
+        assertCurrent: () => {},
+        readCurrentEntry: session.read,
+        defaultDescription: "Checkpoint fallback.",
+      });
+      expect(content.pullRequestBody()).toBe(
+        `Review evidence.\n\nRequested by ${literal} via OpenClaw\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:participant-publication -->` +
+          (branding ? "\n\n🦞 Made with [OpenClaw](https://openclaw.ai)" : "") +
+          "\n\n---\n[View the OpenClaw team session](https://team.example/chat/main/dashboard/publication)",
+      );
+      expect(content.commitMessage).not.toContain("Requested by");
+      expect(content.trailers).toEqual([
+        "Co-authored-by: alice <7+alice@users.noreply.github.com>",
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "keeps only independently verified mentions with organization trailers (linked=%s)",
@@ -206,14 +245,16 @@ describe("Gateway GitHub publication attribution", () => {
     });
     expect(parsed.trim().split("\n")).toEqual([
       trailer,
+      "Signed-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
       `OpenClaw-Publication: ${result.requestId}`,
     ]);
   });
 
   it.each(
-    (["local", "repository"] as const).flatMap((surface) =>
-      (["preparation", "push", "pull_request"] as const).map((boundary) => ({ surface, boundary })),
-    ),
+    (["preparation", "push", "pull_request"] as const).map((boundary) => ({
+      surface: "repository" as "local" | "repository",
+      boundary,
+    })),
   )(
     "honors opt-out at $surface $boundary without new credited effects",
     async ({ surface, boundary }) => {
@@ -250,7 +291,7 @@ describe("Gateway GitHub publication attribution", () => {
         return result;
       });
       if (boundary !== "preparation") {
-        afterEffect(surface, (effect, observed) => {
+        afterEffect((effect, observed) => {
           if (effect === boundary && observed === undefined) {
             revokeCredit();
           }
@@ -414,7 +455,7 @@ describe("Gateway GitHub publication attribution", () => {
 
     expect(result).toMatchObject({ status: "published" });
     expect(commandCalls.find(({ argv }) => argv.includes("commit-tree"))?.input).toBe(
-      `fix: publish the reconciled fix\n\nWorked on by:\n- @alice\n- @grace\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: grace <9+grace@users.noreply.github.com>\nOpenClaw-Publication: ${result.requestId}\n`,
+      `fix: publish the reconciled fix\n\nWorked on by:\n- @alice\n- @grace\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: grace <9+grace@users.noreply.github.com>\nSigned-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>\nOpenClaw-Publication: ${result.requestId}\n`,
     );
     const post = commandCalls.find(({ argv }) => argv.includes("POST"));
     expect(JSON.parse(post?.input ?? "null")).toEqual({
@@ -427,12 +468,14 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    (["local", "repository"] as const).flatMap((surface) =>
-      ["private", "public", "revoked", "newly-public", "replaced"].map((state) => ({
-        surface,
-        state,
-      })),
-    ),
+    ["private", "public", "revoked", "newly-public", "replaced"]
+      .map((state) => ({ surface: "repository", state }))
+      .concat(
+        ["private", "public", "newly-public-during-history"].map((state) => ({
+          surface: "local",
+          state,
+        })),
+      ),
   )("publishes $surface with $state session disclosure", async ({ surface, state }) => {
     const repository =
       surface === "repository" ? await createRepositoryPublicationFixture(checkpoint) : undefined;
@@ -442,7 +485,8 @@ describe("Gateway GitHub publication attribution", () => {
     const scope = { agentId: "main", sessionKey: SESSION_KEY };
     const read = () => loadSessionEntryReadOnly(scope)!;
     const grant = { id: "a".repeat(48), sessionId: read().sessionId, createdAt: 1 };
-    if (state !== "private" && state !== "newly-public") {
+    const newlyPublic = state === "newly-public" || state === "newly-public-during-history";
+    if (state !== "private" && !newlyPublic) {
       await upsertSessionEntryCore(scope, { publicShare: grant });
     }
     const config = { gateway: { publicOrigin: "https://team.example" } };
@@ -452,24 +496,32 @@ describe("Gateway GitHub publication attribution", () => {
       changed = true;
       replaceSessionEntrySync(scope, {
         ...read(),
-        publicShare:
-          state === "newly-public"
-            ? grant
-            : state === "replaced"
-              ? { ...grant, id: "b".repeat(48) }
-              : undefined,
+        publicShare: newlyPublic
+          ? grant
+          : state === "replaced"
+            ? { ...grant, id: "b".repeat(48) }
+            : undefined,
       });
     };
+    if (state === "newly-public-during-history") {
+      overrideCommands((args) => {
+        if (args.includes("rev-list") && args.includes("--first-parent")) {
+          change();
+        }
+      });
+    }
     const onEffect = () => {
       if (["revoked", "newly-public", "replaced"].includes(state)) {
         change();
       }
     };
-    afterEffect(surface, (effect, observed) => {
-      if (effect === "pull_request" && observed === undefined) {
-        onEffect();
-      }
-    });
+    if (repository) {
+      afterEffect((effect, observed) => {
+        if (effect === "pull_request" && observed === undefined) {
+          onEffect();
+        }
+      });
+    }
     const coordinator = repository?.coordinator ?? createGitHubPublicationCoordinator();
     const result = await coordinator.requestForSessionV2({
       agentId: "main",
@@ -510,7 +562,7 @@ describe("Gateway GitHub publication attribution", () => {
     expect(result).toMatchObject({ status: "published" });
     const post = commandCalls.find(({ argv }) => argv.includes("POST"));
     expect(JSON.parse(post?.input ?? "null").body).toBe(
-      `Published by the Gateway after authoritative workspace reconciliation.\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:${result.requestId} -->`,
+      `Published from an OpenClaw session.\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:${result.requestId} -->`,
     );
   });
 });

@@ -53,7 +53,7 @@ describe("session personal bootstrap in collected turns", () => {
         traceAuthorized: false,
       });
     } finally {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       audit.close();
     }
   });

@@ -8,9 +8,12 @@ set -euo pipefail
 # Direct callers use the same total envelope as CI; never restart an inherited budget.
 # Follow-up updates by the candidate's own updater each add one update to the envelope.
 cell_budget=1125
+if [ "${3:-}" = "2026.9.9" ] && [ "${4:-}" = differential ]; then
+  # Stock 9.9 can spend its 2100s recovery timeout reporting a failed offline update.
+  cell_budget=2700
+fi
 case "${OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP:-}" in
-  switch | rollback | in-place) cell_budget=2025 ;;
-  rebind | launcher) cell_budget=2925 ;;
+  switch | rollback) cell_budget=2025 ;;
 esac
 CELL_DEADLINE_EPOCH_SECONDS="${CELL_DEADLINE_EPOCH_SECONDS:-$(( $(date +%s) + cell_budget ))}"
 if ! [[ "$CELL_DEADLINE_EPOCH_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
@@ -28,6 +31,11 @@ cleanup() {
   docker_e2e_cleanup_package_tgz "$PACKAGE_TGZ"
   if [ -n "$RUNTIME_VOLUME" ]; then
     docker_e2e_docker_cmd volume rm "$RUNTIME_VOLUME" >/dev/null
+  fi
+  if [ -n "${ARTIFACT_DIR:-}" ] && [ -d "$ARTIFACT_DIR" ] && [ -n "${OPENCLAW_DOCKER_E2E_REPO_ROOT:-}" ]; then
+    local uploaded_artifacts="$OPENCLAW_DOCKER_E2E_REPO_ROOT/.artifacts/docker-tests/published-driver-${OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP:-update}"
+    mkdir -p "$uploaded_artifacts"
+    cp -R "$ARTIFACT_DIR/." "$uploaded_artifacts/"
   fi
 }
 trap cleanup EXIT
@@ -54,7 +62,7 @@ IMAGE_NAME="$(docker_e2e_resolve_image openclaw-published-driver-update-e2e)"
 docker_e2e_build_or_reuse "$IMAGE_NAME" published-driver-update \
   "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" bare
 docker_e2e_package_mount_args "$PACKAGE_TGZ"
-DRIVER_ARGS=(-e GITHUB_EVENT_NAME -e OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE -e OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT -e OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX -e OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP -e OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE -e OPENCLAW_PUBLISHED_DRIVER_PLUGIN_FAULT)
+DRIVER_ARGS=(-e GITHUB_EVENT_NAME -e OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY -e OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE -e OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT -e OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX -e OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP -e OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE -e OPENCLAW_PUBLISHED_DRIVER_PLUGIN_FAULT)
 if [ "${OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE:-0}" = "1" ]; then
   fixture_root="${DOCKER_E2E_HARNESS_ROOT_DIR:-$ROOT_DIR}"
   DRIVER_ARGS+=(-v "$fixture_root/test/fixtures/sqlite/openclaw-agent-schema-v26.sql:/app/test/fixtures/sqlite/openclaw-agent-schema-v26.sql:ro")
@@ -77,4 +85,4 @@ docker_e2e_run_with_harness \
   "${DOCKER_E2E_PACKAGE_ARGS[@]}" \
   "$IMAGE_NAME" \
   node "scripts/e2e/lib/upgrade-survivor/$CELL_ENTRY" \
-    /tmp/openclaw-current.tgz /tmp/published-driver-artifacts "$DRIVER_TAG"
+    /tmp/openclaw-current.tgz /tmp/published-driver-artifacts "$DRIVER_TAG" "${4:-}"

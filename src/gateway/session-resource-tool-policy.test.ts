@@ -30,9 +30,11 @@ const client = {
   authenticatedUserProfile: { profileId: "reviewer", displayName: "Reviewer" },
 } as GatewayClient;
 
-function fixture(
-  options: { config?: OpenClawConfig; entry?: Partial<SessionEntry>; key?: string } = {},
-) {
+function fixture(options: {
+  config?: OpenClawConfig;
+  entry?: Partial<SessionEntry>;
+  key?: string;
+}) {
   const key = options.key ?? sessionKey;
   const config: OpenClawConfig = options.config ?? {};
   const entries = new Map<string, SessionEntry>([

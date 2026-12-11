@@ -90,17 +90,38 @@ func visitMarkdownNodes(doc ast.Node, visit func(ast.Node)) {
 	})
 }
 
-func extractMarkdownHeadingLevels(body string) []int {
+func walkDocHeadings(body string, visit func(*ast.Heading, []byte)) {
 	source := []byte(stripDocComponentTagsForHeadingParse(body))
 	doc := goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser().Parse(text.NewReader(source))
-	levels := []int{}
 	visitMarkdownNodes(doc, func(node ast.Node) {
-		heading, ok := node.(*ast.Heading)
-		if ok {
-			levels = append(levels, heading.Level)
+		if heading, ok := node.(*ast.Heading); ok {
+			visit(heading, source)
 		}
 	})
+}
+
+func extractMarkdownHeadingLevels(body string) []int {
+	levels := []int{}
+	walkDocHeadings(body, func(heading *ast.Heading, _ []byte) {
+		levels = append(levels, heading.Level)
+	})
 	return levels
+}
+
+func sourceHeadingOutline(sourceBody, localizedBody string) []string {
+	levels := extractMarkdownHeadingLevels(localizedBody)
+	var outline []string
+	walkDocHeadings(sourceBody, func(h *ast.Heading, source []byte) {
+		if len(outline) >= len(levels) || h.Level != levels[len(outline)] {
+			levels = nil
+		}
+		label := strings.Join(strings.Fields(string(h.Lines().Value(source))), " ")
+		outline = append(outline, strings.Repeat("#", h.Level)+" "+label)
+	})
+	if len(levels) != len(outline) {
+		return nil
+	}
+	return outline
 }
 
 type markdownListShape struct {
