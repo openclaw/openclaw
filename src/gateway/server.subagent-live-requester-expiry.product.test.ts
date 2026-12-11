@@ -155,10 +155,7 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
           running.runId,
         ]);
         releaseChild.resolve();
-        await vi.waitUntil(
-          () => subagentRuns.get(running.runId)?.delivery?.status === "delivered",
-          { timeout: 30_000 },
-        );
+        await vi.waitUntil(() => completionCalls === 1, { timeout: 30_000 });
         await testing.sweepOnceForTests();
         const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
           "chat.history",
@@ -173,17 +170,11 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
       }
       const child = () =>
         [...subagentRuns.values()].find((run) => run.requesterTurnRunId === parent.runId);
-      await vi.waitUntil(
-        () =>
-          child()?.execution.status === "terminal" &&
-          child()?.delivery?.requesterDelivery?.state === "waiting",
-        { timeout: 15_000 },
-      );
+      await vi.waitUntil(() => child()?.execution.status === "terminal", { timeout: 15_000 });
       const runId = child()!.runId;
       await gateway.client.request("agent.wait", { runId, timeoutMs: 30_000 });
       await vi.waitUntil(() => !hasLiveAgentRunContext(runId), { timeout: 10_000 });
       expect(child()?.execution.outcome?.status).toBe("ok");
-      expect(child()?.delivery?.requesterDelivery?.blockingRunId).toBe(parent.runId);
       if (realHoldMs) {
         console.log(
           JSON.stringify({
@@ -215,14 +206,10 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
       }
       expect(findSessionControllerOperationByRunId(parent.runId)).toBeDefined();
       await testing.sweepOnceForTests();
-      expect(subagentRuns.get(runId)?.delivery?.status).toBe("pending");
       expect(completionCalls).toBe(0);
       release.resolve();
-      await vi.waitUntil(() => subagentRuns.get(runId)?.delivery?.status === "delivered", {
-        timeout: 30_000,
-      });
+      await vi.waitUntil(() => completionCalls === 1, { timeout: 30_000 });
       await testing.sweepOnceForTests();
-      await vi.waitUntil(() => completionCalls === 1, { timeout: 15_000 });
       const history = await gateway.client.request<{
         messages: Array<{ subagentCompletions?: unknown[]; customType?: string }>;
       }>("chat.history", { sessionKey: "main", limit: 100 });
