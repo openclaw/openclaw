@@ -98,6 +98,8 @@ const cases = [
   "fenced-forward-side",
   "fenced-prefix-forward",
   "fenced-reset-leaf-forward",
+  "fenced-reset-side-replay",
+  "fenced-reset-opaque-parent",
   "compaction-order",
   "anchor",
   "no-boundary",
@@ -360,6 +362,8 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   "fenced-forward-side",
                   "fenced-prefix-forward",
                   "fenced-reset-leaf-forward",
+                  "fenced-reset-side-replay",
+                  "fenced-reset-opaque-parent",
                 ].includes(kind)
                   ? "reset"
                   : "compaction",
@@ -389,7 +393,46 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             if (kind === "fenced-forward-side") {
               message("before-latest", { role: "assistant", content: "Reply", timestamp: 99 });
             }
-            message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            if (kind === "fenced-reset-side-replay" || kind === "fenced-reset-opaque-parent") {
+              message("m-reply", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "Ordinary reply",
+                timestamp: 99,
+              });
+              const side = (id: string, parent: string, value: Record<string, unknown>) =>
+                append({
+                  type: "message",
+                  id,
+                  parentId: parent,
+                  appendMode: "side",
+                  timestamp,
+                  message: value,
+                });
+              if (kind === "fenced-reset-opaque-parent") {
+                append({ type: "opaque-synthetic", id: "side-s", parentId: "m-reply", timestamp });
+              } else {
+                side("side-s", "m-reply", {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: "Side reply",
+                  timestamp: 99,
+                });
+              }
+              side("latest", "side-s", { role: "user", content: "Continue", timestamp: 100 });
+              side("side-q", "m-reply", { role: "user", content: "Other side", timestamp: 100 });
+              append({
+                type: "message",
+                id: "after-latest",
+                parentId: "latest",
+                timestamp,
+                message: { role: "assistant", content: "Working", timestamp: 101 },
+              });
+            } else {
+              message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            }
             if (kind === "fenced-forward-side") {
               append({
                 type: "message",
@@ -534,6 +577,8 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "fenced-forward-side",
         "fenced-prefix-forward",
         "fenced-reset-leaf-forward",
+        "fenced-reset-side-replay",
+        "fenced-reset-opaque-parent",
         "compaction-order",
         "reset-identity-gap",
         "reset-opaque-active",

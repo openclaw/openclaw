@@ -97,6 +97,9 @@ export function readCompactedModelContextNavigation(
       if (projection.hasUnindexedPrefix) {
         return undefined;
       }
+      if (fence && projection.state.indexedSeq - fence.beforeRawSeq > MODEL_CONTEXT_PAGE_SIZE) {
+        return undefined;
+      }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
       if (
         boundary?.event_type !== "reset" &&
@@ -331,6 +334,14 @@ export function readCompactedModelContextNavigation(
         }
       }
       if (reset && kept && !isIndexedSessionEntry(rows.get(kept.event_seq)?.entry)) {
+        return undefined;
+      }
+      const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
+      if (
+        fence &&
+        (!isIndexedSessionEntry(fenceParent) ||
+          ("appendMode" in fenceParent && fenceParent.appendMode === "side"))
+      ) {
         return undefined;
       }
       const hasModel = window.some((identity) => {
