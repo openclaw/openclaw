@@ -2,6 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  scanReasoningTags,
+  stripReasoningTagsFromMarkdown,
+} from "../../packages/markdown-core/src/reasoning-tags-batch.js";
+import {
   createTextPartCodeRegionResolver,
   indexTextParts,
   findCodeRegions,
@@ -65,8 +69,6 @@ export function replaceOutsideCodeRegions(
   });
 }
 
-type NativeTextEdit = { start: number; end: number; text: string };
-
 type TextReplacement = Parameters<typeof replaceOutsideCodeRegions>[2];
 type TextReplacer = (text: string, replacement: TextReplacement) => string;
 
@@ -93,8 +95,14 @@ function replaceReplyTagsOutsideCodeRegions(text: string, replacement: TextRepla
   return result + text.slice(cursor);
 }
 
-function applyNativeTextEdits(parts: readonly string[], edits: NativeTextEdit[]): string[] {
-  const source = indexTextParts(parts);
+type NativeTextEdit = { start: number; end: number; text: string };
+
+function applyNativeTextEdits(
+  parts: readonly string[],
+  edits: NativeTextEdit[],
+  separator = "\n",
+): string[] {
+  const source = indexTextParts(parts, separator);
   const result = [...parts];
   let editIndex = 0;
   for (const span of source.spans) {
@@ -121,6 +129,9 @@ function applyNativeTextEdits(parts: readonly string[], edits: NativeTextEdit[])
       }
     }
     result[span.index] = text + source.text.slice(cursor, span.end);
+  }
+  if (!separator) {
+    return result;
   }
   // A directive can consume the virtual separator between parts. Keep every
   // native slot/signature, but join its surviving fragments in the starting slot.
@@ -173,9 +184,13 @@ function replaceTextParts(
   replacement: Parameters<typeof replaceOutsideCodeRegionParts>[2],
 ): string[] {
   const source = indexTextParts(parts);
+  const privateRanges = parseAssistantActivityRecapParts(parts).ranges;
   const edits: NativeTextEdit[] = [];
   let part = 0;
   replace(source.text, (match, captures, offset, text) => {
+    if (isInsideCode(offset, privateRanges)) {
+      return match;
+    }
     while (
       source.spans[part + 1] &&
       expectDefined(source.spans[part + 1], "next text part").start <= offset
@@ -339,15 +354,19 @@ type StripInlineDirectiveTagsResult = {
   changed: boolean;
 };
 
-export function stripInlineDirectiveTagsForDisplay(text: string): StripInlineDirectiveTagsResult {
+export function stripInlineDirectiveTagsForDisplay(
+  source: string,
+  partial = false,
+): StripInlineDirectiveTagsResult {
+  const text = stripAssistantActivityRecapText(source, partial);
   if (!text) {
-    return { text, changed: false };
+    return { text, changed: source !== text };
   }
   const withoutAudio = replaceOutsideCodeRegions(text, AUDIO_TAG_RE, () => "");
   const stripped = replaceReplyTagsOutsideCodeRegions(withoutAudio, () => "");
   return {
     text: stripped,
-    changed: stripped !== text,
+    changed: stripped !== source,
   };
 }
 
@@ -366,7 +385,10 @@ export function sanitizeReplyDirectiveId(rawReplyToId?: string): string | undefi
     : truncateCodePoints(sanitized, MAX_REPLY_DIRECTIVE_ID_LENGTH);
 }
 
-function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
+function collectDeliveryDirectiveEdits(
+  text: string,
+  privateRanges: CodeRegion[] = [],
+): NativeTextEdit[] {
   if (!text.includes("[[")) {
     return [];
   }
@@ -403,7 +425,10 @@ function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
       }
     }
     previousMatchEnd = searchFrom;
-    if (isInsideCode(marker, (codeRegions ??= findCodeRegions(text)))) {
+    if (
+      isInsideCode(marker, privateRanges) ||
+      isInsideCode(marker, (codeRegions ??= findCodeRegions(text)))
+    ) {
       continue;
     }
     // Padding before the next code block owns its line break and indentation.
@@ -426,12 +451,16 @@ function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
 }
 
 export function stripInlineDirectivePartsForDelivery(
-  parts: readonly string[],
+  sourceParts: readonly string[],
   options?: { preserveTrailingWhitespace?: boolean },
 ): StripInlineDirectiveTagsResult[] {
-  const edits = collectDeliveryDirectiveEdits(indexTextParts(parts).text);
+  const parts = sourceParts;
+  const edits = collectDeliveryDirectiveEdits(
+    indexTextParts(parts).text,
+    parseAssistantActivityRecapParts(parts).ranges,
+  );
   if (!edits.length) {
-    return parts.map((text) => ({ text, changed: false }));
+    return parts.map((text, index) => ({ text, changed: text !== sourceParts[index] }));
   }
   const stripped = applyNativeTextEdits(parts, edits);
   const regions = stripped.length > 1 ? createTextPartCodeRegionResolver(stripped) : undefined;
@@ -452,19 +481,21 @@ export function stripInlineDirectiveTagsForDelivery(
   text: string,
   options?: { preserveTrailingWhitespace?: boolean },
 ): StripInlineDirectiveTagsResult {
-  return expectDefined(
-    stripInlineDirectivePartsForDelivery([text], options)[0],
+  const result = expectDefined(
+    stripInlineDirectivePartsForDelivery([stripAssistantActivityRecapText(text)], options)[0],
     "single delivery directive part",
   );
+  return { ...result, changed: result.text !== text };
 }
 
 export function parseInlineDirectives(
-  text?: string,
+  source?: string,
   options: InlineDirectiveParseOptions = {},
 ): InlineDirectiveParseResult {
-  if (!text) {
+  if (!source) {
     return { text: "", ...NO_INLINE_DIRECTIVES };
   }
+  const text = stripAssistantActivityRecapText(source);
   if (!text.includes("[[")) {
     return {
       text: trimDirectiveMessageBoundaries(
@@ -481,9 +512,10 @@ export function parseInlineDirectives(
 }
 
 export function parseInlineDirectiveParts(
-  parts: readonly string[],
+  sourceParts: readonly string[],
   options: InlineDirectiveParseOptions = {},
 ): InlineDirectiveParseResult[] {
+  const parts = sourceParts;
   const {
     currentMessageId,
     stripAudioTag = true,
@@ -562,4 +594,149 @@ export function parseInlineDirectiveParts(
       hasReplyTag: state.hasReplyTag,
     };
   });
+}
+
+export const ACTIVITY_RECAP_MAX_CHARS = 450;
+export const ACTIVITY_RECAP_OPEN = "<openclaw_activity_recap>";
+export const ACTIVITY_RECAP_CLOSE = "</openclaw_activity_recap>";
+
+export function normalizeActivityRecap(value: unknown): string | undefined {
+  if (
+    typeof value !== "string" ||
+    stripReasoningTagsFromMarkdown(value, {
+      mode: "strict",
+      scope: "all",
+      recoverUnclosed: false,
+    }) !== value
+  ) {
+    return undefined;
+  }
+  const text = value.replace(/\s+/gu, " ").trim();
+  return text && text.length <= ACTIVITY_RECAP_MAX_CHARS ? text : undefined;
+}
+
+export function parseAssistantActivityRecapParts(
+  parts: readonly string[],
+  partial = false,
+): { parts: string[]; text: string; ranges: CodeRegion[]; activityRecap?: string; pending?: true } {
+  if (!parts.some((part) => part.includes("<"))) {
+    return { parts: [...parts], text: parts.join(""), ranges: [] };
+  }
+  const raw = indexTextParts(parts, "");
+  const display = indexTextParts(parts);
+  const offset = (position: number, end = false) => {
+    const span = raw.spans.findLast((candidate) =>
+      end ? candidate.start < position : candidate.start <= position,
+    );
+    return span
+      ? display.spans.find((shown) => shown.index === span.index)!.start + position - span.start
+      : position;
+  };
+  let regions: CodeRegion[] | undefined;
+  const codeAt = (position: number) =>
+    isInsideCode(offset(position), (regions ??= findCodeRegions(display.text)));
+  const linePrefix = (position: number) => {
+    const start = offset(position);
+    const line = display.text.slice(
+      Math.max(
+        display.text.lastIndexOf("\n", start - 1),
+        display.text.lastIndexOf("\r", start - 1),
+      ) + 1,
+      start,
+    );
+    return (
+      !line.trim() ||
+      (line.trimStart().startsWith("[[") && !parseInlineDirectives(line).text.trim())
+    );
+  };
+  const edits: NativeTextEdit[] = [];
+  const reasoning = scanReasoningTags(raw.text, !partial).tags;
+  let reasoningIndex = 0;
+  let reasoningDepth = 0;
+  let annotations = 0;
+  let pending = false;
+  let activityRecap: string | undefined;
+  for (let from = 0; from < raw.text.length;) {
+    const start = raw.text.indexOf(ACTIVITY_RECAP_OPEN, from);
+    if (start < 0) {
+      break;
+    }
+    from = start + ACTIVITY_RECAP_OPEN.length;
+    while (reasoning[reasoningIndex] && reasoning[reasoningIndex]!.index < start) {
+      const tag = reasoning[reasoningIndex++]!;
+      if (
+        !tag.isSelfClosing &&
+        !codeAt(tag.index) &&
+        !edits.some((edit) => tag.index >= edit.start && tag.index < edit.end)
+      ) {
+        reasoningDepth = Math.max(0, reasoningDepth + (tag.isClose ? -1 : 1));
+      }
+    }
+    if (!linePrefix(start) || codeAt(start) || reasoningDepth) {
+      continue;
+    }
+    annotations++;
+    const tags = /<\/?openclaw_activity_recap>/gu;
+    tags.lastIndex = from;
+    let depth = 1;
+    let close = -1;
+    for (let tag = tags.exec(raw.text); tag; tag = tags.exec(raw.text)) {
+      depth += tag[0] === ACTIVITY_RECAP_OPEN ? 1 : -1;
+      if (!depth) {
+        close = tag.index;
+        break;
+      }
+    }
+    const end = close < 0 ? raw.text.length : close + ACTIVITY_RECAP_CLOSE.length;
+    edits.push({ start, end, text: "" });
+    if (close < 0) {
+      pending = true;
+      break;
+    }
+    const body = raw.text.slice(from, close);
+    const after = display.text.slice(offset(end, true)).split(/[\r\n]/u, 1)[0];
+    if (!body.includes(ACTIVITY_RECAP_OPEN) && !after?.trim()) {
+      activityRecap = normalizeActivityRecap(display.text.slice(offset(from, true), offset(close)));
+    }
+    from = end;
+  }
+  if (partial && !edits.some((edit) => edit.end === raw.text.length)) {
+    for (
+      let length = Math.min(raw.text.length, ACTIVITY_RECAP_OPEN.length - 1);
+      length > 0;
+      length--
+    ) {
+      const start = raw.text.length - length;
+      if (
+        raw.text.endsWith(ACTIVITY_RECAP_OPEN.slice(0, length)) &&
+        linePrefix(start) &&
+        !codeAt(start)
+      ) {
+        edits.push({ start, end: raw.text.length, text: "" });
+        pending = true;
+        break;
+      }
+    }
+  }
+  const stripped = edits.length ? applyNativeTextEdits(parts, edits, "") : [...parts];
+  return {
+    parts: stripped,
+    text: stripped.join(""),
+    ranges: edits.map((edit) => ({ start: offset(edit.start), end: offset(edit.end, true) })),
+    ...(annotations === 1 && activityRecap ? { activityRecap } : {}),
+    ...(partial && pending ? { pending: true as const } : {}),
+  };
+}
+
+export function parseAssistantActivityRecap(text: string, partial = false) {
+  const {
+    parts: _parts,
+    ranges: _ranges,
+    ...parsed
+  } = parseAssistantActivityRecapParts([text], partial);
+  return parsed;
+}
+
+export function stripAssistantActivityRecapText(text: string, partial = false): string {
+  return text.includes("<") ? parseAssistantActivityRecap(text, partial).text : text;
 }

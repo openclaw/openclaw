@@ -57,7 +57,7 @@ export function projectLinesOutsideCode(
 }
 
 /** Index nonempty native parts using the visible text owner's newline separator. */
-export function indexTextParts(parts: readonly string[]) {
+export function indexTextParts(parts: readonly string[], separator = "\n") {
   const spans: Array<{ index: number; start: number; end: number }> = [];
   const texts: string[] = [];
   let offset = 0;
@@ -66,14 +66,14 @@ export function indexTextParts(parts: readonly string[]) {
       return;
     }
     if (spans.length) {
-      offset += 1;
+      offset += separator.length;
     }
     const start = offset;
     texts.push(part);
     offset += part.length;
     spans.push({ index, start, end: offset });
   });
-  return { text: texts.join("\n"), spans };
+  return { text: texts.join(separator), spans };
 }
 
 /** One canonical code scan for a stage's immutable native text parts. */

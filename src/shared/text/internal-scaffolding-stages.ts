@@ -1,5 +1,6 @@
 const names = [
   "reasoning",
+  "recap",
   "modelTokens",
   "memories",
   "xml",

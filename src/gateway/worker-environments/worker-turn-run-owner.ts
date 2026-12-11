@@ -126,7 +126,16 @@ export async function prepareWorkerTurnReplyDelivery(
           logWarn(`Cloud worker background settlement failed: ${boundedWorkerError(error)}`);
         }
       });
-      return Promise.race([reply.promise, execution]);
+      const settlement = execution.then(
+        () => true,
+        () => false,
+      );
+      return Promise.race([reply.promise, execution]).then((result) => {
+        const terminalReply = result.meta.terminalReply;
+        return terminalReply?.activityRecap
+          ? { ...result, meta: { ...result.meta, terminalReply: { ...terminalReply, settlement } } }
+          : result;
+      });
     },
   };
 }

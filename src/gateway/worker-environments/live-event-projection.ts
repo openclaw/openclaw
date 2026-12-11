@@ -14,6 +14,10 @@ export type WorkerLiveTrajectoryRecorder = ReturnType<typeof createTrajectoryRun
 export function prepareWorkerLiveEventData(
   event: WorkerLiveEventParams["event"],
 ): Record<string, unknown> {
+  if (event.kind === "lifecycle" && event.payload.phase === "finishing") {
+    const { terminalReply: _terminalReply, ...payload } = event.payload;
+    return structuredClone(payload);
+  }
   if (event.kind !== "tool") {
     return structuredClone(event.payload);
   }

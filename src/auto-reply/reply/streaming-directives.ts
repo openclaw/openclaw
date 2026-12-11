@@ -3,6 +3,7 @@ import {
   type ReasoningTagTextPartitioner,
 } from "../../../packages/markdown-core/src/reasoning-tags.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { stripAssistantActivityRecapText } from "../../utils/directive-tags-batch.js";
 import {
   parseInlineDirectives,
   stripInlineDirectiveTagsForDelivery,
@@ -88,6 +89,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   let probeTail = "";
   let insideFinalEnvelope = false;
   let sourceText = "";
+  let interpretedSource = "";
   let sourceAppend: string | undefined;
   let snapshot: { raw: string; identity: boolean; appendable: boolean; dirty: boolean } | undefined;
 
@@ -107,6 +109,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     probeTail = "";
     insideFinalEnvelope = false;
     sourceText = "";
+    interpretedSource = "";
     sourceAppend = undefined;
     snapshot = undefined;
   };
@@ -203,6 +206,9 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     }
     sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;
     sourceText += prepared;
+    const projected = stripAssistantActivityRecapText(sourceText, !options?.final);
+    prepared = projected.slice(interpretedSource.length);
+    interpretedSource = projected;
     const hadPendingTail = pendingTail.length > 0;
     const heldSeparator = pendingSeparator;
     let combined = `${pendingTail}${prepared}`;
@@ -227,7 +233,9 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
       return null;
     }
 
-    const parsed = combined.includes("[[") ? parseInlineDirectives(combined) : undefined;
+    const parsed = combined.includes("[[")
+      ? parseInlineDirectives(combined, { preserveTrailingWhitespace: !options?.final })
+      : undefined;
     let text = parsed && (parsed.hasReplyTag || parsed.hasAudioTag) ? parsed.text : combined;
     if (hadPendingTail && heldSeparator && text.startsWith("[")) {
       text = heldSeparator + text;

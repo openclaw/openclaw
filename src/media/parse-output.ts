@@ -12,7 +12,10 @@ import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { MarkdownImageSpan as MarkdownImageMatch } from "../../packages/markdown-core/src/image-spans.js";
 import { findCodeRegions } from "../shared/text/code-ranges.js";
-import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
+import {
+  parseInlineDirectives,
+  stripAssistantActivityRecapText,
+} from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 // A MEDIA directive consumes its entire line. Keep the optional leading backtick:
@@ -375,7 +378,8 @@ export function splitMediaOutput(
 } {
   // KNOWN: Leading whitespace is semantically meaningful in Markdown (lists, indented fences).
   // We only trim the end; token cleanup below handles removing `MEDIA:` lines.
-  const trimmedRaw = options.preserveTrailingWhitespace ? raw : raw.trimEnd();
+  const visibleRaw = stripAssistantActivityRecapText(raw);
+  const trimmedRaw = options.preserveTrailingWhitespace ? visibleRaw : visibleRaw.trimEnd();
   if (!trimmedRaw.trim()) {
     return { text: options.preserveTrailingWhitespace ? trimmedRaw : "" };
   }

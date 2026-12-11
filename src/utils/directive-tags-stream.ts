@@ -3,7 +3,10 @@ import {
   findCodeOwnership,
 } from "../shared/text/code-regions.js";
 import type { TextFilter, TextProjector } from "../shared/text/text-projection.js";
-import { stripInlineDirectiveTagsForDisplay } from "./directive-tags-batch.js";
+import {
+  stripInlineDirectiveTagsForDisplay,
+  parseAssistantActivityRecap,
+} from "./directive-tags-batch.js";
 
 /** Raw offsets for literal directives whose Markdown code ownership is settled. */
 export type StreamDirectiveCodePrefix = {
@@ -79,7 +82,7 @@ export function findDirectiveCodePrefix(
 }
 
 /** Prose appends cannot open directive syntax or change Markdown code ownership. */
-const APPEND_SAFE_DELTA = /^[^[`~]*$/u;
+const APPEND_SAFE_DELTA = /^[^[<`~]*$/u;
 
 /** Removing an audio directive can change Markdown ownership before reply tags are parsed. */
 const AUDIO_DIRECTIVE = /\[\[\s*audio_as_voice\s*\]\]/iu;
@@ -90,92 +93,117 @@ function hasUnsettledDirectiveMarker(source: string): boolean {
 }
 
 /** Retain only literal directives whose Markdown ownership cannot change on append. */
-export const inlineDirectiveDisplayTextFilter: TextFilter = {
-  transform: (text) => stripInlineDirectiveTagsForDisplay(text).text,
-  create: (): TextProjector => {
-    let prefix: StreamDirectiveCodePrefix | undefined;
-    let hasMarker = false;
-    let previousChar = "";
-    let source = "";
-    let visible = "";
-    let identity = true;
-    // A settled reply only re-parses when a delta can still change directive syntax.
-    let settledMarker = true;
-    let visibleMarker = false;
-    let audioDirective = false;
-    let ownership: ReturnType<typeof findCodeOwnership> | undefined;
-    const projector: TextProjector = (input) => {
-      const appended = input.delta;
-      if (appended === null) {
+export function createInlineDirectiveDisplayTextFilter(privateMetadataOnly = false): TextFilter {
+  const project = (text: string, partial = false) => {
+    const recap = parseAssistantActivityRecap(text, partial);
+    return {
+      text: privateMetadataOnly
+        ? recap.text
+        : stripInlineDirectiveTagsForDisplay(recap.text, partial).text,
+      pending:
+        Boolean(recap.pending) || (!privateMetadataOnly && hasUnsettledDirectiveMarker(recap.text)),
+      audioDirective: !privateMetadataOnly && AUDIO_DIRECTIVE.test(recap.text),
+    };
+  };
+  return {
+    transform: (text) => project(text).text,
+    create: (): TextProjector => {
+      let prefix: StreamDirectiveCodePrefix | undefined;
+      let hasMarker = false;
+      let previousChar = "";
+      let source = "";
+      let visible = "";
+      let identity = true;
+      // A settled reply only re-parses when a delta can still change directive syntax.
+      let settledMarker = true;
+      let visibleMarker = false;
+      let audioDirective = false;
+      let ownership: ReturnType<typeof findCodeOwnership> | undefined;
+      const projector: TextProjector = (input) => {
+        const appended = input.delta;
+        if (appended === null) {
+          source = input.text;
+          const projected = project(source, true);
+          visible = projected.text;
+          prefix =
+            visible === source && !source.includes("<")
+              ? findDirectiveCodePrefix(source, source)
+              : undefined;
+          hasMarker = source.includes("[[") || source.includes("<");
+          settledMarker = !projected.pending;
+          visibleMarker = !privateMetadataOnly && hasUnsettledDirectiveMarker(visible);
+          audioDirective = projected.audioDirective;
+          identity = visible === source;
+          ownership = undefined;
+          previousChar = source.slice(-1);
+          return { text: visible, delta: null };
+        }
+        if (appended === "") {
+          return { text: visible, delta: "" };
+        }
+        // The projection owner extends its settled result instead of re-parsing the whole
+        // reply per delta once no `[`, code marker, or open directive can still change it.
+        if (
+          (prefix !== undefined || (settledMarker && !visibleMarker)) &&
+          source.length + appended.length === input.text.length &&
+          APPEND_SAFE_DELTA.test(appended) &&
+          !audioDirective &&
+          (!hasMarker ||
+            canReuseMarkdownOwnershipForAppend(
+              source,
+              appended,
+              (ownership ??= findCodeOwnership(source)),
+            ))
+        ) {
+          source = input.text;
+          previousChar = appended.slice(-1);
+          if (identity) {
+            visible = source;
+            return input;
+          }
+          visible += appended;
+          return { text: visible, delta: appended };
+        }
+        const previousVisible = visible;
+        if ((previousChar + appended).includes("[[") || appended.includes("<")) {
+          hasMarker = true;
+          prefix = undefined;
+        }
+        previousChar = appended.slice(-1);
         source = input.text;
-        visible = stripInlineDirectiveTagsForDisplay(source).text;
-        prefix = visible === source ? findDirectiveCodePrefix(source, source) : undefined;
-        hasMarker = source.includes("[[");
-        settledMarker = !hasUnsettledDirectiveMarker(source);
-        visibleMarker = hasUnsettledDirectiveMarker(visible);
-        audioDirective = AUDIO_DIRECTIVE.test(source);
+        let pending = false;
+        if (hasMarker && !prefix) {
+          const projected = project(source, true);
+          visible = projected.text;
+          pending = projected.pending;
+          audioDirective = projected.audioDirective;
+          prefix =
+            visible === source && !source.includes("<")
+              ? findDirectiveCodePrefix(source, appended)
+              : undefined;
+        } else {
+          visible = source;
+        }
+        settledMarker = !pending;
+        visibleMarker = !privateMetadataOnly && hasUnsettledDirectiveMarker(visible);
         identity = visible === source;
         ownership = undefined;
-        previousChar = source.slice(-1);
-        return { text: visible, delta: null };
-      }
-      if (appended === "") {
-        return { text: visible, delta: "" };
-      }
-      // The projection owner extends its settled result instead of re-parsing the whole
-      // reply per delta once no `[`, code marker, or open directive can still change it.
-      if (
-        (prefix !== undefined || (settledMarker && !visibleMarker)) &&
-        source.length + appended.length === input.text.length &&
-        APPEND_SAFE_DELTA.test(appended) &&
-        !audioDirective &&
-        (!hasMarker ||
-          canReuseMarkdownOwnershipForAppend(
-            source,
-            appended,
-            (ownership ??= findCodeOwnership(source)),
-          ))
-      ) {
-        source = input.text;
-        previousChar = appended.slice(-1);
         if (identity) {
-          visible = source;
           return input;
         }
-        visible += appended;
-        return { text: visible, delta: appended };
-      }
-      const previousVisible = visible;
-      if ((previousChar + appended).includes("[[")) {
-        hasMarker = true;
-        prefix = undefined;
-      }
-      previousChar = appended.slice(-1);
-      source = input.text;
-      if (hasMarker && !prefix) {
-        visible = stripInlineDirectiveTagsForDisplay(source).text;
-        prefix = visible === source ? findDirectiveCodePrefix(source, appended) : undefined;
-      } else {
-        visible = source;
-      }
-      settledMarker = !hasUnsettledDirectiveMarker(source);
-      visibleMarker = hasUnsettledDirectiveMarker(visible);
-      audioDirective = AUDIO_DIRECTIVE.test(source);
-      identity = visible === source;
-      ownership = undefined;
-      if (identity) {
-        return input;
-      }
-      return {
-        text: visible,
-        delta:
-          visible === previousVisible
-            ? ""
-            : visible.startsWith(previousVisible)
-              ? visible.slice(previousVisible.length)
-              : null,
+        return {
+          text: visible,
+          delta:
+            visible === previousVisible
+              ? ""
+              : visible.startsWith(previousVisible)
+                ? visible.slice(previousVisible.length)
+                : null,
+        };
       };
-    };
-    return projector;
-  },
-};
+      return projector;
+    },
+  };
+}
+
+export const inlineDirectiveDisplayTextFilter = createInlineDirectiveDisplayTextFilter();

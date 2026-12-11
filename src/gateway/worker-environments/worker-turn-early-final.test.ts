@@ -19,6 +19,8 @@ it.for(["accepted", "conflict", "failure"] as const)(
   async (outcome, { signal }) => {
     const { placements, SESSION_ID, sessionTarget } = worker;
     const conflictPath = "conflicted.txt";
+    const nativeReply =
+      "Worker reply\n<openclaw_activity_recap>Verified worker output.</openclaw_activity_recap>";
     const transferFailure = new Error("synthetic workspace transfer failure");
     await worker.seedActivePlacement();
     const input = worker.turn("early-final");
@@ -35,7 +37,7 @@ it.for(["accepted", "conflict", "failure"] as const)(
         expect(await readFile(workspaceFile, "utf8")).toBe("accepted worker content");
       }
       const leafId = await worker.appendWorkerReply(
-        launchCount === 1 ? "Worker reply" : "Follow-up reply",
+        launchCount === 1 ? nativeReply : "Follow-up reply",
         launchCount,
       );
       if (launchCount === 1) {
@@ -93,9 +95,15 @@ it.for(["accepted", "conflict", "failure"] as const)(
     let followup: ReturnType<typeof provider.executeTurn> | undefined;
     try {
       await withinTest(reconcileEntered.promise, signal);
-      expect(await withinTest(first, signal)).toMatchObject({
+      const delivered = await withinTest(first, signal);
+      expect(delivered).toMatchObject({
         payloads: [{ text: "Worker reply" }],
       });
+      let recapSettled = false;
+      void delivered.meta.terminalReply?.settlement?.then(() => {
+        recapSettled = true;
+      });
+      expect(recapSettled).toBe(false);
       const firstClaim = launchTurn.mock.calls[0]?.[0].turnClaim;
       assert(firstClaim);
       expect(placements.validateWorkspaceResultClaim(firstClaim)).toBe(true);
@@ -106,7 +114,7 @@ it.for(["accepted", "conflict", "failure"] as const)(
       assert(terminalId);
       expect(before.getEntry(terminalId)).toMatchObject({
         type: "message",
-        message: { role: "assistant", content: [{ type: "text", text: "Worker reply" }] },
+        message: { role: "assistant", content: [{ type: "text", text: nativeReply }] },
       });
       // Only the session prompt checkpoint may follow the terminal reply.
       expect(before.getBranch().findLast((entry) => entry.type === "message")?.id).toBe(terminalId);
@@ -123,6 +131,7 @@ it.for(["accepted", "conflict", "failure"] as const)(
         });
       }
       await withinTest(waitForSessionRunEnd(SESSION_ID, null), signal);
+      expect(await delivered.meta.terminalReply?.settlement).toBe(outcome !== "failure");
       const pending = await placements.listPendingWorkspaceResultsAsync();
       if (outcome === "failure") {
         expect(reconcileActivePlacement).toHaveBeenCalledOnce();

@@ -10,6 +10,7 @@ import { wrapToolWithAbortSignal } from "../agents/agent-tools.abort.js";
 import type { HookContext } from "../agents/agent-tools.before-tool-call.types.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.wrapper.js";
 import { projectMemoryFlushTools } from "../agents/agent-tools.memory-flush.js";
+import { prepareTerminalAssistantReply } from "../agents/assistant-terminal-reply.js";
 import { listRunningSessions } from "../agents/bash-process-registry.js";
 import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import { readCodeModeSkill } from "../agents/code-mode-skills.js";
@@ -694,7 +695,11 @@ export async function runWorkerEmbeddedTurn(
       if (transcriptFailure) {
         throw runFailure ?? transcriptFailure;
       }
-      await liveRuntime.emitTerminal();
+      await liveRuntime.emitTerminal(
+        runFailure
+          ? undefined
+          : prepareTerminalAssistantReply(completion.getCurrentAttemptAssistant()).terminalReply,
+      );
     } finally {
       // Tools and prepared calls belong to this turn; promoted processes belong
       // to the enclosing environment and remain reachable through fresh tools.

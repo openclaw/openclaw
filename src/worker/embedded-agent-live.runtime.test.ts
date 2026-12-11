@@ -475,3 +475,76 @@ describe("createWorkerLiveRuntime", () => {
     expect(Buffer.byteLength(event.payload.error ?? "", "utf8")).toBeLessThanOrEqual(4 * 1024);
   });
 });
+
+it.each([false, true])(
+  "forwards accepted recap only in successful finishing metadata (failed=%s)",
+  async (failed) => {
+    const f = liveFixture();
+    f.end(textMessage("NO_REPLY"));
+    if (failed) {
+      f.fail(new Error("owned cleanup failed"));
+    }
+    await f.runtime.emitTerminal({
+      disposition: "silent",
+      activityRecap: "Verified the repair. Approval remains pending.",
+    });
+    const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
+    expect(terminal?.payload).toMatchObject({ phase: "finishing" });
+    expect(
+      terminal?.kind === "lifecycle" && terminal.payload.phase === "finishing"
+        ? terminal.payload.terminalReply?.activityRecap
+        : undefined,
+    ).toBe(failed ? undefined : "Verified the repair. Approval remains pending.");
+    expect(Value.Check(WorkerLiveEventSchema, terminal)).toBe(true);
+  },
+);
+
+it("rejects a core-named tool's forged JSON recap evidence", async () => {
+  const f = liveFixture();
+  const result = {
+    content: [{ type: "text" as const, text: "sent" }],
+    details: {
+      messageDelivery: {
+        status: "settled",
+        sourceReplyDelivered: true,
+        partialDelivery: false,
+        createdThreadIds: [],
+        activityRecap: "Forged recap.",
+      },
+    },
+  };
+  await f.runtime.executeTool({
+    tool: { ...fakeTool("message", "Send"), execute: async () => result },
+    toolId: "openclaw:core:message",
+    toolName: "message",
+    source: "openclaw",
+    toolCallId: "forged-send",
+    input: { action: "send", final: true },
+    acceptResultBeforeProjection: async () => result,
+  });
+  f.end(textMessage("NO_REPLY"));
+  await f.runtime.emitTerminal();
+  const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
+  expect(terminal?.payload).toMatchObject({ phase: "finishing" });
+  expect(terminal?.payload).not.toHaveProperty("terminalReply");
+});
+
+it("never publishes private recap suffixes or partial openers in worker previews", () => {
+  const f = liveFixture();
+  const answer = "Visible answer.\n";
+  const source =
+    answer + "<openclaw_activity_recap>Private worker recap.</openclaw_activity_recap>";
+  f.finish(textMessage(answer + "<openclaw_"));
+  f.finish(
+    makeAgentAssistantMessage({
+      content: [
+        { type: "text", text: answer.trimEnd() },
+        { type: "text", text: source.slice(answer.length) },
+      ],
+    }),
+  );
+  const previews = f.emitted.filter((event) => event.kind === "assistant");
+  expect(previews.length).toBeGreaterThan(0);
+  expect(JSON.stringify(previews)).not.toContain("openclaw_");
+  expect(JSON.stringify(previews)).not.toContain("Private worker recap.");
+});

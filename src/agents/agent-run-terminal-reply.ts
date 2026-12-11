@@ -10,8 +10,12 @@ import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-tex
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
+import { parseAssistantActivityRecap } from "../utils/directive-tags-batch.js";
 import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
-import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
+import type {
+  AgentRunTerminalReplySnapshot,
+  AgentRunTerminalReplyEvidence,
+} from "./agent-run-terminal-reply.types.js";
 
 const AGENT_RUN_TERMINAL_REPLY_MAX_CHARS = 4_096;
 
@@ -38,7 +42,7 @@ export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminal
 
 export type PreparedAgentRunTerminalReply = {
   text: string;
-  terminalReply: AgentRunTerminalReplySnapshot;
+  terminalReply: AgentRunTerminalReplyEvidence;
 };
 
 /** Projects payloads through the shared message-presentation acknowledgement rule. */
@@ -81,10 +85,13 @@ function isSilentAfterClosedReasoning(rawText: string): boolean {
   );
 }
 
-export function prepareAgentRunTerminalReply(params: {
-  rawText?: string;
-}): PreparedAgentRunTerminalReply {
-  const rawText = params.rawText ?? "";
+export function prepareAgentRunTerminalReply(
+  params: { rawText?: string } | { preparedText: ReturnType<typeof parseAssistantActivityRecap> },
+): PreparedAgentRunTerminalReply {
+  const { text: rawText, activityRecap } =
+    "preparedText" in params
+      ? params.preparedText
+      : parseAssistantActivityRecap(params.rawText ?? "");
   const tagged = readTaggedReplyControl(rawText);
   const text = tagged
     ? tagged.text
@@ -93,8 +100,12 @@ export function prepareAgentRunTerminalReply(params: {
       : prepareAgentRunReplyText(rawText);
   return {
     text: text ?? "",
-    terminalReply:
-      text === undefined ? { disposition: "silent" } : sanitizeAgentRunTerminalReply(text),
+    terminalReply: {
+      ...(text === undefined
+        ? { disposition: "silent" as const }
+        : sanitizeAgentRunTerminalReply(text)),
+      ...(activityRecap ? { activityRecap } : {}),
+    },
   };
 }
 

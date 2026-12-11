@@ -134,7 +134,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
     ...params.attempt.result,
     meta: {
       ...params.attempt.result.meta,
-      ...(terminalReply ? { terminalReply } : {}),
+      ...(terminalReply
+        ? { terminalReply: { ...params.attempt.result.meta.terminalReply, ...terminalReply } }
+        : {}),
       ...(terminalReceipt && params.attempt.result.meta.agentMeta
         ? { agentMeta: { ...params.attempt.result.meta.agentMeta, terminalReceipt } }
         : {}),

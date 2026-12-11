@@ -24,6 +24,7 @@ import {
 } from "../shared/text/code-regions.js";
 import { downgradedToolCallTextFilter } from "../shared/text/downgraded-tool-call-text.js";
 import { createTextProjection, trimTextPreservingCode } from "../shared/text/text-projection.js";
+import { createInlineDirectiveDisplayTextFilter } from "../utils/directive-tags-stream.js";
 import {
   findDirectiveCodePrefix,
   type StreamDirectiveCodePrefix,
@@ -499,6 +500,7 @@ export function resolveAssistantTextChunk(params: {
 
 export function createStreamingReplyResolver(): StreamingReplyResolver {
   const rawProjection = createTextProjection([
+    createInlineDirectiveDisplayTextFilter(true),
     downgradedToolCallTextFilter(),
     toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }, true),
   ]);
@@ -522,20 +524,16 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
   let literalMarkerSource: string | undefined;
   let literalMarkerOwnership: Parameters<typeof canReuseMarkdownOwnershipForAppend>[2];
   return (params) => {
-    let preparedRawText = params.next;
-    let ownershipDelta = params.appendDelta;
-    if (params.rawDirectiveSource !== undefined) {
-      // Directive parsing needs pre-trim coordinates, independently of the visible projection.
-      const projected =
-        params.rawDirectiveDelta === undefined
-          ? rawProjection.replace(params.rawDirectiveSource)
-          : rawProjection.append(params.rawDirectiveDelta, params.rawDirectiveSource);
-      preparedRawText = projected.text;
-      ownershipDelta = projected.delta;
-      // Untrimmed sources answer to their own trim owner, so the settled clean prefix does not
-      // apply to them.
-      settledDirectiveSource = undefined;
-    }
+    const projectionSource = params.rawDirectiveSource ?? params.next;
+    const append =
+      params.rawDirectiveSource === undefined ? params.appendDelta : params.rawDirectiveDelta;
+    const projected =
+      append === undefined || append === null
+        ? rawProjection.replace(projectionSource)
+        : rawProjection.append(append, projectionSource);
+    const preparedRawText = projected.text;
+    const ownershipDelta = projected.delta;
+    const projectedSource = preparedRawText !== projectionSource;
     if (ownershipDelta === null) {
       hasDirectiveMarker = false;
       previousChar = "";
@@ -587,6 +585,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
     let replyDirectives = params.parsedStreamDirectives;
     let audioDirectiveCount = params.previousAudioDirectiveCount;
     if (
+      !projectedSource &&
       params.evtType !== "text_end" &&
       params.parsedStreamDirectives &&
       !hasReplyDirectiveMetadata(params.parsedStreamDirectives) &&
@@ -609,6 +608,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
     }
     if (
       text === undefined &&
+      !projectedSource &&
       params.evtType !== "text_end" &&
       params.parsedStreamDirectives &&
       hasDirectiveMarker &&
@@ -639,33 +639,41 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       }
     }
 
+    const settledAppend =
+      params.rawDirectiveSource === undefined ? params.appendDelta : ownershipDelta;
     if (
       text === undefined &&
-      params.rawDirectiveSource === undefined &&
       params.evtType !== "text_end" &&
-      params.appendDelta !== null &&
+      settledAppend !== null &&
       params.parsedStreamDirectives &&
       !hasReplyDirectiveMetadata(params.parsedStreamDirectives) &&
       settledDirectiveSource !== undefined &&
       !settledDirectiveTail &&
       (!settledDirectiveMarked || literalMarkerSource !== undefined) &&
       !settledDirectiveNotice &&
-      params.next.length === settledDirectiveSource.length + params.appendDelta.length &&
-      params.next.endsWith(params.appendDelta) &&
-      !params.appendDelta.includes("[[") &&
-      !params.appendDelta.endsWith("[") &&
-      !/(?:^|[\r\n])[^\S\r\n]*MEDIA:/iu.test(
-        settledDirectiveSource.slice(-1) + params.appendDelta,
-      ) &&
+      ownershipDelta === settledAppend &&
+      preparedRawText.length === settledDirectiveSource.length + settledAppend.length &&
+      preparedRawText.endsWith(settledAppend) &&
+      !settledAppend.includes("[[") &&
+      !settledAppend.endsWith("[") &&
+      !/(?:^|[\r\n])[^\S\r\n]*MEDIA:/iu.test(settledDirectiveSource.slice(-1) + settledAppend) &&
       !/(?:^|[\r\n])[\t ]*(?:M|ME|MED|MEDI|MEDIA)$/iu.test(
-        settledDirectiveSource.slice(-1) + params.appendDelta,
+        settledDirectiveSource.slice(-1) + settledAppend,
       )
     ) {
       // The visible text grew by exactly the reported delta and the new bytes cannot start or
       // complete a directive, so every directive the cleaned prefix already removed stays removed.
-      text = settledDirectiveText + params.appendDelta;
-      delta = params.appendDelta;
-      isAppend = true;
+      // Raw streams withhold trailing whitespace for display, but the next append still owns it.
+      const tail =
+        params.rawDirectiveSource === undefined
+          ? ""
+          : settledDirectiveSource.slice(settledDirectiveSource.trimEnd().length);
+      text = settledDirectiveText + tail + settledAppend;
+      if (params.rawDirectiveSource !== undefined) {
+        text = trimTextPreservingCode(text);
+      }
+      delta = text.slice(params.previousCleaned.length);
+      isAppend = text.startsWith(params.previousCleaned);
     }
 
     if (text === undefined) {
@@ -677,7 +685,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
           : toolCallXmlTextFilter(
               { stripFunctionCallsXmlPayloads: true },
               params.evtType !== "text_end",
-            ).transform(stripDowngradedToolCallText(params.rawDirectiveSource));
+            ).transform(stripDowngradedToolCallText(preparedRawText));
       const split = params.evtType === "text_end" ? undefined : splitTrailingDirective(source);
       const parsed = parseReplyDirectives(split ? split.text : source, {
         onAudioDirective: () => {
@@ -688,10 +696,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
         params.rawDirectiveSource === undefined ? parsed.text : trimTextPreservingCode(parsed.text);
       // Record the settled prefix this parse produced: the exact source it consumed, its cleaned
       // text, and whether an incomplete directive tail was held back from both.
-      settledDirectiveSource =
-        params.rawDirectiveSource === undefined && params.evtType !== "text_end"
-          ? preparedRawText
-          : undefined;
+      settledDirectiveSource = params.evtType !== "text_end" ? preparedRawText : undefined;
       settledDirectiveText = text;
       settledDirectiveTail = Boolean(split?.tail);
       settledDirectiveMarked =
@@ -735,9 +740,9 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
           audioAsVoice: audioDirectiveCount > params.previousAudioDirectiveCount,
         };
       }
-    } else if (params.rawDirectiveSource === undefined && params.evtType !== "text_end") {
+    } else if (params.evtType !== "text_end") {
       // The appended text above is byte-exact, so it can seed the same settled prefix.
-      settledDirectiveSource = params.next;
+      settledDirectiveSource = preparedRawText;
       settledDirectiveText = text;
       settledDirectiveTail = false;
     }

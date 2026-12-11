@@ -1,11 +1,15 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
+import type { AgentRunTerminalReplyEvidence } from "../agent-run-terminal-reply.types.js";
 import {
   deliveredMessageTextKey,
   projectMessagingToolText,
   type MessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
-import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
+import {
+  readEmbeddedMessageDeliveryFact,
+  readDeliveredMessageText,
+} from "../embedded-agent-message-delivery.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -80,6 +84,11 @@ export function recordAgentHarnessToolResultTelemetry(params: {
   if (!params.messagingDelivered) {
     return undefined;
   }
+  const delivery = readEmbeddedMessageDeliveryFact(
+    asOptionalRecord(asOptionalRecord(params.mediaTrustResult ?? params.result)?.details)
+      ?.messageDelivery,
+  );
+  const terminalReply = !params.isError ? delivery?.terminalReply : undefined;
   if (
     asOptionalRecord(asOptionalRecord(params.mediaTrustResult)?.details)?.sourceReplySink ===
     "internal-ui"
@@ -89,6 +98,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       facts: params.telemetry,
       sourceReplyPayload,
       sourceReplyFinal: params.sourceReplyFinal,
+      terminalReply,
     });
     if (record && params.mediaDeliveryConfirmed) {
       params.telemetry.confirmedMediaDeliveries.push({
@@ -117,6 +127,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       ...projectMessagingToolText(undefined, readDeliveredMessageText(params.mediaTrustResult)),
     },
     sourceReplyFinal: params.sourceReplyFinal,
+    terminalReply,
   });
   if (mediaUrls.length > 0 && record) {
     params.telemetry.confirmedMediaDeliveries.push({
@@ -172,7 +183,10 @@ export function recordAgentHarnessMessagingDelivery(
 ): MessagingToolSend | MessagingToolSourceReplyPayload | undefined {
   const { facts, sourceReplyPayload, target, text, mediaUrls = [], sourceReplyFinal } = params;
   facts.didSendViaMessagingTool = true;
-  const finality = sourceReplyFinal !== undefined ? { sourceReplyFinal } : {};
+  const finality = {
+    ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
+    ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),
+  };
   if (sourceReplyPayload) {
     const record = { ...sourceReplyPayload, ...finality };
     facts.messagingToolSourceReplyPayloads.push(record);
@@ -237,6 +251,7 @@ export function recordAgentHarnessToolResultMedia(params: {
 }
 
 type AgentHarnessMessagingDeliveryParams = {
+  terminalReply?: AgentRunTerminalReplyEvidence;
   facts: AgentHarnessMessagingDeliveryFacts;
   messageAction?: unknown;
   sourceReplyPayload?: MessagingToolSourceReplyPayload;

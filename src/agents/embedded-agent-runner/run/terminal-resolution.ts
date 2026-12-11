@@ -626,6 +626,14 @@ async function completeEmbeddedRun(
         : input.emptyAssistantReplyIsSilent
           ? { disposition: "silent" as const }
           : input.prepared.preparedTerminalReply.terminalReply;
+  const finalSourceEvidence = [
+    ...(input.attempt.messagingToolSourceReplyPayloads ?? []),
+    ...input.attempt.messagingToolSentTargets,
+  ].findLast((record) => record.terminalReply)?.terminalReply;
+  const activityRecap =
+    !error && !replayInvalid && !terminalAborted && !terminalTimedOut && !incompleteText
+      ? (finalSourceEvidence ?? input.prepared.preparedTerminalReply.terminalReply).activityRecap
+      : undefined;
   let sourceReplyDeliveryState = input.prepared.sourceReplyDeliveryState;
   const visibleFinal = input.prepared.finalAssistantVisibleText?.trim();
   if (
@@ -687,7 +695,11 @@ async function completeEmbeddedRun(
           ...(stopReason?.toLowerCase().includes("refusal") ? { refusal: true } : {}),
         },
         agentHarnessResultClassification: input.attempt.agentHarnessResultClassification,
-        terminalReply,
+        terminalReply: {
+          ...terminalReply,
+          activityRecap,
+          publicRawText: input.prepared.preparedTerminalReply.terminalReply.publicRawText,
+        },
         terminalReplyExpectation: resolveReplyExpectation(input.runParams),
         ...(suppressErrorNotice ? { suppressErrorNotice } : {}),
         ...(error

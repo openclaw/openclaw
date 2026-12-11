@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
@@ -9,7 +10,9 @@ import {
   projectAgentRunAttemptTerminal,
   type AgentRunAttemptTerminal,
 } from "../agents/agent-run-terminal-outcome.js";
+import type { AgentRunTerminalReplyEvidence } from "../agents/agent-run-terminal-reply.types.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
+import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
@@ -28,6 +31,7 @@ import {
   resolveAssistantMessagePhase,
   type AssistantPhase,
 } from "../shared/chat-message-content.js";
+import { parseAssistantActivityRecapParts } from "../utils/directive-tags-batch.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
 const MAX_LIVE_EVENT_BYTES = 32 * 1024;
@@ -130,10 +134,12 @@ function readAssistantSnapshot(message: AgentMessage): { text: string; phase?: A
   const firstPhase = blocks[0]?.phase;
   const phase = blocks.every((block) => block.phase === firstPhase) ? firstPhase : undefined;
   return {
-    text: blocks
-      .filter((block) => phase === "commentary" || block.phase !== "commentary")
-      .map((block) => block.text)
-      .join(""),
+    text: parseAssistantActivityRecapParts(
+      blocks
+        .filter((block) => phase === "commentary" || block.phase !== "commentary")
+        .map((block) => block.text),
+      true,
+    ).text,
     phase,
   };
 }
@@ -166,7 +172,12 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   let terminalLiveEvent: WorkerLiveEvent | undefined;
   let terminalOutcome: AgentRunAttemptTerminal = { kind: "ok" };
   let replayInvalid = false;
-  const enqueueTerminal = (input: { aborted?: boolean; error?: string; stopReason?: string }) => {
+  const enqueueTerminal = (input: {
+    aborted?: boolean;
+    error?: string;
+    stopReason?: string;
+    terminalReply?: Pick<AgentRunTerminalReplyEvidence, "activityRecap">;
+  }) => {
     // Cleanup can fail after agent_end. Merge through the attempt owner so it
     // promotes success to failure without replacing an earlier cancellation.
     terminalOutcome = mergeAgentRunAttemptTerminal(
@@ -175,10 +186,18 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     );
     const terminal = projectAgentRunAttemptTerminal(terminalOutcome);
     const stopReason = terminal.aborted ? "aborted" : terminal.failed ? "error" : input.stopReason;
+    const terminalReply =
+      input.terminalReply ??
+      (terminalLiveEvent?.kind === "lifecycle" && terminalLiveEvent.payload.phase === "finishing"
+        ? terminalLiveEvent.payload.terminalReply
+        : undefined);
     terminalLiveEvent = {
       kind: "lifecycle",
       payload: {
         phase: "finishing",
+        ...(terminalOutcome.kind === "ok" && !replayInvalid && terminalReply?.activityRecap
+          ? { terminalReply: { activityRecap: terminalReply.activityRecap } }
+          : {}),
         startedAt,
         endedAt: Date.now(),
         ...(stopReason ? { stopReason } : {}),
@@ -274,6 +293,14 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       // Persistence still needs occurrence identity after optional previews degrade.
       bindAgentAssistantSource(event.message, assistantSource);
     }
+    if (event.type === "tool_execution_end" && !event.isError) {
+      const terminalReply = readEmbeddedMessageDeliveryFact(
+        asOptionalRecord(asOptionalRecord(event.result)?.details)?.messageDelivery,
+      )?.terminalReply;
+      if (terminalReply) {
+        enqueueTerminal({ terminalReply });
+      }
+    }
     // Disabled previews no longer need snapshots or diagnostics, but agent_end
     // still owns the terminal result deferred until the transcript is durable.
     if (!previewEnabled && event.type !== "agent_end") {
@@ -368,9 +395,12 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   };
   // Emits directly (not via the degradable preview queue): finishing is the durable
   // result fence that must reach the Gateway before post-worker reconciliation.
-  const emitTerminal = async () => {
+  const emitTerminal = async (terminalReply?: AgentRunTerminalReplyEvidence) => {
     if (!terminalLiveEvent) {
       return;
+    }
+    if (terminalReply?.activityRecap) {
+      enqueueTerminal({ terminalReply });
     }
     await client.emitTerminal(boundLiveEvent(terminalLiveEvent));
   };
@@ -384,17 +414,26 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     );
     let isError = true;
     try {
-      const result = await call.acceptResultBeforeProjection(
-        await call.tool.execute(
-          call.toolCallId,
-          call.input,
-          call.signal,
-          call.onUpdate,
-          // SAFETY: Worker catalogs contain four-argument host tools, without an extension context.
-          undefined as never,
-        ),
+      const rawResult = await call.tool.execute(
+        call.toolCallId,
+        call.input,
+        call.signal,
+        call.onUpdate,
+        // SAFETY: Worker catalogs contain four-argument host tools, without an extension context.
+        undefined as never,
       );
+      const terminalReply =
+        call.toolId === "openclaw:core:message" && !isToolResultError(rawResult)
+          ? readEmbeddedMessageDeliveryFact(asOptionalRecord(rawResult.details)?.messageDelivery)
+              ?.terminalReply
+          : undefined;
+      const result = await call.acceptResultBeforeProjection(rawResult);
       isError = isToolResultError(result);
+      if (!isError) {
+        if (terminalReply) {
+          enqueueTerminal({ terminalReply });
+        }
+      }
       return result;
     } finally {
       handleSessionEvent({ type: "tool_execution_end", ...tool, isError, result: null });

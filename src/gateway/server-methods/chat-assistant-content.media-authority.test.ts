@@ -11,7 +11,21 @@ import { getImageMetadata } from "../../media/media-services.js";
 import * as network from "../../media/store-network.test-support.js";
 import * as mediaStore from "../../media/store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { buildAssistantReplyContent } from "./chat-assistant-content.js";
+import {
+  buildAssistantReplyContent,
+  sanitizeAssistantDisplayText,
+} from "./chat-assistant-content.js";
+
+it("does not restore private recap metadata when preserving display boundaries", () => {
+  const answer = "  Answer.\n";
+  expect(sanitizeAssistantDisplayText(answer, { preserveBoundaries: true })).toBe(answer);
+  expect(
+    sanitizeAssistantDisplayText(
+      answer + "<openclaw_activity_recap>Private recap.</openclaw_activity_recap>",
+      { preserveBoundaries: true },
+    ),
+  ).toBe("Answer.");
+});
 
 const lifetime = createFixtureLifetime();
 const { run, verifyCleanup } = lifetime;

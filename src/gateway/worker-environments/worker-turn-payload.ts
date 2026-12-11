@@ -15,15 +15,13 @@ import {
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
-import {
-  prepareAgentRunTerminalReply,
-  sanitizeAgentRunTerminalReply,
-} from "../../agents/agent-run-terminal-reply.js";
+import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import {
   isDefaultAgentRuntimeId,
   normalizeOptionalAgentRuntimeId,
   OPENCLAW_AGENT_RUNTIME_ID,
 } from "../../agents/agent-runtime-id.js";
+import { prepareTerminalAssistantReply } from "../../agents/assistant-terminal-reply.js";
 import { bindActiveOperatorTurnAuthority } from "../../agents/cron-creator-authority-context.js";
 import {
   buildUsageAgentMetaFields,
@@ -79,7 +77,10 @@ import {
 import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
-import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
+import {
+  bindWorkerTurnOwner,
+  type WorkerTurnFinishingOutcome,
+} from "./placement-turn-claim-events.js";
 import type { WorkerTurnProcessResult } from "./tunnel-contract.js";
 import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
@@ -179,7 +180,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
   });
   // Stop closes the operational run before its placement claim finishes draining.
   // Worker tools must retain both owners even when audit collection is disabled.
-  const { capability, takeFinishingOutcome } = await bindWorkerTurnOwner(
+  const { capability, captureFinishingOutcome } = await bindWorkerTurnOwner(
     params.placements,
     params.turnClaim,
     admittedRunContext.executionIdentityToken,
@@ -214,7 +215,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
     operationalRunInstance: admittedRunContext.operationalRunInstance,
     runtimeIdentity,
     assertActive: capability.receiptAuthority,
-    takeFinishingOutcome,
+    captureFinishingOutcome,
   };
 }
 
@@ -390,9 +391,7 @@ export async function finalizeWorkerTurnResult(
     baseLeafId: string | null;
     promptContext: Awaited<ReturnType<typeof prepareWorkerTurnPrompt>>;
     prepareReplyMedia: WorkerReplyMediaPreparer;
-    takeFinishingOutcome: () => ReturnType<
-      Awaited<ReturnType<typeof prepareWorkerAgentRuntimeIdentity>>["takeFinishingOutcome"]
-    >;
+    takeCapturedFinishingOutcome: () => WorkerTurnFinishingOutcome | undefined;
     signal: AbortSignal;
     startedAt: number;
     onReply: (result: EmbeddedAgentRunResult) => void;
@@ -456,22 +455,24 @@ export async function finalizeWorkerTurnResult(
     });
   }
   const rawText = resolveFinalAssistantRawText(terminal.message);
-  const preparedReply = prepareAgentRunTerminalReply({ rawText });
+  const preparedReply = prepareTerminalAssistantReply(terminal.message);
   const renderedText = extractAssistantVisibleText(terminal.message, (_text, final) =>
     final ? preparedReply.text : "",
   );
   const parsedReply = parseReplyDirectives(renderedText);
   const { text } = parsedReply;
   if (preparedReply.terminalReply.disposition === "visible") {
-    preparedReply.terminalReply = sanitizeAgentRunTerminalReply(text);
+    preparedReply.terminalReply = {
+      ...preparedReply.terminalReply,
+      ...sanitizeAgentRunTerminalReply(text),
+    };
   }
   const baseIndex = completed.getBranch().findIndex((entry) => entry.id === params.baseLeafId);
   const workerMessages = completed
     .getBranch()
     .slice(baseIndex + 1)
     .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-  // Consume and mark before reconciliation releases the exact finishing-ACK owner.
-  const finishing = workerTurnFailed ? params.takeFinishingOutcome() : undefined;
+  const finishing = params.takeCapturedFinishingOutcome();
   const workerFailure = workerTurnFailed
     ? new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
     : undefined;
@@ -598,7 +599,13 @@ export async function finalizeWorkerTurnResult(
       stopReason: terminal.message.stopReason,
       finalAssistantVisibleText: rawText === undefined ? undefined : text,
       finalAssistantRawText: rawText,
-      terminalReply: preparedReply.terminalReply,
+      terminalReply: {
+        ...preparedReply.terminalReply,
+        activityRecap:
+          workerFailure || aborted || finishing?.replayInvalid
+            ? undefined
+            : (finishing?.terminalReply ?? preparedReply.terminalReply).activityRecap,
+      },
     },
   };
   assertResultCurrent();

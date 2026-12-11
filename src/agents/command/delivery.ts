@@ -53,7 +53,9 @@ import type { OutboundSessionContext } from "../../infra/outbound/session-contex
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { getResolvedLoggerSettings } from "../../logging/logger.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
+import { stripAssistantActivityRecapText } from "../../utils/directive-tags-batch.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { normalizeAgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.js";
 import { normalizeSentMediaUrlsForDelivery } from "../delivery-evidence-values.js";
 import { isNestedAgentLane } from "../lanes.js";
 import {
@@ -106,11 +108,39 @@ const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 const GATEWAY_LOG_ADVICE =
   /(?:For details, open|If it continues, open) Settings → Logs in the OpenClaw app or run `openclaw logs --follow`(?: in your terminal)?\.$/u;
 
+function publicRunMeta(meta: RunResult["meta"]): RunResult["meta"] {
+  const raw = meta.finalAssistantRawText;
+  const message = meta.finalAssistantMessageRawText;
+  const finalAssistantRawText =
+    raw === undefined
+      ? undefined
+      : (meta.terminalReply?.publicRawText?.answer ?? stripAssistantActivityRecapText(raw));
+  const finalAssistantMessageRawText =
+    message === undefined
+      ? undefined
+      : (meta.terminalReply?.publicRawText?.message ?? stripAssistantActivityRecapText(message));
+  if (
+    !meta.terminalReply &&
+    raw === finalAssistantRawText &&
+    message === finalAssistantMessageRawText
+  ) {
+    return meta;
+  }
+  return {
+    ...meta,
+    ...(meta.terminalReply
+      ? { terminalReply: normalizeAgentRunTerminalReplySnapshot(meta.terminalReply) }
+      : {}),
+    ...(raw !== undefined ? { finalAssistantRawText } : {}),
+    ...(message !== undefined ? { finalAssistantMessageRawText } : {}),
+  };
+}
+
 /** The `openclaw agent --local --json` document for a turn. */
 export function formatAgentCommandJsonEnvelope(result: AgentCommandDeliveryResult) {
   return {
     payloads: [...result.payloads],
-    ...(result.meta ? { meta: result.meta } : {}),
+    ...(result.meta ? { meta: publicRunMeta(result.meta) } : {}),
     ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
   };
 }
@@ -579,8 +609,16 @@ export async function deliverAgentCommandResult(
     }
     const deliveryResult = buildDeliveryResult({
       payloads: normalizedPayloads,
-      meta: result.meta,
-      result,
+      meta: publicRunMeta(result.meta),
+      result: {
+        ...result,
+        messagingToolSourceReplyPayloads: result.messagingToolSourceReplyPayloads?.map(
+          ({ terminalReply: _terminalReply, ...payload }) => payload,
+        ),
+        messagingToolSentTargets: result.messagingToolSentTargets?.map(
+          ({ terminalReply: _terminalReply, ...target }) => target,
+        ),
+      },
       deliverySucceeded,
       deliveryStatus: status,
     });

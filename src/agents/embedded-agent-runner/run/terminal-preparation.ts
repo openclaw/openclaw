@@ -17,6 +17,7 @@ import {
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
 } from "../../agent-run-terminal-reply.js";
+import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { sanitizeUserFacingText } from "../../embedded-agent-helpers/sanitize-user-facing-text.js";
 import {
@@ -212,9 +213,16 @@ export function prepareEmbeddedRunTerminal(input: {
       ? extractAssistantVisibleText(answerAssistant, (_text, final) => (final ? rawText : ""))
       : sanitizeAssistantVisibleStreamText(rawText);
   }
+  if (attempt.keptAnswer) {
+    preparedTerminalReply.terminalReply.activityRecap =
+      prepareTerminalAssistantReply(terminalAssistant).terminalReply.activityRecap;
+  }
   const finalAssistantVisibleText = parseReplyDirectives(preparedTerminalReply.text).text;
   if (preparedTerminalReply.terminalReply.disposition === "visible") {
-    preparedTerminalReply.terminalReply = sanitizeAgentRunTerminalReply(finalAssistantVisibleText);
+    preparedTerminalReply.terminalReply = {
+      ...preparedTerminalReply.terminalReply,
+      ...sanitizeAgentRunTerminalReply(finalAssistantVisibleText),
+    };
   }
   // Diagnostics record only the model's own latest message. The latest
   // current-attempt message outranks the last completed one so a later partial
@@ -224,6 +232,15 @@ export function prepareEmbeddedRunTerminal(input: {
   const finalAssistantMessageRawText = latestModelMessage
     ? (resolveFinalMessageRawText(latestModelMessage) ?? "")
     : undefined;
+  const publicMessageRawText = latestModelMessage
+    ? prepareTerminalAssistantReply(latestModelMessage).terminalReply.publicRawText?.answer
+    : undefined;
+  if (publicMessageRawText !== undefined) {
+    preparedTerminalReply.terminalReply.publicRawText = {
+      ...preparedTerminalReply.terminalReply.publicRawText,
+      message: publicMessageRawText,
+    };
+  }
   const terminalTurnId = (attempt as { terminalTurnId?: string }).terminalTurnId;
   Object.assign(agentMeta, {
     terminalReceipt: {

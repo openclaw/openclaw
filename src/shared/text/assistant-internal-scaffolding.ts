@@ -1,3 +1,4 @@
+import { stripAssistantActivityRecapText } from "../../utils/directive-tags-batch.js";
 import {
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
@@ -19,6 +20,7 @@ const transforms = orderInternalScaffoldingStages<(text: string) => string>({
       trim: "none",
       recoverUnclosed: true,
     }),
+  recap: stripAssistantActivityRecapText,
   modelTokens: stripModelSpecialTokens,
   memories: stripRelevantMemoriesTags,
   xml: stripToolCallXmlTags,
