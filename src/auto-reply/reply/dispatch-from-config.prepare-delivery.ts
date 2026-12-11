@@ -26,6 +26,7 @@ import {
   resolveReplyDeliveryAccountId,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
 
 function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState["ctx"]) {
@@ -183,13 +184,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
         workspaceDir: state.workspaceDir,
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
-        groupId,
-        groupChannel: ctx.GroupChannel,
-        groupSpace: ctx.GroupSpace,
-        requesterSenderId: ctx.SenderId,
-        requesterSenderName: ctx.SenderName,
-        requesterSenderUsername: ctx.SenderUsername,
-        requesterSenderE164: ctx.SenderE164,
+        requesterOrigin: captureInboundRequesterOrigin(ctx),
       });
     }
     return await normalizeReplyMediaPaths(payload);
