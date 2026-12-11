@@ -16,6 +16,7 @@ import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.j
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveTransientCronRetryDecision } from "../service/timer-trigger.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -127,6 +128,70 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       );
     },
   );
+
+  it("classifies a usage-limit run-level failure as rate_limit, not unknown (#206434)", async () => {
+    await useRealOutcome();
+    const message = "You've hit your usage limit. Try again later.";
+    const usageLimit = Object.assign(new Error(message), { status: 429 });
+    const assistant = emptyAssistant({ stopReason: "error", errorMessage: message });
+    const native = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({
+        assistant,
+        attemptOverrides: {
+          terminal: { kind: "failed", source: "prompt", error: usageLimit },
+          // Tools already ran, so the runner finishes instead of throwing for failover.
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        },
+      }),
+    );
+    expectComplete(native);
+    expect(native.result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      reason: "rate_limit",
+    });
+    mockAgentRun(native.result);
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn();
+    expect(result.status).toBe("error");
+    expect(result.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+  });
+
+  it("classifies a provider overload returned after tools ran as overloaded, not unknown (#205881)", async () => {
+    await useRealOutcome();
+    // The second model call of a scheduled run fails after its first tool batch ran.
+    const assistant = emptyAssistant({
+      stopReason: "error",
+      errorMessage: "Codex error: Our servers are currently overloaded. Please try again later.",
+      errorCode: "server_is_overloaded",
+      errorType: "service_unavailable_error",
+    });
+    const native = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({
+        assistant,
+        attemptOverrides: {
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        },
+      }),
+    );
+    expectComplete(native);
+    expect(native.result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      reason: "overloaded",
+    });
+    mockAgentRun(native.result);
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn();
+    expect(result.status).toBe("error");
+    expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
+    expect(
+      resolveTransientCronRetryDecision({
+        error: result.error,
+        errorClassification: result.errorClassification,
+        executionStarted: true,
+        consecutiveErrors: 1,
+      }),
+    ).toMatchObject({ retryable: true, retryCategory: "overloaded", backoffMs: 30_000 });
+  });
 
   it.each([false, true])(
     "keeps delivery target failure separate from execution (agent failed: %s)",
