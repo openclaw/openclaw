@@ -443,7 +443,7 @@ it.each(["task", "node", "Startup", "unavailable", "none"])(
       ]),
     );
     if (kind === "Startup") {
-      await startup("cmd", "OpenClaw Gateway (rescue)");
+      await startup("cmd", "OpenClaw Gateway");
     }
     vi.mocked(spawnSync).mockImplementation((_command, args) => {
       const script = Buffer.from(args?.at(-1) ?? "", "base64").toString("utf16le");

@@ -718,7 +718,7 @@ export async function hasOtherWindowsServiceBindings(
     inventory.errors.length > 0 ||
     inventory.services.some(
       (service) =>
-        service.sourcePath !== undefined ||
+        service.windowsStartupEntry !== undefined ||
         normalizeWindowsTaskIdentity(service.label) !== normalizeWindowsTaskIdentity(selectedTask),
     )
   );
