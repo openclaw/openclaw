@@ -37,6 +37,7 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -152,6 +153,7 @@ afterEach(() => {
 // The member may not see other people's sessions and has no admin; admin has every scope.
 async function prepareConfig(namedRoles = true) {
   const config = await prepareAuthorityConfig({
+    channels: { discord: { accounts: { [CHANNEL_ACCOUNT]: { enabled: true } } } },
     ...(namedRoles
       ? {
           gateway: {
@@ -213,17 +215,34 @@ async function prepareConfig(namedRoles = true) {
   return config;
 }
 
-type Creator = "member" | "admin" | "owner" | "removed" | "none" | "channel";
+type Creator =
+  | "member"
+  | "admin"
+  | "owner"
+  | "removed"
+  | "none"
+  | "channel"
+  | "linked-channel"
+  | "legacy-channel";
+const CHANNEL_ACCOUNT = "team";
+const CHANNEL_SENDER = "100000000000000001";
+const CHANNEL_IDENTITY = {
+  channelId: "discord",
+  accountId: CHANNEL_ACCOUNT,
+  senderId: CHANNEL_SENDER,
+} as const;
 function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJob {
   const now = Date.now();
   const id =
     creator === "member"
       ? member().id
-      : creator === "admin"
+      : creator === "admin" || creator === "linked-channel"
         ? profileOf(ADMIN_EMAIL)
         : creator === "owner"
           ? GATEWAY_OWNER_PROFILE_ID
           : "removed-person";
+  const channelCreator = creator === "linked-channel" || creator === "legacy-channel";
+  const ownerSessionKey = sessionTarget === "main" ? SESSION : NO_ROW_KEY;
   return {
     id: JOB_ID,
     agentId: "main",
@@ -234,30 +253,50 @@ function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJo
     schedule: { kind: "every", everyMs: 3_600_000 },
     sessionTarget,
     wakeMode: "now",
-    payload: { kind: "agentTurn", message: "Tidy my sessions" },
+    payload: {
+      kind: "agentTurn",
+      message: "Tidy my sessions",
+      ...(channelCreator ? { toolsAllow: [] } : {}),
+    },
+    ...(channelCreator
+      ? { owner: { sessionKey: ownerSessionKey, accountId: CHANNEL_ACCOUNT } }
+      : {}),
     delivery: { mode: "none" },
     state: {},
     // No operator source and no source conversation: a key-only link, as agent-created
     // `main` jobs and detached jobs whose creating turn has no row are stored.
     scheduledToolPolicy: {
       mode: "account",
-      ownerSessionKey: sessionTarget === "main" ? SESSION : NO_ROW_KEY,
-      ownerAccountId: "default",
+      ...(channelCreator ? { version: 1 } : {}),
+      ownerSessionKey,
+      ownerAccountId: channelCreator ? CHANNEL_ACCOUNT : "default",
     },
     ...(creator === "none" || creator === "channel"
       ? {}
-      : { createdActor: { ...CREATOR, id }, ownerProfileId: id }),
-    // A Discord sender that is not a Gateway owner and has no linked profile.
-    ...(creator === "channel"
+      : channelCreator
+        ? {
+            createdActor: {
+              type: "human",
+              source: "channel",
+              id: CHANNEL_SENDER,
+              ...(creator === "linked-channel"
+                ? { delegatedBy: { type: "human", source: "profile", id } }
+                : {}),
+            },
+          }
+        : { createdActor: { ...CREATOR, id }, ownerProfileId: id }),
+    // A Discord sender without a linked profile, or an attributed linked sender.
+    ...(creator === "channel" || channelCreator
       ? {
           toolsAllowProvenance: {
             version: 1,
             source: "authenticated-requester",
+            ...(channelCreator ? { callerOrigin: { kind: "external", channel: "discord" } } : {}),
             channelRequester: {
               version: 1,
               channel: "discord",
-              accountId: "default",
-              senderId: "100000000000000002",
+              accountId: channelCreator ? CHANNEL_ACCOUNT : "default",
+              senderId: channelCreator ? CHANNEL_SENDER : "100000000000000002",
             },
           },
         }
@@ -391,6 +430,12 @@ async function observeRun(
           sessionKey: expectDefined(params.sessionKey, "run session key"),
         })?.createdActor?.type,
       ),
+      "prepared sandbox": String(
+        loadSessionEntry({
+          agentId: "main",
+          sessionKey: expectDefined(params.sessionKey, "run session key"),
+        })?.sandbox ?? "none",
+      ),
       "run client": JSON.stringify({
         actor: client?.internal?.operatorRoleActor?.kind ?? null,
         profile: client?.authenticatedUserProfile?.profileId ?? null,
@@ -408,6 +453,18 @@ async function prepareJob(
   payload?: CronStoredJob["payload"],
 ) {
   const config = await prepareConfig(roles);
+  if (creator === "linked-channel") {
+    const adminRole = expectDefined(config.gateway?.roles?.definitions.admin, "admin role");
+    adminRole.sandbox = "required";
+    expect(
+      await changeCanonicalUserChannelIdentity(
+        "link",
+        profileOf(ADMIN_EMAIL),
+        CHANNEL_IDENTITY,
+        {},
+      ),
+    ).toMatchObject({ kind: "linked" });
+  }
   const fixture = createCronFixture(undefined, config);
   await fixture.context.ensureSessionRowProjection?.();
   const projection = await createSessionRowProjection({ cfg: config });
@@ -538,6 +595,59 @@ it("a removed creator's occurrence keeps the preflight refusal and the job stays
   expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
   expect(row.lastError).toBe(OWNER_REMOVED);
   expect(row.history).toContain(OWNER_REMOVED);
+});
+
+it("runs an attributed ownerless channel automation through preparation, then fails closed after unlinking or reassignment", async () => {
+  const run = await prepareJob("isolated", "linked-channel");
+  const first = await run();
+  console.log(`ROLE_CEILING_ROW linked-channel first ${JSON.stringify(first)}`);
+  expect(first).toMatchObject({
+    status: "ok",
+    enabled: true,
+    observed: { "prepared sandbox": "required" },
+  });
+
+  expect(
+    await changeCanonicalUserChannelIdentity(
+      "unlink",
+      profileOf(ADMIN_EMAIL),
+      CHANNEL_IDENTITY,
+      {},
+    ),
+  ).toMatchObject({ kind: "unlinked" });
+  const unlinked = await run();
+  expect(unlinked).toMatchObject({ status: "error", enabled: true, observed: undefined });
+  expect(unlinked.lastError).toContain("The access of the person who started it has ended");
+  expect(unlinked.history).toContain("The access of the person who started it has ended");
+
+  expect(
+    await changeCanonicalUserChannelIdentity("link", profileOf(MEMBER_EMAIL), CHANNEL_IDENTITY, {}),
+  ).toMatchObject({ kind: "linked" });
+  const reassigned = await run();
+  expect(reassigned).toMatchObject({ status: "error", enabled: true, observed: undefined });
+  expect(reassigned.lastError).toContain("The access of the person who started it has ended");
+  expect(reassigned.history).toContain("The access of the person who started it has ended");
+});
+
+it("refuses an unattributed channel automation when roles are enabled and runs it when roles are disabled", async () => {
+  const refusedRun = await prepareJob("isolated", "legacy-channel", true);
+  const refused = await refusedRun();
+  expect(refused).toMatchObject({ status: "error", enabled: true, observed: undefined });
+  expect(refused.lastError).toContain("does not record a verified channel creator profile");
+  expect(refused.lastError).toContain(
+    "select an owner on the Automations page, or recreate the automation from a linked chat",
+  );
+  expect(refused.history).toContain(
+    "select an owner on the Automations page, or recreate the automation from a linked chat",
+  );
+
+  const rolesDisabledRun = await prepareJob("isolated", "legacy-channel", false);
+  const allowed = await rolesDisabledRun();
+  expect(allowed).toMatchObject({
+    status: "ok",
+    enabled: true,
+    observed: { "prepared sandbox": "none" },
+  });
 });
 
 // A refusal after the preflight fails that occurrence with its own text; the run never starts

@@ -333,19 +333,18 @@ export async function prepareCronCreatorSandbox(
   creation: CronCreatorSandboxCreation | undefined,
 ): Promise<CronCreatorSandboxAuthority> {
   const actor = creation?.actor;
-  if (actor?.type !== "human" || actor.source !== "channel") {
+  if (cfg.gateway?.roles === undefined || actor?.type !== "human" || actor.source !== "channel") {
     return { sandbox: resolveCreatorSandbox(cfg, creation) };
   }
   const requester = creation?.channelRequester;
-  if (!requester || !actor.id || actor.id !== requester.senderId) {
-    throw new OperatorRefusalError("channel-unverified", { action: "run this automation" });
-  }
   const originalProfileId =
     actor.delegatedBy?.type === "human" && actor.delegatedBy.source === "profile"
       ? actor.delegatedBy.id
       : undefined;
-  if (!originalProfileId) {
-    throw new OperatorRefusalError("channel-unverified", { action: "run this automation" });
+  if (!requester || !actor.id || actor.id !== requester.senderId || !originalProfileId) {
+    throw new OperatorRefusalError("automation-channel-owner-unrecorded", {
+      action: "run this automation",
+    });
   }
   const linked = await prepareUserChannelIdentityAuthority({
     channelId: requester.channel,

@@ -659,7 +659,7 @@ describe("operator role policy", () => {
       }
     }));
 
-  it("refuses unpinned channel creators regardless of the configured default role", () =>
+  it("checks recorded channel attribution only when role enforcement is enabled", () =>
     inState(async () => {
       const { profile, cfg } = roleFixture();
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
@@ -711,7 +711,7 @@ describe("operator role policy", () => {
             actor,
             channelRequester: { ...requester, senderId: "different-sender" },
           }),
-        ).rejects.toMatchObject({ refusal: "channel-unverified" });
+        ).rejects.toMatchObject({ refusal: "automation-channel-owner-unrecorded" });
         expect(authority).not.toHaveBeenCalled();
 
         current = true;
@@ -728,11 +728,19 @@ describe("operator role policy", () => {
         const legacyActor = { type: "human", source: "channel", id: identity.senderId } as const;
         const noDefault = structuredClone(cfg);
         delete noDefault.gateway?.roles?.default;
-        for (const config of [cfg, noDefault, {}]) {
+        for (const config of [cfg, noDefault]) {
           await expect(
             prepareCronCreatorSandbox(config, { actor: legacyActor, channelRequester: requester }),
-          ).rejects.toMatchObject({ refusal: "channel-unverified" });
+          ).rejects.toMatchObject({
+            refusal: "automation-channel-owner-unrecorded",
+            message: expect.stringContaining(
+              "select an owner on the Automations page, or recreate the automation from a linked chat",
+            ),
+          });
         }
+        await expect(prepareCronCreatorSandbox({}, { actor: legacyActor })).resolves.toEqual({
+          sandbox: undefined,
+        });
         expect(authority).not.toHaveBeenCalled();
       } finally {
         authority.mockRestore();

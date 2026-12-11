@@ -121,6 +121,11 @@ const refusalCauses = {
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
+  "automation-channel-owner-unrecorded": {
+    why: "The automation does not record a verified channel creator profile.",
+    nextStep:
+      "Ask an administrator to select an owner on the Automations page, or recreate the automation from a linked chat.",
+  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
