@@ -152,16 +152,23 @@ describe("message action turn capability", () => {
     expect(resolveCapability(active)).toBeDefined();
   });
 
-  it("refuses overflow instead of evicting a still-active turn", () => {
+  it("preserves active turns at capacity and reclaims abandoned slots at the safety ceiling", () => {
+    const nowMs = Date.now();
+    const ceiling = nowMs + 24 * 60 * 60_000;
     const tokens: string[] = [];
     try {
       for (let i = 0; i < 4096; i++) {
-        tokens.push(mintCapability({ ...identity, expiresWithRun: true }));
+        tokens.push(mintCapability({ ...identity, expiresWithRun: true, nowMs }));
       }
-      expect(() => mintCapability(identity)).toThrow("registry is full");
-      expect(resolveCapability({ ...identity, token: tokens[0] })).toBeDefined();
-      revokeCapability(tokens.pop());
-      tokens.push(mintCapability(identity));
+      expect(() => mintCapability({ ...identity, nowMs: ceiling - 1 })).toThrow("registry is full");
+      expect(
+        resolveCapability({ ...identity, token: tokens[0], nowMs: ceiling - 1 }),
+      ).toBeDefined();
+      tokens.push(mintCapability({ ...identity, nowMs: ceiling }));
+      expect(revokeCapability(tokens[0])).toBe(false);
+      expect(
+        resolveCapability({ ...identity, token: tokens.at(-1), nowMs: ceiling }),
+      ).toBeDefined();
     } finally {
       for (const token of tokens) {
         revokeCapability(token);

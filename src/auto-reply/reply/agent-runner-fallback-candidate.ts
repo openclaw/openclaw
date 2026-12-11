@@ -378,14 +378,16 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             }
             runStart.signalExecutionPhaseForTyping(info);
           };
-        await turn.opts?.dashboardReadAdmission?.prepare?.();
-        await readUserTurnPromptReactionSource(
-          turn.followupRun.userTurnTranscriptRecorder,
-        )?.prepare?.();
-        const messageActionTurnCapability = turn.followupRun.run.scheduledAutomation
-          ? params.scheduledMessageActionTurnCapability
-          : mintReplyMessageActionTurnCapability(turn, params.runId, params.runAbortSignal);
+        const ownsTurnCapability = !turn.followupRun.run.scheduledAutomation;
+        let messageActionTurnCapability: string | undefined;
         try {
+          await turn.opts?.dashboardReadAdmission?.prepare?.();
+          await readUserTurnPromptReactionSource(
+            turn.followupRun.userTurnTranscriptRecorder,
+          )?.prepare?.();
+          messageActionTurnCapability = ownsTurnCapability
+            ? mintReplyMessageActionTurnCapability(turn, params.runId, params.runAbortSignal)
+            : params.scheduledMessageActionTurnCapability;
           const common = {
             ...runOptions,
             ...params,
@@ -417,7 +419,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
                 await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
                   params.runId,
                 );
-                params.runAbortSignal?.throwIfAborted();
+                params.runAbortSignal.throwIfAborted();
                 turn.followupRun.run.internalEventExecution?.assertCurrent?.();
                 const automation = turn.followupRun.run.scheduledAutomation;
                 // Embedded execution resolves its current key after admission; CLI keeps its captured key.
@@ -513,10 +515,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           );
           return result;
         } finally {
-          runStart.close();
-          if (!params.scheduledMessageActionTurnCapability) {
+          if (ownsTurnCapability) {
             revokeMessageActionTurnCapability(messageActionTurnCapability);
           }
+          runStart.close();
         }
       },
     }),

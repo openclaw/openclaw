@@ -627,7 +627,7 @@ export function createTelegramDraftStream(params: {
   // dwell (so a preview is never flashed), and at least `minDelayMs` — a
   // reposition passes a small floor so the NEW message has landed below before
   // the old one disappears, keeping the viewport anchored instead of jumping.
-  const failedPreviewDeletes: number[] = [];
+  const failedPreviewDeletes = new Set<number>();
   const scheduleDetachedDelete = (
     messageId: number,
     visibleSince: number | undefined,
@@ -643,10 +643,14 @@ export function createTelegramDraftStream(params: {
           params.warn?.(
             `telegram stream preview cleanup failed (chat=${chatId}, message=${messageId}): ${formatErrorMessage(err)}`,
           );
-          if (retry && !isTelegramClientRejection(err)) {
+          const rateLimited = isTelegramRateLimitError(err);
+          if (!rateLimited && isTelegramClientRejection(err)) {
+            return;
+          }
+          if (retry && !rateLimited) {
             setTimeout(() => void runDelete(false), MIN_PREVIEW_DWELL_MS);
           } else {
-            failedPreviewDeletes.push(messageId);
+            failedPreviewDeletes.add(messageId);
           }
           return;
         }
@@ -683,7 +687,9 @@ export function createTelegramDraftStream(params: {
   };
 
   const clear = async () => {
-    for (const messageId of failedPreviewDeletes.splice(0)) {
+    const retryIds = [...failedPreviewDeletes];
+    failedPreviewDeletes.clear();
+    for (const messageId of retryIds) {
       scheduleDetachedDelete(messageId, undefined);
     }
     retireSupersededPreviews();

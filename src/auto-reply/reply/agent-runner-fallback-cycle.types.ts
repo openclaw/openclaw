@@ -30,7 +30,7 @@ type AgentFallbackRunContext = {
   turn: AgentTurnParams;
   runtimeConfig: OpenClawConfig;
   runId: string;
-  runAbortSignal?: AbortSignal;
+  runAbortSignal: AbortSignal;
   currentTurnImages: CurrentTurnImages;
   presentation: ReturnType<typeof createAgentTurnPresentation>;
   timing: AgentTurnTimingTracker;

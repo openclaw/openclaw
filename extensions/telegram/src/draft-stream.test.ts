@@ -275,7 +275,7 @@ describe("createTelegramDraftStream", () => {
         expect(api.deleteMessage.mock.calls).toEqual([[123, 17]]);
         await vi.runAllTimersAsync();
         expect(api.deleteMessage).toHaveBeenCalledTimes(2);
-        await stream.clear();
+        await Promise.all([stream.clear(), stream.clear()]);
         await vi.runAllTimersAsync();
         await stream.clear();
         await vi.runAllTimersAsync();
@@ -287,6 +287,30 @@ describe("createTelegramDraftStream", () => {
       });
     },
   );
+
+  it.each([400, 403, 429])("handles Telegram %i during preview deletion", async (errorCode) => {
+    await withFakeTimers(async () => {
+      const api = createMockDraftApi();
+      api.deleteMessage.mockRejectedValueOnce(
+        Object.assign(new Error("delete refused"), { error_code: errorCode }),
+      );
+      const stream = createDraftStream(api);
+      await updateAndFlush(stream, "Progress");
+      await stream.clear();
+      await vi.runAllTimersAsync();
+      expect(api.deleteMessage.mock.calls).toEqual([[123, 17]]);
+      await Promise.all([stream.clear(), stream.clear()]);
+      await vi.runAllTimersAsync();
+      expect(api.deleteMessage.mock.calls).toEqual(
+        errorCode === 429
+          ? [
+              [123, 17],
+              [123, 17],
+            ]
+          : [[123, 17]],
+      );
+    });
+  });
 
   it("does not report a first preview cleared while its send is in flight", async () => {
     await withFakeTimers(async () => {

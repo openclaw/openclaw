@@ -27,7 +27,6 @@ import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority
 const DEFAULT_TTL_MS = 15 * 60_000;
 const MAX_TTL_MS = 24 * 60 * 60_000;
 const MAX_ACTIVE_CAPABILITIES = 4096;
-const RUN_LIFETIME_EXPIRES_AT_MS = Number.MAX_SAFE_INTEGER;
 const CAPABILITY_COMPLETION_GRACE_MS = 60_000;
 
 /** Host-only scheduled grant; never serialized or passed to channel plugins. */
@@ -193,7 +192,6 @@ function resolveTtlMs(value: number | undefined): number {
   return Math.min(Math.trunc(value), MAX_TTL_MS);
 }
 
-/** Mirrors agent timeout semantics while leaving unlimited runs to explicit revocation. */
 export function resolveMessageActionTurnCapabilityLifetime(
   timeoutMs: number,
 ): { expiresWithRun: true } | { ttlMs: number } {
@@ -276,9 +274,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     agentId,
     runId,
     sessionKey,
-    expiresAtMs: params.expiresWithRun
-      ? RUN_LIFETIME_EXPIRES_AT_MS
-      : nowMs + resolveTtlMs(params.ttlMs),
+    expiresAtMs: nowMs + (params.expiresWithRun ? MAX_TTL_MS : resolveTtlMs(params.ttlMs)),
     sessionId: normalizeOptionalString(params.sessionId),
     sourceReplySessionKey: normalizeOptionalString(params.sourceReplySessionKey),
     requesterAccountId: normalizeOptionalString(params.requesterAccountId),

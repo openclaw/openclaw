@@ -212,6 +212,7 @@ describe("completion source-reply authority", () => {
           },
         },
         runId,
+        new AbortController().signal,
       );
       try {
         expect(token).toBeDefined();
