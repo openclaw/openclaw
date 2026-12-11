@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { buildAgentGitShimInstallCommand } from "../../src/infra/agent-git-shim-install.ts";
+import { installAgentGitShim } from "../../src/infra/agent-git-shim-install.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -125,13 +125,7 @@ try {
       : `Synthetic fixture: ${files} files, ${commits} history commits; ${root}`,
   );
   mkdirSync(bin);
-  const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(bin)], {
-    env,
-    encoding: "utf8",
-  });
-  if (installed.status !== 0) {
-    throw new Error(installed.stderr);
-  }
+  await installAgentGitShim(bin, env.PATH ?? "");
   if (sharedShallow || historyBlobs) {
     mkdirSync(baselineBin);
     writeFileSync(path.join(baselineBin, "git"), readFileSync(baselineShimPath), { mode: 0o755 });

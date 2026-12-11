@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
+import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
@@ -536,10 +536,7 @@ it.skipIf(process.platform === "win32").each([
     const hostBin = tempDirs.make("sandbox-host-git-");
     const preparedBin = tempDirs.make("sandbox-prepared-git-");
     const temporaryDir = tempDirs.make("sandbox-noexec-tmp-");
-    const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(hostBin)], {
-      encoding: "utf8",
-    });
-    expect(installed.status, installed.stderr).toBe(0);
+    await installAgentGitShim(hostBin, process.env.PATH ?? "");
     expect(fs.statSync(hostBin).mode & 0o777).toBe(0o755);
     const translate = (script: string) =>
       script
