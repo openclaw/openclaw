@@ -20,6 +20,7 @@ title: "Store maintenance and retention"
 | `resetArchiveRetention` | keep (no age cutoff)  | age cutoff for `*.reset.*`/`*.deleted.*` transcript archives; a duration opts into deletion       |
 | `maxDiskBytes`          | `10gb`                | per-agent sessions disk budget; `false`, `0`, or `"0"` disables                                   |
 | `highWaterBytes`        | 80% of `maxDiskBytes` | target after cleanup; zero-resolving values use the default, and negatives are invalid            |
+| `trajectoryMaxBytes`    | 512 MiB               | per-agent budget for logical, uncompressed trajectory event bytes                                 |
 | `coldStorage.enabled`   | `true`                | move eligible inactive transcript payloads to compressed JSONL files in a background worker       |
 | `coldStorage.afterDays` | `30`                  | positive integer inactivity cutoff in days for cold storage                                       |
 
@@ -121,6 +122,20 @@ in pages, releasing the read transaction between pages. Deletion still rechecks
 current references, the selected entries, transcript snapshots, and live lifecycle
 authority after archive preparation. Updates need no migration for this planning
 change; retention and archive durability are unchanged.
+
+### Trajectory retention
+
+Set `session.maintenance.trajectoryMaxBytes` to a positive byte count or a size
+string such as `"2gb"`. The budget counts logical, uncompressed trajectory event
+bytes, not physical SQLite or WAL usage. It applies separately to durable and
+incognito trajectory storage, independently of `maxDiskBytes` and the session
+maintenance `mode`. The 14-day trajectory age limit is unchanged.
+
+When retention runs, it removes older eligible runs first and protects the
+session being written. This is a cleanup target, not a hard ceiling. Durable
+cleanup runs in the background on the existing sweep cadence; incognito cleanup
+runs on append. Newly created recorders use the updated value after the Gateway
+applies the config change; existing recorders keep their captured value.
 
 ### Cold transcript storage
 
