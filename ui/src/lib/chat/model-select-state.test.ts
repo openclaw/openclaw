@@ -480,6 +480,36 @@ it.each([
   },
 );
 
+it.each([true, "auto"] as const)(
+  "runs saved %s at Standard without losing it when Fast returns",
+  (fastMode) => {
+    const selected = (serviceTiers: string[]) =>
+      fastRoute({ supportsServiceTierRecovery: true, serviceTiers }, { fastMode });
+    const saved = fastMode === true ? "on" : "auto";
+    expectFast(selected(["default"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: false,
+    });
+    expectFast(selected(["default", "ultrafast"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: true,
+      ultrafastSupported: true,
+      nextValue: "",
+    });
+    expectFast(selected(["default", "priority"]), {
+      active: true,
+      currentOverride: saved,
+      persistedOverride: saved,
+    });
+  },
+);
+
 it("preserves the wire preference without route recovery capability", () => {
   expectFast(
     fastRoute({

@@ -520,6 +520,13 @@ export function resolveChatFastModeSelectState(input: {
   const standardOnly = everySelected(({ runtime }) =>
     isChatStandardOnlySpeed(runtime, canRecoverRejectedTier),
   );
+  const fastUnavailable =
+    isOpenAI &&
+    canRecoverRejectedTier &&
+    everySelected(
+      ({ runtime }) =>
+        runtime?.serviceTiers !== undefined && !runtime.serviceTiers.includes("priority"),
+    );
   const ultrafastUnavailable = everySelected(
     ({ runtime }) =>
       runtime?.serviceTiers !== undefined && !runtime.serviceTiers.includes("ultrafast"),
@@ -537,7 +544,8 @@ export function resolveChatFastModeSelectState(input: {
       ultrafastSupported: false,
     };
   }
-  const effectiveMode = standardOnly ? false : savedMode;
+  const effectiveMode =
+    standardOnly || (fastUnavailable && savedMode !== "ultrafast") ? false : savedMode;
   const currentOverride =
     isOpenAI || standardOnly
       ? effectiveMode === true
@@ -566,13 +574,16 @@ export function resolveChatFastModeSelectState(input: {
   // inherited baseline is unknowable while an override exists, and clearing
   // could land on a fast default, turning the click into a visible no-op.
   // /fast default remains the way back to the inherited setting.
-  const nextValue: ChatFastModeSelectValue = standardOnly
-    ? "off"
-    : !requestSupported
+  const nextValue: ChatFastModeSelectValue =
+    fastUnavailable && !standardOnly
       ? ""
-      : active
+      : standardOnly
         ? "off"
-        : "on";
+        : !requestSupported
+          ? ""
+          : active
+            ? "off"
+            : "on";
   const requestedTier = runningMode === "ultrafast" ? "ultrafast" : active ? "priority" : undefined;
   const observation = selectedEntries
     .flatMap(({ runtime }) => runtime?.serviceTierObservations ?? [])

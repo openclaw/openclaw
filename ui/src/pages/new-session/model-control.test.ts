@@ -626,6 +626,26 @@ it.each(["auto", "ultrafast"] as const)(
   },
 );
 
+it("keeps a saved Fast preference without offering it on a route that excludes priority", async () => {
+  const { context, control, draw, find } = setup([
+    {
+      ...luna,
+      reasoning: true,
+      available: true,
+      supportsFastMode: true,
+      supportsServiceTierRecovery: true,
+      serviceTiers: ["default", "ultrafast"],
+    },
+  ]);
+  control.load(context, "main", true, { preference: { fastMode: true } });
+  await waitForFast(() => expect(control.fastMode).toBe(true));
+  draw();
+  expect(find("speed-option", "on")).toBeNull();
+  expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("false");
+  expect(control.fastMode).toBe(true);
+});
+
 it("clears speed when switching to a provider without a wire mapping", async () => {
   const { context, control, find } = setup([
     { ...luna, reasoning: true },

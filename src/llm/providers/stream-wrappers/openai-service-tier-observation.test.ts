@@ -205,6 +205,33 @@ it("does not hide a withdrawn tier from the provider guard during an active cool
   expect(tier).toBe("ultrafast");
 });
 
+it.each([
+  { tiers: ["default"], fastMode: true, expected: [undefined] },
+  { tiers: [], fastMode: true, expected: [undefined] },
+  { tiers: ["default", "ultrafast"], fastMode: "ultrafast", expected: ["ultrafast", "default"] },
+  { tiers: ["default", "priority", "ultrafast"], fastMode: "ultrafast", expected: retry },
+])(
+  "respects the selected account's $tiers with saved $fastMode",
+  async ({ tiers, fastMode, expected }) => {
+    const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+      buildOpenAIProvider: () => ProviderPlugin;
+    }>({ pluginId: "openai", artifactBasename: "api.js" });
+    const selected = { ...model, compat: { supportedServiceTiers: tiers } };
+    const send = buildOpenAIProvider().wrapStreamFn?.({
+      provider: "openai",
+      modelId: model.id,
+      model: selected,
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      nativeWebSearchAllowedByToolPolicy: false,
+      extraParams: { fastMode },
+    });
+    assert(send);
+    const result = await send(model, { messages: [] }, { apiKey: "synthetic-key" });
+    expect((await result.result()).stopReason).toBe("stop");
+    expect(provider.tiers).toEqual(expected);
+  },
+);
+
 it("does not turn a blocked alias tier into paid Fast during a previous cooldown", async () => {
   const { buildOpenAIProvider } = await loadBundledPluginFacade<{
     buildOpenAIProvider: () => ProviderPlugin;

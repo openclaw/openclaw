@@ -221,12 +221,12 @@ describe("configured speed defaults", () => {
   });
 
   it.each([
-    ["gpt-daybreak-blue-latest", ["default"], true],
-    ["gpt-daybreak-red-latest", ["default", "priority", "ultrafast"], true],
-    ["gpt-daybreak-blue-latest", ["default", "priority", "ultrafast"], "ultrafast"],
+    ["gpt-daybreak-blue-latest", ["default"], { serviceTier: "priority" }],
+    ["gpt-daybreak-red-latest", ["default", "priority", "ultrafast"], { serviceTier: "priority" }],
+    ["gpt-daybreak-blue-latest", ["default", "priority", "ultrafast"], { fastMode: "ultrafast" }],
   ] as const)(
     "rejects a paid speed outside either the alias or the account ceiling on %s",
-    async (id, tiers, fastMode) => {
+    async (id, tiers, extraParams) => {
       const selected = { ...model, id, compat: { supportedServiceTiers: [...tiers] } };
       const before = params.length;
       const send = wrapOpenAIResponsesStream({
@@ -235,7 +235,7 @@ describe("configured speed defaults", () => {
         model: selected,
         streamFn: streamSimple,
         nativeWebSearchAllowedByToolPolicy: false,
-        extraParams: { fastMode },
+        extraParams,
       });
       const message = await (
         await send(selected, { messages: [] }, { apiKey: "synthetic-test-key" })

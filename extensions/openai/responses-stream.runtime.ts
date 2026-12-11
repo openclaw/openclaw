@@ -25,34 +25,8 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         baseUrl: ctx.model.baseUrl,
       })
     : undefined;
-  if (tierPolicy?.enforceDeclaredTiers) {
-    const underlying = ctx.streamFn ?? streamSimple;
-    streamContext = {
-      ...ctx,
-      streamFn: (model, context, options) =>
-        underlying(model, context, {
-          ...options,
-          onPayload: wrapProviderPayloadHook(
-            options?.onPayload,
-            (payload, transformed) => {
-              const tier = asOptionalRecord(transformed ?? payload)?.service_tier;
-              if (
-                (tier === "ultrafast" || tier === "priority") &&
-                !tierPolicy.tiers.includes(tier)
-              ) {
-                throw new Error(
-                  `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
-                );
-              }
-              return transformed;
-            },
-            undefined,
-            true,
-          ),
-        }),
-    };
-  } else if (tierPolicy) {
-    // Resolve each call so timed Auto still expires; explicit API tiers remain operator-owned.
+  const fastAllowed = tierPolicy?.tiers.includes("priority") ?? true;
+  if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
     streamContext = {
       ...ctx,
       extraParams: {
@@ -60,15 +34,56 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         fastMode: () => {
           const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+          if (tierPolicy.enforceDeclaredTiers) {
+            return requested === true ? false : requested;
+          }
           if (requested === undefined) {
             return undefined;
           }
-          if (!tierPolicy.tiers.includes("priority")) {
+          if (!fastAllowed) {
             return false;
           }
           return requested === "ultrafast" ? true : requested;
         },
       },
+    };
+  }
+  if (tierPolicy?.enforceDeclaredTiers) {
+    const underlying = ctx.streamFn ?? streamSimple;
+    streamContext = {
+      ...streamContext,
+      streamFn: (model, context, options) =>
+        underlying(
+          !fastAllowed &&
+            tierPolicy.tiers.includes("ultrafast") &&
+            model.compat !== ctx.model?.compat
+            ? {
+                ...model,
+                compat: { ...model.compat, supportedServiceTiers: [...tierPolicy.tiers] },
+              }
+            : model,
+          context,
+          {
+            ...options,
+            onPayload: wrapProviderPayloadHook(
+              options?.onPayload,
+              (payload, transformed) => {
+                const tier = asOptionalRecord(transformed ?? payload)?.service_tier;
+                if (
+                  (tier === "ultrafast" || tier === "priority") &&
+                  !tierPolicy.tiers.includes(tier)
+                ) {
+                  throw new Error(
+                    `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                  );
+                }
+                return transformed;
+              },
+              undefined,
+              true,
+            ),
+          },
+        ),
     };
   }
   const configuredAccessPrograms = ctx.extraParams?.accessPrograms;
