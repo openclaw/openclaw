@@ -4,8 +4,11 @@ import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
+import { CORE_TOOL_DEFINITIONS } from "./core-tool-facts.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
+import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import {
   buildPluginToolGroups,
   expandPolicyWithPluginGroups,
@@ -93,5 +96,16 @@ export function captureEffectiveChildToolPolicy(params: {
   );
   if (params.inheritedToolAllowlist.length === 0) {
     inheritedToolDenylist?.push("*");
+  } else if (inheritedToolDenylist) {
+    const ordinary = createToolPolicyMatcher(
+      expandPolicyWithPluginGroups(
+        { allow: params.inheritedToolAllowlist, deny: inheritedToolDenylist },
+        buildPluginToolGroups({ tools, toolMeta: getPluginToolMeta }),
+      ),
+    );
+    const exact = createToolExecutionMatcher(params.inheritedToolAllowlist);
+    inheritedToolDenylist.push(
+      ...CORE_TOOL_DEFINITIONS.flatMap(({ id }) => (ordinary(id) && !exact(id) ? [id] : [])),
+    );
   }
 }

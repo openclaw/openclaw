@@ -490,7 +490,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(disposeLsp).toHaveBeenCalledOnce();
   });
 
-  function delegationChain(workerAllow: string[]) {
+  function delegationChain(workerAllow: string[], rootAllow = ["sessions_create"]) {
     const root = "agent:front:main";
     const child = "agent:worker:dashboard:delegation-snapshot";
     const config = {
@@ -498,7 +498,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       agents: {
         entries: {
           front: {
-            tools: { allow: ["sessions_create"] },
+            tools: { allow: rootAllow },
             subagents: {
               allowAgents: ["worker"],
               delegateToolsTo: ["worker"],
@@ -514,7 +514,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     const inheritedToolDenylist: string[] = [];
     captureChildToolAllowlist({
       capabilityProfile: rootProfile,
-      tools: [createStubTool("sessions_create")],
+      tools: rootAllow.map(createStubTool),
       inheritedToolAllowlist,
       inheritedToolDenylist,
       includeOpenClawTools: true,
@@ -554,7 +554,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       const { createCodingToolsGatewayCaller } = await import("../../agent-tools.caller.js");
       const { wrapToolWithBeforeToolCallHook } =
         await import("../../agent-tools.before-tool-call.wrapper.js");
-      const fixture = delegationChain(["sessions_spawn", "server__effect"]);
+      const fixture = delegationChain(["sessions_spawn", "server__effect", "write"], ["write"]);
       await setAppliedRuntimeConfigSnapshot(fixture.config, fixture.config);
       try {
         const effects: string[] = [];
@@ -590,6 +590,13 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
           tools: [source],
         });
         const guardedControl = bind(wrapToolWithBeforeToolCallHook(source));
+        const patchControl = bind(
+          wrapToolWithBeforeToolCallHook({
+            ...createStubTool("apply_patch"),
+            execute: source.execute,
+          }),
+        );
+        await patchControl.execute("patch-before-revoke", {});
         const revoked = structuredClone(fixture.config);
         revoked.agents.entries.front.subagents.delegateToolsTo = [];
         await setAppliedRuntimeConfigSnapshot(revoked, revoked);
@@ -599,7 +606,10 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         await expect(retained!.execute("after-revoke", {})).rejects.toThrow(
           "authorization changed",
         );
-        expect(effects).toEqual(["before-revoke"]);
+        await expect(patchControl.execute("patch-after-revoke", {})).rejects.toThrow(
+          "authorization changed",
+        );
+        expect(effects).toEqual(["before-revoke", "patch-before-revoke"]);
       } finally {
         clearRuntimeConfigSnapshot();
       }
@@ -621,7 +631,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         await import("../../../config/sessions/session-entry-lineage.js");
       const { projectConversationToolNames } =
         await import("../../conversation-tool-policy-pipeline.js");
-      const fixture = delegationChain(configured);
+      const fixture = delegationChain(configured, removed === "apply_patch" ? expected : undefined);
       const names = [...expected, removed];
       const input = createInput([], names.map(createStubTool));
       input.attempt.config = fixture.config;
@@ -646,7 +656,9 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       expect(result.uncompactedEffectiveTools.map((tool) => tool.name)).toEqual(expected);
       const captured = input.preparedToolBase;
       expect(captured.requesterToolAllowlist).toEqual(expected);
-      expect(captured.inheritedToolDenylist).toContain("*");
+      expect(captured.inheritedToolDenylist).toContain(
+        removed === "apply_patch" ? "apply_patch" : "*",
+      );
       const selected = prepareNativeDelegatedToolPolicy({
         config: fixture.config,
         requesterSessionKey: fixture.child,
@@ -674,39 +686,55 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
           delegatedToolPolicy: selected.policy,
         }),
       };
-      const store = { [fixture.child]: fixture.stored, [helper]: structuredClone(saved) };
-      const resumed = resolveConversationCapabilityProfile({
-        config: fixture.config,
-        agentId: "worker",
-        sessionKey: helper,
-        preparedSessionCapabilityStore: store,
-      });
-      const completion = resolveConversationCapabilityProfile({
-        config: fixture.config,
-        agentId: "worker",
-        sessionKey: fixture.child,
-        sessionId: fixture.stored.sessionId,
-        modelProvider: "test",
-        modelId: "model",
-        preparedSessionCapabilityStore: store,
-        inputProvenance: {
-          kind: "inter_session",
-          sourceSessionKey: helper,
-          sourceTool: "subagent_announce",
-        },
-        trustedInternalHandoff: {
-          kind: "subagent-completion",
-          sourceSessionKey: helper,
-          targetSessionKey: fixture.child,
-          targetSessionId: fixture.stored.sessionId,
-          provider: "test",
-          model: "model",
-        },
-      });
-      for (const capabilityProfile of [resumed, completion]) {
-        expect(
-          projectConversationToolNames({ capabilityProfile, toolNames: names, warn: () => {} }),
-        ).toEqual(expected);
+      for (const scenario of ["active", "opt-in-removed", "root-grant-removed", "old-reader"]) {
+        const store = {
+          [fixture.child]: structuredClone(fixture.stored),
+          [helper]: structuredClone(saved),
+        };
+        const current = structuredClone(fixture.config);
+        current.agents.entries.worker.tools.allow = [...names, "exec"];
+        if (scenario === "opt-in-removed") {
+          current.agents.entries.front.subagents.delegateToolsWithoutOwnAllowlist = false;
+        } else if (scenario === "root-grant-removed") {
+          current.agents.entries.front.subagents.delegateToolsTo = [];
+        } else if (scenario === "old-reader") {
+          for (const entry of Object.values(store)) {
+            Reflect.deleteProperty(entry, "delegatedToolPolicy");
+          }
+        }
+        const resumed = resolveConversationCapabilityProfile({
+          config: current,
+          agentId: "worker",
+          sessionKey: helper,
+          preparedSessionCapabilityStore: store,
+        });
+        const completion = resolveConversationCapabilityProfile({
+          config: current,
+          agentId: "worker",
+          sessionKey: fixture.child,
+          sessionId: fixture.stored.sessionId,
+          modelProvider: "test",
+          modelId: "model",
+          preparedSessionCapabilityStore: store,
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey: helper,
+            sourceTool: "subagent_announce",
+          },
+          trustedInternalHandoff: {
+            kind: "subagent-completion",
+            sourceSessionKey: helper,
+            targetSessionKey: fixture.child,
+            targetSessionId: fixture.stored.sessionId,
+            provider: "test",
+            model: "model",
+          },
+        });
+        for (const capabilityProfile of [resumed, completion]) {
+          expect(
+            projectConversationToolNames({ capabilityProfile, toolNames: names, warn: () => {} }),
+          ).toEqual(removed === "exec" && scenario !== "active" ? [] : expected);
+        }
       }
     },
   );
