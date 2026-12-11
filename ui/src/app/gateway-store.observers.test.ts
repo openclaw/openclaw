@@ -149,6 +149,60 @@ describe("createApplicationGateway connection ownership", () => {
     },
   );
 
+  it.each([false, true])("handles a reconnect snapshot acknowledgment (bad=%s)", async (bad) => {
+    vi.useFakeTimers();
+    const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
+    const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
+    ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
+    gateway.start();
+    vi.stubGlobal("crypto", undefined);
+    const plan = (serverCapabilities: string[]) =>
+      buildBrowserGatewayConnectPlan({
+        opts: current().testOptions,
+        connectNonce: "catalog-challenge",
+        connectChallengeTs: 1_800_000_000_000,
+        generation: 1,
+        serverCapabilities,
+        nativeSignal: new AbortController().signal,
+        selectAuth: () => ({}),
+      });
+    const caps = [
+      GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+      GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+    ];
+    const revision = "a".repeat(43);
+    expect((await plan(caps)).params.knownModelCatalogRevision).toBe("");
+    current().testOptions.onHello?.(HELLO);
+    current().testOptions.onEvent?.(
+      createGatewayEvent("models.snapshot", { target: scope, scope, catalog, revision }),
+    );
+    expect(await loadModelCatalog(gateway.snapshot.client!, scope)).toEqual(catalog);
+
+    current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+    expect((await plan(caps)).params.knownModelCatalogRevision).toBe(revision);
+    current().testOptions.onHello?.(HELLO);
+    const fresh = { models: [{ id: "fresh", provider: "fixture", name: "Fresh" }] };
+    current().request.mockResolvedValue(fresh);
+    const read = loadModelCatalog(gateway.snapshot.client!, scope);
+    current().testOptions.onEvent?.(
+      createGatewayEvent("models.snapshot", {
+        target: scope,
+        scope,
+        revision: bad ? "b".repeat(43) : revision,
+        unchanged: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await read).toEqual(bad ? fresh : catalog);
+    expect(
+      current().request.mock.calls.filter(([method]) => method === "models.list"),
+    ).toHaveLength(bad ? 1 : 0);
+    if (bad) {
+      current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+      expect((await plan(caps)).params.knownModelCatalogRevision).toBe("");
+    }
+  });
+
   it("retires a negotiated catalog target before reconnecting to a peer without snapshots", async () => {
     vi.useFakeTimers();
     const scope = { agentId: "main", sessionKey: "agent:main:catalog" };

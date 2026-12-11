@@ -438,6 +438,11 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get knownModelCatalogRevision() {
+        return client === nextClient && nextClient
+          ? metadataObserver.knownRevision(nextClient)
+          : undefined;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(

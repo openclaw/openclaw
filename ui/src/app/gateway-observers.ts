@@ -14,6 +14,8 @@ import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-sta
 import {
   clearModelCatalogCache,
   beginModelCatalogSnapshot,
+  modelCatalogKey,
+  modelCatalogParams,
   publishModelCatalogResult,
   type ModelCatalogRead,
   type ModelCatalogReadScope,
@@ -114,6 +116,16 @@ export function createGatewayMetadataObserver(
 ) {
   let target: ModelCatalogTarget | undefined;
   let read: ModelCatalogRead | undefined;
+  let held:
+    | {
+        client: NonNullable<ApplicationGatewaySnapshot["client"]>;
+        target: string;
+        scope: string;
+        revision: string;
+        catalog: Extract<ModelsSnapshotEvent, { catalog: unknown }>["catalog"];
+      }
+    | undefined;
+  let offered: typeof held;
   const targetKey = (value: ModelCatalogTarget) =>
     JSON.stringify(
       "shortId" in value
@@ -123,10 +135,28 @@ export function createGatewayMetadataObserver(
   return {
     captureTarget(value: ModelCatalogTarget | undefined) {
       target = value;
+      offered = undefined;
       return value;
     },
+    knownRevision(client: NonNullable<ApplicationGatewaySnapshot["client"]>): string | undefined {
+      if (!target) {
+        return undefined;
+      }
+      offered = held?.client === client && held.target === targetKey(target) ? held : undefined;
+      return offered?.revision ?? "";
+    },
     synchronize(previous: ApplicationGatewaySnapshot, next: ApplicationGatewaySnapshot): boolean {
+      if (
+        held &&
+        (next.client !== held.client ||
+          !next.hello ||
+          (next.phase !== "connected" && next.phase !== "reconnecting") ||
+          (next.phase === "reconnecting" && offered !== undefined))
+      ) {
+        held = undefined;
+      }
       if (next.phase !== "connected") {
+        offered = undefined;
         target = undefined;
         read = undefined;
       }
@@ -184,10 +214,14 @@ export function createGatewayMetadataObserver(
       // SAFETY: The negotiated authenticated snapshot carries ModelsSnapshotEvent.
       const publication = event.payload as ModelsSnapshotEvent;
       if (
-        !("catalog" in publication) ||
         !target ||
+        !publication?.target ||
+        !publication.scope ||
         targetKey(target) !== targetKey(publication.target)
       ) {
+        held = offered = undefined;
+        currentRead.cache.snapshot?.release();
+        read = undefined;
         return undefined;
       }
       read = undefined;
@@ -198,8 +232,39 @@ export function createGatewayMetadataObserver(
             publication.scope.agentId,
           )
         : publication.scope;
-      const accepted = publishModelCatalogResult(currentRead, scope, publication.catalog);
-      return accepted ? { ...event, payload: { ...publication, scope } } : undefined;
+      const scopeKey = modelCatalogKey(modelCatalogParams(scope));
+      const receipt = offered;
+      offered = undefined;
+      const catalog =
+        "unchanged" in publication
+          ? publication.unchanged === true &&
+            !("catalog" in publication) &&
+            receipt &&
+            receipt.client === host.client &&
+            receipt.revision === publication.revision &&
+            receipt.scope === scopeKey
+            ? structuredClone(receipt.catalog)
+            : undefined
+          : publication.catalog;
+      held = undefined;
+      if (!catalog || !Array.isArray(catalog.models)) {
+        currentRead.cache.snapshot?.release();
+        return undefined;
+      }
+      const accepted = publishModelCatalogResult(currentRead, scope, catalog);
+      if (!accepted) {
+        return undefined;
+      }
+      if (host.client && publication.revision && /^[A-Za-z0-9_-]{43}$/.test(publication.revision)) {
+        held = {
+          client: host.client,
+          target: targetKey(target),
+          scope: scopeKey,
+          revision: publication.revision,
+          catalog: structuredClone(catalog),
+        };
+      }
+      return { ...event, payload: { target: publication.target, scope, catalog } };
     },
   };
 }

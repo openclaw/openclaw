@@ -83,6 +83,7 @@ export type GatewayBrowserConnectOptions = {
   instanceId?: string;
   scopes?: string[];
   modelCatalog?: ConnectParams["modelCatalog"];
+  knownModelCatalogRevision?: string;
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -284,6 +285,9 @@ export async function buildBrowserGatewayConnectPlan({
         // Reading the target reserves its bootstrap wait, so negotiate support first.
         get modelCatalog() {
           return opts.modelCatalog;
+        },
+        get knownModelCatalogRevision() {
+          return opts.knownModelCatalogRevision;
         },
         serverCapabilities,
         caps: [
