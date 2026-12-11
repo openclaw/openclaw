@@ -44,6 +44,9 @@ export function withBrowserProfileCapabilities(
         if ("error" in profileCtx) {
           return jsonError(res, profileCtx.status, profileCtx.error);
         }
+        const body =
+          // SAFETY: The condition admits only non-null objects; kind is narrowed before use.
+          req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
         const control = browserControlPages(ctx.state(), profileCtx.profile);
         if (
           path !== "/control" &&
@@ -60,9 +63,7 @@ export function withBrowserProfileCapabilities(
         if (
           pending &&
           (path === "/operator/input" || path === "/act") &&
-          (!control?.privateSignIn?.view ||
-            (req.body as { targetId?: unknown } | null)?.targetId !==
-              control.privateSignIn.privateTargetId)
+          (!control?.privateSignIn?.view || body.targetId !== control.privateSignIn.privateTargetId)
         ) {
           return jsonError(res, 409, "Wait for the private sign-in window.");
         }
@@ -71,9 +72,6 @@ export function withBrowserProfileCapabilities(
           req.signal = req.signal ? AbortSignal.any([req.signal, observation]) : observation;
         }
         const engine = resolveBrowserEngine(profileCtx.profile.engine);
-        const body =
-          // SAFETY: The condition admits only non-null objects; kind is narrowed before use.
-          req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
         if (
           !engine.supportsRequest({
             path,

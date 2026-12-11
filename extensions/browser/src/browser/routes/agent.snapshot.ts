@@ -712,8 +712,8 @@ export function registerBrowserAgentSnapshotRoutes(
           return await publishSnapshot(() => resolved);
         },
       });
-    } catch (error) {
-      handleRouteError(res, error);
+    } catch (err) {
+      handleRouteError(res, err);
     }
   });
 }

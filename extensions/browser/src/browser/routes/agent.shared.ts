@@ -277,7 +277,8 @@ export async function withRouteTabContext<T>(
             cdpPolicy,
             signal,
             assertCurrentUrlAllowed,
-            timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+            timeoutMs:
+              params.snapshotSelection?.timeoutMs ?? params.ctx.state().resolved.actionTimeoutMs,
           });
           if (assertCurrent) {
             await assertCurrent();

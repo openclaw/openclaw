@@ -91,9 +91,10 @@ and network diagnostics are unavailable to the agent on the signed-in tab.
 Sites that need other browser storage or a sign-in popup may require a different
 login method.
 
-Private sign-in requires a locally managed Chromium browser with a direct connection. It protects
-OpenClaw’s browser tools. The website controls what it displays on the page you hand back. An agent with shell access on the computer running
-Chrome has independent access to that computer.
+Private sign-in requires a locally managed Chromium browser with a direct
+connection. It protects OpenClaw’s browser tools. The website controls what
+it displays on the page you hand back. **An agent with shell access on the
+computer running Chrome is outside this privacy boundary.**
 
 ### When to use it
 

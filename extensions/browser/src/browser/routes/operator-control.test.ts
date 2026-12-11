@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveBrowserConfig } from "../config.js";
-import {
-  beginBrowserPrivateSignIn,
-  releaseBrowserOperatorControl,
-  requestBrowserLogin,
-} from "../operator-control.js";
+import { beginBrowserPrivateSignIn, requestBrowserLogin } from "../operator-control.js";
 import { createBrowserRouteContext, type BrowserServerState } from "../server-context.js";
 import { createBrowserRouteDispatcher } from "./dispatcher.js";
 
@@ -68,7 +64,6 @@ describe("browser operator control", () => {
       ] as const) {
         await expect(dispatcher.dispatch({ method, path })).resolves.toMatchObject({ status: 409 });
       }
-      releaseBrowserOperatorControl(context.state(), profile, "other");
       operator.disconnect();
       await expect(completion).resolves.toBe("cancelled");
     } finally {
