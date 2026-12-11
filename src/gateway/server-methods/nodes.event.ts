@@ -10,6 +10,7 @@ import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store
 import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-observation.js";
 import { pairingBindingForSession } from "../node-registry-pairing.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
+import { refreshWorkerProcessCustody } from "../worker-environments/worker-process-custody.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
@@ -112,6 +113,15 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
                 ["ready", "idle", "attached"].includes(environment.state)
               ) {
                 const { sessionKey, agentId } = placement;
+                try {
+                  await refreshWorkerProcessCustody(context.workerEnvironmentService, input, () =>
+                    observation.assertCurrent(),
+                  );
+                } catch (error) {
+                  context.logGateway.warn(
+                    `Remote process custody remains retained: ${String(error)}`,
+                  );
+                }
                 context.broadcast(
                   "sessions.processes.changed",
                   { sessionKey, agentId },

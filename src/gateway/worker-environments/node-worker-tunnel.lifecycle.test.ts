@@ -9,7 +9,15 @@ import {
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  captureExecRequestOwners,
+  getExecRequestAccessLossLineage,
+  withExecRequestTurn,
+  type ExecRequestOwner,
+  type ExecRequestWorkerTarget,
+} from "../../infra/exec-request-context.js";
+import {
   NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_WORKER_PROCESSES_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT,
   NODE_WORKER_SUPERVISOR_CANCEL_COMMAND as CANCEL_LAUNCH,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND as LAUNCH,
@@ -17,7 +25,11 @@ import {
 } from "../../infra/node-commands.js";
 import { resolveNodeWorkerLaunchToolNames } from "../../infra/node-runner-inventory.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
+import { bindPluginWorkAccessPolicy } from "../../plugins/work-access-policy-registration.js";
+import type { PluginWorkAccessLifetime } from "../../plugins/work-access-policy.types.js";
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
+import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
 import {
   nodeWorkerPlanHash,
   parseNodeWorkerEnvironmentStopInput,
@@ -29,7 +41,10 @@ import {
   parseNodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecInput,
 } from "../../worker/node-workspace-protocol.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
+import { bindWorkAccessStopOwner } from "../work-access-stop-owner.js";
 import {
   createNodeWorkerLaunchAdapter,
   measureNodeWorkerLaunchBytes,
@@ -153,6 +168,114 @@ function turnClaim(launchPlan = plan()) {
 }
 
 describe("node worker tunnel lifetime", () => {
+  it("retains a resource-dependent remote source until requester processes settle", async () => {
+    (await currentNodeHost()).requesterProcessStop = 1;
+    let retained = true;
+    const processCalls: unknown[] = [];
+    nodeTransport.invoke = withWorkspaceDrain(async (request) => {
+      if (request.command === STOP_ENVIRONMENT) {
+        return nullReply;
+      }
+      expect(request.command).toBe(NODE_WORKER_PROCESSES_COMMAND);
+      const input = request.params as {
+        operation: { action: string; runId?: string; requester: { profileId?: string } };
+      };
+      processCalls.push(input.operation);
+      if (input.operation.action === "stop-requester") {
+        retained = false;
+        return { ok: true, payloadJSON: JSON.stringify({ requested: true }) };
+      }
+      return {
+        ok: true,
+        payloadJSON: JSON.stringify({
+          requesters: retained ? [{ runId: "run-1", requester: { profileId: "person" } }] : [],
+        }),
+      };
+    });
+    const manager = createManager({
+      launchNodeWorker: async (request) => completedReceipt(request.input),
+    });
+    const handle = await manager.start(startRequest());
+    const placement = {
+      state: "active" as const,
+      executionMode: "worker-turn" as const,
+      generation: 4,
+      environmentId: record.environmentId,
+      activeOwnerEpoch: record.ownerEpoch,
+      sessionId: "session-1",
+      agentId: "main",
+      sessionKey: "agent:main:remote",
+    };
+    const binding = {
+      environmentId: placement.environmentId,
+      ownerEpoch: placement.activeOwnerEpoch,
+      sessionId: placement.sessionId,
+      placementGeneration: placement.generation,
+    };
+    const context = {
+      getRuntimeConfig: () => ({}),
+      logGateway: { warn() {}, info() {} },
+      workerSessionPlacementService: {
+        listAsync: async () => [placement],
+        prepareRuntimeRefresh: async () => ({ placement, assertCurrent() {}, release() {} }),
+      },
+      workerEnvironmentService: {
+        observeProcesses: (
+          input: Parameters<typeof manager.observeProcesses>[0],
+          assertCurrent: () => void,
+        ) =>
+          manager.observeProcesses(
+            { ...input, expectedBundleHash: record.bootstrapReceipt!.bundleHash },
+            assertCurrent,
+          ),
+      },
+    } as unknown as GatewayRequestContext;
+    bindWorkAccessStopOwner(context, (selection) => stopWorkStartedBy(context, selection));
+    const instance = createOwnedTestInstance("remote-resource");
+    let access!: PluginWorkAccessLifetime<{ resource: string }>;
+    bindPluginWorkAccessPolicy<{ resource: string }>(
+      {
+        version: 1,
+        bindLifetime: (value) => {
+          access = value;
+        },
+      },
+      instance,
+      () => context,
+    );
+    const identity = { runId: "run-1", sessionId: placement.sessionId };
+    const target: ExecRequestWorkerTarget = {
+      runId: identity.runId,
+      requester: { profileId: "person" },
+      placement,
+    };
+    let ref!: WeakRef<ExecRequestOwner>;
+    const retainedOwners = new Set<ExecRequestOwner>();
+    await withExecRequestTurn({ identity }, async () => {
+      const owner = captureExecRequestOwners(identity)![0]!;
+      retainedOwners.add(owner);
+      getExecRequestAccessLossLineage(owner).remoteTargets.set("original-worker-launch", target);
+      access.attach({ resource: "private" });
+      ref = new WeakRef(owner);
+      await launchTurn(handle);
+    });
+    await manager.refreshProcessCustody(binding, () => {});
+    await expectLiveObjects([ref], 1);
+    await expect(access.stopLostAccess(() => true, "access-removed")).resolves.toEqual({
+      status: "stopped",
+    });
+    expect(processCalls).toContainEqual({
+      action: "stop-requester",
+      requester: { profileId: "person" },
+      runId: "run-1",
+    });
+    await manager.refreshProcessCustody(binding, () => {});
+    expect(getExecRequestAccessLossLineage(ref.deref()!).remoteTargets.size).toBe(0);
+    retainedOwners.clear();
+    await expectCollected(ref);
+    await handle.stop();
+  });
+
   it.each([
     {
       code: "INVALID_REQUEST",

@@ -23,6 +23,12 @@ const readOnly = () =>
 export type Partition = Exclude<Scope, { visibility: "sample" }>;
 /** Who is asking, and for which partition of their effective store. */
 export type Principal = { agentId: string; scope: Partition };
+export type KnowledgeAccessFacts = { sessionKey: string; access: GrantAccess };
+export type PrincipalResolver<P extends Principal = Principal> = (() => P) & {
+  prepareAgent?(): string;
+  assertActive?(): void;
+  facts?(principal: P): KnowledgeAccessFacts | undefined;
+};
 /** Resolved, live-checked access. `agentId` is the effective agent (reader and
  * writer); the store is chosen by membership, never by the caller. */
 export type VaultAccess = Principal & {
@@ -41,11 +47,6 @@ export type MemoryPrincipal = Principal & { healthOnly: boolean; sessionPrivate:
 const OPERATOR_READ = new Set(["operator.read", "operator.write", "operator.admin"]),
   OPERATOR_WRITE = new Set(["operator.write", "operator.admin"]);
 
-/** Resolve a feature invocation to a principal. No payload field participates:
- * tools use the host-minted memory audience and the owner's grants;
- * operators use `operatorAgent`, which the service chooses (the default agent or
- * an operator-only selector). The returned function re-evaluates live authority,
- * grants included, on every call. */
 export function featurePrincipal(
   context: FeatureInvocationContext,
   operatorRead: boolean,
@@ -53,8 +54,17 @@ export function featurePrincipal(
   operatorAgent: string | undefined,
   grants: GrantLookup,
   requiredVisibility?: "private",
-): () => Principal {
-  return () => {
+): PrincipalResolver {
+  const assertActive = () => {
+    if (context.source === "tool") {
+      context.signal?.throwIfAborted();
+      context.tool.assertInvocationCurrent?.();
+      context.tool.assertMemoryAudienceCurrent?.();
+    } else if (context.source === "session-action") {
+      context.action.client?.assertCurrent?.();
+    }
+  };
+  const resolve = (): Principal => {
     if (context.source === "session-action") {
       const { client, sessionKey } = context.action;
       if (!operatorRead || !client?.connId || !client.scopes.some((s) => OPERATOR_READ.has(s))) {
@@ -106,6 +116,31 @@ export function featurePrincipal(
     }
     return principal;
   };
+  return Object.assign(resolve, {
+    prepareAgent: () => {
+      assertActive();
+      if (context.source === "tool") {
+        if (typeof context.tool.assertInvocationCurrent !== "function") {
+          throw denied();
+        }
+        if (!context.tool.memoryAudience) {
+          throw noAudience();
+        }
+        return context.tool.memoryAudience.agentId;
+      }
+      if (!operatorAgent) {
+        return resolve().agentId;
+      }
+      return operatorAgent;
+    },
+    assertActive,
+    facts: (principal: Principal): KnowledgeAccessFacts | undefined => {
+      const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
+      return audience?.kind === "conversation" && principal.scope.visibility === "private"
+        ? { sessionKey: audience.sessionKey, access: write ? "read-write" : "read" }
+        : undefined;
+    },
+  });
 }
 
 /** The owner's grant for a tool invocation's conversation, if any. */
@@ -117,10 +152,6 @@ export function toolGrant(
   return audience?.kind === "conversation" ? grants(audience.sessionKey) : undefined;
 }
 
-// A conversation reads, or writes, the private partition only when the owner
-// granted it that access; otherwise it keeps its own conversation partition.
-// Revoking or narrowing a grant changes this result, so pinned principals
-// (pinPrincipal) fence work already in flight.
 function audiencePrincipal(
   audience: MemoryAudience | undefined,
   grants: GrantLookup,
@@ -155,21 +186,40 @@ export function memoryPrincipal(
   operatorRead: boolean,
   purpose: "default" | "status" | "cli" | undefined,
   grants: GrantLookup,
-): () => MemoryPrincipal {
-  if (!context.authority) {
+): PrincipalResolver<MemoryPrincipal> {
+  if (!context.authority || typeof context.assertCurrent !== "function") {
     throw denied();
   }
-  return () => {
-    if (typeof context.assertCurrent !== "function") {
+  const caller = context.authority;
+  const audience = caller.kind === "session" ? caller.audience : undefined;
+  if (caller.kind === "host") {
+    if (purpose !== "status") {
+      throw denied();
+    }
+  } else if (caller.kind === "operator") {
+    if (!operatorRead || !caller.connId || !caller.scopes.some((s) => OPERATOR_READ.has(s))) {
+      throw denied();
+    }
+  } else if (caller.kind !== "session" || caller.sandboxed) {
+    throw denied();
+  } else if (!audience) {
+    throw noAudience();
+  } else if (audience.agentId !== requestedAgent) {
+    throw denied();
+  }
+  const assertActive = () => {
+    if (
+      context.authority !== caller ||
+      (caller.kind === "session" && caller.audience !== audience)
+    ) {
       throw denied();
     }
     context.signal?.throwIfAborted();
     context.assertCurrent();
-    const caller = context.authority;
+  };
+  const resolve = (): MemoryPrincipal => {
+    assertActive();
     if (caller.kind === "host") {
-      if (purpose !== "status") {
-        throw denied();
-      }
       // The scope is internal to validation; this lease cannot release content.
       return {
         agentId: requestedAgent,
@@ -179,9 +229,6 @@ export function memoryPrincipal(
       };
     }
     if (caller.kind === "operator") {
-      if (!operatorRead || !caller.connId || !caller.scopes.some((s) => OPERATOR_READ.has(s))) {
-        throw denied();
-      }
       return {
         agentId: requestedAgent,
         scope: { visibility: "private" },
@@ -189,22 +236,25 @@ export function memoryPrincipal(
         sessionPrivate: false,
       };
     }
-    // Background host calls are not session delegation. Session identity is a
-    // host-minted audience; providers consume it without reconstructing lineage.
-    if (caller.kind !== "session" || caller.sandboxed) {
-      throw denied();
-    }
-    // Provider calls only read.
-    const principal = audiencePrincipal(caller.audience, grants, false);
-    if (principal.agentId !== requestedAgent) {
-      throw denied();
-    }
+    const principal = audiencePrincipal(audience, grants, false);
     return {
       ...principal,
       healthOnly: false,
       sessionPrivate: principal.scope.visibility === "private",
     };
   };
+  return Object.assign(resolve, {
+    prepareAgent: () => {
+      assertActive();
+      return requestedAgent;
+    },
+    assertActive,
+    facts: (principal: MemoryPrincipal): KnowledgeAccessFacts | undefined => {
+      return audience?.kind === "conversation" && principal.scope.visibility === "private"
+        ? { sessionKey: audience.sessionKey, access: "read" }
+        : undefined;
+    },
+  });
 }
 
 /** Scheduled maintenance acts on one store partition with no session,
@@ -236,18 +286,14 @@ export function assertCallerCurrent(context: FeatureInvocationContext): void {
   context.action.client.assertCurrent();
 }
 
-/** Pin a principal: later checks fail if live authority now resolves differently. */
-export function pinPrincipal<P extends Principal>(
-  resolve: () => P,
-): { principal: P; assertSame(): void } {
-  const principal = resolve(),
-    identity = JSON.stringify(principal);
+export function admitPrincipal<P extends Principal>(
+  resolve: PrincipalResolver<P>,
+): { principal: P; assertActive(): void } {
+  const principal = resolve();
   return {
     principal,
-    assertSame() {
-      if (JSON.stringify(resolve()) !== identity) {
-        throw denied();
-      }
+    assertActive() {
+      resolve.assertActive?.();
     },
   };
 }

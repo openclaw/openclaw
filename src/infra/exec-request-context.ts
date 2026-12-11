@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   isAgentRunDirectAbortReason,
@@ -5,6 +6,8 @@ import {
 } from "../agents/run-termination.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
+import type { PluginJsonValue } from "../plugins/host-hook-json.js";
+import { ownerContext } from "../sessions/session-controller.owner-context.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createAbortError } from "./abort-signal.js";
@@ -66,6 +69,29 @@ export type ExecRequestOwner = {
   cleanupUncertain: boolean;
 };
 
+export type ExecRequestWorkerTarget = Readonly<{
+  requester?: StartedWorkRequester;
+  runId: string;
+  placement: Readonly<
+    Pick<
+      import("../gateway/worker-environments/placement-record.js").WorkerSessionPlacementRecord,
+      | "state"
+      | "generation"
+      | "environmentId"
+      | "activeOwnerEpoch"
+      | "sessionId"
+      | "agentId"
+      | "sessionKey"
+    >
+  >;
+}>;
+
+export type ExecRequestAccessLossLineage = {
+  readonly remoteTargets: Map<string, ExecRequestWorkerTarget>;
+  readonly owners: Set<WeakRef<ExecRequestOwner>>;
+  readonly facts: Map<object, Map<string, PluginJsonValue>>;
+};
+
 type ExecRequestTurn = {
   identity: ExecRequestIdentity;
   owners: readonly ExecRequestOwner[];
@@ -76,6 +102,7 @@ type ExecRequestTurn = {
 const state = resolveGlobalSingleton(Symbol.for("openclaw.execRequestContext"), () => ({
   context: new AsyncContext<ExecRequestTurn>(Symbol.for("openclaw.execRequestContext.turn")),
   turns: new Set<ExecRequestTurn>(),
+  lineages: new WeakMap<ExecRequestOwner, ExecRequestAccessLossLineage>(),
 }));
 const EVENT_OWNERS = Symbol.for("openclaw.execRequestEventOwners");
 type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
@@ -138,9 +165,16 @@ export function bindExecRequestTurn(
 /** Opaque request ancestry retained by work admitted through a host capability. */
 export type ExecRequestCustody = Readonly<OwnedEvent>;
 
-function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+function createExecRequestOwner(
+  identity: ExecRequestIdentity,
+  accessLossLineage: ExecRequestAccessLossLineage = {
+    owners: new Set(),
+    facts: new Map(),
+    remoteTargets: new Map(),
+  },
+): ExecRequestOwner {
   const controller = new AbortController();
-  return {
+  const owner: ExecRequestOwner = {
     identity: Object.freeze({ ...identity }),
     turnRunIds: new Set(identity.runId ? [identity.runId] : []),
     controller,
@@ -148,6 +182,43 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     pendingProcesses: new Map(),
     cleanupUncertain: false,
   };
+  state.lineages.set(owner, accessLossLineage);
+  accessLossLineage.owners.add(new WeakRef(owner));
+  return owner;
+}
+
+export function getExecRequestAccessLossLineage(
+  owner: ExecRequestOwner,
+): ExecRequestAccessLossLineage {
+  let lineage = state.lineages.get(owner);
+  if (!lineage) {
+    lineage = { owners: new Set([new WeakRef(owner)]), facts: new Map(), remoteTargets: new Map() };
+    state.lineages.set(owner, lineage);
+  }
+  return lineage;
+}
+
+export function currentExecRequestOwners(): readonly ExecRequestOwner[] | undefined {
+  return state.context.getStore()?.owners;
+}
+
+export function captureExecRequestContext(): <T>(run: () => T) => T {
+  const turn = state.context.getStore();
+  return turn ? (run) => state.context.run(turn, run) : (run) => run();
+}
+
+export function withExecRequestInvocation<T>(
+  identity: ExecRequestIdentity,
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (state.context.getStore()) {
+    return run();
+  }
+  return withExecRequestTurn(
+    { identity: { ...identity, runId: identity.runId ?? randomUUID() }, abortSignal: signal },
+    run,
+  );
 }
 
 /** Explicit services retain their requester with a lifetime independent of ordinary Stop. */
@@ -155,7 +226,7 @@ export function forkExecRequestOwners(
   owners: readonly ExecRequestOwner[] | undefined,
 ): readonly ExecRequestOwner[] | undefined {
   return owners?.map((owner) => {
-    const fork = createExecRequestOwner(owner.identity);
+    const fork = createExecRequestOwner(owner.identity, getExecRequestAccessLossLineage(owner));
     if (owner.signal.aborted) {
       fork.controller.abort(owner.signal.reason);
     }
@@ -322,6 +393,7 @@ export async function withExecRequestTurn<T>(
     /** The owners came from another request's events; hooks then report them as ancestry. */
     continues?: boolean;
     abortSignal?: AbortSignal;
+    bindCustody?: (custody: ExecRequestCustody) => void;
   },
   run: () => Promise<T>,
 ): Promise<T> {
@@ -336,6 +408,12 @@ export async function withExecRequestTurn<T>(
     if (params.identity.runId) {
       owner.turnRunIds.add(params.identity.runId);
     }
+  }
+  const custody = Object.freeze({ [EVENT_OWNERS]: Object.freeze([...owners]) });
+  params.bindCustody?.(custody);
+  const source = ownerContext.getStore()?.sourceInput?.sourceAdapter;
+  if (source) {
+    bindExecRequestCustody(source, custody);
   }
   const turn = {
     identity,
@@ -389,8 +467,21 @@ export function withExecRequestOwners<T extends object>(
 }
 
 export function readExecRequestOwners(value: object): readonly ExecRequestOwner[] | undefined {
-  // SAFETY: withExecRequestOwners is the only symbol writer; JSON input cannot carry it.
   return (value as OwnedEvent)[EVENT_OWNERS];
+}
+
+export function bindExecRequestCustody(value: object, custody: ExecRequestCustody): void {
+  Object.defineProperty(value, EVENT_OWNERS, {
+    value: custody[EVENT_OWNERS],
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+export function readExecRequestCustody(value: object): ExecRequestCustody | undefined {
+  const owners = readExecRequestOwners(value);
+  return owners?.length ? Object.freeze({ [EVENT_OWNERS]: owners }) : undefined;
 }
 
 export function execRequestAbortSignal(

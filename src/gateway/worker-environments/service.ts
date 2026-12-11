@@ -54,6 +54,7 @@ import type {
   WorkerEnvironmentTransitionPatch as TransitionPatch,
 } from "./store.js";
 import { joinWorkerTunnelStops, WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { bindWorkerProcessCustodyOwner } from "./worker-process-custody.js";
 import { createWorkerTurnRpc } from "./worker-turn-rpc.js";
 
 export function createWorkerEnvironmentService(options: WorkerEnvironmentServiceOptions) {
@@ -783,6 +784,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     start,
     stop,
   };
+  bindWorkerProcessCustodyOwner(service, async (binding, assertCurrent) => {
+    await options.nodeTunnelManager?.refreshProcessCustody(binding, assertCurrent);
+  });
   registerWorkerInferenceSessionControl(service, inference);
   return service;
 }

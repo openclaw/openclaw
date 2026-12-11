@@ -25,7 +25,7 @@ import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
-import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { bindExecRequestCustody, withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
@@ -580,6 +580,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   turnKind: admission.sourceRef.adapter.turnKind,
                 },
                 abortSignal: activeRunAbort.controller.signal,
+                bindCustody: (custody) => {
+                  bindExecRequestCustody(admission.sourceRef.adapter, custody);
+                },
               },
               () =>
                 retryDispatch(() =>

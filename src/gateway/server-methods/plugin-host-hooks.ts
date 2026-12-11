@@ -30,9 +30,9 @@ import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
+import { withGatewayRequestExecCustody } from "./request-exec-custody.js";
 import type { RespondFn } from "./response-types.js";
 import { respondError } from "./response.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -183,29 +183,32 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               return;
             }
           }
+          const payload = params.payload;
           handlerStartedAt = performance.now();
-          const result = await registration.action.handler({
-            pluginId,
-            actionId,
-            ...(sessionKey ? { sessionKey } : {}),
-            ...(sessionOwner?.ok ? { agentId: sessionOwner.agentId } : {}),
-            ...(params.payload !== undefined ? { payload: params.payload } : {}),
-            client: {
-              ...(client?.connId ? { connId: client.connId } : {}),
-              scopes: [...scopes],
-              // Live policy, not snapshots: role config and the profile roster can
-              // change while an awaited action runs, and handlers check right before effects.
-              allowsAgent: (agentId: string) => {
-                const roleAgents = resolveOperatorRoleAgents(
-                  client ?? null,
-                  context.getRuntimeConfig(),
-                );
-                return !roleAgents || roleAgents.includes(agentId);
+          const result = await withGatewayRequestExecCustody(options, async (assertCurrent) =>
+            registration.action.handler({
+              pluginId,
+              actionId,
+              ...(sessionKey ? { sessionKey } : {}),
+              ...(sessionOwner?.ok ? { agentId: sessionOwner.agentId } : {}),
+              ...(payload !== undefined ? { payload } : {}),
+              client: {
+                ...(client?.connId ? { connId: client.connId } : {}),
+                scopes: [...scopes],
+                // Live policy, not snapshots: role config and the profile roster can
+                // change while an awaited action runs, and handlers check right before effects.
+                allowsAgent: (agentId: string) => {
+                  const roleAgents = resolveOperatorRoleAgents(
+                    client ?? null,
+                    context.getRuntimeConfig(),
+                  );
+                  return !roleAgents || roleAgents.includes(agentId);
+                },
+                isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
+                assertCurrent,
               },
-              isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
-              assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
-            },
-          });
+            }),
+          );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;
           if (result !== undefined && !isRecord(result)) {

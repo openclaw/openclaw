@@ -130,6 +130,7 @@ it("entry registers without reading the host runtime, as CLI metadata loading re
     registerMemoryCapability(c: any) {
       capability = c;
     },
+    registerWorkAccessPolicy() {},
     registerService: stopAtTestEnd,
     ...sessionActions(),
     registerTool() {},

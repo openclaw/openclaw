@@ -1,16 +1,41 @@
-// Worker-thread entry for the store registry. Registry SQLite and store
-// provisioning file work run here, never on the Gateway main thread.
-import { parentPort, workerData } from "node:worker_threads";
+import type { SqliteWorkerBackend } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { usePluginFilesLocation, type PluginFilesLocation } from "./plugin-files.js";
-import { installWorkerSdkResolver } from "./worker-sdk-resolver.js";
+import type { RegistryOperations } from "./registry-host.js";
+import { StoreRegistry, type RegistrySnapshot } from "./store-registry.js";
 
-// SAFETY: registry-client.ts constructs this worker with exactly this workerData shape.
-const data = workerData as {
-  sdk: Record<string, string>;
+export function createSqliteWorkerBackend(input: {
   files: PluginFilesLocation;
   stateRoot: string;
-};
-installWorkerSdkResolver(data.sdk);
-usePluginFilesLocation(data.files);
-const { serveRegistry } = await import("./registry-host.js");
-serveRegistry(parentPort!, data.stateRoot);
+}): SqliteWorkerBackend<RegistryOperations> {
+  usePluginFilesLocation(input.files);
+  const registry = new StoreRegistry(input.stateRoot);
+  const published = (snapshot: RegistrySnapshot) => ({ value: snapshot, snapshot });
+  return {
+    execute(command) {
+      switch (command.type) {
+        case "snapshot":
+          return published(registry.snapshot(...command.input));
+        case "provision":
+          return published(registry.provision(...command.input));
+        case "adopt":
+          return published(registry.adopt(...command.input));
+        case "reconcile":
+          return published(registry.reconcile(...command.input));
+        case "begin":
+          return published(registry.begin(...command.input));
+        case "settle":
+          return published(registry.settle(...command.input));
+        case "label":
+          return published(registry.label(...command.input));
+        case "grant":
+          return published(registry.grant(...command.input));
+        case "operation":
+          return { value: registry.operation(...command.input) };
+        case "maintenance":
+          return { value: registry.maintenance(...command.input) };
+      }
+      throw new Error("Unknown Knowledge registry operation");
+    },
+    close: () => registry.close(),
+  };
+}

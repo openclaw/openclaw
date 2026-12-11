@@ -179,7 +179,7 @@ export function createKnowledgeService(
   /** Handlers bound to one operator viewing selection. Tools always resolve
    * their store from the host audience; `agent` only applies to operators. */
   const storeHandlers = (agent?: string): StoreHandlers => {
-    const withStore = async <T>(
+    const use = async <T>(
       context: FeatureInvocationContext,
       mode: "read" | "write" | "progress",
       work: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
@@ -207,36 +207,31 @@ export function createKnowledgeService(
         }
         throw new Error(opened.message);
       }
-      const access = {
-        ...opened.access,
-        ...(context.source === "tool" &&
-        context.tool.sessionKey &&
-        context.tool.sessionId &&
-        context.toolCallId
-          ? {
-              activity: {
-                sessionKey: context.tool.sessionKey,
-                sessionId: context.tool.sessionId,
-                toolCallId: context.toolCallId,
-                operation: "knowledge",
-                at: new Date().toISOString(),
-              },
-            }
-          : {}),
-      };
-      const result = await work(opened.runtime, access);
-      if (mode === "write" && opened.access.scope.visibility === "private") {
-        opened.runtime.client.invalidate();
-      }
-      return result;
+      return opened.runtime.admit(opened.admit, async (admitted) => {
+        const access = {
+          ...admitted,
+          ...(context.source === "tool" &&
+          context.tool.sessionKey &&
+          context.tool.sessionId &&
+          context.toolCallId
+            ? {
+                activity: {
+                  sessionKey: context.tool.sessionKey,
+                  sessionId: context.tool.sessionId,
+                  toolCallId: context.toolCallId,
+                  operation: "knowledge",
+                  at: new Date().toISOString(),
+                },
+              }
+            : {}),
+        };
+        const result = await work(opened.runtime, access);
+        if (mode === "write" && access.scope.visibility === "private") {
+          opened.runtime.client.invalidate();
+        }
+        return result;
+      });
     };
-    const use: typeof withStore = (context, mode, work, options) =>
-      withStore(
-        context,
-        mode,
-        (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
-        options,
-      );
     // A plain storage call: one worker operation in the resolved store.
     const call =
       <Op extends keyof StorageOperations, I = unknown>(
@@ -391,7 +386,7 @@ export function createKnowledgeService(
           selection,
           finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
         );
-        const result = await withStore(
+        const result = await use(
           context,
           learning ? "write" : "progress",
           async (runtime, access) => {
@@ -417,84 +412,82 @@ export function createKnowledgeService(
                 context.signal,
               );
             }
-            return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<string>(
-                { namespace: "memory-import-progress", retention: "retained" },
-                { assertCurrent: access.assertCurrent },
-              );
-              const key = (path: string) =>
-                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
-              if (finishing) {
-                const { path, sha256 } = finishing.file;
-                const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
-                  return { completed: [path], unchanged: true as const };
-                }
+            const progress = api.runtime.state.openKeyedStoreV2<string>(
+              { namespace: "memory-import-progress", retention: "retained" },
+              { assertCurrent: access.assertCurrent },
+            );
+            const key = (path: string) =>
+              JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+            if (finishing) {
+              const { path, sha256 } = finishing.file;
+              const sourceKey = key(path);
+              if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                return { completed: [path], unchanged: true as const };
+              }
+              if (
+                !learning &&
+                !reviewReason &&
+                path !== "DREAMS.md" &&
+                hasMemorySourceSelection(selection)
+              ) {
+                throw new Error(
+                  `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
+                );
+              }
+              let counts;
+              if (learning) {
+                const requestId = publicationRequestId(
+                  canonical(["memory-import", sourceKey, sha256, learning]),
+                );
+                const saved = await runtime.client.call("remember", access, {
+                  value: { ...learning, attribution: path, requestId },
+                });
                 if (
-                  !learning &&
-                  !reviewReason &&
-                  path !== "DREAMS.md" &&
-                  hasMemorySourceSelection(selection)
+                  saved.items.length !== learning.items.length ||
+                  (saved.receipt && saved.receipt.state !== "published")
                 ) {
                   throw new Error(
-                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
+                    `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
                   );
                 }
-                let counts;
-                if (learning) {
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
-                  });
-                  if (
-                    saved.items.length !== learning.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
-                  ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
-                    );
-                  }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
-                }
-                if (finishing.operation === "save") {
-                  return { completed: [], ...counts };
-                }
-                await progress.register(sourceKey, finishing.file.sha256);
-                return {
-                  completed: [path],
-                  ...counts,
-                  ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
-                };
+                const inserted = saved.items.filter((item) => item.status === "inserted").length;
+                counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
               }
-              const files: Array<{ path: string; sha256?: string }> = [];
-              if (requestedFiles) {
-                for (const file of requestedFiles) {
-                  const resolved = await resolveMemoryImportFile(file, tool, context.signal);
-                  if (resolved) {
-                    files.push(resolved);
-                  }
-                }
+              if (finishing.operation === "save") {
+                return { completed: [], ...counts };
               }
-              const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
-              const completed: string[] = [];
-              for (const [index, file] of files.entries()) {
-                const current = hashes[index]!;
-                if (!current.ok) {
-                  throw current.error;
-                }
-                if (file.sha256 !== undefined && current.value === file.sha256) {
-                  completed.push(file.path);
-                }
-              }
+              await progress.register(sourceKey, finishing.file.sha256);
               return {
-                ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
-                files,
-                completed,
+                completed: [path],
+                ...counts,
+                ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
               };
-            });
+            }
+            const files: Array<{ path: string; sha256?: string }> = [];
+            if (requestedFiles) {
+              for (const file of requestedFiles) {
+                const resolved = await resolveMemoryImportFile(file, tool, context.signal);
+                if (resolved) {
+                  files.push(resolved);
+                }
+              }
+            }
+            const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
+            const completed: string[] = [];
+            for (const [index, file] of files.entries()) {
+              const current = hashes[index]!;
+              if (!current.ok) {
+                throw current.error;
+              }
+              if (file.sha256 !== undefined && current.value === file.sha256) {
+                completed.push(file.path);
+              }
+            }
+            return {
+              ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
+              files,
+              completed,
+            };
           },
           { requiredVisibility: "private" },
         );
@@ -603,13 +596,13 @@ export function createKnowledgeService(
                   (s: string) => s === "operator.write" || s === "operator.admin",
                 ),
               )));
-        const partition = opened.kind === "ready" ? opened.access.scope : opened.scope;
-        const scope =
+        const statusScope = (partition: VaultAccess["scope"]) =>
           partition.visibility === "conversation"
             ? `conversation:${partition.sessionId}`
             : "private";
         const notReady = (
           agentId: string,
+          scope: string,
           store: Exclude<StoreState, "ready">,
           message: string,
         ) => ({
@@ -633,44 +626,46 @@ export function createKnowledgeService(
           message: truncateUtf16Safe(message, 300),
         });
         if (opened.kind !== "ready") {
-          return notReady(opened.agentId, opened.kind, opened.message);
+          return notReady(opened.agentId, statusScope(opened.scope), opened.kind, opened.message);
         }
-        const { runtime, access } = opened;
-        let catalog;
-        try {
-          catalog = await runtime.enqueue(access.assertCurrent, () =>
-            runtime.client.call("catalog", access),
-          );
-        } catch (e) {
-          // A provisioned store that fails its identity checks is reported, never replaced.
-          // SAFETY: the store runtime and storage client reject only with Error objects.
-          if (!(e as Error).message.includes("identity or storage is unavailable")) {
-            throw e;
+        const { runtime } = opened;
+        return runtime.admit(opened.admit, async (access) => {
+          const scope = statusScope(access.scope);
+          let catalog;
+          try {
+            catalog = await runtime.client.call("catalog", access);
+          } catch (error) {
+            if (
+              !(error instanceof Error) ||
+              !error.message.includes("identity or storage is unavailable")
+            ) {
+              throw error;
+            }
+            return notReady(
+              access.agentId,
+              scope,
+              "unavailable",
+              `This store couldn't be opened. ${error.message}`,
+            );
           }
-          return notReady(
-            access.agentId,
-            "unavailable",
-            // SAFETY: the store runtime and storage client reject only with Error objects.
-            `This store couldn't be opened. ${(e as Error).message}`,
-          );
-        }
-        return {
-          ...base,
-          checkedAt: catalog.checkedAt,
-          vault: runtime.vaultId,
-          agent: access.agentId,
-          store: "ready" as const,
-          scope,
-          writesEnabled: canWrite,
-          live: scope === "private" ? runtime.client.liveState : "stopped",
-          snapshot: catalog.snapshot,
-          records: catalog.records,
-          validRecords: catalog.records,
-          definitions: catalog.definitions,
-          ontologyAvailable: catalog.ontologyAvailable,
-          ontologyFingerprint: catalog.ontologyFingerprint,
-          issues: catalog.issues,
-        };
+          return {
+            ...base,
+            checkedAt: catalog.checkedAt,
+            vault: runtime.vaultId,
+            agent: access.agentId,
+            store: "ready" as const,
+            scope,
+            writesEnabled: canWrite,
+            live: scope === "private" ? runtime.client.liveState : "stopped",
+            snapshot: catalog.snapshot,
+            records: catalog.records,
+            validRecords: catalog.records,
+            definitions: catalog.definitions,
+            ontologyAvailable: catalog.ontologyAvailable,
+            ontologyFingerprint: catalog.ontologyFingerprint,
+            issues: catalog.issues,
+          };
+        });
       },
       grep: call("search"),
       lookup: call("lookup"),

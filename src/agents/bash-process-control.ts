@@ -4,6 +4,7 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   type ExecRequestIdentity,
+  type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -222,7 +223,7 @@ export async function stopSessionExecProcesses(
 export function captureExecRequestCancellation(
   target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
-  options?: { includeIndependentServices?: boolean },
+  options?: { includeIndependentServices?: boolean; owners?: readonly ExecRequestOwner[] },
 ) {
   const queued = peekExecRequestSystemEventEntries(target);
   const initialSessions = listExecSessionsForCancellation();
@@ -230,15 +231,19 @@ export function captureExecRequestCancellation(
     ...(readExecRequestOwners(session) ?? []),
     ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
   ];
-  const residualOwners = [
-    ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing ? sessionOwners(session) : [],
-    ),
-    ...queued.flatMap(({ events }) =>
-      events.flatMap((event) => readExecRequestOwners(event) ?? []),
-    ),
-  ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
-  const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
+  const owners = new Set(
+    options?.owners ?? [
+      ...activeExecRequestOwners(target, accept),
+      ...[
+        ...initialSessions.flatMap((session) =>
+          !session.exited || session.finalizing ? sessionOwners(session) : [],
+        ),
+        ...queued.flatMap(({ events }) =>
+          events.flatMap((event) => readExecRequestOwners(event) ?? []),
+        ),
+      ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity)),
+    ],
+  );
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);

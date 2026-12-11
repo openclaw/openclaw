@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
+import { hasSqliteWorkerOutcomeUnknown } from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   assertCallerCurrent,
   canChangeAssignments,
   featurePrincipal,
-  pinPrincipal,
+  admitPrincipal,
 } from "./access.js";
 import { RegistryUnavailable } from "./registry-client.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
@@ -221,22 +222,29 @@ export function createStoreOperations(stores: Stores) {
           return;
         }
         try {
-          // The same live policy as operator browsing: role agents, shared-Gateway admin.
-          const pinned = pinPrincipal(
-            featurePrincipal(context, stores.policy.operatorRead, false, agentId, stores.grantFor),
-          );
-          const access = {
-            ...pinned.principal,
-            assertCurrent: () => {
-              pinned.assertSame();
-              if (runtime.retired) {
-                throw new Error("Store runtime retired.");
-              }
-            },
-          };
           entry.records = (
-            await runtime.enqueue(access.assertCurrent, () =>
-              runtime.client.call("catalog", access),
+            await runtime.admit(
+              () => {
+                const admitted = admitPrincipal(
+                  featurePrincipal(
+                    context,
+                    stores.policy.operatorRead,
+                    false,
+                    agentId,
+                    stores.grantFor,
+                  ),
+                );
+                return {
+                  ...admitted.principal,
+                  assertCurrent: () => {
+                    admitted.assertActive();
+                    if (runtime.retired) {
+                      throw new Error("Store runtime retired.");
+                    }
+                  },
+                };
+              },
+              (access) => runtime.client.call("catalog", access),
             )
           ).records;
         } catch {
@@ -530,32 +538,40 @@ export function createStoreOperations(stores: Stores) {
         message: `Your operator role does not include agent "${agent}". Nothing was changed.`,
       };
     }
-    await stores.registry.call("grant", input.sessionKey, input.access, input.expectedRevision);
-    if (stores.grants().revision !== grantsRevision(next)) {
-      return conflict();
-    }
-    // The registry worker can't consult caller authority, so recheck once the
-    // write has committed and undo it if the operator lost access meanwhile. A
-    // crash between the two leaves the grant (accepted: rare, visible, revocable).
-    const stillAllowed = () => {
-      try {
-        assertCallerCurrent(context);
-      } catch {
-        return false;
+    let authorityEnded = false;
+    let committed: RegistrySnapshot;
+    try {
+      committed = await stores.registry.grant(
+        [input.sessionKey, input.access, input.expectedRevision],
+        () => {
+          try {
+            assertCallerCurrent(context);
+          } catch (error) {
+            authorityEnded = true;
+            throw error;
+          }
+        },
+      );
+    } catch (error) {
+      if (!authorityEnded || hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
       }
-      return !client?.allowsAgent || client.allowsAgent(agent);
-    };
-    if (!stillAllowed()) {
-      const previous = current.section[input.sessionKey] ?? "none";
-      await stores.registry.call("grant", input.sessionKey, previous, grantsRevision(next));
       return {
         outcome: "forbidden",
         message: `Your operator access to agent "${agent}" ended while saving. Nothing was changed.`,
       };
     }
+    if (grantsRevision(committed.grants) !== grantsRevision(next)) {
+      return conflict();
+    }
+    const stopped = await stores.grantStop(committed);
     return {
       outcome: "applied",
-      message: input.access === "none" ? "Access removed." : "Access saved.",
+      message:
+        (input.access === "none" ? "Access removed." : "Access saved.") +
+        (stopped.status === "unconfirmed"
+          ? " Stopping previously started work is unconfirmed."
+          : ""),
       snapshot: await snapshot(context),
     };
   }

@@ -73,6 +73,7 @@ it.each([
   const tunnelManager = createStoppedTunnelManager();
   const nodeTunnelManager = {
     status: () => "stopped" as const,
+    refreshProcessCustody: async () => {},
     observeProcesses: vi.fn(async () => {
       throw new Error("Process observation is not configured in this fixture");
     }),

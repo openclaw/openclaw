@@ -8,12 +8,77 @@ import { fileURLToPath } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach } from "vitest";
-import { featurePrincipal, pinPrincipal, type Partition, type VaultAccess } from "./access.js";
+import { createTestPluginWorkAccess } from "../../../src/plugins/work-access-policy.test-support.js";
+import { featurePrincipal, admitPrincipal, type Partition, type VaultAccess } from "./access.js";
+import type { MemoryProviderRuntime } from "./memory-provider-types.js";
+import { createKnowledgeService as createService } from "./service.js";
 import { sdkUrls } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 
 type Cleanup = () => unknown;
 const pendingCleanups: Cleanup[] = [];
+type TestWorkAccess = ReturnType<typeof createTestPluginWorkAccess>;
+
+export function bindKnowledgeMemoryRuntimeForTest(
+  owner: TestWorkAccess,
+  runtime: MemoryProviderRuntime,
+): MemoryProviderRuntime {
+  return {
+    ...runtime,
+    open: (params) =>
+      owner.run(async () => {
+        const result = await runtime.open(params);
+        const provider = result.provider;
+        if (!provider) {
+          return result;
+        }
+        const inRequest = owner.capture();
+        const bind =
+          <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) =>
+          (...args: Args) =>
+            inRequest(() => operation(...args));
+        return {
+          ...result,
+          provider: {
+            ...provider,
+            search: bind(provider.search.bind(provider)),
+            get: bind(provider.get.bind(provider)),
+            health: bind(provider.health.bind(provider)),
+            close: bind(provider.close.bind(provider)),
+            ...(provider.candidates
+              ? { candidates: bind(provider.candidates.bind(provider)) }
+              : {}),
+            ...(provider.refresh ? { refresh: bind(provider.refresh.bind(provider)) } : {}),
+            ...(provider.store ? { store: bind(provider.store.bind(provider)) } : {}),
+          },
+        };
+      }),
+  };
+}
+
+export function createKnowledgeServiceForTest(
+  api: OpenClawPluginApi,
+  owner: TestWorkAccess,
+  ...serviceArgs: Parameters<typeof createService> extends [unknown, ...infer Rest] ? Rest : never
+): ReturnType<typeof createService> {
+  const service = createService(api, ...serviceArgs);
+  const bind =
+    <Args extends unknown[], Result>(operation: (...args: Args) => Result | Promise<Result>) =>
+    (...input: Args) =>
+      owner.run(async () => operation(...input));
+  return {
+    ...service,
+    save_page: bind(service.save_page),
+    record_detail: bind(service.record_detail),
+    records_detail: bind(service.records_detail),
+    status: bind(service.status),
+    memory_import_progress: bind(service.memory_import_progress),
+    recall: bind(service.recall),
+    remember: bind(service.remember),
+    withdraw: bind(service.withdraw),
+    grep: bind(service.grep),
+  };
+}
 
 /** Run `cleanup` after the current test, in registration order, before its temp dirs are removed. */
 export function afterTest(cleanup: Cleanup): void {
@@ -137,11 +202,14 @@ export function hostApi(
     },
   };
   const writes: HostConfig[] = [];
+  const workAccess = createTestPluginWorkAccess("knowledge");
+  afterTest(() => workAccess.close());
   const api = {
     id: "knowledge",
     runtimeSource: fileURLToPath(new URL("../index.ts", import.meta.url)),
     pluginConfig: { ...policy },
     registerService: stopAtTestEnd,
+    registerWorkAccessPolicy: workAccess.register,
     runtime: {
       state: { resolveStateDir: () => stateDir },
       agent: {
@@ -178,6 +246,7 @@ export function hostApi(
   } as unknown as OpenClawPluginApi;
   return {
     api,
+    workAccess,
     host,
     writes,
     stateDir,
@@ -231,7 +300,7 @@ export const operatorContext = (
 
 /** Pinned access for direct storage calls, from a feature context. */
 export function accessFor(context: unknown, write = false, operatorAgent = "main"): VaultAccess {
-  const pinned = pinPrincipal(
+  const pinned = admitPrincipal(
     featurePrincipal(
       context as Parameters<typeof featurePrincipal>[0],
       true,
@@ -240,7 +309,7 @@ export function accessFor(context: unknown, write = false, operatorAgent = "main
       () => undefined,
     ),
   );
-  return { ...pinned.principal, assertCurrent: () => pinned.assertSame() };
+  return { ...pinned.principal, assertCurrent: () => pinned.assertActive() };
 }
 
 /** Plain access for storage-level tests that do not exercise authority. */

@@ -18,6 +18,7 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   openNodeSqliteDatabase,
+  requestSqliteWorkerOperationAdmission,
   runSqliteImmediateTransactionSync,
   type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
@@ -253,21 +254,31 @@ export class StoreRegistry {
    * still at `expectedRevision`. A caller detects a conflict by the returned
    * grants' revision. */
   grant(sessionKey: string, access: GrantAccess | "none", expectedRevision: string) {
-    this.tx(() => {
-      const grants = this.grants();
-      if (grantsRevision(grants) !== expectedRevision) {
-        return;
-      }
-      if (access === "none") {
-        delete grants[sessionKey];
-      } else {
-        grants[sessionKey] = access;
-      }
-      this.setMeta(
-        "conversation_grants",
-        Object.keys(grants).length ? canonicalJson(grants) : null,
-      );
-    });
+    requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+    runSqliteImmediateTransactionSync(
+      this.db,
+      () => {
+        const grants = this.grants();
+        if (grantsRevision(grants) !== expectedRevision) {
+          return;
+        }
+        if (access === "none") {
+          delete grants[sessionKey];
+        } else {
+          grants[sessionKey] = access;
+        }
+        this.setMeta(
+          "conversation_grants",
+          Object.keys(grants).length ? canonicalJson(grants) : null,
+        );
+      },
+      {
+        withCommit(commit) {
+          requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
+          commit();
+        },
+      },
+    );
     return this.snapshot();
   }
 

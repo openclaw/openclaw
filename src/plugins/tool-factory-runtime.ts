@@ -7,6 +7,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { captureExecRequestContext } from "../infra/exec-request-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
@@ -56,12 +57,13 @@ export function bindPluginToolCallbacks(
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  const inRequest = captureExecRequestContext();
   const invoke = <T>(run: () => T): T => {
     if (!authority?.()) {
       throw new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`);
     }
     assertInvocationCurrent?.();
-    const result = run();
+    const result = inRequest(run);
     if (assertInvocationCurrent && isPromiseLike(result)) {
       return Promise.resolve(result).then((value) => {
         assertInvocationCurrent();

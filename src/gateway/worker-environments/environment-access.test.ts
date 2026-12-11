@@ -61,6 +61,7 @@ describe("worker environment service", () => {
       stopAll: vi.fn().mockRejectedValueOnce(shutdownError).mockResolvedValue(undefined),
     } as unknown as WorkerTunnelManager;
     const nodeTunnelManager = {
+      refreshProcessCustody: async () => {},
       status: () => "stopped" as const,
       observeProcesses: vi.fn(async () => {
         throw new Error("Process observation is not configured in this fixture");
@@ -368,6 +369,7 @@ describe("worker environment service", () => {
         stopAll: vi.fn(async () => {}),
       } as unknown as WorkerTunnelManager;
       const nodeTunnelManager = {
+        refreshProcessCustody: async () => {},
         status: () => "connecting" as const,
         observeProcesses: vi.fn(async () => {
           throw new Error("Process observation is not configured in this fixture");

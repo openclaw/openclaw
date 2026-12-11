@@ -1,6 +1,7 @@
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import type {
+  ExecRequestWorkerTarget,
   OperatorStartedWorkSelector,
   SessionWriteStartFacts,
 } from "../../infra/exec-request-context.js";
@@ -12,7 +13,7 @@ import { matchesWorkerPlacementTarget } from "./placement-target.js";
 /** The existing placement and node process owners retain source facts after a turn ends. */
 export async function stopWorkerProcessesStartedBy(
   context: GatewayRequestContext,
-  selected: OperatorStartedWorkSelector & {
+  selected: (OperatorStartedWorkSelector | { targets: readonly ExecRequestWorkerTarget[] }) & {
     session?: ChatRef & { sessionId: string };
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
   },
@@ -24,7 +25,62 @@ export async function stopWorkerProcessesStartedBy(
     !placements.prepareRuntimeRefresh ||
     !environments?.observeProcesses
   ) {
-    return { unconfirmed: Boolean(placements?.listAsync), workerIds: [] };
+    return {
+      unconfirmed:
+        "targets" in selected ? selected.targets.length > 0 : Boolean(placements?.listAsync),
+      workerIds: [],
+    };
+  }
+  if ("targets" in selected) {
+    const targets = selected.targets;
+    const workerIds = new Set<string>();
+    let unconfirmed = false;
+    for (const target of targets) {
+      try {
+        if (!target.requester || !target.runId) {
+          throw new Error("Exact worker requester is unavailable");
+        }
+        const refresh = await placements.prepareRuntimeRefresh(target.placement.sessionId);
+        try {
+          refresh.assertCurrent();
+          const owner = refresh.placement;
+          if (
+            !owner ||
+            owner.state !== "active" ||
+            owner.executionMode !== "worker-turn" ||
+            !matchesWorkerPlacementTarget(owner, target.placement)
+          ) {
+            throw new Error("Exact worker placement changed");
+          }
+          await environments.observeProcesses(
+            {
+              environmentId: owner.environmentId,
+              ownerEpoch: owner.activeOwnerEpoch,
+              sessionId: owner.sessionId,
+              placementGeneration: owner.generation,
+              operation: {
+                action: "stop-requester",
+                requester: target.requester.gatewayAccessGrant
+                  ? { gatewayAccessGrant: target.requester.gatewayAccessGrant }
+                  : { profileId: target.requester.profileId },
+                runId: target.runId,
+              },
+            },
+            refresh.assertCurrent,
+          );
+        } finally {
+          refresh.release();
+        }
+      } catch (error) {
+        unconfirmed = true;
+        const environmentId = target.placement.environmentId;
+        if (environmentId) {
+          workerIds.add(environments.get?.(environmentId)?.nodeDeviceId ?? environmentId);
+        }
+        context.logGateway.warn(`Exact worker termination is unconfirmed: ${String(error)}`);
+      }
+    }
+    return { unconfirmed, workerIds: [...workerIds] };
   }
   const requester = selected.gatewayAccessGrant
     ? { gatewayAccessGrant: selected.gatewayAccessGrant }

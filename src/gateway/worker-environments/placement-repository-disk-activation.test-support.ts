@@ -184,6 +184,7 @@ export async function repositoryActivationFixture(
     beginClose() {},
     stop: async () => {},
     stopAll: async () => {},
+    refreshProcessCustody: async () => {},
     observeProcesses: async () => {
       throw new Error("No process observation in activation proof");
     },

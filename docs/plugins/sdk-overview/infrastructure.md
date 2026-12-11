@@ -101,6 +101,41 @@ handler that performs additional caller-specific authorization or nested request
 must remain request-local. Omit these options for mutations, subscriptions, and
 connection-bound providers.
 
+### Resource access for started work
+
+Use `api.registerWorkAccessPolicy<Facts>({ version: 1, bindLifetime })` when a
+plugin owns resource permissions and must stop work after a committed access
+reduction. `Facts` is a `PluginJsonValue`. The instance-bound lifetime provides:
+
+- `attach(facts)`: synchronously retains a resource dependency on the current
+  admitted request's host-owned custody. It returns `signal` and `assertActive()`.
+  Resolve access after preparation and queue waiting, attach before yielding or
+  protected work, and retain the chosen resource and partition.
+- `stopLostAccess(predicate, reason)`: after committing and publishing an access
+  change, select dependencies with a synchronous predicate over the writer's
+  before/after resource facts. `reason` is `access-removed` or `access-reduced`.
+  Selection and cancellation are latched before awaiting settlement.
+
+Facts are immutable JSON, limited to 4 KiB encoded, depth 8, and 64 distinct
+dependencies per request lineage per registration. A full limit refuses the new
+operation; it never evicts earlier dependencies. Facts can narrow only this
+registration's attached owners. They cannot grant authority, supply a requester,
+select unrelated work, or revive a cancelled owner. Dependencies survive tool
+return while commands, selected continuations, or independent services retain
+the existing request custody.
+
+The result is `stopped` or `unconfirmed`, independently of the committed access
+write. A throwing or nonboolean predicate conservatively selects that candidate
+and returns `unconfirmed`. Remote Stop uses the captured original requester,
+run ID, and worker placement. An unsupported or unreachable exact target is
+unconfirmed, never broadened to all work by the person. This capability does
+not persist dependencies or automatically retry Stop across Gateway restart.
+Retained capabilities refuse new calls after plugin closure.
+
+Permission increases apply to new operations and do not redirect or cancel work
+already admitted. Durable person-wide policies should continue using
+[`registerGatewayAccessPolicy`](#gateway-access-policy-lifetime).
+
 ### Bounded directory inventories
 
 `listDirectoryTreeStrict(root, options?)` and `listDirectoryTreeStrictSync(root, options?)` from
