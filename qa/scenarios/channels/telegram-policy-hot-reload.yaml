@@ -131,7 +131,8 @@ flow:
                   try {
                     await transport.waitForOutbound({ conversation: { id: 'telegram-policy-dm', kind: 'direct' }, sinceIndex: nextStart, textIncludes: nextMarker, timeoutMs: 180000 });
                   } catch (error) {
-                    const writes = writesBefore === undefined ? 'unavailable' : readWrites().slice(writesBefore).slice(-8).join(', ') || 'none';
+                    const after = readWrites();
+                    const writes = writesBefore === undefined || after === undefined ? 'unavailable' : after.slice(writesBefore).slice(-8).join(', ') || 'none';
                     throw new Error(scope + ' next-turn reply was not observed; Bot API message writes: ' + writes + '; ' + formatErrorMessage(error));
                   }
                   await waitForCondition(async () => {
