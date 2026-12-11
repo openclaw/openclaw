@@ -55,6 +55,7 @@ export const detailsSnapshotSchema = json.optional(
           hasActiveSubagentRun: json.optionalBoolean,
           lastRunError: json.optionalText,
           childError: json.optionalText,
+          waitingOn: json.optionalText,
           children: json.optional(
             json.object({
               running: json.nonnegative,

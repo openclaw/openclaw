@@ -131,6 +131,14 @@ it("accepts older payloads without a TLS fingerprint or expiry", () => {
   expect(decode(encode(PAYLOAD))).toEqual(PAYLOAD);
 });
 
+it.each([80, 443])("emits a decodable LAN setup code on port %i", async (port) => {
+  const setup = await resolve(config({ bind: "lan", port, tls: { enabled: port === 443 } }), {
+    networkInterfaces: () => ipv4("192.168.1.2"),
+  });
+  assert.ok(setup.ok);
+  expect(decode(encode(setup.payload), { nowMs: 0 })).toEqual(setup.payload);
+});
+
 it.each<[Config, Options | undefined, string | Expected]>([
   [publicConfig("https://gateway.example:8444"), undefined, "wss://gateway.example:8444/gateway"],
   [

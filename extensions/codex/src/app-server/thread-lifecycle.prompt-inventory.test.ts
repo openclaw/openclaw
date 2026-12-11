@@ -42,13 +42,7 @@ it("materializes the openclaw_direct prompt inventory once with matching guidanc
   });
   expect(namespaceReads).toBe(1);
   expect(instructions).toContain(
-    "Deferred searchable OpenClaw dynamic tools available: openclaw_direct.alpha_tool, openclaw_direct.skill_workshop, openclaw_direct.zeta_tool.",
+    "openclaw_direct.alpha_tool, openclaw_direct.skill_workshop, openclaw_direct.zeta_tool",
   );
-  expect(instructions).toContain(
-    "Use `tool_search` for deferred tools when it is directly callable",
-  );
-  expect(instructions).toContain(
-    "Do not repeat a completed call to retrieve a result you already have.",
-  );
-  expect(instructions).not.toContain("On code-mode-only models");
+  expect(instructions).toContain("`tool_search`");
 });

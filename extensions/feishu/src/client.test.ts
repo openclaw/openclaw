@@ -34,6 +34,7 @@ type ClientModule = typeof import("./client.js");
 type HttpInstanceLike = {
   request: (options?: Record<string, unknown>) => Promise<unknown>;
   get: (url: string, options?: Record<string, unknown>) => Promise<unknown>;
+  post: (url: string, data: Record<string, unknown>) => Promise<unknown>;
 };
 type ClientOptions = { httpInstance: HttpInstanceLike; domain: number; agent?: unknown };
 const { clientCtorMock, wsClientCtorMock } = vi.hoisted(() => {
@@ -50,6 +51,7 @@ const resolveProxyAgent = vi.hoisted(() =>
 const mockBaseHttpInstance = vi.hoisted(() => ({
   defaults: {},
   request: vi.fn(async (_options: Record<string, unknown>) => ({})),
+  post: vi.fn().mockResolvedValue({}),
   get: vi.fn().mockResolvedValue({}),
   interceptors: { request: { use: vi.fn() } },
 }));
@@ -275,6 +277,24 @@ describe("createFeishuClient HTTP timeout", () => {
       }
     },
   );
+
+  it("does not dispatch a cold token POST if the caller retires at the SDK handoff", async () => {
+    const http = createHttpInstance("token-handoff");
+    const caller = new AbortController();
+    const refusal = new Error("route lookup cancelled");
+    effectGate.prepare = async () => caller.abort(refusal);
+    try {
+      await expect(
+        withFeishuRequestContext(
+          () => caller.signal.throwIfAborted(),
+          () => http.post(`${sdkOrigin}/open-apis/auth/v3/tenant_access_token/internal`, {}),
+        ),
+      ).rejects.toBe(refusal);
+      expect(mockBaseHttpInstance.post).not.toHaveBeenCalled();
+    } finally {
+      effectGate.prepare = undefined;
+    }
+  });
 
   it("leaves non-POST requests on the SDK multipart serialization path", async () => {
     const httpInstance = createHttpInstance("multipart-upload-other-GET");

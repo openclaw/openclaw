@@ -63,7 +63,9 @@ async function startGatewayServerWithSdkHost(
   const { closeOnStartupFailure, prepareClose, terminalSessions, shutdownRuntime } = gatewayKernel;
   try {
     if (!opts.updateCanary) {
-      await captureGatewayInstallationTrial();
+      await captureGatewayInstallationTrial(
+        gatewayKernel.createHttpTransportOptions().getReadiness,
+      );
     }
     const transport = await createGatewayHttpTransport({
       ...gatewayKernel.createHttpTransportOptions(),

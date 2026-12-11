@@ -42,7 +42,6 @@ import { prepareConversationCapabilityProfile } from "../conversation-capability
 import { resolveConversationToolPolicies } from "../conversation-tool-policy-pipeline.js";
 import { isFallbackAttempt, resolveDelegationCapability } from "../delegation-capability.js";
 import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli.js";
-import { resolveRunEntryCliRuntime } from "../embedded-agent-runner/run-entry-runtime.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent, type EmbeddedAgentRunResult } from "../embedded-agent.js";
@@ -125,6 +124,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ? resolveSandboxRuntimeStatus({
         cfg: params.cfg,
         sessionKey: params.sessionKey,
+        classificationSessionKey: params.opts.runtimePolicySessionKey ?? params.sessionKey,
         agentId: params.sessionAgentId,
         preparedSessionEntry: params.sessionEntry ?? null,
       })
@@ -136,6 +136,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         sessionId: params.sessionId,
         agentId: params.sessionAgentId,
         senderId: params.runContext.senderId,
+        senderName: params.runContext.senderName,
+        senderUsername: params.runContext.senderUsername,
+        senderE164: params.runContext.senderE164,
         modelProvider: params.providerOverride,
         modelId: params.modelOverride,
         sandboxToolPolicy: completionSandboxStatus?.sandboxed
@@ -194,20 +197,13 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
   );
   const requestedAgentHarnessId = isRawModelRun ? "openclaw" : undefined;
   const sessionRuntimeOverride = isRawModelRun ? undefined : params.agentHarnessRuntimeOverride;
-  const { cliExecutionProvider, useCliExecution: isCliExecutionProvider } = isRawModelRun
-    ? {
-        cliExecutionProvider: params.providerOverride,
-        useCliExecution: isCliProvider(params.providerOverride, params.cfg),
-      }
-    : resolveRunEntryCliRuntime({
-        config: params.cfg,
-        provider: params.providerOverride,
-        model: params.modelOverride,
-        agentId: params.sessionAgentId,
-        authProfileId: selectedAuthProfile?.id,
-        sessionRuntimeOverride,
-        pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
-      });
+  const route = isRawModelRun
+    ? isCliProvider(params.providerOverride, params.cfg)
+      ? { kind: "cli" as const, backend: params.providerOverride }
+      : { kind: "embedded" as const }
+    : (params.route ?? { kind: "embedded" as const });
+  const isCliExecutionProvider = route.kind === "cli";
+  const cliExecutionProvider = route.kind === "cli" ? route.backend : params.providerOverride;
   // Sandboxed delegated children never dispatch to host-executed CLI backends;
   // spawn admission checks once the child model is resolved, and this run-seam
   // guard owns the invariant for fallback candidates and post-spawn runtime
@@ -220,7 +216,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionAgentId: params.sessionAgentId,
     sessionEntry: params.sessionEntry,
   });
-  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools } =
+  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools, cliMcpReplay } =
     resolveCompletionToolPolicy({
       run: params,
       trustedSubagentAnnounceHandoff,
@@ -399,7 +395,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         const cliPrompt =
           params.opts.inputProvenance?.kind === "inter_session"
             ? cliEffectivePrompt
-            : injectTimestamp(cliEffectivePrompt, timestampOptsFromConfig(params.cfg));
+            : injectTimestamp(
+                cliEffectivePrompt,
+                timestampOptsFromConfig(params.cfg, params.userTurnTranscriptRecorder?.message),
+              );
         const mutableCliSessionStore =
           params.sessionKey && params.sessionStore && params.storePath
             ? {
@@ -504,6 +503,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
+            ...cliMcpReplay,
             cliSessionBindingFacts: params.opts.cliSessionBindingFacts,
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding,
@@ -566,7 +566,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                     }
 
                     log.warn(
-                      `CLI session stalled, arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
+                      `CLI session failed (${retry.reason}), arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
                     );
 
                     return applyBindingUpdate(await armCliSessionForkInStore(forkStoreParams));
@@ -641,12 +641,14 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     );
   }
 
+  const commonRunParams = buildCommonCommandRunParams(params, {
+    disableTools,
+    bootstrapPromptWarningSignaturesSeen,
+  });
   const embeddedRunParams: RunEmbeddedAgentInternalParams = {
-    ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
-    sandboxSessionKey: params.sessionKey,
+    ...commonRunParams,
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
-    messageThreadId: params.opts.threadId,
     hasRepliedRef: params.runContext.hasRepliedRef,
     /** Session-scoped settings every embedded turn of the session runs with. */
     permissionMode: params.sessionEntry?.permissionMode,
@@ -713,10 +715,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     assistantErrorTranscript: params.assistantErrorTranscript,
     authProfileFailurePolicy: params.authProfileFailurePolicy,
     onCompactionAccounting: params.onCompactionAccounting,
-    onCompactionRequestBudget: params.onCompactionRequestBudget,
     onSuccessfulAuthProfile: createCommandSuccessfulAuthProfileCallback(params, {
       authProfileId,
       authProfileIdSource: harnessAuthSelection.authProfileIdSource,
+      sessionUserProfileId: commonRunParams.sessionUserProfileId,
     }),
     onExecutionStarted: async (info) => {
       await params.opts.onExecutionStarted?.();

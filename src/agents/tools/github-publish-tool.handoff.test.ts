@@ -44,12 +44,23 @@ import { readAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { completionConfig } from "../bash-tools.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
-import { createCodeModeHarness } from "../code-mode.test-support.js";
+import {
+  createCodeModeHarness,
+  resetCodeModeTestState,
+  resultDetails,
+} from "../code-mode.test-support.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
+import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
-import { clearToolSearchCatalog } from "../tool-search.js";
+import { fakeTool } from "../test-helpers/fake-tool.js";
+import {
+  clearToolSearchCatalog,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+} from "../tool-search.js";
+import { jsonResult } from "./common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
@@ -69,18 +80,22 @@ await Promise.all([
   ),
 ]);
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   resetGatewayWorkAdmission();
   resetSystemEventsForTest();
+  await resetCodeModeTestState();
 });
 
 it.for([
   "prepared",
+  "dispatched",
+  "code-mode",
   "published",
   "participant-published",
   "published-behind-full-queue",
   "publication-failed",
+  "publication-refused",
   "failed",
   "stop",
   "undelivered",
@@ -90,11 +105,13 @@ it.for([
   "hands PR preparation to its registered owner after cleanup: %s",
   async (outcome, { signal }) => {
     const participantPublication = outcome === "participant-published";
+    const settlesSiblings = outcome === "prepared" || outcome === "dispatched";
     const localPublication =
       participantPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
-      outcome === "publication-failed";
+      outcome === "publication-failed" ||
+      outcome === "publication-refused";
     const failedPublication = {
       status: "failed",
       requestId: "local-publication",
@@ -225,7 +242,7 @@ it.for([
           }
           expect(getSessionControllerEntryForOperation(operation).successorBarrier).toBeDefined();
           order.push("prepare");
-          if (outcome === "failed") {
+          if (outcome === "failed" || outcome === "publication-refused") {
             respond(false, undefined, { code: "UNAVAILABLE", message: "Saved source preserved" });
           } else if (outcome === "publication-failed") {
             respond(true, failedPublication);
@@ -380,7 +397,7 @@ it.for([
               noticed.resolve(undefined);
             }
           });
-        const codeMode = createCodeModeHarness();
+        const codeMode = createCodeModeHarness({ codeMode: { executor: "quickjs" } });
         const enqueue = vi
           .spyOn(events, "enqueueSessionEventForHost")
           .mockImplementation((text, options) => {
@@ -445,6 +462,17 @@ it.for([
           });
         }
         const exercise = async () => {
+          const siblingRelease = createDeferredCore();
+          const siblingTool = fakeTool("sibling", "An already-started direct sibling");
+          siblingTool.execute = async (_id, _input, siblingSignal) => {
+            await siblingRelease.promise;
+            siblingSignal?.throwIfAborted();
+            return jsonResult({ status: "settled" });
+          };
+          const sibling = settlesSiblings
+            ? wrapToolWithAbortSignal(siblingTool, runAbort.signal).execute("sibling", {})
+            : undefined;
+          const after = fakeTool("after_handoff", "Must not execute after the handoff");
           const wrapped = withSessionControllerOwner(operation, () =>
             wrapToolWithAbortSignal(
               createGitHubPublishTool({
@@ -463,9 +491,11 @@ it.for([
                         backend: { id: "docker" } as never,
                       },
                     }),
-                onYield() {
+                onYield(_message, _acknowledgment, _registered, options) {
                   order.push("yield");
-                  runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
+                  if (options?.terminal || !settlesSiblings) {
+                    runAbort.abort(options?.terminal ?? SESSIONS_YIELD_ABORT_REASON);
+                  }
                   operation.completeWithAfterClearBarrier(
                     cleanup.promise.then(() => {
                       order.push("cleanup");
@@ -476,39 +506,74 @@ it.for([
               runAbort.signal,
             ),
           );
-          // Once the session has called it by name, Code Mode keeps the yielding call direct.
-          codeMode.catalogRef.loadsOnDemandTools = true;
-          codeMode.catalogRef.promotedToolNames = new Set(["github_publish"]);
-          const surface = applyCodeModeCatalog({
-            tools: [...codeMode.tools, wrapped],
-            config: codeMode.config,
-            catalogRef: codeMode.catalogRef,
-          });
-          expect(
-            codeMode.catalogRef.current?.entries.some((entry) => entry.name === "github_publish"),
-          ).toBe(false);
-          const tool = expectDefined(
-            surface.tools.find((candidate) => candidate.name === "github_publish"),
-            "direct github_publish",
-          );
-          const result = await tool.execute(
-            "prepare",
-            participantPublication
-              ? {}
-              : localPublication
-                ? { workspacePath: state.workspaceDir, title: "Publish the task" }
-                : {
-                    action: "prepare_pr",
-                    pullRequestUrl: "https://github.com/example/repo/pull/1",
-                  },
-          );
-          expect(result.details).toMatchObject({
+          const input = participantPublication
+            ? {}
+            : localPublication
+              ? { workspacePath: state.workspaceDir, title: "Publish the task" }
+              : {
+                  action: "prepare_pr",
+                  pullRequestUrl: "https://github.com/example/repo/pull/1",
+                };
+          let result: AgentToolResult<unknown>;
+          if (outcome === "code-mode") {
+            const surface = applyCodeModeCatalog({
+              ...codeMode.ctx,
+              tools: [...codeMode.tools, wrapped, after],
+            });
+            const tool = expectDefined(
+              surface.tools.find((candidate) => candidate.name === "exec"),
+              "exec",
+            );
+            result = await tool.execute(
+              "prepare",
+              {
+                code: `await github_publish(${JSON.stringify(input)}); return await after_handoff({});`,
+                awaitResults: true,
+              },
+              runAbort.signal,
+            );
+            expect(resultDetails(result)).toMatchObject({ status: "completed" });
+            expect(after.execute).not.toHaveBeenCalled();
+          } else if (outcome === "dispatched") {
+            registerHeadlessToolSearchCatalog({
+              catalogRef: codeMode.catalogRef,
+              tools: [wrapped],
+            });
+            const tool = expectDefined(
+              createToolSearchTools(codeMode.ctx).find(
+                (candidate) => candidate.name === "dispatch_action",
+              ),
+              "dispatch_action",
+            );
+            result = await tool.execute(
+              "prepare",
+              { id: "github_publish", args: input },
+              runAbort.signal,
+            );
+          } else {
+            result = await wrapped.execute("prepare", input);
+          }
+          const handoffReceipt = {
             status: "started",
             async: true,
             yielded: true,
-          });
+          };
+          expect(result.details).toMatchObject(
+            outcome === "code-mode"
+              ? { value: handoffReceipt }
+              : outcome === "dispatched"
+                ? { result: { details: handoffReceipt } }
+                : handoffReceipt,
+          );
           expect(order).toEqual(["yield"]);
           expect(endpoint).not.toHaveBeenCalled();
+          if (settlesSiblings) {
+            expect(runAbort.signal.aborted).toBe(false);
+            siblingRelease.resolve(undefined);
+            expect((await sibling)?.details).toEqual({ status: "settled" });
+            order.push("sibling");
+            runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
+          }
           if (outcome === "stop") {
             exec.cancelExecRequestOwners(exec.activeExecRequestOwners({ sessionKey }, () => true));
           }
@@ -521,13 +586,23 @@ it.for([
             expect(await resumed.promise).toContain(
               outcome === "publication-failed"
                 ? JSON.stringify(failedPublication)
-                : outcome === "failed"
+                : outcome === "failed" || outcome === "publication-refused"
                   ? "Saved source preserved"
                   : localPublication
                     ? '"status":"published"'
                     : '"status":"prepared"',
             );
-            expect(order).toEqual(["yield", "cleanup", "prepare", "resume"]);
+            expect(await resumed.promise).toContain("reply NO_REPLY");
+            if (outcome === "publication-refused") {
+              expect(await resumed.promise).not.toContain("await its result");
+            }
+            expect(order).toEqual([
+              "yield",
+              ...(settlesSiblings ? ["sibling"] : []),
+              "cleanup",
+              "prepare",
+              "resume",
+            ]);
             expect(enqueue).toHaveBeenCalledOnce();
             expect(resumedCallerError).toBeUndefined();
             if (outcome === "prepared" || localPublication) {
@@ -540,6 +615,10 @@ it.for([
                 executionStarted: true,
               });
               expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+              // The resume may stay silent when the yielding turn already reported the outcome.
+              expect(runEmbeddedAgentMock.mock.lastCall?.[0].terminalReplyExpectation).toBe(
+                "optional",
+              );
               expect(forbidden).not.toHaveBeenCalled();
               expect(publish).toHaveBeenCalledOnce();
               // The resumed internal turn drains passive notices like an ordinary turn.

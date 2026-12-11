@@ -156,8 +156,7 @@ export function registerBrowserAgentStorageRoutes(
   register("get", "/storage/:kind", "storage get", (input, params) => {
     const kind = parseStorageKind(toStringOrEmpty(params.kind));
     const key = readNonBlankString(readStringValue(input.key) ?? toStringOrEmpty(input.key));
-    return (pw, { cdpUrl, targetId }) =>
-      pw.storageGetViaPlaywright({ cdpUrl, targetId, kind, key });
+    return (pw, target) => pw.storageGetViaPlaywright({ ...target, kind, key });
   });
 
   register("post", "/storage/:kind/set", "storage set", (body, params) => {

@@ -8,10 +8,7 @@ import {
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import type { WorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type { WorkerPlacementRecoveryAdmission } from "./placement-recovery-contract.js";
-import {
-  matchesWorkerPlacementTarget,
-  type WorkerPlacementCancellationTarget,
-} from "./placement-target.js";
+import type { WorkerPlacementCancellationTarget } from "./placement-target.js";
 import type { WorkerPlacementDispatchAdmission } from "./service-contract.js";
 import { ensureWorkerSessionPlacement } from "./session-placement-lifecycle.js";
 
@@ -289,12 +286,15 @@ export function coordinateWorkerPlacementDispatch(
     },
     async waitForInitialPlacement(placement, signal) {
       signal?.throwIfAborted();
+      // One dispatch owns setup for this session. Its durable claim can advance
+      // before onTransition reports it (for example, while a prepared reserve refreshes).
+      // Join that operation; execution admission validates its completed placement.
       const owner = pendingOperations(placement.sessionId).find(
         (operation): operation is Extract<PlacementOperation, { kind: "dispatch" }> =>
           operation.kind === "dispatch" &&
           operation.request.sessionKey === placement.sessionKey &&
           operation.request.agentId === placement.agentId &&
-          matchesWorkerPlacementTarget(operation.currentPlacement(), placement),
+          operation.request.executionMode === placement.executionMode,
       );
       if (!owner) {
         throw new Error("Worker setup has no matching live dispatch owner. Retry setup.");

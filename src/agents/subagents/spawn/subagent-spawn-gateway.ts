@@ -176,8 +176,14 @@ async function dispatchSubagentGateway(
         ? (workerIdentity?.delegatedAuthority ??
           getActiveAgentRunDelegatedAuthority(operationalRunInstance))
         : undefined;
+      // A participant child needs its verified parent run even when audit lineage is disabled.
+      const participantLaunch =
+        isChildRunLaunch && gatewayCaller?.operatorAuthority?.participationCeiling;
       const agentRuntimeIdentity: AgentRuntimeIdentity | undefined =
-        sessionSpawnContext && gatewayCaller && operationalRunInstance && activeAuthority
+        (sessionSpawnContext || participantLaunch) &&
+        gatewayCaller &&
+        operationalRunInstance &&
+        activeAuthority
           ? {
               kind: "agentRuntime",
               agentId: workerIdentity?.agentId ?? gatewayCaller.agentId,

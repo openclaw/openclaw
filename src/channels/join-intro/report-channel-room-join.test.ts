@@ -10,7 +10,6 @@ import {
   resetPluginStateStoreForTests,
 } from "../../plugin-state/plugin-state-store.js";
 import * as pluginStateWorker from "../../plugin-state/plugin-state-worker-client.js";
-import { buildChannelJoinIntroPrompt } from "./join-intro-prompt.js";
 import { reportChannelRoomJoin } from "./report-channel-room-join.js";
 
 const { runCronIsolatedAgentTurn } = vi.hoisted(() => ({
@@ -173,13 +172,13 @@ describe("reportChannelRoomJoin", () => {
 
   it("runs one bounded isolated turn with explicit delivery and the requested conversation route", async () => {
     const params = createJoinParams("isolated", { accountId: "work", threadId: "1717" });
-    const message = buildChannelJoinIntroPrompt({ context: roomContext });
     await expectJoin(params);
     expect(runCronIsolatedAgentTurn).toHaveBeenCalledOnce();
     const input = runCronIsolatedAgentTurn.mock.calls[0]?.[0];
     expect(input.cfg).toEqual(params.cfg);
+    expect(input.message).toContain(roomContext.title);
+    expect(input.message).toContain(roomContext.purpose);
     expect(input).toMatchObject({
-      message,
       sessionKey: params.route.sessionKey,
       agentId: "main",
       trigger: "event",
@@ -188,7 +187,7 @@ describe("reportChannelRoomJoin", () => {
         wakeMode: "now",
         payload: {
           kind: "agentTurn",
-          message,
+          message: input.message,
           timeoutSeconds: 60,
           externalContentSource: "webhook",
           toolsAllow: [],

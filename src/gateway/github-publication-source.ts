@@ -268,6 +268,16 @@ export async function prepareGitHubPublicationSource(params: {
       }
     }),
     sessionChanges.subscribeFacts((change) => {
+      // Run-list refreshes and transcript-only commits do not change the publication source.
+      if (
+        !change.factsInvalidated &&
+        ("all" in change
+          ? change.scope === "agent-runs" || change.scope === "subagent-runs"
+          : (change.scope === "runtime" && !change.facts) ||
+            (change.scope === "transcript" && change.facts?.kind === "unchanged"))
+      ) {
+        return;
+      }
       if ("all" in change || change.sessionKey === params.selector.sessionKey) {
         revoke();
       }

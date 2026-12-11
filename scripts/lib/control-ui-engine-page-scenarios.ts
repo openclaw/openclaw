@@ -1109,7 +1109,7 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     completion: [{ selector: 'openclaw-config-page [aria-busy="true"]', minimum: 0, maximum: 0 }],
   },
   sessions: {
-    ready: ".sessions-table .session-data-row",
+    ready: ".session-list .session-row",
     source: requiredScenario(interactionScenarios, "sessions-search"),
     action: {
       label: "Search 1,000 sessions and present the matching row",

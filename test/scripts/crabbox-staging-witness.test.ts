@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { verifySourceWitness, type FrozenSource } from "../../scripts/crabbox-staging-witness.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -153,6 +154,45 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
           reason: expect.stringContaining("reference database has errors"),
         });
       }
+    },
+  );
+
+  it.each([false, true])(
+    "requires local source blobs in a partial clone (available=%s)",
+    async (available) => {
+      const f = fixture();
+      const partial = join(f.params.payloadRoot, "..", "partial");
+      f.git("config", "uploadpack.allowFilter", "true");
+      f.git(
+        "clone",
+        "--filter=blob:none",
+        "--no-checkout",
+        pathToFileURL(f.params.witness.gitDir).href,
+        partial,
+      );
+      const git = (...args: string[]) => f.git("-C", partial, ...args);
+      if (available) {
+        git("checkout", "--quiet", "main");
+      }
+      git("remote", "set-url", "origin", pathToFileURL(join(partial, "unavailable-origin")).href);
+      expect(git("config", "--bool", "remote.origin.promisor")).toBe("true");
+      const missing = () =>
+        git("--no-lazy-fetch", "rev-list", "--objects", "--missing=print", "HEAD");
+      const before = missing();
+      expect(before).toContain(`?${f.historyBlob}`);
+      const result = await verifySourceWitness({
+        ...f.params,
+        witness: { ...f.params.witness, gitDir: join(partial, ".git") },
+      });
+      if (available) {
+        expect(result).toMatchObject({ ok: true });
+        if (result.ok) {
+          expect(() => result.revalidate()).not.toThrow();
+        }
+      } else {
+        expect(result).toMatchObject({ ok: false });
+      }
+      expect(missing()).toBe(before);
     },
   );
 

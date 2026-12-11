@@ -394,6 +394,7 @@ export function buildPluginManifestRecord(params: {
     channels: params.manifest.channels ?? [],
     channelAccountKeyPolicies: params.manifest.channelAccountKeyPolicies,
     providers: params.manifest.providers ?? [],
+    providerNames: params.manifest.providerNames,
     managesOwnAvailability: params.manifest.managesOwnAvailability,
     providerDiscoverySource,
     ...(modelDefaults.defaults ? { manifestModelDefaults: modelDefaults.defaults } : {}),
@@ -499,13 +500,17 @@ export function buildBundleManifestRecord(params: {
     capabilities: string[];
     activation?: PluginManifestRecord["activation"];
   };
+  nativeName?: string;
   candidate: PluginCandidate;
   manifestPath: string;
   rejectHardlinks: boolean;
 }): PluginManifestRecord {
   return {
     id: params.manifest.id,
-    name: normalizeOptionalString(params.manifest.name) ?? params.candidate.idHint,
+    name:
+      normalizeOptionalString(params.nativeName) ??
+      normalizeOptionalString(params.manifest.name) ??
+      params.candidate.idHint,
     description: normalizeOptionalString(params.manifest.description),
     recommendedPrompts: params.manifest.recommendedPrompts,
     ...resolvePortablePluginIcons({

@@ -8,7 +8,6 @@ import {
   hasNativeHookRelayInvocation,
   invokeNativeHookRelay,
   resolveNativeHookRelayDeferredToolApproval,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type NativeHookRelayProcessResponse,
   type NativeHookRelayRegistrationHandle,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -20,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   commandApprovalAllowedDecisions,
   commandApprovalCapabilities,
@@ -71,7 +71,7 @@ type ApprovalNativeHookRelay = Pick<
 export async function handleCodexAppServerApprovalRequest(params: {
   method: string;
   requestParams: JsonValue | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   threadId: string;
   turnId: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
@@ -446,9 +446,10 @@ function buildApprovalContext(params: { method: string; requestParams: JsonObjec
           ? "file"
           : undefined;
   const title = `Codex app-server ${approvalType ? `${approvalType} ` : ""}approval`;
+  // The concrete network destination is the approval target, not a sampled preview.
   const subject =
     (networkApproval
-      ? `Network: ${sanitizeCodexApprovalVisibleText(networkApproval.protocol)}://${sanitizePermissionHostValue(networkApproval.host)}`
+      ? `Network: ${sanitizeCodexApprovalVisibleText(networkApproval.protocol)}://${sanitizeCodexApprovalVisibleText(networkApproval.host)}`
       : undefined) ??
     permissionLines[0] ??
     (command
@@ -496,7 +497,7 @@ type ApprovalPolicyOutcome =
 async function runOpenClawToolPolicyForApprovalRequest(params: {
   method: string;
   requestParams: JsonObject | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   context: ApprovalContext;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
@@ -565,7 +566,7 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       hook_event_name: "PreToolUse",
       session_id: readString(params.requestParams, "threadId") ?? "",
       openclaw_approval_mode: "report",
-      tool_name: "exec_command",
+      tool_name: "Bash",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),
       ...(cwd ? { cwd } : {}),
       ...(turnId ? { turn_id: turnId } : {}),
@@ -908,7 +909,10 @@ function sanitizePermissionHostValue(value: string): string {
   const withoutUserInfo = authority.includes("@")
     ? authority.slice(authority.lastIndexOf("@") + 1)
     : authority;
-  return truncate(withoutUserInfo, PERMISSION_VALUE_MAX_LENGTH);
+  // Samples may be shortened, but retain the domain that identifies the owner.
+  return withoutUserInfo.length > PERMISSION_VALUE_MAX_LENGTH
+    ? `...${sliceUtf16Safe(withoutUserInfo, 3 - PERMISSION_VALUE_MAX_LENGTH)}`
+    : withoutUserInfo;
 }
 
 function sanitizePermissionPathValue(value: string): string {

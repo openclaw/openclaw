@@ -270,7 +270,10 @@ function expectEditorResult(result: unknown, key: string) {
     key,
     editorText: "second prompt",
     editorAttachments: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
-    editorMediaRefs: [{ path: "/state/media/inbound/stored-image.png", contentType: "image/png" }],
+    editorMediaRefs: [
+      { path: "/state/media/inbound/stored-image.png", contentType: "image/png" },
+      { path: "/state/media/inbound/notes.txt", contentType: "text/plain" },
+    ],
   });
 }
 

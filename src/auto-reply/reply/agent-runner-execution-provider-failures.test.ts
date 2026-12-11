@@ -10,6 +10,7 @@ import { ProviderAuthError } from "../../agents/model-auth.js";
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   PREPARED_THINKING_POLICY,
   type PreparedThinkingPolicy,
@@ -446,6 +447,57 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("openclaw doctor --fix");
   });
 
+  it("keeps the completed-work warning for a provider HTTP 408 after tool execution", async () => {
+    const followupRun = createFollowupRun({});
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+      throw new FailoverError("LLM request timed out.", { reason: "timeout", status: 408 });
+    });
+    const result = await executeTestTurn({
+      sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+      followupRun,
+    });
+    expect(finalPayload(result)).toMatchObject({
+      isError: true,
+      text: "⚠️ The request to this assistant’s AI service timed out. Check the conversation for completed work before trying again.",
+    });
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the completed-work warning when a 503 wraps local worker overload", async () => {
+    const err = new FailoverError("503 service unavailable", {
+      reason: "overloaded",
+      status: 503,
+      cause: new WorkerTaskError("private-capacity-detail", "overloaded"),
+    });
+    const sessionCtx = createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]);
+    const followupRun = createFollowupRun({
+      senderIsOwner: false,
+      ownerNumbers: ["discord:owner"],
+    });
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "exec" });
+      throw err;
+    });
+    const expected = {
+      isError: true,
+      text: "OpenClaw's local workers are at capacity. Check the conversation for completed work before trying again.",
+    };
+    const result = await executeTestTurn({ sessionCtx, followupRun });
+    expect(finalPayload(result)).toMatchObject(expected);
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx,
+        audience: followupRun.providerFailureAudience,
+        resolvedVerboseLevel: "off",
+      }),
+    ).toMatchObject(expected);
+  });
+
   it.each(["group"] as const)(
     "surfaces provider HTTP 503 failures in Discord %s chats without replaying after tool execution",
     async (chatType) => {
@@ -529,7 +581,7 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("dans 2 heures (");
     expect(payload.text).toContain("26 nov. 2026");
     expect(payload.text).toContain("11:00 UTC+9)");
-    expect(payload.text).toContain("fixture/first");
+    expect(payload.text).toContain("fixture (first)");
     const agentEvents = await import("../../infra/agent-events.js");
     expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -570,7 +622,7 @@ describe("executeAgentTurn: provider failures", () => {
       await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
     );
     expect(payload.text).toMatch(
-      /fixture\/primary is overloaded\. The provider says to retry in 2 minutes/,
+      /fixture \(primary\) is overloaded\. The provider says to retry in 2 minutes/,
     );
     expect(payload.text).not.toContain("in a moment");
   });

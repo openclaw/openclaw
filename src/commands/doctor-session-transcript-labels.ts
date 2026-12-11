@@ -4,7 +4,7 @@ import {
   mayContainLegacyInboundContextLabels,
   normalizeLegacyInboundContextLabels,
 } from "../config/sessions/legacy-inbound-context-labels.js";
-import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import { assertSqliteTranscriptDigestUnchanged } from "../config/sessions/session-accessor.sqlite-read.js";
 import { updateSqliteTranscriptEventJsonInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { backupDoctorSqliteRepair } from "../infra/sqlite-index-recovery.js";
@@ -15,7 +15,6 @@ import type { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-tra
 import {
   checkDoctorSessionTranscriptsPending,
   scanDoctorSessionTranscripts,
-  transcriptSnapshotsMatch,
 } from "./doctor-session-transcript-scan.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
@@ -63,22 +62,12 @@ function planSessionTranscriptLabelRepair(
   if (!readResult.ok) {
     return readResult;
   }
-  const updates: Array<{ seq: number; eventJson: string }> = [];
-  let hasMalformedRow = false;
-  for (const row of readResult.rows) {
-    let event: unknown;
-    try {
-      event = JSON.parse(row.eventJson);
-    } catch {
-      // A malformed sibling cannot produce a valid deferred projection after repair.
-      hasMalformedRow = true;
-      continue;
-    }
-    if (normalizeLegacyInboundContextLabels(event)) {
-      updates.push({ seq: row.seq, eventJson: JSON.stringify(event) });
-    }
-  }
-  return { ok: true as const, rows: readResult.rows, updates, hasMalformedRow };
+  return {
+    ok: true as const,
+    snapshot: readResult.snapshot,
+    updates: readResult.updates,
+    hasMalformedRow: readResult.hasMalformedRow,
+  };
 }
 
 /**
@@ -146,10 +135,7 @@ export async function noteSessionTranscriptLabelHealth(
           }
           runOpenClawAgentWriteTransaction(
             (writeDatabase) => {
-              const currentRows = readTranscriptEventRows(writeDatabase, sessionId);
-              if (!transcriptSnapshotsMatch(readResult.rows, currentRows)) {
-                throw new Error(`transcript changed while preparing rewrite for ${sessionId}`);
-              }
+              assertSqliteTranscriptDigestUnchanged(writeDatabase, sessionId, readResult.snapshot);
               // Surgical per-row update: preserves seq, created_at, and sessions row.
               updateSqliteTranscriptEventJsonInTransaction(writeDatabase, sessionId, updates);
             },

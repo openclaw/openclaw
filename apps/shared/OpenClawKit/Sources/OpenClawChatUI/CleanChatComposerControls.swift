@@ -215,15 +215,14 @@ struct ChatComposerPlaceholder: View {
             if let compactText {
                 ViewThatFits(in: .horizontal) {
                     Text(self.text)
-                        .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     Text(compactText)
-                        .lineLimit(1)
                 }
             } else {
                 Text(self.text)
             }
         }
+        .lineLimit(1)
         .font(OpenClawChatTypography.body)
         #if os(iOS)
         .foregroundStyle(OpenClawChatTheme.placeholder)
@@ -735,6 +734,7 @@ struct ChatAttachmentTile: View {
             artifactId: self.tile.viewerID,
             thumbnail: preview,
             thumbnails: self.gallery.previews,
+            usesReducedThumbnails: true,
             load: { id in media[id].map(OpenClawChatLoadedMedia.data) })
     }
 

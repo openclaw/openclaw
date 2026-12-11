@@ -12,22 +12,17 @@ import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
+
+export const resolveToolOperationLabel = toolOperationLabel.bind(null, catalogToolOperation);
 
 const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
-/** A prepared history row may keep the tool's identity but no recorded action. */
-export function preparedAutomationLabel(
-  name: string | undefined,
-  title: string,
-): string | undefined {
-  const normalizedTitle = title.trim().toLowerCase();
-  return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
-    (!normalizedTitle || normalizedTitle === AUTOMATIONS_TOOL_NAME)
-    ? t("chat.toolCards.operationLabels.automations.default.action")
-    : undefined;
+export function defaultAutomationLabel() {
+  return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
 function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
@@ -236,7 +231,19 @@ export function catalogToolOperation(
         : "unknown";
     return { label: t(`chat.toolCards.conversationDelivery.${receipt}`) };
   }
-  const labels = Object.hasOwn(catalog, name) ? catalog[name] : undefined;
+  let labelName = name;
+  if (name === "knowledge_merge" && args?.undo === true) {
+    labelName = "knowledge_unmerge";
+  } else if (name === "knowledge_history" && typeof args?.sequence === "number") {
+    labelName = "knowledge_revision";
+  } else if (name === "knowledge_status" && args?.view === "diagnostics") {
+    labelName = "knowledge_diagnostics";
+  } else if (name === "knowledge_timeline" && args?.mode === "last_seen") {
+    labelName = "knowledge_chronicle_last_seen";
+  } else if (name === "knowledge_timeline" && args?.mode === "day" && args.week !== true) {
+    labelName = "knowledge_chronicle_day";
+  }
+  const labels = Object.hasOwn(catalog, labelName) ? catalog[labelName] : undefined;
   if (!labels) {
     return undefined;
   }
@@ -318,6 +325,12 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (name === "session_project" && operation === "move" && phase === "done") {
+    // The call yields before checkout preparation. Only the move result confirms the change.
+    const status =
+      asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;
+    phase = status === "started" ? "requested" : status === "moved" ? "done" : "action";
+  }
   if (mediaGenerator && operation === "generate" && phase === "done") {
     phase = completedMediaGenerationPhase(card, name.slice(0, -"_generate".length));
   }
@@ -404,7 +417,7 @@ export function catalogToolOperation(
       undefined
     : undefined;
   const actionLabel = t(
-    `chat.toolCards.operationLabels.${name}.${operation}.${phase}${query ? "WithQuery" : ""}`,
+    `chat.toolCards.operationLabels.${labelName}.${operation}.${phase}${query ? "WithQuery" : ""}`,
     query ? { query } : undefined,
   );
   const label = preview

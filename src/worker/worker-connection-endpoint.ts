@@ -2,7 +2,10 @@ import path from "node:path";
 import { z } from "zod";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { buildCloudflareAccessHeaders } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { unixWebSocketOptions } from "../../packages/gateway-client/src/unix-target.js";
+import {
+  formatUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
 import {
   GatewayWebSocketTransportConfigurationError,
   resolveGatewayWebSocketTransport,
@@ -106,7 +109,7 @@ export function resolveWorkerConnectionTarget(
   if (endpoint.kind === "unix") {
     registerSecretValueForRedaction(endpoint.socketPath);
     return {
-      url: `ws+unix:${endpoint.socketPath}:${endpoint.path ?? "/"}`,
+      url: formatUnixGatewayUrl(endpoint.socketPath, endpoint.path),
       options: unixWebSocketOptions(endpoint.socketPath),
     };
   }

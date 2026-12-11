@@ -95,6 +95,8 @@ export type RemoveWorktreeParams = Pick<CreateManagedWorktreeParams, "signal" | 
   rollbackGuard?: () => void;
   runEndCleanup?: ManagedWorktreeRunEndCleanup;
   withOwnerMutation?: WorktreeCleanupMutation;
+  /** Signals the acknowledged removal before resource cleanup finishes. */
+  onRemovalRecorded?: () => void;
 };
 
 export async function removeManagedWorktreeWithAllocation(
@@ -137,7 +139,7 @@ export async function removeManagedWorktreeWithAllocation(
         env: context.env,
         assertCurrent: params.commitGuard,
         workerAuthority: params.workerAuthority,
-        retireRuntime: true,
+        retireRuntime: "archive",
       },
       (accepted) =>
         removeSettledManagedWorktree(
@@ -156,7 +158,7 @@ export async function removeManagedWorktreeWithAllocation(
           },
           context,
           timing,
-          accepted?.prepareArchive,
+          accepted?.archiveSnapshot,
         ),
     );
   } catch (error) {
@@ -204,7 +206,7 @@ async function removeSettledManagedWorktree(
     snapshotRetentionMs: number;
   },
   timing: ReturnType<typeof startGitOperationTiming>,
-  prepareArchive?: () => Promise<(snapshot: string) => Promise<void>>,
+  archiveSnapshot?: (snapshot: string) => Promise<void>,
 ): Promise<RemoveManagedWorktreeResult> {
   const { env, getConfig, snapshotRetentionMs } = context;
   let params = input;
@@ -294,7 +296,6 @@ async function removeSettledManagedWorktree(
         killProcessTree: true,
       });
     }
-    const archive = await prepareArchive?.();
     timing?.markRemovalStage("snapshot");
     const retirementName = params.exactState ? `.openclaw-retiring-${randomUUID()}` : undefined;
     let snapshotRef: string | undefined;
@@ -375,8 +376,16 @@ async function removeSettledManagedWorktree(
             ["rev-parse", "--verify", `${snapshotRef}^{commit}`],
             gitOptions,
           );
+    const branchRef = `refs/heads/${record.branch}`;
     const deletionOptions =
-      snapshot && snapshotRef && !params.exactState
+      snapshot &&
+      snapshotRef &&
+      !params.exactState &&
+      (await git.require(
+        record.repoRoot,
+        ["for-each-ref", `--merged=${snapshot}`, "--format=%(refname)", branchRef],
+        gitOptions,
+      )) === branchRef
         ? await prepareSnapshotBranchDeletion(record, snapshotRef, snapshot, gitOptions)
         : undefined;
     if (
@@ -420,7 +429,7 @@ async function removeSettledManagedWorktree(
       }
     }
     if (snapshot) {
-      await archive?.(snapshot);
+      await archiveSnapshot?.(snapshot);
     }
     // Pin the completed capture before deletion. Failed or interrupted deletion
     // must never replace it with a snapshot of a partially removed checkout.
@@ -465,6 +474,7 @@ async function removeSettledManagedWorktree(
         });
       await (withOwnerMutation ? withOwnerMutation(publish, { settle: true }) : publish());
       exactFinalized = true;
+      params.onRemovalRecorded?.();
       try {
         if (deletionOptions) {
           await finalizeGit(record.repoRoot, ["branch", "-d", "--", record.branch], {
