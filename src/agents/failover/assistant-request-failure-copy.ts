@@ -1,5 +1,6 @@
 import {
   ResponsesPersistentChainError,
+  ResponsesPersistentCodeModeError,
   ResponsesPersistentDeadlineError,
 } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
@@ -225,6 +226,9 @@ export function renderStorageFailureSummary(
 }
 
 export function renderPersistentFailureCopy(code: string | undefined): string | undefined {
+  if (code === ResponsesPersistentCodeModeError.code) {
+    return ResponsesPersistentCodeModeError.userMessage;
+  }
   if (code === ResponsesPersistentChainError.code) {
     return ResponsesPersistentChainError.userMessage;
   }

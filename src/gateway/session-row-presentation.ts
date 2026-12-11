@@ -736,7 +736,12 @@ export function prepareProjectedSessionPresentation(
       row.activitySummary = undefined;
     }
     if (recipientView) {
-      Object.assign(row, recipientView);
+      Object.assign(row, recipientView, {
+        sendDisabledReason:
+          recipientView.sendDisabledReason ??
+          row.sendDisabledReason ??
+          recipientView.sendDisabledReason,
+      });
       if (row.activitySummary) {
         row.activitySummary = { ...row.activitySummary, canEnsure: canEnsure === true };
       }

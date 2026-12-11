@@ -48,6 +48,8 @@ export type ThinkingCatalogEntry = {
   input?: readonly ("text" | "image" | "audio" | "video" | "document")[];
   params?: Record<string, unknown>;
   compat?: {
+    codeMode?: "preferred" | "capable";
+    supportsTools?: boolean;
     thinkingFormat?: string;
     supportsReasoningEffort?: boolean;
     supportedReasoningEfforts?: readonly string[] | null;

@@ -68,6 +68,7 @@ import { projectResponsesSteeringInput } from "./openai-responses-steering.js";
 import {
   hasOnlyResponsesFunctionTools,
   ResponsesPersistentChainError,
+  ResponsesPersistentCodeModeError,
 } from "./openai-responses-stream-errors.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import { observeResponsesStream } from "./openai-responses-stream-observer-internal.js";
@@ -254,6 +255,9 @@ function createResponsesTransportExecutor(config: {
             );
           }
           if (persistent) {
+            if (responsesOptions?.openclawCodeModeToolSurface) {
+              throw new ResponsesPersistentCodeModeError();
+            }
             if (
               !supportsPersistentReasoning(model) ||
               websocketMode ||
@@ -263,8 +267,7 @@ function createResponsesTransportExecutor(config: {
               "truncation" in params ||
               "conversation" in params ||
               "background" in params ||
-              params.previous_response_id ||
-              responsesOptions?.openclawCodeModeToolSurface
+              params.previous_response_id
             ) {
               throw new Error(
                 "Persistent requires direct GPT-6.3 Astra with stored foreground Responses. Select another thinking level.",

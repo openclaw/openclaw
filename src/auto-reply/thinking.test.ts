@@ -651,3 +651,57 @@ it("offers Persistent after Ultra only on direct Astra without changing Ultra or
   }
   expect(listThinkingLevels(row.provider, row.id, [row], "codex")).not.toContain("persistent");
 });
+
+it("uses the agent and model Code Mode policy before offering Persistent", () => {
+  const id = "gpt-6.3-astra";
+  const key = `openai/${id}`;
+  const row = {
+    provider: "openai",
+    id,
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    reasoning: true,
+  };
+  const levels = (
+    cfg: import("../config/types.openclaw.js").OpenClawConfig,
+    preferred = false,
+    agentId = "main",
+  ) =>
+    resolveThinkingProfile({
+      cfg,
+      agentId,
+      provider: row.provider,
+      model: id,
+      agentRuntime: "openclaw",
+      catalog: [
+        {
+          ...row,
+          compat: {
+            defaultThinkingLevel: "high",
+            supportedReasoningEfforts: ["high", "max"],
+            codeMode: preferred ? "preferred" : "capable",
+          },
+        },
+      ],
+    }).levels.map((x) => x.id);
+  expect(levels({})).toContain("persistent");
+  expect(levels({ tools: { codeMode: "auto" } })).toContain("persistent");
+  expect(levels({ tools: { codeMode: "auto" } }, true)).not.toContain("persistent");
+  expect(levels({ tools: { codeMode: false } }, true)).toContain("persistent");
+  const forced = levels({ tools: { codeMode: true } });
+  expect(forced).not.toContain("persistent");
+  expect(forced).toEqual(expect.arrayContaining(["high", "max", "ultra"]));
+  const cfg = {
+    tools: { codeMode: true },
+    agents: {
+      defaults: { models: { [key]: { codeMode: false } } },
+      entries: {
+        main: { tools: { codeMode: true } },
+        other: { tools: { codeMode: true }, models: { [key]: { codeMode: false } } },
+      },
+    },
+  };
+  expect(levels(cfg)).not.toContain("persistent");
+  expect(levels(cfg, false, "other")).toContain("persistent");
+  expect(levels(cfg, false, "third")).toContain("persistent");
+});

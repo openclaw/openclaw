@@ -2,6 +2,16 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantMessage } from "../types.js";
 
+export class ResponsesPersistentCodeModeError extends Error {
+  static readonly code = "persistent_code_mode_conflict";
+  static readonly userMessage =
+    "Persistent isn’t available with Code Mode. Choose another effort level.";
+  readonly code = ResponsesPersistentCodeModeError.code;
+  constructor() {
+    super(ResponsesPersistentCodeModeError.userMessage);
+  }
+}
+
 export class ResponsesPersistentChainError extends Error {
   static readonly code = "persistent_response_chain_lost";
   static readonly userMessage =

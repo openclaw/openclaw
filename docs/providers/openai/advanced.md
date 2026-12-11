@@ -70,6 +70,8 @@ value into `plugins.entries.openai.config.personality` when that key is unset.
 
 For a GPT-6.3 Astra session using the OpenClaw runtime and a direct OpenAI
 Platform API key, choose **Persistent** after **Ultra** in the effort picker.
+Persistent is unavailable when Code Mode is active. If you saved Persistent before
+enabling Code Mode, choose another effort level to send your draft.
 Choose another level to turn it off for subsequent turns. **Stop** interrupts
 the current turn without changing your selection. No default changes.
 

@@ -3,6 +3,7 @@ export * from "@openclaw/llm-core/diagnostics";
 export { isResponsesOutputLimitToolCallError } from "../providers/openai-responses-terminal-usage.js";
 export {
   ResponsesPersistentChainError,
+  ResponsesPersistentCodeModeError,
   ResponsesPersistentDeadlineError,
   resolveResponsesOutputIdentityRetry,
 } from "../transports/openai-responses-stream-errors.js";

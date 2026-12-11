@@ -255,6 +255,8 @@ function* projectSessionPatchSteps(
     yield* loadPreparedModelCatalogForPatch();
     const agentRuntime = resolveThinkingRuntime(provider, model, entry);
     return resolveSessionPatchThinkingProfile({
+      cfg,
+      agentId: sessionAgentId,
       provider,
       model,
       agentRuntime,
@@ -676,6 +678,9 @@ function* projectSessionPatchSteps(
       return invalid(NO_MODEL_CONFIGURED_MESSAGE);
     }
     const profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
+    if (next.thinkingLevel === "persistent" && profile.persistentUnavailableReason) {
+      return invalid(profile.persistentUnavailableReason);
+    }
     if (!profile.levels.some(({ id }) => id === next.thinkingLevel)) {
       return invalid(
         `thinkingLevel "${next.thinkingLevel}" is not supported for ${effectiveProvider}/${effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,

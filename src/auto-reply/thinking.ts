@@ -1,3 +1,4 @@
+import { ResponsesPersistentCodeModeError } from "@openclaw/ai/diagnostics";
 import { supportsPersistentReasoning } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
@@ -6,7 +7,10 @@ import {
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "../agents/code-mode-runtime.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
+import { supportsModelTools } from "../agents/model-tool-support.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
 import { hasProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
@@ -56,6 +60,7 @@ type RankedThinkingLevelOption = ThinkingLevelOption & {
 };
 
 type ResolvedThinkingProfile = {
+  persistentUnavailableReason?: string;
   levels: RankedThinkingLevelOption[];
   defaultLevel?: ThinkLevel | null;
   requestedDefaultLevel?: ProviderThinkingProfile["requestedDefaultLevel"];
@@ -73,6 +78,8 @@ type ThinkingCatalogQuery = {
 };
 
 type ThinkingProfileParams = ThinkingCatalogQuery & {
+  cfg?: OpenClawConfig;
+  agentId?: string;
   catalog?: ThinkingCatalogEntry[];
   catalogResolver?: ThinkingCatalogResolver;
   agentRuntime?: string | null;
@@ -368,7 +375,20 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
   if (runtime === "openclaw" && params.configuredReasoning !== false) {
     const model = resolveThinkingCatalogEntry(params);
     if (model && supportsPersistentReasoning(model)) {
-      appendProfileLevel(profile, "persistent");
+      if (
+        supportsModelTools(model) &&
+        isCodeModeEngagedForModel(
+          resolveCodeModeConfig(params.cfg, params.agentId, {
+            provider: model.provider,
+            modelId: model.id,
+          }),
+          model,
+        )
+      ) {
+        profile.persistentUnavailableReason = ResponsesPersistentCodeModeError.userMessage;
+      } else {
+        appendProfileLevel(profile, "persistent");
+      }
     }
   }
   return profile;
@@ -475,6 +495,7 @@ export function resolveThinkingSelectionForModel(
   requestedLevel: ThinkLevel;
   level: ThinkLevel;
   supported: boolean;
+  unsupportedReason?: string;
   requestedProfileDefault?: true;
 } {
   const candidate = resolveThinkingCatalogEntry(params);
@@ -490,6 +511,9 @@ export function resolveThinkingSelectionForModel(
     (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off");
   return {
     requestedLevel,
+    ...(requestedLevel === "persistent" && profile.persistentUnavailableReason
+      ? { unsupportedReason: profile.persistentUnavailableReason }
+      : {}),
     level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
     // An empty profile may remap Off to Off without admitting it as a valid choice.
     supported: profile.levels.some((entry) => entry.id === requestedLevel),

@@ -1,5 +1,6 @@
 import {
   ResponsesPersistentChainError,
+  ResponsesPersistentCodeModeError,
   ResponsesPersistentDeadlineError,
   resolveResponsesOutputIdentityRetry,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
@@ -27,6 +28,7 @@ import {
 
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
   ResponsesPersistentChainError.code,
+  ResponsesPersistentCodeModeError.code,
   ResponsesPersistentDeadlineError.code,
   REASONING_DISABLED_ERROR_CODE,
   TOOL_REPEAT_LIMIT_CODE,

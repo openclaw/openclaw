@@ -337,6 +337,31 @@ describe("native OpenAI Responses SSE continuation", () => {
     },
   );
 
+  it("rejects Persistent on a Code Mode surface before sending but allows fixed effort", async () => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const options = {
+      openclawCodeModeToolSurface: true,
+      onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
+    };
+    const context = {
+      tools: [functionTool("exec"), functionTool("wait")],
+      messages: [userMessage("Check progress")],
+    };
+    const rejected = await run(
+      context,
+      { ...options, persistentReasoning: { started: false } },
+      requestModel,
+    );
+    expect(rejected.errorCode).toBe("persistent_code_mode_conflict");
+    expect(sseState.requests).toHaveLength(0);
+    sseState.outcomes.push(sdkCompletion("resp_normal", "ok"));
+    expect(
+      (await run(context, { ...options, reasoningEffort: "high" }, requestModel)).stopReason,
+    ).toBe("stop");
+    expect(sseState.requests).toHaveLength(1);
+    expect(sseState.requests[0]?.reasoning).toMatchObject({ effort: "high" });
+  });
+
   it("stops on an expired Persistent deadline instead of treating it as an output limit", async () => {
     sseState.outcomes.push(
       sdkEvents({

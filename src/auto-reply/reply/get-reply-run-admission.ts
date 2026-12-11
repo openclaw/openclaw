@@ -317,6 +317,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   }
   const resolveCurrentThinkingSelection = () =>
     resolveThinkingSelectionForModel({
+      cfg,
+      agentId,
       provider,
       model,
       level: resolvedThinkLevel,
@@ -337,6 +339,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       modelState.resolveThinkingCatalog({ provider, model }),
     );
     thinkingSelection = resolveCurrentThinkingSelection();
+  }
+  if (thinkingSelection.unsupportedReason) {
+    const text = thinkingSelection.unsupportedReason;
+    opts?.internalEventExecution?.onFailed?.(text);
+    return finishReplyPreparation(typing, () => ({ text, isError: true }));
   }
   if (!thinkingSelection.supported) {
     const explicitThink =

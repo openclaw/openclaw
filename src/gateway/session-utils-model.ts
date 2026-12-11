@@ -146,6 +146,8 @@ function resolveGatewayModelThinkingFacts(
   let thinkingDefault: GatewayModelThinkingProfile["thinkingDefault"];
   try {
     thinkingProfile = resolveThinkingProfile({
+      cfg: params.cfg,
+      agentId: params.agentId,
       provider: thinkingPolicyProvider,
       model: params.model,
       catalog: params.modelCatalog,
@@ -291,6 +293,10 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     agentRuntime,
     runtimeSelectionLocked,
     thinkingLevel: storedThinkingLevel,
+    sendDisabledReason:
+      storedThinkingLevel === "persistent"
+        ? thinkingProfile.persistentUnavailableReason
+        : undefined,
     effectiveThinkingLevel: effectiveThinkingLevel ?? metadata.thinkingDefault,
     // Preserve the established serialized projection order for byte-stable responses.
     thinkingLevels: metadata.thinkingLevels,
@@ -332,6 +338,7 @@ export function resolveGatewaySessionUnconfiguredThinkingProjection(
     agentRuntime,
     runtimeSelectionLocked: resolveGatewaySessionRuntimeSelectionLocked(params.entry, acpMeta),
     thinkingLevel,
+    sendDisabledReason: undefined,
     effectiveThinkingLevel: thinkingLevel,
     thinkingLevels: [],
     thinkingOptions: [],
