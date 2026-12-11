@@ -52,7 +52,10 @@ export class DiaryLines {
         (this.start === 0 || this.previousByte === 10) && part.length <= REMEMBER_EXCERPT_MAX_BYTES
           ? part.toString("utf8")
           : undefined;
-      const marker = line === undefined ? undefined : diaryMarker(line, this.anchor);
+      const marker =
+        line === undefined
+          ? undefined
+          : diaryMarker(this.start === 0 ? line.replace(/^\uFEFF/u, "") : line, this.anchor);
       const prose = marker === undefined && (line === undefined || Boolean(line.trim()));
       if (marker !== undefined) {
         if (!(this.afterDivider && marker)) {

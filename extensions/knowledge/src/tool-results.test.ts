@@ -207,9 +207,14 @@ it.each(["whole diary", "line range", "expanded later line", "appended entry"] a
         ? observation + " This time the backup opened."
         : observation;
     const newline = scope === "expanded later line" ? "\r\n" : "\n";
-    const entries = [observation, later].map((text, index) =>
-      ["---", "", `*December ${index + 1}, 2026*`, "", text].join(newline),
-    );
+    const entries = [observation, later].map((text, index) => {
+      const heading = `*December ${index + 1}, 2026*`;
+      const start =
+        scope === "appended entry" && index === 0
+          ? `\uFEFF${heading}`
+          : ["---", "", heading].join(newline);
+      return [start, "", text].join(newline);
+    });
     const preface = scope === "expanded later line" ? "é".repeat(17_000) + newline : "";
     const diary = preface + entries.join(newline + newline);
     const firstAssertionLine = preface ? 6 : 5;
