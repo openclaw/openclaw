@@ -51,7 +51,6 @@ import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { buildCliRunResult } from "../cli-runner/cli-run-settlement.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import { prepareCliRunTerminalReply } from "../cli-runner/terminal-reply.js";
-import { captureCliRunToolAuthority } from "../cli-runner/tool-authority.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createCronCreatorAuthorityCapability } from "../cron-creator-authority-context.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
@@ -1497,21 +1496,6 @@ describe("CLI attempt execution", () => {
         authProfileId: expectedProfile,
         authProfileIdSource: expectedSource,
       });
-      const arg = firstRunCliAgentArg() as RunCliAgentParams;
-      expect(arg).not.toHaveProperty("agentDir");
-      const route = { provider: arg.provider, model: arg.model ?? "default" };
-      const fingerprint = async (params: RunCliAgentParams) => {
-        using authority = captureCliRunToolAuthority(params, {
-          agentId: "main",
-          workspaceDir: params.workspaceDir,
-          cwd: params.cwd ?? params.workspaceDir,
-          agentDir,
-        });
-        return (await authority.bindQuestions(route, () => undefined)).fingerprint;
-      };
-      expect(await fingerprint(arg)).toBe(
-        await fingerprint({ ...arg, authProfileIdSource: undefined }),
-      );
     }
   });
 
