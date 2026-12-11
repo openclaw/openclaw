@@ -72,6 +72,7 @@ export function createAgentMemory(
   getInitialAgentTarget: () => AgentMemoryTarget,
 ) {
   const config = projectOwner(context.runtimeConfig, (source) => source.state);
+  let active = false;
   const schemaOwner = createMemo(() => {
     const saved = currentDisplayConfig(config.read());
     return saved && resolveConfiguredDreaming(saved).pluginId;
@@ -83,6 +84,9 @@ export function createAgentMemory(
       return () => "supported" as const;
     }
     retry();
+    if (!active) {
+      return () => "pending" as const;
+    }
     const { client, phase, hello } = context.gateway.snapshot;
     if (!client || phase !== "connected" || !hasOperatorReadAccess(hello?.auth ?? null)) {
       return () => "unknown" as const;
@@ -105,7 +109,6 @@ export function createAgentMemory(
     return { enabled: null };
   });
 
-  let active = false;
   let publish = () => {};
   let dreaming = createDreamingState();
   let toggleRequest:

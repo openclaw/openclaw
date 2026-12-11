@@ -373,7 +373,8 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   context.runtimeConfig.patch = vi.fn(async () => true);
   let supported = false;
   const firstRead = deferred<null>();
-  vi.spyOn(context.runtimeConfig, "lookupSchemaPath")
+  const lookup = vi
+    .spyOn(context.runtimeConfig, "lookupSchemaPath")
     .mockImplementationOnce(() => firstRead.promise)
     .mockImplementation(async (path) => ({
       schema: { additionalProperties: false },
@@ -383,6 +384,9 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
   mountMemoryPage(element);
   await waitText(element, "Europe/Vienna");
+  expect(
+    lookup.mock.calls.filter(([path]) => path === "plugins.entries.knowledge.config"),
+  ).toHaveLength(1);
   expect(element.querySelector("[role='switch']")).toBeNull();
   expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
   firstRead.resolve(null);
@@ -417,6 +421,11 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   confirm.click();
   await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
   expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
+  refresh.focus();
+  refresh.click();
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  expect(document.activeElement).toBe(refresh);
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {

@@ -94,46 +94,34 @@ function DreamingControls(props: DreamingProps) {
     ].filter(Boolean);
     return parts.join(" · ") || scope;
   };
-  const refresh = () => (
-    <RefreshButton
-      label={t("dreaming.header.refresh")}
-      busy={props.header.refreshLoading}
-      disabled={props.header.loading || props.dreamDiaryLoading}
-      onClick={() => props.onRefresh()}
-    />
-  );
   return (
     <SettingsGroup>
-      <Show
-        when={props.showDreamingSwitch}
-        fallback={
-          <SettingsRow
-            info
-            title={t("dreaming.header.toggle")}
-            description={<DreamingRead on={props.selectedAgentId}>{description()}</DreamingRead>}
-            control={refresh()}
+      <SettingsToggleRow
+        hideSwitch={!props.showDreamingSwitch}
+        setting="agentsPage.dreaming"
+        title={t("dreaming.header.toggle")}
+        description={
+          <span class="dreams-controls__status">
+            <DreamingRead on={props.selectedAgentId}>{description()}</DreamingRead>
+          </span>
+        }
+        checked={props.active}
+        disabled={!props.header.canUpdateConfig || props.header.configuredDreaming.engineOff}
+        saving={props.header.loading}
+        // The owner asks for confirmation first; the switch moves once the write lands.
+        onChange={(enabled) => {
+          props.onSetEnabled(enabled);
+          return false;
+        }}
+        actions={
+          <RefreshButton
+            label={t("dreaming.header.refresh")}
+            busy={props.header.refreshLoading}
+            disabled={props.header.loading || props.dreamDiaryLoading}
+            onClick={() => props.onRefresh()}
           />
         }
-      >
-        <SettingsToggleRow
-          setting="agentsPage.dreaming"
-          title={t("dreaming.header.toggle")}
-          description={
-            <span class="dreams-controls__status">
-              <DreamingRead on={props.selectedAgentId}>{description()}</DreamingRead>
-            </span>
-          }
-          checked={props.active}
-          disabled={!props.header.canUpdateConfig || props.header.configuredDreaming.engineOff}
-          saving={props.header.loading}
-          // The owner asks for confirmation first; the switch moves once the write lands.
-          onChange={(enabled) => {
-            props.onSetEnabled(enabled);
-            return false;
-          }}
-          actions={refresh()}
-        />
-      </Show>
+      />
       <div data-settings-info class="settings-row dreams-controls__phases-row">
         <div class="settings-row__text">
           <span class="settings-row__title">{t("dreaming.phase.title")}</span>
