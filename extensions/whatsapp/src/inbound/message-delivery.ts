@@ -680,7 +680,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       admitNonReactionBatch(regularEntries);
     }
     for (const reactionEntry of reactionEntries) {
-      trackPendingTask(handleReactionUpsertMessage(reactionEntry));
+      void trackPendingTask(handleReactionUpsertMessage(reactionEntry));
     }
   };
   const drainInboundBeforeSocketClose = async () => {
