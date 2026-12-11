@@ -262,7 +262,13 @@ it.each([
 
 it.each(["none", "ro"] as const)("stages download-file into sandbox (%s)", async (wa) => {
   await withOpenClawTestState({ layout: "state-only", prefix: "dl-sbx-" }, async (st) => {
-    const dirs = ["a", "b", "media/inbound", "r", "l"].map((p) => st.statePath(p));
+    const dirs = [
+      st.statePath("a"),
+      st.statePath("b"),
+      st.statePath("media", "inbound"),
+      st.statePath("r"),
+      st.statePath("l"),
+    ] as const;
     const [dir, other, media, remote, local] = dirs;
     await Promise.all(dirs.map((d) => fs.mkdir(d, { recursive: true })));
     const f = (n: string) => path.join(media, n);
@@ -329,8 +335,8 @@ it.each(["none", "ro"] as const)("stages download-file into sandbox (%s)", async
     await expect(readStr(other, mkBridge(other), staged)).rejects.toThrow();
     if (wa === "none") {
       reply = () => ({
+        ...mkRes(f("c.png"), "image/png"),
         content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
-        details: { ok: true, path: f("c.png"), media: { mediaUrl: f("c.png"), outbound: false } },
       });
       const img = await dl(dir, bridge);
       expect(img.content[0]?.type).toBe("image");
