@@ -3,7 +3,11 @@ import type {
   ErrorShape,
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
+import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionSubmittedModelRef,
+} from "../../agents/session-model-ref.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
@@ -485,6 +489,30 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         continue;
                       }
                       runtimeSelections.push(runtimeSelection);
+                      target.accessProgramChange = undefined;
+                      if (
+                        existingEntry &&
+                        typeof target.fullPatch.cyberAccessProgram === "string" &&
+                        projected.entry.cyberAccessProgram !== existingEntry.cyberAccessProgram
+                      ) {
+                        const previousModel = resolveSessionModelRef(
+                          cfg,
+                          existingEntry,
+                          target.targetAgentId,
+                        );
+                        target.accessProgramChange = {
+                          previous:
+                            existingEntry.cyberAccessProgram ??
+                            (previousModel
+                              ? resolveConfiguredCyberAccessProgram({
+                                  config: cfg,
+                                  agentId: target.targetAgentId,
+                                  provider: previousModel.provider,
+                                  modelId: previousModel.model,
+                                })
+                              : undefined),
+                        };
+                      }
                       if (
                         params.participationOnly &&
                         !(await isParticipationPermissionTightening({
@@ -713,11 +741,24 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     context: params.context,
     callerScopes,
     callerCanManageCron: callerIsAdmin,
+    requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
     targets: activePrepared.flatMap((target) => {
       const outcome = outcomes[target.index];
       return outcome?.ok && outcome.applied
-        ? [{ target, entry: outcome.entry, accessChanged: outcome.accessChanged }]
+        ? [
+            {
+              target,
+              entry: outcome.entry,
+              accessChanged: outcome.accessChanged,
+              assertCurrent: () =>
+                assertSessionPatchCommitAllowed({
+                  personalModelSelection,
+                  guards: [mutationTargets[target.index]!.commitGuard],
+                  archiveTransitions: [],
+                }),
+            },
+          ]
         : [];
     }),
   });

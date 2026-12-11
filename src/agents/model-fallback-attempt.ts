@@ -372,6 +372,7 @@ function resolveResultClassificationError(
           code: classification.code,
           rawError: classification.rawError,
           rateLimitRetriesExhausted: classification.rateLimitRetriesExhausted,
+          rateLimitResetAt: classification.rateLimitResetAt,
         }),
         classification.agentTerminal,
       )

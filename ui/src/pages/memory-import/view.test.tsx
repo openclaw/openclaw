@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSelectElement } from "../../components/agent-select.tsx";
 import { i18n, t } from "../../i18n/index.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
-import { flush } from "../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { MemoryImport } from "./view.tsx";
 
@@ -56,7 +56,6 @@ function createProps(overrides: Partial<MemoryImportProps> = {}): MemoryImportPr
     plan: createPlan(),
     loading: false,
     error: null,
-    applyError: null,
     replaceExisting: false,
     selectedByProvider: {
       codex: ["memory:codex:MEMORY.md", "memory:codex:memory_summary.md"],
@@ -68,7 +67,6 @@ function createProps(overrides: Partial<MemoryImportProps> = {}): MemoryImportPr
     backfillFrom: "",
     backfillTo: "",
     backfillBusy: null,
-    backfillError: null,
     readPreview: () => null,
     backfillProgress: null,
     backfillRollbackResult: null,
@@ -127,15 +125,11 @@ describe("renderMemoryImport", () => {
     expect(container.textContent).not.toContain(t("memoryImport.adminRequired"));
   });
 
-  it("keeps import failure summaries separate from raw diagnostics", () => {
-    const container = renderView({
-      error: "Synthetic load detail",
-      applyError: "Synthetic import detail",
-    });
-    expect(container.textContent).toContain(t("memoryImport.loadFailed"));
-    expect(container.textContent).toContain("Synthetic load detail");
-    expect(container.textContent).toContain(t("memoryImport.importFailed"));
-    expect(container.textContent).toContain("Synthetic import detail");
+  it("keeps import plan read failures inline", () => {
+    const container = renderView({ error: "Synthetic load detail" });
+    const alert = container.querySelector("[role='alert']");
+    expect(alert?.textContent).toContain(t("memoryImport.loadFailed"));
+    expect(alert?.textContent).toContain("Synthetic load detail");
   });
 
   it("renders shared skeletons while the import plan is loading", () => {
@@ -194,7 +188,7 @@ describe("renderMemoryImport", () => {
   it("renders the avatar agent picker and routes agent changes", async () => {
     const onSelectAgent = vi.fn();
     const container = renderView({
-      agents: [research, writer],
+      agents: [research, { ...writer, name: research.name }],
       onSelectAgent,
     });
 
@@ -205,9 +199,62 @@ describe("renderMemoryImport", () => {
     expect(picker?.options.map((option) => option.value)).toEqual(["research", "writer"]);
     expect(picker?.querySelector(".identity-avatar__text")?.getAttribute("data-avatar")).toBe("🔎");
 
-    picker?.onSelect("writer");
-    expect(onSelectAgent).toHaveBeenCalledWith("writer");
+    picker?.querySelector<HTMLButtonElement>(".agent-select__trigger")?.click();
+    const choices = () => [...picker!.querySelectorAll<HTMLElement>("[role=option]")];
+    await waitForSolid(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((choice) => choice.getAttribute("aria-label"))).toEqual([
+      `${research.name}, research`,
+      `${research.name}, writer`,
+    ]);
+    const target = choices().find((choice) =>
+      choice.getAttribute("aria-label")?.endsWith(", writer"),
+    );
+    expect(target?.textContent).toContain("writer");
+    target!.click();
+    expect(onSelectAgent).toHaveBeenCalledExactlyOnceWith("writer");
   });
+
+  it.each([
+    {
+      surface: "preview",
+      expectedSummary: "Candidates: 1 · Days: 1",
+      props: {
+        readPreview: () => ({
+          days: 1,
+          candidates: 1,
+          perDay: [{ day: "2026-07-01", candidateCount: 1, sample: ["Bring a notebook."] }],
+          staged: 0,
+          legacyProgress: [{ source: "older-session", firstLine: 3, count: 1 }],
+        }),
+      },
+    },
+    {
+      surface: "progress",
+      expectedSummary: "Added to short-term memory: 1",
+      props: {
+        backfillProgress: {
+          days: 1,
+          candidates: 1,
+          staged: 1,
+          complete: true,
+          hasLegacyMatches: true,
+        },
+      },
+    },
+  ])(
+    "explains legacy omissions alongside the $surface result",
+    ({ surface, expectedSummary, props }) => {
+      const container = renderView(props);
+      const result = expectDefined(
+        container.querySelector(`.memory-import__backfill-${surface}`),
+        `backfill ${surface}`,
+      );
+      expect(result.querySelector("strong")?.textContent).toBe(expectedSummary);
+      expect(result.querySelector(".callout.warn")?.textContent).toBe(
+        "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
+      );
+    },
+  );
 
   it("explains the cursor reset before confirming session backfill rollback", () => {
     const onBackfillRollbackConfirm = vi.fn();

@@ -622,6 +622,7 @@ export async function handleChatSendWithStorage(
       return;
     }
     context.addChatRun(clientRunId, {
+      chatSend: true,
       sessionKey,
       agentId: selectedAgent.agentId,
       clientRunId,

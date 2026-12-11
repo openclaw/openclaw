@@ -1,4 +1,5 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
@@ -21,6 +22,7 @@ import {
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
+import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import {
@@ -30,7 +32,11 @@ import {
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import { filterToolEntries } from "../agents/tool-operation-policy.js";
-import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
+import {
+  normalizeToolPolicyName,
+  readToolAllowlistIntersection,
+  toolPolicyRestrictsTools,
+} from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -92,6 +98,7 @@ type McpLoopbackScopeParams = {
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -183,7 +190,7 @@ function resolveMediatedNativeTools(
   if (mode === "exact") {
     return new Set(
       (toolsAllow ?? [])
-        .map((name) => normalizeToolPolicyName(name))
+        .map(normalizeConcreteToolName)
         .filter((name) => NATIVE_TOOL_EXCLUDE.has(name)),
     );
   }
@@ -224,7 +231,7 @@ function isComputerAllowedByMcpScope(
   if (mode === "exact") {
     return (
       toolsAllow === undefined ||
-      toolsAllow.some((name) => normalizeToolPolicyName(name) === "computer")
+      toolsAllow.some((name) => normalizeConcreteToolName(name) === "computer")
     );
   }
   return applyEmbeddedAttemptToolsAllow([{ name: "computer" }], toolsAllow).length === 1;
@@ -332,7 +339,7 @@ async function constructMcpLoopbackTools(
   params.assertCurrent();
   // Retain the row identity so construction cannot publish facts from before an awaited read.
   const sessionFacts = captureMcpCatalogSessionFacts(params);
-  const { toolsAllow, webSearchDisabled, ...context } = params.context;
+  const { toolsAllow, webSearchDisabled, excludedToolNames, ...context } = params.context;
   const excludeToolNames = new Set(NATIVE_TOOL_EXCLUDE);
   if (webSearchDisabled) {
     excludeToolNames.add("web_search");
@@ -359,10 +366,14 @@ async function constructMcpLoopbackTools(
   if (includeNodeExecTool) {
     excludeToolNames.delete("exec");
   }
+  for (const toolName of excludedToolNames ?? []) {
+    excludeToolNames.add(normalizeToolPolicyName(toolName));
+  }
   const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
     ...context,
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
+    getCurrentUserMessages: params.getCurrentUserMessages,
     ...(params.observeMemoryImport
       ? {
           toolBindings: {
@@ -372,6 +383,7 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
+    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
@@ -486,10 +498,10 @@ function resolveAllowedLoopbackHandles(
   const toolOf = ([, tool]: Entry) => tool;
   const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
   if (mode === "exact") {
-    const allowed = new Set(toolsAllow.map(normalizeToolPolicyName).filter(Boolean));
+    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
     return new Map(
       filterToolEntries(entries, toolOf, withTool, (name) =>
-        allowed.has(normalizeToolPolicyName(name)),
+        allowed.has(normalizeConcreteToolName(name)),
       ),
     );
   }

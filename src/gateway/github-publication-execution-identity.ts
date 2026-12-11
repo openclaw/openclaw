@@ -11,7 +11,7 @@ import {
 import { GitHubPublicationKnownFailure } from "./github-publication-failure.js";
 import { matchesGitHubPublicationIdentityRow } from "./github-publication-receipt.js";
 
-export class GitHubPublicationAuthorityLostError extends Error {}
+class GitHubPublicationAuthorityLostError extends Error {}
 
 export type GitHubPublicationIdentityOwner = {
   prepare: () => Promise<PreparedGitHubPublicationIdentity>;
@@ -36,16 +36,12 @@ export async function prepareGitHubPublicationWorkerIdentity(params: {
   const changedIdentity = () =>
     new GitHubPublicationKnownFailure("Publication worker GitHub identity changed or expired.", {
       code: "identity_changed",
-      nextAction:
-        "The worker execution GitHub account changed or expired. Verify its existing connection, then explicitly request publication again. This failed request and checkpoint remain saved; the personal publisher connection is separate.",
     });
   const unavailableIdentity = () =>
     new GitHubPublicationKnownFailure(
       "The normal worker GitHub execution identity is unavailable.",
       {
         code: "identity_unavailable",
-        nextAction:
-          "Repository publication requires the normal worker GitHub execution account to read the session repository and PR base (one repository unless publishing from a fork). Verify that execution connection and its read access, then explicitly request publication again. My GitHub remains the separate API publisher.",
       },
     );
   const assertCurrent = () => {
@@ -118,10 +114,6 @@ export async function prepareGitHubPublicationWorkerIdentity(params: {
       if (error.reason === "rate_limited" || error.reason === "unverified") {
         throw new GitHubPublicationKnownFailure("Worker GitHub verification is unavailable.", {
           code: "unavailable",
-          nextAction:
-            error.reason === "rate_limited"
-              ? "Wait for the GitHub rate limit to clear before retrying publication. The execution account has not been classified as missing."
-              : "Retry after the normal worker GitHub execution identity can be verified. An unavailable verification is not proof that repository access was lost.",
         });
       }
       throw error.reason === "changed" ? changedIdentity() : unavailableIdentity();

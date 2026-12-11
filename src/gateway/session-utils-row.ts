@@ -450,6 +450,7 @@ export function materializeSessionRow(
     ),
     ...definedSessionRowField("lastInteractionAt", entry?.lastInteractionAt),
     ...definedSessionRowField("lastActivityAt", entry?.lastActivityAt),
+    ...definedSessionRowField("promptCacheExpiresAt", entry?.promptCacheExpiresAt),
     ...definedSessionRowField("sessionId", entry?.sessionId),
     ...definedSessionRowField("lifecycleRevision", entry?.lifecycleRevision),
     ...definedSessionRowField("systemSent", entry?.systemSent),
