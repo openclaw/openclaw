@@ -607,10 +607,7 @@ describe("preparing the selected Git release", () => {
         node,
       });
       if (scenario === "confirmed") {
-        expect(result).toMatchObject({
-          status: "pending",
-          record: { target: { sha: fixture.servingSha } },
-        });
+        expect(await readTrial()).toMatchObject({ runId: run.runId, phase: "pending" });
         return;
       }
       expect(result).toMatchObject({
