@@ -125,11 +125,9 @@ export function registerLifecycleDeliveryReceiptCases({
     expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
     await join();
     expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
-    expect(readLifecycleRun(entry).delivery).toMatchObject({
-      status: "delivered",
-      disposition: "delivered",
-      payload: undefined,
-    });
+    const delivery = readLifecycleRun(entry).delivery;
+    expect(delivery).toMatchObject({ status: "delivered", disposition: "delivered" });
+    expect(delivery?.payload).toBeUndefined();
     expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
   });
 
