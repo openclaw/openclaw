@@ -40,8 +40,15 @@ const runtimeServiceMocks = vi.hoisted(() => {
     settleQueuedSessionDelivery: vi.fn(async () => undefined),
     deliverOutboundPayloads: vi.fn(),
     withAuthorizedQueuedConversationDelivery: vi.fn(),
+    drainAllSessionInboxes: vi.fn(async () => {}),
   };
 });
+
+vi.mock("../sessions/session-inbox.js", () => ({
+  drainAllSessionInboxes: runtimeServiceMocks.drainAllSessionInboxes,
+}));
+
+vi.mock("../agents/subagents/subagent-completion-inbox.js", () => ({}));
 
 // mock-isolation: Scheduler tests do not inspect or warm host database files.
 vi.mock("./server-database-page-cache.js", () => ({
@@ -169,6 +176,7 @@ export function resetRuntimeServiceMocks() {
   runtimeServiceMocks.stopSessionDeliveryRuntime.mockClear();
   runtimeServiceMocks.startSessionDeliveryRuntime.mockClear();
   runtimeServiceMocks.schedulePendingSessionDeliveries.mockClear();
+  runtimeServiceMocks.drainAllSessionInboxes.mockClear();
   runtimeServiceMocks.recoverPendingDeliveries.mockReset();
   runtimeServiceMocks.recoverPendingDeliveries.mockResolvedValue({
     recovered: 0,

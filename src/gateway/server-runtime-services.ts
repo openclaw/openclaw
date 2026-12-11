@@ -498,6 +498,11 @@ function startPendingSessionDeliveryRuntime(params: {
               await schedulePendingSessionDeliveries();
             }
           }
+          if (!signal.aborted) {
+            await import("../agents/subagents/subagent-completion-inbox.js");
+            const { drainAllSessionInboxes } = await import("../sessions/session-inbox.js");
+            await runDelivery(drainAllSessionInboxes);
+          }
         },
         "runtime:session-delivery-recovery",
         signal,
@@ -545,24 +550,6 @@ export function activateGatewayScheduledServices(params: {
     ...(params.resolveGatewayContext
       ? { resolveGatewayContext: params.resolveGatewayContext }
       : {}),
-  });
-  scheduler.schedule({
-    id: "delivery:session-inbox",
-    delayMs: 1_250,
-    run: () =>
-      runWithGatewayIndependentRootWorkAdmission(
-        async () => {
-          await import("../agents/subagents/subagent-completion-inbox.js");
-          const { drainAllSessionInboxes } = await import("../sessions/session-inbox.js");
-          await drainAllSessionInboxes();
-        },
-        "runtime:session-inbox-recovery",
-        scheduler.signal,
-      ).catch((err: unknown) => {
-        if (!scheduler.signal.aborted && !isGatewayRestartDrainError(err)) {
-          params.log.error(`Session inbox recovery failed: ${String(err)}`);
-        }
-      }),
   });
   const stopOutboundDeliveryRecovery = startPendingOutboundDeliveryRecovery({
     scheduler,
