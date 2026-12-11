@@ -831,14 +831,18 @@ test("caps personal proxy replays without replacing their approved grant", async
     ]
   > = [
     ["personal before legacy", (token) => ({ token, deviceToken: legacyDeviceToken }), true],
-    ["explicit personal", (deviceToken) => ({ token: legacyDeviceToken, deviceToken }), true],
+    [
+      "explicit personal",
+      (personal) => ({ token: legacyDeviceToken, deviceToken: personal }),
+      true,
+    ],
     ["equal personal values", (token) => ({ token, deviceToken: token, password: token }), true],
     ["invalid before legacy", () => ({ token: "person.invalid", deviceToken: legacyDeviceToken })],
     [
       "invalid explicit personal",
       () => ({ token: legacyDeviceToken, deviceToken: "person.invalid" }),
     ],
-    ["conflicting token", (deviceToken) => ({ token: "person.invalid", deviceToken })],
+    ["conflicting token", (personal) => ({ token: "person.invalid", deviceToken: personal })],
     ["conflicting device token", (token) => ({ token, deviceToken: "person.invalid" })],
     ["password only", () => ({ password: "person.invalid" })],
     [
@@ -848,12 +852,12 @@ test("caps personal proxy replays without replacing their approved grant", async
     ["conflicting password and token", (token) => ({ token, password: "person.invalid" })],
     [
       "conflicting password and device",
-      (deviceToken) => ({ deviceToken, password: "person.invalid" }),
+      (personal) => ({ deviceToken: personal, password: "person.invalid" }),
     ],
     ["revoked before legacy", (token) => ({ token, deviceToken: legacyDeviceToken }), false, true],
     [
       "revoked explicit personal",
-      (deviceToken) => ({ token: legacyDeviceToken, deviceToken }),
+      (personal) => ({ token: legacyDeviceToken, deviceToken: personal }),
       false,
       true,
     ],
