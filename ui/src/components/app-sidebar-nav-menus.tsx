@@ -44,6 +44,7 @@ export function renderSidebarNavLink(params: {
   active: boolean;
   icon: JSX.Element;
   label: string;
+  title?: string;
   indicator?: string;
   onNavigate: () => void;
 }): JSX.Element {
@@ -55,6 +56,7 @@ export function renderSidebarNavLink(params: {
       class={["nav-item", { "nav-item--active": params.active }]}
       aria-current={params.active ? "page" : undefined}
       aria-description={params.indicator}
+      title={params.title}
       onClick={(event: MouseEvent) => handleNavigationClick(event, () => params.onNavigate())}
     >
       <span class="nav-item__icon" aria-hidden="true">

@@ -3,6 +3,7 @@ package ai.openclaw.app.chat
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.prepareChatHistory
+import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -169,6 +170,97 @@ class RoomChatTranscriptCacheDiskTest {
               .text
           },
         )
+      }
+    }
+
+  @Test
+  fun replayAndEditsOnlyWriteChangedRowsAndRemoveTheOldTail() =
+    runTest {
+      withDatabase { database ->
+        val store = RoomChatTranscriptCache(database)
+        val rows =
+          List(3) { index ->
+            ChatMessage(
+              id = "live-$index",
+              role = if (index == 0) "user" else "assistant",
+              content = listOf(ChatMessageContent(type = "text", text = "message-$index")),
+              timestampMs = if (index == 2) null else index.toLong(),
+              idempotencyKey = if (index == 2) null else "message-$index",
+            )
+          }
+        store.saveTranscript("gateway-b", "main", "review", rows)
+        store.saveTranscript("gateway-a", "ops", "review", rows)
+
+        suspend fun saveAndCount(messages: List<ChatMessage>): Long =
+          database.withWriteTransaction {
+            suspend fun changes(): Long =
+              usePrepared("SELECT total_changes()") { statement ->
+                check(statement.step())
+                statement.getLong(0)
+              }
+            val before = changes()
+            store.saveTranscript("gateway-a", "main", "review", messages)
+            changes() - before
+          }
+
+        assertEquals(4L, saveAndCount(rows))
+        assertEquals(1L, saveAndCount(rows.map { it.copy(id = "new-${it.id}", entryId = "live-only") }))
+        val edited = rows.toMutableList()
+        edited[1] = edited[1].copy(content = listOf(ChatMessageContent(type = "text", text = "edited")))
+        assertEquals(2L, saveAndCount(edited))
+        edited[2] = edited[2].copy(role = "toolresult", timestampMs = 3, idempotencyKey = "third")
+        assertEquals(2L, saveAndCount(edited))
+        edited[2] = rows[2]
+        assertEquals(2L, saveAndCount(edited))
+        assertEquals(3L, saveAndCount(edited.reversed()))
+        assertEquals(listOf("message-2", "edited", "message-0"), store.loadTranscript("gateway-a", "main", "review").map { it.content.single().text })
+        assertEquals(3L, saveAndCount(edited.reversed().take(1)))
+        assertEquals(2L, saveAndCount(emptyList()))
+        assertEquals(1L, saveAndCount(emptyList()))
+      }
+      withDatabase { database ->
+        val store = RoomChatTranscriptCache(database)
+        assertTrue(store.loadTranscript("gateway-a", "main", "review").isEmpty())
+        assertEquals(3, store.loadTranscript("gateway-b", "main", "review").size)
+        assertEquals(3, store.loadTranscript("gateway-a", "ops", "review").size)
+        assertEquals(listOf("review"), store.loadSessions("gateway-a", "main").map { it.key })
+      }
+    }
+
+  @Test
+  fun identicalTranscriptRefreshKeepsSessionMetadataAndGatewayRecency() =
+    runTest {
+      val message = ChatMessage("live", "assistant", listOf(ChatMessageContent(type = "text", text = "answer")), timestampMs = null)
+      withDatabase { database ->
+        val store = RoomChatTranscriptCache(database)
+        for (index in 0 until MAX_CACHED_SESSIONS) {
+          store.saveTranscript(
+            "gateway-a",
+            "owner-$index",
+            "review",
+            listOf(message),
+            ChatSessionEntry(key = "review", updatedAtMs = index.toLong(), displayName = "Session $index", outputTokens = 42),
+          )
+        }
+        store.saveTranscript("gateway-a", "owner-0", "review", listOf(message))
+        store.saveTranscript("gateway-a", "new-owner", "review", listOf(message))
+      }
+      withDatabase { database ->
+        val store = RoomChatTranscriptCache(database)
+        assertEquals(
+          "answer",
+          store
+            .loadTranscript("gateway-a", "owner-0", "review")
+            .single()
+            .content
+            .single()
+            .text,
+        )
+        assertTrue(store.loadTranscript("gateway-a", "owner-1", "review").isEmpty())
+        assertEquals(1, store.loadTranscript("gateway-a", "new-owner", "review").size)
+        val session = store.loadSessions("gateway-a", "owner-0").single()
+        assertEquals("Session 0", session.displayName)
+        assertEquals(42L, session.outputTokens)
       }
     }
 

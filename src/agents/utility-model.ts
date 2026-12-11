@@ -22,7 +22,7 @@ import {
 } from "./utility-model-selection.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
-/** Legacy utility settings did not remove the ordinary implicit primary route. */
+/** An unseparated utility setting retains a legacy primary only while chat has a route. */
 export function resolveConfiguredPrimaryModelForAgent(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -32,7 +32,8 @@ export function resolveConfiguredPrimaryModelForAgent(params: {
     return primary;
   }
   return !hasUtilityModelSeparationMigrationMarker(params.cfg) &&
-    readUtilityModelSetting(params.cfg, params.agentId).kind === "explicit"
+    readUtilityModelSetting(params.cfg, params.agentId).kind === "explicit" &&
+    resolveDefaultModelForAgent(params)
     ? resolveLegacyImplicitPrimaryModelRef(params.cfg)
     : undefined;
 }

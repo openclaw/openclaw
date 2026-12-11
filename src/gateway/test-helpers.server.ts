@@ -8,7 +8,6 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import "./test-helpers.mocks.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import { WebSocket } from "../../packages/gateway-client/src/websocket.js";
@@ -70,6 +69,7 @@ import type {
 } from "./test-helpers.connect-types.js";
 import { GATEWAY_TEST_ENV_KEYS } from "./test-helpers.env.js";
 import { getGatewayTestPort, canRetryPort, startClaimedGateway } from "./test-helpers.listener.js";
+import { gatewayEnvBeforeHelperStubs } from "./test-helpers.mocks.js";
 import { resetTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   agentCommandMock,
@@ -423,6 +423,8 @@ async function cleanupGatewayTestHome(options: { restoreEnv: boolean }) {
   if (options.restoreEnv) {
     gatewayEnvSnapshot?.restore();
     gatewayEnvSnapshot = undefined;
+    // A suite snapshot can hold the helper's import-time stubs, which Vitest no longer tracks.
+    gatewayEnvBeforeHelperStubs.restore();
   }
   if (options.restoreEnv && tempHome) {
     await removeGatewayTestDir(tempHome);
@@ -1160,4 +1162,3 @@ export async function waitForSystemEvent(timeoutMs = 2000) {
   }
   throw new Error("timeout waiting for system event");
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

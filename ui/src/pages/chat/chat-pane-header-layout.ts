@@ -76,7 +76,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     return session || state.currentSessionId ? this.showDetailsProcess : undefined;
   }
 
-  protected readonly returnToProcessDetails = () => {
+  protected readonly returnToProcessDetails = (instanceId: string, source: HTMLButtonElement) => {
     if (!this.state) {
       return;
     }
@@ -86,6 +86,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       this.requestBackgroundPanel("processes", "close");
       this.headerDetailsRef.value?.open(this.element);
     }
+    this.headerDetailsRef.value?.focusReturnedProcess(instanceId, source);
   };
 
   dashboardControls: Element | undefined = undefined;
@@ -185,10 +186,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     } = input;
     nativeHeader.externalPanelsToggle = externalPanelsToggle;
     const desktopFrame =
-      this.sessionPresentation === "desktop" &&
-      !catalog &&
-      !this.compact &&
-      !this.onBackToSubagents;
+      this.sessionPresentation === "desktop" && !catalog && !this.compact && !this.subagentReader;
     const main = sidebarMainPanel(sidebarLayout);
     const side = sidebarActivePanel(sidebarLayout);
     const destinations = {
@@ -276,7 +274,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         ? {
             uncommitted: diffContent.uncommitted,
             onRequestUncommitted: state.connected ? diffContent.requestUncommitted : undefined,
-            onOpenUncommitted: () => {
+            onOpenUncommitted: (source: HTMLButtonElement) => {
               if (
                 !isCurrentSessionWorkspace(state, diffWorkspace) ||
                 diffWorkspace.diffContent !== diffContent
@@ -295,6 +293,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               };
               trackSessionCheckoutSidebar(content);
               diffWorkspace.diffContent = content;
+              this.reviewReturn = { content, source };
               state.handleOpenSidebar(content);
               this.navigateMobileHost({
                 area: "panels",
@@ -305,7 +304,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           }
         : undefined;
     const detailsProgress = this.detailsProgressCardPresentation;
-    const cached = captureChatDetailsSnapshot(state);
+    const cached =
+      !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
+        ? captureChatDetailsSnapshot(state)
+        : undefined;
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
@@ -323,7 +325,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             sharing: selectedSession
               ? this.collaboration.sharingStates.get(
                   this.sessionSharingCacheKey(selectedSession.key),
-                )?.result
+                )
               : undefined,
             cachedDetails: cached?.details,
             displayPullRequests: this.visibleDetailsPullRequests,
@@ -437,7 +439,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.mergedChrome && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
@@ -448,16 +450,17 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
           conversationVisible,
           conversationMain,
+          emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,
           externalTrigger: !conversationMain,
           setRef: (details) => {
             this.headerDetailsRef.value = details;
           },
         }
       : undefined;
-    const subagentHeader = this.onBackToSubagents
+    const subagentHeader = this.subagentReader
       ? {
           sessionKey: state.sessionKey,
-          onBack: this.onBackToSubagents,
+          ...this.subagentReader,
           title: this.resolveHeaderSessionTitle(selectedSession),
           stop: subagentStop,
           details: headerDetails,

@@ -123,6 +123,45 @@ describe("meeting transcript library", () => {
     );
   });
 
+  it("keeps the selected notes and speech pages while Refresh updates the current page", async () => {
+    const pending = deferred<typeof meetingPage>();
+    let refreshing = false;
+    const request = vi.fn(
+      async (method: string, params: { includeUtterances?: boolean; cursor?: string }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [meetingEntry], nextCursor: null };
+        }
+        if (refreshing) {
+          return pending.promise;
+        }
+        if (params.cursor) {
+          return { ...meetingPage, utterances: [{ sequence: 1, text: "Last speech page" }] };
+        }
+        return { ...meetingPage, nextCursor: params.includeUtterances ? "more" : null };
+      },
+    );
+    const { page } = mount(request, "?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Last speech page"));
+    const heading = page.querySelector(".transcripts-reader__header");
+    refreshing = true;
+    button(page, "Refresh").click();
+    flush();
+    expect(page.querySelector(".transcripts-reader__header")).toBe(heading);
+    expect(page.textContent).toContain("Keep the reader quiet and readable.");
+    expect(page.textContent).toContain("Last speech page");
+    expect(request).toHaveBeenLastCalledWith(
+      "transcripts.get",
+      expect.objectContaining({ cursor: "more" }),
+      expect.anything(),
+    );
+    selectTab(page, "summary");
+    await waitForSolid(() => expect(page.textContent).toContain("Reader layout discussed."));
+    pending.resolve(meetingPage);
+    await waitForSolid(() =>
+      expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+    );
+  });
+
   it("pauses background reads when hidden, catches up on return, and stops on archive denial", async () => {
     vi.useFakeTimers();
     let denied = false;
@@ -348,9 +387,8 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Preparing download"));
     expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     download.reject(new Error("Export unavailable"));
-    await waitForSolid(() =>
-      expect(page.textContent).toContain("Couldn’t download the transcript."),
-    );
+    await waitForSolid(() => expect(button(page, "Download Markdown").disabled).toBe(false));
+    expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     page
       .querySelector(".transcripts-search")!
       .dispatchEvent(new Event("submit", { cancelable: true }));
@@ -555,7 +593,9 @@ describe("meeting transcript library", () => {
     notify();
     pending.resolve(meetingPage);
     await waitForSolid(() =>
-      expect(page.textContent).toContain("Reconnect to read meeting transcripts."),
+      expect(page.textContent).toContain(
+        "You’re not connected to the Gateway. Reconnect to read meeting transcripts.",
+      ),
     );
     expect(page.textContent).not.toContain("Keep the reader quiet");
   });

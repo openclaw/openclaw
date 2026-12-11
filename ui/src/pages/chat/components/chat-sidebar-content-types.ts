@@ -35,6 +35,7 @@ export type SessionWorkspaceNavigation = SessionWorkspaceTreeState & {
 };
 
 export type SessionWorkspaceDirectory = {
+  stale?: boolean;
   readResult?: Promise<void>;
   browser?: SessionWorkspaceListResult["browser"];
   loading: boolean;

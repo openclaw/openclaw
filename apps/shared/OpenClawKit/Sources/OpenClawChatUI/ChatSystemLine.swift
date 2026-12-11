@@ -4,6 +4,7 @@ struct ChatSystemLine: View {
     let systemImage: String
     let label: String
     let metric: String?
+    var keepsCase = false
 
     var body: some View {
         ChatSystemRules { self.labelContent }
@@ -14,7 +15,7 @@ struct ChatSystemLine: View {
             Image(systemName: self.systemImage)
                 .font(.system(size: 11, weight: .medium))
                 .accessibilityHidden(true)
-            Text(self.label.uppercased())
+            Text(self.keepsCase ? self.label : self.label.uppercased())
                 .font(OpenClawChatTypography.captionSemiBold)
                 .tracking(0.5)
             if let metric {

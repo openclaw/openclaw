@@ -9,7 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defaultSlackTestConfig,
   getSlackHandlerOrThrow,
@@ -116,6 +116,99 @@ async function runHistoryMessage(event: SlackMessageEvent) {
 }
 
 describe("Slack native history sender policy through monitor dispatch", () => {
+  it.each(["", "Please review this forwarded message."])(
+    "delivers forwarded root text on the first mentioned reply with note %j",
+    async (note) => {
+      historyConfig();
+      const threadTs = "1796643000.000001";
+      const quote = "The launch phrase is copper meadow 829.";
+      const richNote = `${note} Additional context is available in this richer forwarding note.`;
+      getSlackClient().conversations.replies.mockResolvedValue({
+        messages: [
+          {
+            user: "U1",
+            text: note,
+            ts: threadTs,
+            blocks: note
+              ? [
+                  {
+                    type: "rich_text",
+                    elements: [
+                      {
+                        type: "rich_text_section",
+                        elements: [{ type: "text", text: richNote }],
+                      },
+                    ],
+                  },
+                ]
+              : undefined,
+            attachments: [{ is_share: true, text: quote }],
+          },
+        ],
+        response_metadata: { next_cursor: "" },
+      });
+      const captured = captureReplyContexts<{
+        ThreadStarterBody?: string;
+        ThreadHistoryBody?: string;
+      }>();
+      await runHistoryMessage(
+        makeSlackMessageEvent({
+          text: "<@bot-user> what was the launch phrase?",
+          ts: "1796643002.000001",
+          thread_ts: threadTs,
+        }),
+      );
+      expect(captured).toHaveLength(1);
+      for (const body of [captured[0]?.ThreadStarterBody, captured[0]?.ThreadHistoryBody]) {
+        expect(body).toContain(quote);
+        if (note) {
+          expect(body).toContain(richNote);
+        }
+      }
+    },
+  );
+
+  it.each(["forwarded root", "earlier reply"])(
+    "delivers %s media on the first mention",
+    async (source) => {
+      historyConfig();
+      const threadTs = "1796642000.000001";
+      const replyTs = "1796642001.000001";
+      getSlackClient().conversations.replies.mockResolvedValue({
+        messages: [
+          {
+            user: "U1",
+            text: source === "earlier reply" ? "Thread topic" : "",
+            ts: threadTs,
+            attachments:
+              source === "forwarded root"
+                ? [{ is_share: true, image_url: imageFile("forwarded-root").url_private }]
+                : undefined,
+          },
+          ...(source === "earlier reply"
+            ? [{ user: "U1", text: "Earlier screenshot", ts: replyTs, files: [imageFile("reply")] }]
+            : []),
+        ],
+        response_metadata: { next_cursor: "" },
+      });
+      mediaFetchMock.mockImplementation(async () => imageResponse());
+      const captured = captureReplyContexts<{ media: Array<{ path?: string }> }>();
+      await runHistoryMessage(
+        makeSlackMessageEvent({
+          text: "<@bot-user> inspect the forwarded image",
+          ts: "1796642002.000001",
+          thread_ts: threadTs,
+        }),
+      );
+      expect(captured).toHaveLength(1);
+      const media = captured[0]?.media;
+      expect(media).toHaveLength(1);
+      const mediaPath = media?.[0]?.path;
+      assert(mediaPath);
+      expect(await fs.readFile(mediaPath, "utf8")).toBe("historical image");
+    },
+  );
+
   it.each(["allowlist", "all"] as const)(
     "enforces %s visibility before bot history hydration and dispatch",
     async (contextVisibility) => {

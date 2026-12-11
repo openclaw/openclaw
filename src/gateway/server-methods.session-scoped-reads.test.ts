@@ -188,6 +188,47 @@ describe("narrow session read owners", () => {
     );
   });
 
+  it("treats a member session of a view role with an invitation ceiling as its workspace target", async () => {
+    const cfg = rolePolicyConfig();
+    cfg.gateway!.roles!.definitions.view!.sessions.maxInvitedAccess = "send";
+    await withScopedReader(
+      "view-workspace-reader",
+      async ({ reader, context }) => {
+        const entry = { sessionId: "view-workspace", updatedAt: 1 };
+        await seed(entry);
+        const target = { agentId: "main", canonicalKey: key, entry };
+        const isTarget = async () => {
+          const read = await retainSessionScopedRead(
+            {
+              req: gatewayRequest("workspace", "sessions.files.list", { sessionKey: key }),
+              params: {},
+              client: reader,
+              context,
+              respond: vi.fn(),
+              isWebchatConnect: () => false,
+            },
+            key,
+            "main",
+            { retain: true },
+          );
+          try {
+            return read!.isInvitedWorkspaceTarget(target);
+          } finally {
+            read?.release();
+          }
+        };
+        expect(await isTarget()).toBe(false);
+        await addSessionMember(scope, {
+          identityId: reader.authenticatedUserProfile!.profileId,
+          addedBy: "owner",
+          addedAt: 1,
+        });
+        expect(await isTarget()).toBe(true);
+      },
+      { role: "view", cfg },
+    );
+  });
+
   it("finishes an admitted invited read after membership removal", async () => {
     await withScopedReader(
       "invited-reader",

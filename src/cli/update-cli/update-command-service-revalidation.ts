@@ -7,7 +7,6 @@ import {
 import { resolveLaunchAgentLabel } from "../../daemon/launchd-label.js";
 import {
   discoverManagedGatewayBindings,
-  describeManagedGatewayBinding,
   readManagedGatewayBindingState,
   type ManagedGatewayBinding,
 } from "../../daemon/managed-gateway-bindings.js";
@@ -237,6 +236,16 @@ export async function assertManagedGatewayArtifactPublication(params: {
     }
     const startupEntry = binding.windowsStartupEntry;
     if (startupEntry !== undefined) {
+      // A leftover Startup entry can observe the selected Task's own process; the
+      // Task stop ends that listener. PID reuse since inspection is an accepted edge case.
+      if (
+        before.servicePid !== undefined &&
+        state.runtime?.pid === before.servicePid &&
+        resolveGatewayProfileSuffix(state.env.OPENCLAW_PROFILE) ===
+          resolveGatewayProfileSuffix(before.serviceEnv.OPENCLAW_PROFILE)
+      ) {
+        return true;
+      }
       // Only the selected Task's proven absence can select its Startup fallback.
       selectedState ??= await readBinding({
         env: before.serviceEnv,
@@ -293,11 +302,28 @@ export async function assertManagedGatewayArtifactPublication(params: {
       if (overlaps !== true || (await selectedConsumer(binding, state))) {
         continue;
       }
-      const owner = describeManagedGatewayBinding(binding, state);
-      throw new UpdatePreMutationError(
-        "runtime-artifact-publication",
-        `Cannot replace ${root}: another managed Gateway (${owner}) is still using this installation. Stop that Gateway through its own service manager or Startup process, then retry the update. Its files and service were left unchanged.`,
-      );
+      const name =
+        state.command?.environment?.OPENCLAW_PROFILE?.trim() ||
+        state.env.OPENCLAW_PROFILE?.trim() ||
+        (state.launchAgent
+          ? path.posix.basename(state.launchAgent.target)
+          : binding.windowsStartupEntry
+            ? path.win32.parse(binding.windowsStartupEntry).name
+            : process.platform === "win32"
+              ? path.win32.basename(resolveTaskName(binding.env))
+              : (state.runtime?.systemd?.unit ??
+                binding.systemdReadTarget?.unitName ??
+                resolveSystemdServiceName(binding.env)));
+      const message = `Gateway ${JSON.stringify(name)} still uses this installation.`;
+      const nextAction = "Stop that Gateway, retry the update, then start it again.";
+      throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
+        nextAction,
+        failureFacts: [message, nextAction].map((detail) => ({
+          check: "shared-install-gateway",
+          code: "runtime-artifact-publication",
+          message: detail,
+        })),
+      });
     }
   }
   params.assertCurrent();

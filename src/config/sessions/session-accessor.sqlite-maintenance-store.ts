@@ -375,7 +375,11 @@ export function prepareSessionEntryMaintenanceInDatabase(
       };
       delete entry.archivedBy;
       archiveWrites.push({ sessionKey: key, entry, previous: selectedRows.get(key)! });
-      archivedEntries.push({ sessionKey: key, sessionId: entry.sessionId });
+      archivedEntries.push({
+        sessionKey: key,
+        sessionId: entry.sessionId,
+        ...(entry.worktree && { hasWorktree: true }),
+      });
     }
     const written = writeArchivedSessionEntries(database, archiveWrites, postimages);
     archiveWrites.forEach((write, index) =>

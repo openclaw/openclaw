@@ -237,6 +237,15 @@ function openAgentDatabaseBackend(
       admitOpen();
       const sharedDatabase = openShared();
       const lease = prepareOpenClawAgentDatabaseWorkerLease(options, sharedDatabase, input.leaseId);
+      if (input.shutdownCheckpoint) {
+        if (!opening.existingIdentity) {
+          throw new Error("A shutdown checkpoint cannot create an agent database");
+        }
+        lease.existingIdentity = {
+          key: opening.existingIdentity,
+          birthtime: admittedFileBirthtime,
+        };
+      }
       prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
       lease.startupIntegrityRequired = startup?.startupIntegrityRequired;
       lease.startupRepair = startup?.startupJournal

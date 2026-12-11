@@ -16,6 +16,7 @@ const WEB_PUSH_CATEGORIES = [
   "agentQuestion",
   "humanMentioned",
   "scheduledTaskFailed",
+  "accountSecurity",
 ] as const;
 
 function minutesToTime(value: number): string {
@@ -30,6 +31,18 @@ function timeToMinutes(value: string, fallback: number): number {
 type DetailLevel = WebPushNotificationPreferences["detailLevel"];
 function detailLevel(value: string): DetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
+}
+
+type SessionScope = NonNullable<WebPushNotificationPreferences["sessionScope"]>;
+/** Reads a session scope choice; anything else is the default. */
+export function sessionScope(value: string): SessionScope {
+  return value === "all" ? "all" : "involving-me";
+}
+export function sessionScopeOptions(): Array<{ value: SessionScope; label: string }> {
+  return [
+    { value: "involving-me", label: t("configView.notifications.sessionScopeInvolvingMe") },
+    { value: "all", label: t("configView.notifications.sessionScopeAll") },
+  ];
 }
 
 type InheritChoice = "inherit" | "on" | "off";
@@ -52,6 +65,8 @@ function inheritChoiceOptions(
 }
 
 function QuietHoursWindowRows(props: {
+  /** Whose quiet hours: the account defaults or this browser or app. */
+  scope: "account" | "device";
   quietHours: QuietHoursWindow;
   disabled?: boolean;
   onChange: (value: QuietHoursWindow) => void;
@@ -59,6 +74,11 @@ function QuietHoursWindowRows(props: {
   return (
     <div class="settings-subrows quiet-hours-window">
       <SettingsRow
+        setting={
+          props.scope === "account"
+            ? "notifications.account.quietHoursWindow"
+            : "notifications.device.quietHoursWindow"
+        }
         title={t("configView.notifications.quietHoursWindow")}
         control={
           <For
@@ -99,6 +119,11 @@ function QuietHoursWindowRows(props: {
         }
       />
       <SettingsSelectRow
+        setting={
+          props.scope === "account"
+            ? "notifications.account.timeZone"
+            : "notifications.device.timeZone"
+        }
         disabled={props.disabled}
         title={t("configView.notifications.timeZone")}
         value={props.quietHours.timeZone}
@@ -132,6 +157,7 @@ export function UserNotificationPreferences(
         <For each={WEB_PUSH_CATEGORIES}>
           {(entry) => (
             <SettingsToggleRow
+              setting={`notifications.account.categories.${entry}`}
               disabled={props.disabled || props.writePending}
               title={t(`configView.notifications.${entry}`)}
               checked={props.preferences.categories[entry] === true}
@@ -142,6 +168,7 @@ export function UserNotificationPreferences(
           )}
         </For>
         <SettingsSelectRow
+          setting="notifications.account.detailLevel"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.lockScreenDetail")}
           description={t("configView.notifications.lockScreenDetailHint")}
@@ -149,7 +176,17 @@ export function UserNotificationPreferences(
           options={detailLevelOptions()}
           onChange={(value) => void patch({ detailLevel: detailLevel(value) })}
         />
+        <SettingsSelectRow
+          setting="notifications.account.sessionScope"
+          disabled={props.disabled || props.writePending}
+          title={t("configView.notifications.sessionScope")}
+          description={t("configView.notifications.sessionScopeHint")}
+          value={props.preferences.sessionScope ?? "involving-me"}
+          options={sessionScopeOptions()}
+          onChange={(value) => void patch({ sessionScope: sessionScope(value) })}
+        />
         <SettingsToggleRow
+          setting="notifications.account.quietHours"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.quietHours")}
           checked={props.preferences.quietHours.enabled}
@@ -159,12 +196,14 @@ export function UserNotificationPreferences(
         />
         <Show when={props.preferences.quietHours.enabled}>
           <QuietHoursWindowRows
+            scope="account"
             disabled={props.disabled || props.writePending}
             quietHours={props.preferences.quietHours}
             onChange={(quietHours) => void patch({ quietHours })}
           />
         </Show>
         <NotificationAgentsRow
+          setting="notifications.account.agents"
           agentCatalog={props.agentCatalog}
           onLoadAgents={props.onLoadAgents}
           presentationScope={props.presentationScope}
@@ -194,12 +233,14 @@ export function DeviceNotificationPreferences(
       <SettingsSectionHeader title={t("configView.notifications.installedApp")} />
       <div class="settings-group">
         <SettingsToggleRow
+          setting="notifications.device.enabled"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.deliverDevice")}
           checked={props.preferences.enabled}
           onChange={(enabled) => void patch({ enabled })}
         />
         <SettingsRow
+          setting="notifications.device.label"
           title={t("configView.notifications.notificationLabel")}
           control={
             <input
@@ -214,6 +255,7 @@ export function DeviceNotificationPreferences(
           }
         />
         <SettingsSelectRow
+          setting="notifications.device.detailLevel"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.lockScreenDetail")}
           value={props.preferences.detailLevel ?? "inherit"}
@@ -226,6 +268,20 @@ export function DeviceNotificationPreferences(
           }
         />
         <SettingsSelectRow
+          setting="notifications.device.sessionScope"
+          disabled={props.disabled || props.writePending}
+          title={t("configView.notifications.sessionScope")}
+          value={props.preferences.sessionScope ?? "inherit"}
+          options={[
+            { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
+            ...sessionScopeOptions(),
+          ]}
+          onChange={(value) =>
+            void patch({ sessionScope: value === "inherit" ? undefined : sessionScope(value) })
+          }
+        />
+        <SettingsSelectRow
+          setting="notifications.device.quietHours"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.quietHours")}
           value={
@@ -255,6 +311,7 @@ export function DeviceNotificationPreferences(
         >
           {(quietHours) => (
             <QuietHoursWindowRows
+              scope="device"
               disabled={props.disabled || props.writePending}
               quietHours={quietHours()}
               onChange={(value) => void patch({ quietHours: value })}
@@ -262,6 +319,7 @@ export function DeviceNotificationPreferences(
           )}
         </Show>
         <NotificationAgentsRow
+          setting="notifications.device.agents"
           agentCatalog={props.agentCatalog}
           onLoadAgents={props.onLoadAgents}
           presentationScope={props.presentationScope}
@@ -276,6 +334,7 @@ export function DeviceNotificationPreferences(
         <For each={WEB_PUSH_CATEGORIES}>
           {(entry) => (
             <SettingsSelectRow
+              setting={`notifications.device.categories.${entry}`}
               disabled={props.disabled || props.writePending}
               title={t(`configView.notifications.${entry}`)}
               value={

@@ -177,6 +177,21 @@ describe("tui command handlers", () => {
     expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
   });
 
+  it("retires an unresolved session picker after an explicit session change", async () => {
+    const h = createHarness({
+      currentSessionId: null,
+      sessionGeneration: 0,
+      listSessions: vi.fn().mockResolvedValue({
+        sessions: [{ key: "agent:main:main", displayName: "main", updatedAt: 1 }],
+      }),
+    });
+    await h.handleCommand("/sessions");
+    h.state.currentSessionKey = "agent:main:new-chat";
+    selectorOf(h).onSelect?.({ value: "agent:main:main" });
+    await flushAsyncSelect();
+    expect(h.setSession).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("picker failure (replaced=%s)", async (replaced) => {
     const selection = createDeferred();
     const h = createHarness({
@@ -1072,7 +1087,7 @@ describe("tui command handlers", () => {
     const abortActive = vi.fn().mockResolvedValue(undefined);
     const h = createHarness({ abortActive });
     await h.handleCommand("/stop");
-    expect(abortActive).toHaveBeenCalledWith({ preferActive: true });
+    expect(abortActive).toHaveBeenCalledWith({ wholeSession: true });
     expectUnused(h.sendChat, h.addPendingUser);
   });
 
@@ -1209,4 +1224,3 @@ describe("tui command handlers", () => {
     expect(harness.sendChat).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -8,29 +8,38 @@ import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
+import { t } from "../i18n/index.ts";
+import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
+import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
+  automationResultSignature,
   deferredCronFailurePrefix,
   dismissSidebarAttention,
   hasDeferredCronFailure,
   isSidebarAttentionDismissed,
   loadDismissals,
+  markAutomationResultRead,
   reconcileSidebarAttentionDismissals,
   resolveSidebarAttentionKey,
   type SidebarAttentionDismissals,
   type SidebarAttentionDismissal,
 } from "./sidebar-attention-dismissals.ts";
-import { buildSidebarInboxEntries, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import {
+  buildSidebarInboxEntries,
+  type SidebarAttentionItem,
+  type SidebarInboxEntry,
+} from "./sidebar-attention-entries.ts";
+import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
-import type { OpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
@@ -42,10 +51,10 @@ type SidebarAttentionOwner = {
   dismissalKey: string | null;
 };
 
-type SidebarCronJob = Pick<CronCompactJob, "id" | "enabled"> & {
+type SidebarCronJob = Pick<CronCompactJob, "id" | "name" | "enabled"> & {
   state: Pick<
     CronJob["state"],
-    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult"
+    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult" | "scriptOffer"
   >;
 };
 
@@ -54,13 +63,15 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
     !isRecord(job) ||
     typeof job.id !== "string" ||
     !job.id ||
+    typeof job.name !== "string" ||
     typeof job.enabled !== "boolean" ||
     !isRecord(job.state)
   ) {
     return false;
   }
-  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult } = job.state;
+  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult, scriptOffer } = job.state;
   return (
+    (scriptOffer === undefined || isRecord(scriptOffer)) &&
     [lastRunStatus, lastStatus].every(
       (value) => value === undefined || value === "ok" || value === "error" || value === "skipped",
     ) &&
@@ -89,6 +100,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
+  readonly #scriptOffers = new Map<string, { name: string; tokensPerRun?: number }>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
@@ -108,9 +120,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
-  #outboxRuntime: typeof import("../lib/chat/outbox-attention.ts") | null = null;
+  #listChatOutboxAttention: typeof listChatOutboxAttention | null = null;
   #disposed = false;
-  #openClawIdAttention: OpenClawIdAttention | null = null;
+  #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
 
   constructor(
@@ -153,9 +165,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     ];
     // Share the chat owner’s live overlays without putting its send graph in shell startup.
     void import("../lib/chat/outbox-attention.ts")
-      .then((runtime) => {
+      .then(({ listChatOutboxAttention }) => {
         if (!this.#disposed) {
-          this.#outboxRuntime = runtime;
+          this.#listChatOutboxAttention = listChatOutboxAttention;
           if (this.#buildEntries().some((entry) => entry.type === "outbox")) {
             this.onChange();
           }
@@ -182,6 +194,21 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return this.#failedCronJobIds.size > 0;
   }
 
+  isAutomationResultRead(jobId: string, atMs: number): boolean {
+    return isSidebarAttentionDismissed(this.#dismissed, {
+      kind: "automationResult",
+      signature: automationResultSignature(jobId, atMs),
+    });
+  }
+
+  markAutomationResultRead(jobId: string, atMs: number): void {
+    if (this.isAutomationResultRead(jobId, atMs)) {
+      return;
+    }
+    this.#dismissed = markAutomationResultRead(this.#dismissalKey, jobId, atMs);
+    this.onChange();
+  }
+
   #owner(): SidebarAttentionOwner {
     return {
       connectionRevision: this.sources.gateway.connectionRevision,
@@ -199,11 +226,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearCronJobs(): void {
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
+    this.#scriptOffers.clear();
   }
 
   #clearHealth(): void {
     this.#openClawIdReadGeneration += 1;
-    this.#openClawIdAttention = null;
+    this.#healthAttention = null;
     this.#clearCronJobs();
     this.#cronRetryAt = undefined;
     this.#modelAuthStatus = null;
@@ -233,7 +261,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const refreshAt = Math.min(
       this.#modelAuthRefreshAt ?? Infinity,
       this.#cronRetryAt ?? Infinity,
-      this.#openClawIdAttention?.nextChangeAt(now) ?? Infinity,
+      this.#healthAttention?.nextChangeAt(now) ?? Infinity,
     );
     if (!Number.isFinite(refreshAt)) {
       return;
@@ -251,34 +279,32 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const gateway = this.sources.gateway.snapshot;
     const now = Date.now();
     const outbox: Extract<SidebarInboxEntry, { type: "outbox" }>[] =
-      this.#outboxRuntime
-        ?.listChatOutboxAttention({
-          client: gateway.client,
-          connected: gateway.phase === "connected",
-          settings: { gatewayUrl: this.sources.gateway.connection.gatewayUrl },
-          assistantAgentId: gateway.assistantAgentId,
-          agentsList: this.sources.agents.state.agentsList,
-          hello: gateway.hello,
-        })
-        .map((item) =>
-          Object.assign(item, {
-            type: "outbox" as const,
-            category: "system" as const,
-            dismissal: {
-              kind: "outbox" as const,
-              signature: JSON.stringify([
-                gateway.client?.recoveryScope,
-                item.agentId,
-                item.sessionKey,
-                item.id,
-                item.held,
-                item.command,
-              ]),
-            },
-            requiresAction: true,
-            severity: item.held ? ("warning" as const) : ("error" as const),
-          }),
-        ) ?? [];
+      this.#listChatOutboxAttention?.({
+        client: gateway.client,
+        connected: gateway.phase === "connected",
+        settings: { gatewayUrl: this.sources.gateway.connection.gatewayUrl },
+        assistantAgentId: gateway.assistantAgentId,
+        agentsList: this.sources.agents.state.agentsList,
+        hello: gateway.hello,
+      }).map((item) =>
+        Object.assign(item, {
+          type: "outbox" as const,
+          category: "system" as const,
+          dismissal: {
+            kind: "outbox" as const,
+            signature: JSON.stringify([
+              gateway.client?.recoveryScope,
+              item.agentId,
+              item.sessionKey,
+              item.id,
+              item.held,
+              item.command,
+            ]),
+          },
+          requiresAction: true,
+          severity: item.held ? ("warning" as const) : ("error" as const),
+        }),
+      ) ?? [];
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
@@ -287,12 +313,30 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       modelAuthAgentId: this.#modelAuthAgentId,
       now,
     });
+    const scriptOffers = [...this.#scriptOffers].map(([id, offer]): SidebarAttentionItem => ({
+      type: "attention",
+      category: "system",
+      kind: "automationScriptOffer",
+      dismissal: { kind: "automationScriptOffer", signature: id },
+      requiresAction: true,
+      severity: "warning",
+      icon: "zap",
+      label: offer.name,
+      detail: offer.tokensPerRun
+        ? t("attention.scriptOfferSavings", {
+            count: formatCompactTokenCount(offer.tokensPerRun),
+          })
+        : t("attention.scriptOffer"),
+      action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
+      signature: id,
+    }));
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
+        ...scriptOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
-        ...(this.#openClawIdAttention?.items(now) ?? []),
+        ...(this.#healthAttention?.items(now) ?? []),
       ],
       outbox,
       // Keep the Gateway snapshot intact for rollback; every Inbox surface sees the same count.
@@ -334,6 +378,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     // Only the scoped inventory establishes membership. A late completion can name a removed job.
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
+    }
+    this.#scriptOffers.delete(job.id);
+    if (job.state.scriptOffer && payload.action !== "removed") {
+      this.#scriptOffers.set(job.id, { name: job.name, ...job.state.scriptOffer });
     }
     if (payload.action !== "removed") {
       (resolveCronJobAttention(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
@@ -397,13 +445,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 // Publish membership only after the shared inventory has validated every wire page.
                 // Runtime events need job IDs and failure state, never the table's sorted rows.
                 this.#clearCronJobs();
-                for (const {
-                  id,
-                  enabled,
-                  lastRunStatus,
-                  autoDisabled,
-                  lastMeaningfulResult,
-                } of inventory.jobs) {
+                for (const job of inventory.jobs) {
+                  const {
+                    id,
+                    scriptOffer,
+                    enabled,
+                    lastRunStatus,
+                    autoDisabled,
+                    lastMeaningfulResult,
+                  } = job;
                   const failed = resolveCronJobAttention({
                     enabled,
                     state: {
@@ -413,6 +463,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
+                  if (scriptOffer) {
+                    this.#scriptOffers.set(id, { name: job.name, ...scriptOffer });
+                  }
                 }
               }
               this.#scheduleHealthRefresh();
@@ -460,6 +513,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 this.#reconcileDismissals(agentId);
                 this.#scheduleHealthRefresh();
                 this.onChange();
+                if (!this.sources.config.current.openclawIdEnabled) {
+                  this.refreshOpenClawId();
+                }
               }
             }
           } finally {
@@ -482,33 +538,42 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const client = snapshot.client;
     const revision = this.sources.gateway.connectionRevision;
     const scope = gatewayPresentationScope(this.sources.gateway);
+    const enabled = this.sources.config.current.openclawIdEnabled === true;
     const current = () =>
       !this.#disposed &&
       generation === this.#openClawIdReadGeneration &&
-      this.sources.config.current.openclawIdEnabled === true &&
+      (enabled ||
+        this.#modelAuthStatus?.providers.some((provider) =>
+          provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
+        ) === true) &&
       this.sources.gateway.snapshot.phase === "connected" &&
       this.sources.gateway.snapshot.client === client &&
       this.sources.gateway.connectionRevision === revision &&
       gatewayPresentationScope(this.sources.gateway) === scope;
     if (!client || !current() || !hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
-      if (this.#openClawIdAttention !== null) {
-        this.#openClawIdAttention = null;
+      if (this.#healthAttention !== null) {
+        this.#healthAttention = null;
         this.onChange();
       }
       return;
     }
     void (async () => {
-      const { readOpenClawIdAttention } = await import("./sidebar-attention-openclaw-id.ts");
-      if (!current()) {
-        return;
-      }
-      const attention = await readOpenClawIdAttention(client, current);
-      if (attention && current()) {
-        this.#openClawIdAttention = attention;
-        // Join requests count down and expire without a Gateway event; keep each row current.
-        this.#scheduleHealthRefresh();
-        this.onChange();
-      }
+      // Timed account presentation stays outside the boot graph.
+      const { readSidebarHealthAttention } = await import("./sidebar-attention-health.ts");
+      readSidebarHealthAttention(
+        client,
+        current,
+        enabled,
+        () => this.#modelAuthStatus,
+        () => this.#modelAuthAgentId,
+        this.#healthAttention,
+        (attention) => {
+          this.#healthAttention = attention;
+          // Account notices enter their warning window and expire without a Gateway event.
+          this.#scheduleHealthRefresh();
+          this.onChange();
+        },
+      );
     })().catch(() => {
       // A failed read is not evidence that a known key problem was repaired.
     });
@@ -578,7 +643,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#loadGeneration += 1;
       this.loadedClient = null;
       this.#openClawIdReadGeneration += 1;
-      this.#openClawIdAttention = null;
+      this.#healthAttention = null;
       this.#scheduleHealthRefresh();
       this.onChange();
       return;

@@ -617,7 +617,10 @@ reads. Transfer capabilities keep their separate authority and lifetime checks.
 Attachment reads remain available during unrelated
 metadata commits only when the worker proves that the complete attachment record
 is unchanged, including the activity timestamp used by idle-cleanup guards.
-Replacement, closure, and activity changes retain their publication fence.
+Replacement and closure retain their publication fence. Binding-only attachment
+reads can continue during the activity-touch command, which changes no ownership
+fields. Timestamp-sensitive reads retain the activity fence for idle cleanup.
+Activity recording warns on persistence failure without failing an authorized request.
 List and keyed inventory reads use the projection.
 
 Bound worker execution identities and delegated approval checks prepare selected placement
@@ -3108,8 +3111,10 @@ report snapshot, selects and re-checks visible sessions, and a compute worker
 expands those rows and runs the shared overview aggregation, returning only the
 page, selected rows and aggregates.
 Quarter grain is exact for zones whose offsets and transitions fall on quarter
-hours (including +05:30, +05:45 and DST changes). A per-day p95 is the largest
-quarter p95. Ranges or zones that split a quarter with activity report
+hours (including +05:30, +05:45 and DST changes). Daily latency carries no p95. On
+SQLite, the report and per-session p95 are read from the transcript at request time;
+the stored quarter p95 is read only when the transcript has no timed turn for the range
+or row. Ranges or zones that split a quarter with activity report
 `aggregate-boundary` for the overview; `usage.cost` replays those transcripts
 within its bounded allowance. Overview and summary freshness compare the checkpoint
 with the session window's last mutation time and rewrite generation instead of

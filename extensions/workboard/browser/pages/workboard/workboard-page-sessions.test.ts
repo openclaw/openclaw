@@ -1,13 +1,13 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  WorkboardSessionsBoard,
   WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
 } from "@openclaw/workboard-contract";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sessionsPage } from "./workboard-page-sessions.test-support.ts";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
@@ -15,113 +15,6 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => vi.useRealTimers());
-
-function sessionsPage(options: { boardId?: string; gatewayId?: string; profileId?: string } = {}) {
-  const board: WorkboardSessionsBoard = {
-    id: options.boardId ?? "sessions",
-    name: "Team sessions",
-    kind: "sessions",
-    createdAt: 1,
-    updatedAt: 1,
-    sessions: {
-      columns: [
-        {
-          id: "working",
-          label: "Working",
-          description: "Active work",
-          color: "blue",
-          match: { run: ["active"] },
-        },
-        { id: "done", label: "Done", description: "Completed work", fallback: true },
-      ],
-    },
-  };
-  const result: WorkboardSessionsBoardRead = {
-    board,
-    columns: board.sessions.columns,
-    people: [
-      { identity: { type: "profile", id: "viewer" }, label: "Viewer", sessionCount: 2 },
-      { identity: { type: "profile", id: "ada" }, label: "Ada", sessionCount: 1 },
-      { identity: { type: "profile", id: "grace" }, sessionCount: 1 },
-    ],
-    sessions: [
-      {
-        key: "agent:main:working",
-        sessionId: "working-id",
-        agentId: "main",
-        label: "Fix retries",
-        run: "active",
-        observerDigest: { health: "on-track", headline: "Checking reconnects", revision: 2 },
-        pullRequests: [{ number: 42, state: "open" }],
-        archived: false,
-        lastActivityAt: Date.now() - 120_000,
-        columnId: "working",
-        source: "state",
-        reason: "Active run",
-      },
-      {
-        key: "agent:writer:done",
-        sessionId: "done-id",
-        agentId: "writer",
-        derivedTitle: "Write release guide",
-        run: "idle",
-        pullRequests: [{ number: 43, state: "merged" }],
-        archived: false,
-        lastActivityAt: Date.now() - 60_000,
-        columnId: "done",
-        source: "operator",
-        reason: "Reviewed",
-      },
-    ],
-    warning:
-      "Session facts are unavailable for 2 sessions: Gateway disconnected. Showing the last known placement.",
-  };
-  const page = mountPage({ boardId: board.id });
-  const request = expectDefined(page.request.getMockImplementation(), "request");
-  page.request.mockImplementation(async (method, params) => {
-    if (method === "gateway.identity.get") {
-      return { deviceId: options.gatewayId ?? "gateway-one" };
-    }
-    if (method === "users.self") {
-      return { profile: { id: options.profileId ?? "viewer" } };
-    }
-    if (method === "workboard.cards.list") {
-      return { cards: [], boards: [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }] };
-    }
-    if (method === "workboard.sessionsBoard.read") {
-      return structuredClone(result);
-    }
-    if (method === "workboard.sessionsBoard.move") {
-      const view = structuredClone(result);
-      const row = view.sessions.find(
-        (session) => session.key === (params as { sessionKey: string }).sessionKey,
-      );
-      const placement = row && {
-        key: row.key,
-        sessionId: row.sessionId,
-        columnId: row.columnId,
-        source: row.source,
-        reason: row.reason,
-      };
-      return { ...view, placement };
-    }
-    return request(method, params);
-  });
-  return {
-    ...page,
-    board,
-    result,
-    async connect() {
-      page.fixture.connection.connected = true;
-      page.fixture.notify();
-      await vi.advanceTimersByTimeAsync(0);
-    },
-    reads() {
-      return page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.read")
-        .length;
-    },
-  };
-}
 
 function peoplePicker(page: ReturnType<typeof mountPage>) {
   return expectDefined(
@@ -932,6 +825,27 @@ it.each(
   },
 );
 
+it("keeps a picked session's board title when its roster row has no name", async () => {
+  const page = sessionsPage();
+  const [working, done] = page.result.sessions;
+  page.board.sessions.scope = { includeSessionKeys: [working!.key, done!.key] };
+  Object.assign(page.fixture.host.sessions, {
+    rows: [
+      { key: working!.key, displayName: "Review retries", kind: "direct", updatedAt: 1 },
+      { key: done!.key, kind: "direct", updatedAt: 1 },
+    ],
+  });
+  await page.connect();
+  button(page, "Edit board").click();
+  await vi.advanceTimersByTimeAsync(0);
+  const chips = page.container.querySelectorAll(".workboard-sessions-scope__chip > span");
+  expect(Array.from(chips, (chip) => chip.textContent)).toEqual([
+    "Review retries",
+    "Write release guide",
+  ]);
+  page.dispose();
+});
+
 it("does not overwrite concurrent column edits when only renaming a sessions board", async () => {
   const page = sessionsPage();
   await page.connect();
@@ -1038,6 +952,41 @@ it("validates session columns inline and preserves their ids and rules when labe
       ],
     },
   });
+});
+
+it.each([
+  {
+    scenario: "create returns no key",
+    previousSessionKey: undefined,
+    createAttempts: 1,
+    message: "Couldn’t confirm that a session was created for this board.",
+  },
+  {
+    scenario: "the agent for an old board link can’t be identified",
+    previousSessionKey: "agent:unlisted:legacy-board-conversation",
+    createAttempts: 0,
+    message: "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
+  },
+])("reports when $scenario without saving a link or opening the dock", async (testCase) => {
+  const page = sessionsPage();
+  page.board.sessions.agentSessionKey = testCase.previousSessionKey;
+  const openSession = vi.fn();
+  const { host } = page.fixture;
+  Object.assign(host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  page.request.mockImplementation(async (method, params) =>
+    method === "sessions.describe" ? { session: null } : request(method, params),
+  );
+  await page.connect();
+  button(page, "Board agent").click();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(host.sessions.create).toHaveBeenCalledTimes(testCase.createAttempts);
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.update"),
+  ).toHaveLength(0);
+  expect(openSession).not.toHaveBeenCalled();
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toBe(testCase.message);
 });
 
 it.each([undefined, "agent:main:legacy-board-conversation"])(

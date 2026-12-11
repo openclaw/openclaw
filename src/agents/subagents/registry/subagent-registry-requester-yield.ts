@@ -193,9 +193,8 @@ export type UnsettledRequesterChild = {
   label?: string;
   startedAt?: number;
   /**
-   * Running children have not ended; completing children ended and still owe
-   * delivery; paused children yielded for an incoming continuation and will
-   * not complete until one arrives.
+   * Running tasks are executing or waiting on their own work; completing tasks
+   * still owe delivery. Paused tasks need an incoming message to continue.
    */
   state: "running" | "completing" | "paused";
   /** True when an earlier requester yield already armed a settle wake for this child. */
@@ -259,9 +258,7 @@ export function listUnsettledRequesterChildrenInRuns(params: {
       }
       state = "running";
     } else if (isSubagentPausedByYield(entry)) {
-      // markSubagentRunPausedAfterYield records a pause as an ended execution
-      // without an outcome; the child resumes only through a continuation.
-      state = "paused";
+      state = entry.waitForMessage ? "paused" : "running";
     } else if (
       wakeArmed ||
       entry.delivery?.status === "pending" ||

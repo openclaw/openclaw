@@ -9,10 +9,10 @@ import {
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { bindSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
@@ -374,21 +374,20 @@ export function createAdmittedSessionSharingAuthority(params: {
           }),
         )
     : undefined;
-  const assertAdmittedInputCurrent =
-    target && !isIncognitoSessionKey(target.sessionKey)
-      ? withPreparedSessionSharingSource({
-          targets: [target],
-          sourceConfig: params.getConfig(),
-          request: params.request,
-          talk: undefined,
-          assertTalkTargetCurrent: () => undefined,
-          assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
-            params.withStorage(() => {
-              assertAdmittedTargetCurrent(target, cfg, prepared);
-              bindCurrentEffect();
-            }),
-        })
-      : undefined;
+  const assertAdmittedInputCurrent = target
+    ? withPreparedSessionSharingSource({
+        targets: [target],
+        sourceConfig: params.getConfig(),
+        request: params.request,
+        talk: undefined,
+        assertTalkTargetCurrent: () => undefined,
+        assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
+          params.withStorage(() => {
+            assertAdmittedTargetCurrent(target, cfg, prepared);
+            bindCurrentEffect();
+          }),
+      })
+    : undefined;
   return {
     bindCurrentEffect,
     assertAdmittedTargetCurrent,
@@ -456,7 +455,7 @@ export function resolveSessionSharingMembership(
   projection: SessionRowProjection | undefined,
 ): boolean | undefined {
   return members
-    ? Boolean(identityId && members.includes(identityId))
+    ? readSessionMemberProfile(identityId, members).present
     : projection &&
         Boolean(
           identityId && projection.hasMembership(target.storePath, target.storeKey, identityId),

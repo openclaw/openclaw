@@ -13,7 +13,12 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -91,9 +96,18 @@ function applyCronReceiptMutation(
     }
     const current = changes.previousById.get(mutation.jobId);
     if (current?.state.runningAtMs !== undefined) {
-      // Each committed edit must remain distinct when a passive editor observed an older run.
-      nextJob.state.runningScheduleChangeId = randomUUID();
-    } else {
+      // The first Enable of the same one-shot fences stale completion, but the running
+      // receipt still owns the occurrence. A replacement (even a round trip) does not.
+      const { runningReceiptId, runningScheduleChangeId } = current.state;
+      nextJob.state.runningScheduleChangeId =
+        runningReceiptId &&
+        runningScheduleChangeId === undefined &&
+        current.schedule.kind === "at" &&
+        nextJob.enabled &&
+        cronSchedulingInputsEqual({ ...current, enabled: true }, nextJob)
+          ? runningReceiptId
+          : randomUUID();
+    } else if (!isRecurringTimeSchedule(nextJob.schedule)) {
       delete nextJob.state.runningScheduleChangeId;
     }
   }
@@ -137,8 +151,10 @@ function cancelChangedQueuedRuns(
       jobId: previous.id,
     });
     const error = current
-      ? "cron: queued job schedule changed or was disabled"
-      : "cron: queued job was removed";
+      ? current.enabled
+        ? CRON_QUEUED_JOB_RESCHEDULED
+        : "cron: queued job schedule changed or was disabled"
+      : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({
         database: db,

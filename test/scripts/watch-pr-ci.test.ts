@@ -864,6 +864,13 @@ if (args[0] === "browse") {
   });
 
   describe.skipIf(process.platform === "win32")("GraphQL quota fallback", () => {
+    it.concurrent("keeps REST cancellations without required markers blocking", async () => {
+      const result = await replayRestRollup({
+        checkPages: checkPages(restCheck(1, { conclusion: "cancelled" })),
+      });
+      expectRun(result, 15, "FAILING checks=check 1", "\nGREEN");
+    });
+
     it.concurrent("stays on REST across pending polls and verifies success without retrying GraphQL", async () => {
       const result = await replayRestRollup({
         runStatuses: ["in_progress", "in_progress", "in_progress", "completed"],
@@ -1151,6 +1158,82 @@ console.log(JSON.stringify(value));
           expect(result.stdout).toContain(`RETRY phase=${phase}`);
           expect(result.stdout).toContain(error);
           expect(result.stderr).not.toContain("PROXY-AUTH-FAILED");
+        }
+      },
+    );
+  });
+
+  describe.skipIf(process.platform === "win32")("optional cancellations", () => {
+    it.each([
+      {
+        label: "optional target review",
+        event: "pull_request_target",
+        required: false,
+        green: true,
+      },
+      { label: "optional old CI check", event: "pull_request", required: false, green: true },
+      { label: "required review", event: "pull_request_target", required: true, green: false },
+      {
+        label: "unknown requirement",
+        event: "pull_request_target",
+        required: undefined,
+        green: false,
+      },
+      {
+        label: "optional failure",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        failure: true,
+      },
+      {
+        label: "cancelled attached CI",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        cancelledCi: true,
+      },
+    ])(
+      "handles $label through the native watcher",
+      async ({ event, required, green, failure, cancelledCi }) => {
+        const cancelled = {
+          ...ownedCheck(1_000, "review", failure ? "FAILURE" : "CANCELLED", 10_000, 100, event),
+          isRequired: required,
+        };
+        if (event === "pull_request_target") {
+          cancelled.checkSuite!.workflowRun!.workflow!.databaseId = 20;
+        }
+        const result = await replayGh(
+          `
+const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_request", head_sha: "${sha}", pull_requests: [{ number: 42, head: { sha: "${sha}" } }], status: "completed", conclusion: fixture.cancelledCi ? "cancelled" : "success" };
+if (args[0] === "browse") { console.log("https://github.com/openclaw/openclaw"); process.exit(0); }
+else if (args.includes("repos/openclaw/openclaw/pulls/42")) value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" } };
+else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) value = { workflow_runs: [run] };
+else if (args[0] === "run" && args[1] === "view") value = run;
+else if (args[1] === "graphql") {
+  const query = args.find(arg => arg.startsWith("query=")) ?? "";
+  const details = calls.filter(call => call[1] === "graphql" && call.some(arg => arg.startsWith("query=") && !arg.includes("checkRunCountsByState"))).length;
+  const check = { ...fixture.cancelled };
+  if (!query.includes("isRequired(pullRequestNumber:$pr)")) delete check.isRequired;
+  value = { data: { repository: { pullRequest: { state: "OPEN", mergeable: "MERGEABLE", headRefOid: "${sha}", statusCheckRollup: {
+    state: "FAILURE", contexts: query.includes("checkRunCountsByState") ? {} : {
+      totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+        check, { kind: "StatusContext", context: "required gate", state: details ? "SUCCESS" : "PENDING" },
+      ],
+    },
+  } } } } };
+} else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
+`,
+          { fixture: { cancelled, cancelledCi }, args: ["--timeout", "3"] },
+        );
+        expectRun(result, green ? 0 : 15, green ? "\nGREEN" : "FAILING checks=");
+        if (green) {
+          expect(result.stdout).toContain("rollup=pending");
+          expect(
+            result.calls.some((call) =>
+              call[1]?.startsWith("repos/openclaw/openclaw/actions/runs/"),
+            ),
+          ).toBe(false);
         }
       },
     );
@@ -2234,6 +2317,21 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       totalCount?: number,
     ]
   >([
+    [
+      "optional cancellation cannot supersede a required failure",
+      [
+        { ...rollupCheck("unit", "FAILURE", 100, 10, 1_000), isRequired: true },
+        { ...rollupCheck("unit", "CANCELLED", 200, 10, 2_000), isRequired: false },
+      ],
+      expectedRollup("FAILING", ["unit"]),
+    ],
+    [
+      "optional cancellation cannot hide uncollected contexts",
+      [{ ...rollupCheck("review", "CANCELLED"), isRequired: false }],
+      expectedRollup("FAILING", ["status rollup", "+1 more contexts not shown"]),
+      "FAILURE",
+      2,
+    ],
     [
       "sanitized failing check and status-context names",
       [

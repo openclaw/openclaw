@@ -20,14 +20,13 @@ struct CommandStretchTests {
             model.adoptRun(runId: run, bufferedText: "")
             try model.handleTransportEvent(.agent(shape.liveEvent()))
         }
-        let transcript = ChatTranscriptPresentation.project(
+        let transcript = ChatTranscriptPresentation.Inputs(
             model.transcriptMessages,
             model: model,
-            includesTools: true,
+            displayOptions: .assistantTrace,
             searchActive: false,
             collapsesWork: true,
-            streamingTextRunID: nil,
-            isMessageVisible: { _, _ in true })
+            streamingTextRunID: nil).project()
         let groups = transcript.rows.compactMap { row -> ChatTranscriptRow.CompletedWork? in
             if case let .completedWork(work) = row { return work }
             return nil

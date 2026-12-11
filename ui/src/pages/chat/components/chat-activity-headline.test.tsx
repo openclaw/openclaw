@@ -131,13 +131,36 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
   );
 }
 
+it("paints the first live command and its outcome without waiting for detail imports", () => {
+  document.body.append(container);
+  const args = { command: "sleep 9 && echo SAMPLE_OK" };
+  const draw = (phase: "start" | "result") => {
+    const activity = projectAgentToolActivity({
+      toolCallId: "call",
+      name: "exec",
+      args,
+      phase,
+      isError: false,
+    });
+    activityRoot.render([group("current", [activity], "active-run", args)], liveOptions);
+  };
+  draw("start");
+  advanceTimersByTime(200);
+  const summary = query("summary");
+  expect(summary?.closest("[hidden]")).toBeNull();
+  expect(label()).toBe("Running sleep 9 && echo SAMPLE_OK");
+  draw("result");
+  expect(query("summary")).toBe(summary);
+  expect(label()).toBe("Ran sleep 9 && echo SAMPLE_OK");
+});
+
 it.each([
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
-  ["web_search", { query: "new plugin APIs" }, "start", 'Web Search for "new plugin APIs"'],
+  ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
   ["exec", { title: "Inspect source", code: "return null" }, "result", "Inspect source"],
   ["exec", {}, "result", "Script execution"],
-  ["session_status", {}, "result", "Session Status"],
+  ["session_status", {}, "result", "Checked chat status"],
 ] as const)("renders accessible %s activity", async (name, args, phase, expected) => {
   const activity = projectAgentToolActivity({
     toolCallId: "purpose",
@@ -217,6 +240,43 @@ it("shows the recorded automation action without expanding the live activity gro
   expect(closedLabel).toBe("Listed automations");
 });
 
+it.each([
+  ["crabbox", { action: "create" }, "running", "Creating Crabbox"],
+  ["browser", { action: "status" }, "completed", "Checked browser status"],
+  ["file_fetch", {}, "failed", "Fetch file"],
+  ["message", { action: "send", dryRun: true }, "running", "Preview: Send message"],
+] as const)(
+  "uses the recorded %s action in the closed group (%j, %s)",
+  async (name, args, status, expected) => {
+    const running = status === "running";
+    const activity = projectAgentToolActivity({
+      toolCallId: "current-action",
+      name,
+      args,
+      phase: running ? "start" : "result",
+      status,
+    });
+    await renderActivityFixture(
+      [
+        entryGroup(
+          "current",
+          createAssistantMessage([createToolCall("current-action", name, args)], {
+            runId: "active-run",
+            activity: [activity],
+            __openclawToolStreamLive: running,
+          }),
+        ),
+      ],
+      liveOptions,
+    );
+    expect(query("summary")?.getAttribute("aria-expanded")).toBe("false");
+    expectAfter(200, expected);
+    if (status === "failed") {
+      expect(query("outcome")?.textContent).toMatch(/failed/i);
+    }
+  },
+);
+
 it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });
@@ -235,7 +295,7 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   await settleToolBridges(container);
   expect(icon()?.getAttribute("aria-label")).toBe("exec");
   advanceTimersByTime(900);
-  expect(label()).toBe('Web Search for "API docs"');
+  expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
   expect(label()).toBe("Running commands, searching");

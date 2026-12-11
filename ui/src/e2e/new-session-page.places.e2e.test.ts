@@ -84,9 +84,17 @@ suite.define(() => {
               }),
             ),
           ).toBe(true);
-          const title = (await identity.first().boundingBox())!;
-          const hint = (await identity.last().boundingBox())!;
-          const icon = (await row.locator(".session-menu__icon").boundingBox())!;
+          const { title, hint, icon } = await row.evaluate((element) => {
+            const box = (selector: string) => {
+              const { x, y, height } = element.querySelector(selector)!.getClientRects()[0]!;
+              return { x, y, height };
+            };
+            return {
+              title: box(".session-menu__text"),
+              hint: box(".session-menu__sub"),
+              icon: box(".session-menu__icon"),
+            };
+          });
           expect(Math.abs(icon.y + icon.height / 2 - title.y - title.height / 2)).toBeLessThan(1);
           expect(hint.x).toBeCloseTo(title.x, 0);
           expect(hint.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
@@ -288,9 +296,10 @@ suite.define(() => {
           element.addEventListener("overlay-after-hide", () => resolve(), { once: true });
         }),
     );
-    // The name now opens the agent picker; use the visible, noninteractive avatar
-    // to prove outside-pointer dismissal without opening a sibling menu.
-    await page.locator(".agent-chat__welcome-avatar").click();
+    // The avatar and name both open the agent picker. Click the composer to
+    // exercise outside-pointer dismissal without opening another picker.
+    const message = page.locator(".new-session-page__message");
+    await message.click();
     await afterPointerHide;
     expect(await agentPicker.locator(".agent-select__trigger").getAttribute("aria-expanded")).toBe(
       "false",
@@ -298,7 +307,6 @@ suite.define(() => {
     await expect
       .poll(() => checkoutSelect.evaluate((element) => element.matches(":popover-open")))
       .toBe(false);
-    const message = page.locator(".new-session-page__message");
     await message.fill("/");
     const slashMenu = page.locator("#chat-new-session-slash-menu-listbox");
     await pollLocatorText(slashMenu).toContain("/status");

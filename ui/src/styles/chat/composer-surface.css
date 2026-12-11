@@ -794,7 +794,7 @@
 }
 
 .agent-chat__input
-  :is(.chat-send-btn--send, .chat-send-btn--talk-mode, .new-session-page__start-submit)
+  :is(.chat-send-btn--send, .chat-send-btn--talk-idle, .new-session-page__start-submit)
   > svg {
   width: var(--chat-composer-primary-icon-size);
   height: var(--chat-composer-primary-icon-size);
@@ -895,9 +895,8 @@
   background: var(--chat-composer-hover);
 }
 
-/* Send is the primary action of the whole surface, so it gets the same solid
-   accent treatment as .btn.primary; variants (--stop, --voice*) override the
-   fill instead of reintroducing borders. */
+/* The primary action (Send or idle Talk) shares the solid accent treatment of
+   .btn.primary. Stop and capture controls override the fill. */
 .chat-send-btn {
   width: 36px;
   border-radius: var(--radius-full);
@@ -1029,7 +1028,7 @@
   box-shadow: none;
 }
 
-.chat-talk-control:not(.chat-talk-control--active) .chat-send-btn--voice:disabled {
+.chat-talk-control .chat-send-btn--voice:disabled {
   opacity: 0.4;
 }
 
@@ -1052,8 +1051,6 @@
   background: color-mix(in srgb, var(--text-strong) 7%, transparent);
 }
 
-.chat-mobile-dictation-action,
-.chat-mobile-talk-action,
 .chat-mobile-primary-action {
   display: none;
 }
@@ -1065,6 +1062,8 @@
 /* Soft danger fill so Stop reads as the one destructive control
    next to the accent-filled send button. */
 .chat-send-btn--stop {
+  /* Paint the square relative to the disc so fractional positions round together. */
+  contain: paint;
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
   box-shadow: none;
@@ -1094,6 +1093,7 @@
 .agent-chat__input.agent-chat__input--chat
   :is(.chat-mobile-primary-action, .chat-desktop-primary-action)
   .chat-send-btn,
+.new-session-page__composer .agent-chat__input .chat-send-btn--talk-idle,
 .new-session-page__composer .agent-chat__input .chat-send-btn.new-session-page__start-submit {
   width: var(--chat-composer-send-size);
   min-width: var(--chat-composer-send-size);
@@ -1148,6 +1148,7 @@
   width: 39px;
   min-width: 0;
   --voice-meter-fade: 8px;
+  color: inherit;
   transition: opacity var(--duration-fast) ease;
 }
 
@@ -1435,8 +1436,7 @@
   .agent-chat__input--mobile-toolbar .chat-controls__effort-trigger,
   .agent-chat__input--mobile-toolbar .chat-send-btn--voice,
   .agent-chat__input--mobile-toolbar .chat-send-btn--stop,
-  .agent-chat__input--mobile-toolbar .chat-send-btn--send,
-  .agent-chat__input--mobile-toolbar .chat-send-btn--talk-mode {
+  .agent-chat__input--mobile-toolbar .chat-send-btn--send {
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -1462,8 +1462,6 @@
       --chat-mobile-row-target-size: 32px;
       --chat-mobile-row-icon-size: 20px;
       --chat-mobile-row-permission-stroke: var(--chat-composer-icon-stroke);
-      --chat-mobile-row-mic-stroke: var(--chat-composer-icon-stroke);
-      --chat-mobile-row-mic-opacity: 1;
       --chat-mobile-row-icon-padding: 0px;
       --chat-mobile-row-muted-opacity: 1;
       --chat-mobile-row-plus-target-size: 36px;
@@ -1544,6 +1542,30 @@
 @container chat-composer (max-width: 320px) {
   .agent-chat__input--mobile-toolbar .agent-chat__composer-footer {
     padding-inline: 4px;
+  }
+}
+
+/* Active Talk can add camera and Stop response controls. Let those controls
+   wrap at narrow widths without changing the idle Talk/Send layout. */
+@container chat-composer (max-width: 360px) {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) {
+    flex-wrap: wrap;
+  }
+
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) .agent-chat__composer-actions {
+    margin-inline-start: auto;
+  }
+
+  /* Context, the chips and the actions wrap as one group, so the chips never sit
+     above the actions: the group shares the row with the leading controls when it
+     fits, else takes the next row and shrinks the chips beside the actions. */
+  .agent-chat__input--mobile-toolbar
+    .agent-chat__composer-footer:has(.chat-send-btn--voice-live)
+    .agent-chat__composer-trail {
+    display: flex;
+    flex: 1 1 auto;
+    gap: inherit;
+    order: 2;
   }
 }
 

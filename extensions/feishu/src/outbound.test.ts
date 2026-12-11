@@ -1085,4 +1085,3 @@ describe("Feishu chunked delivery and media receipts", () => {
     expect(sendMessageFeishuMock).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

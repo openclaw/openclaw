@@ -13,9 +13,11 @@ import {
   participationApprovalTurnActor,
 } from "../exec-approval-participation.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../method-scopes.js";
+import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { operatorSessionCap, resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import { resolveSessionEventAgentScope } from "../session-request-agent.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import type {
@@ -131,7 +133,7 @@ export function canAccessApprovalSession(params: ApprovalSessionAccessParams): b
   }
   const isMember = params.prepared
     ? params.prepared.sharing.roleForTarget(target) === "member"
-    : facts?.membership.has(profileId) === true;
+    : readSessionMemberFacts(profileId, facts).present;
   return (
     !isMember ||
     Boolean(
@@ -320,6 +322,15 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   // Legacy adapters retain exact requester connection/device authority.
   if (requestedByDeviceId) {
     return requestedByDeviceId === clientDeviceId;
+  }
+  if (
+    !params.resolving &&
+    canAccessOperatorApproval({
+      client: params.client,
+      binding: { reviewerDeviceIds: params.record.approvalReviewerDeviceIds },
+    })
+  ) {
+    return true;
   }
   const requestedByConnId = normalizeNullableString(params.record.requestedByConnId);
   if (requestedByConnId) {

@@ -435,7 +435,7 @@ export function createSessionActorWorker(
           const before = read(database, target);
           context.admit("transaction", {
             kind: "session-actor-admission",
-            snapshot: projectSessionActorAuthority(before.hot),
+            snapshot: { target: before.hot.target, entry: before.hot.entry },
           });
           observed.settled("read");
           return structuredClone(before.hot);
@@ -474,6 +474,7 @@ export function createSessionActorWorker(
           const resident = residents.get(target.sessionKey);
           const before = read(opened, target);
           const preimage = before.hot;
+          const { target: preimageTarget, entry, writeToken } = preimage;
           const projectAuthority = (state: SessionActorAuthorityFacts) =>
             projectSessionActorAuthority(state, preimage);
           recordPhase("actorReadMs");
@@ -484,9 +485,10 @@ export function createSessionActorWorker(
             kind: "session-actor-admission",
             // Reuse the admitted preimage at settlement even after replica eviction.
             snapshot:
-              command.input.entryReference === before.hot.writeToken
-                ? projectAuthority(before.hot)
-                : { ...projectSessionActorAuthority(preimage), writeToken: preimage.writeToken },
+              command.input.entryReference === writeToken &&
+              isDeepStrictEqual(target, preimageTarget)
+                ? true
+                : { target: preimageTarget, entry, writeToken },
           });
           if (
             command.input.expected !== undefined &&
@@ -591,7 +593,11 @@ export function createSessionActorWorker(
                   : undefined;
             deferSessionActorOutcome({
               database: opened,
-              outcome: projectSessionActorCommittedOutcome(accepted, preimage),
+              outcome: projectSessionActorCommittedOutcome(
+                accepted,
+                preimage,
+                command.input.reusePreparedAppendMessage,
+              ),
               state,
               projectAuthority,
               publication: turn ? { kind: turn.kind, authority: turn.authority } : commitFacts,

@@ -273,20 +273,17 @@ describe("CodexAppServerEventProjector media projection", () => {
     },
   );
 
-  it("keeps inspected screenshots in replies but reserves automatic delivery for generated images", async () => {
-    const { events } = await createProjection();
+  it("drops inspected screenshots from silent replies but keeps generated images", async () => {
+    const { projector, events } = await createProjection();
     await events.raw({
       type: "custom_tool_call_output",
       call_id: "inspect-reference",
       output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
     });
     await events.completed(codexImage("generated-final"));
+    await projector.handleNotification(assistantEvent("final", "NO_REPLY"));
     await events.complete();
-    const result = events.result();
-    const images = await readImages(result.toolMediaUrls);
-    expect(images.map(({ base64 }) => base64)).toEqual([SECOND_PNG_BASE64, tinyPngBase64]);
-    const generated = [images[1]?.url];
-    expect(result.hostOwnedToolMediaUrls).toEqual(generated);
+    const generated = [await expectImage(events)];
     const afterFinal = events.result({
       ...buildEmptyToolTelemetry(),
       finalSourceReplyDelivered: true,

@@ -162,16 +162,18 @@ struct AutomationDetail: View {
             HStack(spacing: 10) {
                 if self.gateway.canManage {
                     Button { self.run(job) } label: {
-                        Label { Text("Run now") } icon: { Image(systemName: "play.fill") }
-                            .font(OpenClawType.headline).frame(maxWidth: .infinity)
+                        OpenClawFloatingActionLabel("Run now", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
                     }
+                    .openClawFloatingAction()
                     .disabled(self.busy || job.state?.runningAtMs != nil)
                     Button { self.setEnabled(job, !job.enabled) } label: {
-                        Label {
-                            Text(job.enabled ? "Pause" : "Resume")
-                        } icon: { Image(systemName: job.enabled ? "pause.fill" : "arrow.clockwise") }
-                            .font(OpenClawType.headline).frame(maxWidth: .infinity)
+                        OpenClawFloatingActionLabel(
+                            job.enabled ? "Pause" : "Resume",
+                            systemImage: job.enabled ? "pause.fill" : "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
                     }
+                    .openClawFloatingAction()
                     .disabled(self.busy || job.configRevision == nil)
                 } else {
                     Spacer()
@@ -187,12 +189,11 @@ struct AutomationDetail: View {
                         .disabled(self.busy || job.configRevision == nil)
                     }
                 } label: {
-                    Image(systemName: "ellipsis").font(OpenClawType.headline).frame(width: 22, height: 22)
+                    OpenClawFloatingActionSymbol(systemName: "ellipsis")
                 }
                 .accessibilityLabel(Text("More"))
-                .buttonBorderShape(.circle)
+                .openClawFloatingAction(.circle)
             }
-            .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
         }
         .padding(.horizontal, 16).padding(.bottom, 6)
     }
@@ -513,7 +514,7 @@ private struct AutomationRunDetail: View {
         List {
             Section {
                 VStack(spacing: 8) {
-                    AutomationRunGlyph(status: self.entry.status).font(.system(size: 34))
+                    AutomationRunGlyph(status: self.entry.status).font(OpenClawType.title1)
                     Text(verbatim: AutomationRunFormat.statusWord(self.entry.status) ?? String(localized: "Completed"))
                         .font(OpenClawType.title3SemiBold)
                     Text(verbatim: AutomationRunFormat.when(self.entry.date)).font(OpenClawType.subhead)

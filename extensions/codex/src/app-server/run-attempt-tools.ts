@@ -1,5 +1,5 @@
-import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { isSystemAgentOnlyCodexDynamicToolAllowlist } from "./dynamic-tool-profile.js";
 import type {
   CodexDynamicToolCallResponse,
@@ -34,7 +34,7 @@ function toTranscriptToolResultContentItem(
 }
 
 export function resolveCodexDynamicToolDirectNames(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   registeredTools: readonly { name: string }[],
   hostSystemAgentActive = false,
 ): string[] {

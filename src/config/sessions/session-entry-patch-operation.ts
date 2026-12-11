@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
+import type { SkillLibraryAuthoringPresentation } from "../../skills/library/authoring-presentation.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
 import {
   projectAmbientTranscriptWatermark,
@@ -74,6 +76,12 @@ type SessionEntryPatchStep = (
         pending: NonNullable<SessionEntry["pendingShellCalls"]>;
       };
     }
+  | {
+      kind: "writer-claim";
+      expected: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+      runId: string;
+      presentation?: SkillLibraryAuthoringPresentation;
+    }
   | { kind: "writer-revoke"; runId: string; terminalAtMs?: number }
   | {
       kind: "cron-session";
@@ -140,6 +148,7 @@ export type SessionEntryPatchOperation =
 export type SessionEntryPatchWriteIntent = {
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
+  authoringPresentationMutation?: true;
 };
 
 /** Shared by ordinary cron writes and the atomic reset-boundary owner. */
@@ -192,6 +201,9 @@ export function projectSessionEntryPatch(
     }
     if (params.writeIntent && operation.kind === "shell-call") {
       params.writeIntent.shellCallMutation = true;
+    }
+    if (params.writeIntent && operation.kind === "writer-claim" && operation.presentation) {
+      params.writeIntent.authoringPresentationMutation = true;
     }
     next = mergeSessionEntryPatch({
       ...params,
@@ -291,10 +303,18 @@ export function reduceSessionEntryPatch(
       if (!call) {
         return pending?.runId === runId ? { pendingShellCalls: pending } : null;
       }
-      if (!call.callId || call.callId.length > 1024) {
+      if (!call.callId) {
         throw new Error("The shell invocation ID cannot be saved; the command was not started.");
       }
-      if (previous?.calls.some((item) => item.callId === call.callId)) {
+      const callIdDigest =
+        call.callId.length > 1024 ? sha256Base64Url(JSON.stringify(call.callId)) : undefined;
+      if (
+        previous?.calls.some((item) =>
+          callIdDigest === undefined
+            ? item.callId === call.callId
+            : item.callIdDigest === callIdDigest,
+        )
+      ) {
         throw new Error("This shell invocation was already admitted; it was not repeated.");
       }
       // A steer with a different requester or destination cannot inherit the first sender's channel.
@@ -302,7 +322,22 @@ export function reduceSessionEntryPatch(
         !previous || isDeepStrictEqual(previous.notice, operation.notice)
           ? operation.notice
           : undefined;
-      return { pendingShellCalls: { runId, calls: [...(previous?.calls ?? []), call], notice } };
+      const pendingCall = callIdDigest === undefined ? call : { key: call.key, callIdDigest };
+      return {
+        pendingShellCalls: { runId, calls: [...(previous?.calls ?? []), pendingCall], notice },
+      };
+    }
+    case "writer-claim": {
+      const patch: Partial<SessionEntry> = { activeWriterRunId: operation.runId };
+      if (operation.presentation && !entry.incognito) {
+        patch.skillLibraryAuthoringPresentation = {
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision ?? null,
+          defaultTarget: operation.presentation.defaultTarget,
+          multipleProfiles: operation.presentation.multipleProfiles,
+        };
+      }
+      return patch;
     }
     case "writer-revoke":
       return {

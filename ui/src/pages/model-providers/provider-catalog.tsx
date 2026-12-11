@@ -45,16 +45,20 @@ export function ProviderCatalog(props: {
   loading: boolean;
   disabled: boolean;
   /** A provider link from another page starts the search on it. */
-  initialQuery?: string;
+  providerQuery?: string;
   /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (providerId: string) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
 }) {
-  // Local draft: only a different deep-linked provider re-derives it.
-  const routeQuery = createMemo(() => props.initialQuery ?? "");
-  const [query, setQuery] = createSignal(() => routeQuery());
+  // Only a different provider link clears what the user typed.
+  const routeQuery = createMemo(() => props.providerQuery ?? "");
+  const [draft, setDraft] = createSignal<string | undefined>(() => {
+    routeQuery();
+    return undefined;
+  });
+  const query = () => draft() ?? (props.first ? routeQuery() : "");
   const [showAll, setShowAll] = createSignal(false);
   const popular = createMemo(() => {
     const featured = props.providers.filter((provider) => provider.featured);
@@ -110,7 +114,7 @@ export function ProviderCatalog(props: {
             aria-label={t("modelProviders.search")}
             placeholder={t("modelProviders.search")}
             value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
+            onInput={(event) => setDraft(event.currentTarget.value)}
           />
         </CatalogDiscoverySearch>
         <Show

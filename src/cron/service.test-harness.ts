@@ -19,10 +19,13 @@ import {
 import { saveCronStore } from "./store.js";
 import type { CronJob } from "./types.js";
 
-// An existing scheduler keeps the captured reader while later drains observe new headroom.
+// Later drains observe new headroom through the same mock.
 const cronAvailableMemory = vi.fn<() => number>();
 export function mockCronAvailableMemory(bytes: number) {
-  vi.spyOn(hostMemory, "captureServiceAvailableMemoryReader").mockReturnValue(cronAvailableMemory);
+  vi.spyOn(hostMemory, "readProcessMemory").mockImplementation(() => ({
+    limitBytes: Infinity,
+    availableBytes: cronAvailableMemory(),
+  }));
   return cronAvailableMemory.mockReturnValue(bytes);
 }
 

@@ -175,7 +175,7 @@ async function answer(scenario: Scenario, body: string, response: ServerResponse
       return;
     }
     case 3:
-    case 6:
+    case 5:
       if (scenario.parentCalls === 3) {
         expect(body).toContain(scenario.childResult);
       } else {
@@ -187,36 +187,19 @@ async function answer(scenario: Scenario, body: string, response: ServerResponse
       spawn(scenario, response, "forbidden");
       return;
     case 4:
-    case 7:
+    case 6:
       expectRoleDenial(scenario, body);
       textReply(
         response,
         scenario.parentCalls === 4 ? scenario.requesterFinal : scenario.nudgeFinal,
       );
       return;
-    case 5: {
-      // The requester has already reported the child result. The same-turn check
-      // must not deliver it again or count as either of the two Goal nudges.
-      const { input } = JSON.parse(body) as { input: unknown[] };
-      expect(input.at(-2)).toMatchObject({
-        role: "assistant",
-        content: [{ type: "output_text", text: scenario.requesterFinal }],
-      });
-      expect(input.at(-1)).toMatchObject({
-        role: "user",
-        content: [
-          { type: "input_text", text: expect.stringContaining("Continue unfinished work") },
-        ],
-      });
-      textReply(response, "NO_REPLY");
-      return;
-    }
-    case 8:
+    case 7:
       expect(body).toContain("Advance the active goal");
       expect(body).toContain(scenario.nudgeFinal);
       writeToolCall(response, "update_goal", { status: "complete" });
       return;
-    case 9:
+    case 8:
       textReply(response, scenario.completeFinal);
       return;
     default:
@@ -497,7 +480,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
                     !scenario.readHeld &&
                     args[0].sessionKey === scenario.sessionKey &&
                     args[0].agentId === undefined &&
-                    scenario.parentCalls === 5 &&
+                    scenario.parentCalls === 4 &&
                     entry?.cleanupCompletedAt !== undefined &&
                     !entry.requesterSettleWake &&
                     !hasGoalCustody()
@@ -556,7 +539,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             await wait(
               Promise.all([scenario.committed.promise, scenario.requesterDelivered.promise]),
             );
-            expect(scenario.parentCalls).toBe(5);
+            expect(scenario.parentCalls).toBe(4);
             expect(
               hasGoalCustody(),
               "gate distinguishes pre-enqueue read from queued dispatch",
@@ -591,14 +574,14 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             expect(effects(), "revocation produces no new provider/tool/reply effects").toEqual(
               beforeRevocation,
             );
-            expect(scenario.parentCalls).toBe(5);
+            expect(scenario.parentCalls).toBe(4);
             expect(hasGoalCustody()).toBe(false);
           } else {
             await wait(scenario.committed.promise);
             const drained = await wait(waitForGatewayActiveWork(30_000));
             expect(drained.drained, JSON.stringify(drained.snapshot.blockers)).toBe(true);
             await client.request("users.self", {});
-            expect(scenario.parentCalls, "two nudges finish without a runaway successor").toBe(9);
+            expect(scenario.parentCalls, "two nudges finish without a runaway successor").toBe(8);
             expect(
               loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal?.status,
             ).toBe("complete");
@@ -610,7 +593,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
           }
           await wait(scenario.committed.promise);
           expect(scenario.childCalls).toBe(1);
-          expect(scenario.requests).toBe(scenario.gate === "none" ? 10 : 6);
+          expect(scenario.requests).toBe(scenario.gate === "none" ? 9 : 5);
           expect(scenario.replies).toHaveLength(scenario.gate === "none" ? 3 : 1);
           expect(forbiddenRequests, "human authority prevents forbidden provider I/O").toEqual([]);
           expect(providerErrors).toEqual([]);

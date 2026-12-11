@@ -3,6 +3,7 @@ import { captureSessionPortalTarget } from "../../gateway/worker-environments/se
 import {
   assertGatewayOwnerToolAuthority,
   resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
 } from "../../security/dangerous-tools.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import {
@@ -56,11 +57,14 @@ export function prepareSessionPortalToolAccess(input: {
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
-  const ownerOnlyCoreToolDenylist = resolveGatewayOwnerOnlyToolDenylist(
-    input.senderIsOwner,
-    operatorAuthority,
-    input.isTurnTainted?.(),
-  ).filter((name) => !hasIndependentAuthority(name));
+  const ownerOnlyCoreToolDenylist = [
+    ...resolveGatewayOwnerOnlyToolDenylist(
+      input.senderIsOwner,
+      operatorAuthority,
+      input.isTurnTainted?.(),
+    ),
+    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+  ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,

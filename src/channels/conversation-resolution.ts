@@ -382,7 +382,7 @@ export function deliveryRoutesShareConversation(params: {
   right: DeliveryRoute;
 }): boolean | undefined {
   const channel = resolveChannelId(params.channel);
-  // Bundled fallback keeps matching before the channel registers (#93107).
+  // Bundled fallback keeps matching before the channel registers.
   const resolve = channel ? getChannelPlugin(channel)?.messaging?.resolveInboundConversation : null;
   if (!channel || !resolve) {
     return undefined;

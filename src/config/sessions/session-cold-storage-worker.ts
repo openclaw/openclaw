@@ -37,6 +37,7 @@ import {
   decodeSessionColdRecords,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
+import { detachArchivedSessionInTransaction } from "./session-cold-storage-detach.worker.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
@@ -44,6 +45,8 @@ import {
   writeSessionColdRecordsInTransaction,
   type SessionColdWriteRecord,
 } from "./session-cold-storage-records.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
+import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import { readSessionAdmissionProtectionKeys } from "./session-cold-storage-selection.js";
 import {
   readSessionColdLockedValidation,
@@ -73,6 +76,12 @@ import { prepareTranscriptPayloadForReuse } from "./transcript-payload.js";
 
 export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databaseOptions"] } & (
   | { kind: "cold-maintain" }
+  | {
+      kind: "cold-detach";
+      storePath: string;
+      candidate: SessionDetachmentCandidate;
+      admissionIdentities: string[];
+    }
   | { kind: "cold-sweep"; sessionId: string; afterSeq?: number; maxRows: number }
   | {
       kind: "cold-batch";
@@ -288,6 +297,18 @@ export function mutateSessionColdTranscriptInWorker(
         onCommit(database);
         return result;
       }
+      if (plan.kind === "cold-detach") {
+        result.detachedSessions = Number(
+          detachArchivedSessionInTransaction(
+            database,
+            plan.storePath,
+            plan.candidate,
+            plan.admissionIdentities,
+            () => onCommit(database),
+          ),
+        );
+        return result;
+      }
       if (plan.kind === "cold-sweep") {
         result.sweep = {
           ...sweepSessionColdInTransaction(database, plan),
@@ -450,6 +471,7 @@ export function mutateSessionColdTranscriptInWorker(
             // Retained navigation stays complete while the cold marker owns all reads.
             writeSessionColdRecordsInTransaction(database, session_id, restore.records, "restore");
           } else {
+            retainSessionColdFilesForReset(database, current);
             executeSqliteQuerySync(
               database.db,
               db

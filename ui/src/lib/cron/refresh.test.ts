@@ -55,7 +55,7 @@ function createRefreshHarness(method: "cron.status" | "cron.runs") {
     },
     settle: () => Promise.all(loads),
     error: () =>
-      method === "cron.status" ? state.cronError : (state.cronRunsError?.detail ?? null),
+      method === "cron.status" ? state.cronStatusError : (state.cronRunsError?.detail ?? null),
     revision: () => (method === "cron.status" ? state.cronStatus?.jobs : state.cronRuns[0]?.ts),
   };
 }
@@ -142,7 +142,7 @@ it("requires a successful replacement page before appending after a failed refre
   harness.state.cronRunsQuery = "new filter";
   await harness.seed(1, { total: 2, hasMore: true, nextOffset: 1 });
   const replacement = harness.load(false);
-  expect(getCronRunsViewState(harness.state)).toBe("pending");
+  expect(getCronRunsViewState(harness.state)).toBe("refreshing");
   expect(harness.revision()).toBe(1);
   harness.response(1).reject(new Error("History unavailable"));
   await replacement;

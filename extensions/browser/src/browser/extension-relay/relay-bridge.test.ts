@@ -12,6 +12,12 @@ import {
 } from "./relay-bridge.test-support.js";
 import type { RelayToExtensionMessage } from "./relay-protocol.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+// mock-isolation: Observe relay warnings without changing process-wide log settings.
+vi.mock("openclaw/plugin-sdk/logging-core", () => ({
+  createSubsystemLogger: () => ({ child: () => ({ warn, info: vi.fn(), debug: vi.fn() }) }),
+}));
+
 function response(socket: FakeSocket, id: number) {
   return socket.frames().find((frame) => frame.id === id);
 }
@@ -642,12 +648,16 @@ it.each([
     [...defaultTabs(), tab(2, "https://example.com/refused", "Refused")],
   );
   const { client, cdp } = connectClient(bridge);
-  await dispatch(cdp, 1, "Target.getTargets");
+  warn.mockClear();
   const unavailable = { error: { message: "Target identities are unavailable" } };
-  expect(response(client, 1)).toMatchObject(permanent ? targetInfos("target-1") : unavailable);
+  for (const id of [1, 2]) {
+    await dispatch(cdp, id, "Target.getTargets");
+    expect(response(client, id)).toMatchObject(permanent ? targetInfos("target-1") : unavailable);
+  }
+  expect(warn).toHaveBeenCalledTimes(permanent ? 1 : 0);
   refused = false;
-  await dispatch(cdp, 2, "Target.getTargets");
-  expect(response(client, 2)).toMatchObject(targetInfos("target-1", "target-2"));
+  await dispatch(cdp, 3, "Target.getTargets");
+  expect(response(client, 3)).toMatchObject(targetInfos("target-1", "target-2"));
 });
 it.each(["attach", "createTab"])(
   "waits for %s and native detach before closing",

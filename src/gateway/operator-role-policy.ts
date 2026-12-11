@@ -52,29 +52,37 @@ type OperatorRolePolicyChange =
   | { kind: "assignment"; profileId: string; roleOnly: boolean }
   | { kind: "config"; context: object };
 const policyListeners = new Set<(change: OperatorRolePolicyChange) => void>();
-let assignmentRevision = 0;
 const deniedOperatorRole: GatewayOperatorRoleDefinition = {
   sessions: { others: "none" },
   agents: [],
   scopes: [],
 };
+const unrestrictedOperatorRole: GatewayOperatorRoleDefinition = {
+  sessions: { others: "write" },
+  agents: "*",
+  scopes: [ADMIN_SCOPE],
+};
 
 type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
 
-const OTHERS_ORDER = ["none", "view", "suggest", "write"];
+const OTHERS_ORDER = ["none", "invited", "view", "suggest", "write"];
 // Without a ceiling a member's stored level is ignored; any ceiling applies it
 // (resolveSessionMemberAccess), so "uncapped" ranks above "send".
 const INVITED_ORDER = ["read", "suggest", "send", "uncapped"];
 
 /**
- * Session permissions only narrow along their order: none < view < suggest < write, and
- * none < invited < write, where an invitation narrows when its access ceiling drops. Invited and
- * view or suggest are not comparable, so a change between them counts as a loss. Invited tool
+ * Session permissions narrow when role-wide reach drops along none < invited < view < suggest <
+ * write, or, below write, when the invitation ceiling for member sessions drops. Between two
+ * "invited" roles an absent ceiling ranks above send; elsewhere adding or removing a ceiling
+ * changes what membership grants without either being wider, so it counts as a loss. Invited tool
  * and permission limits apply to the next request.
  */
 function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
   if (before.others === "none" || after.others === "write") {
     return false;
+  }
+  if (OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others)) {
+    return true;
   }
   if (before.others === "invited" && after.others === "invited") {
     return (
@@ -82,37 +90,36 @@ function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
       INVITED_ORDER.indexOf(before.maxInvitedAccess ?? "uncapped")
     );
   }
-  if (before.others === "invited" || after.others === "invited") {
-    return true;
+  if (before.maxInvitedAccess && after.maxInvitedAccess) {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess) < INVITED_ORDER.indexOf(before.maxInvitedAccess)
+    );
   }
-  return OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others);
+  return before.maxInvitedAccess !== after.maxInvitedAccess;
 }
 
 /**
  * A role write loses access unless the new effective role keeps every operator scope, agent and
- * session permission of the old one. A role that cannot be resolved is not comparable, so it
- * counts as a loss. Other role limits (tools, sandbox, projects) apply to the next request only.
+ * session permission of the old one. An unenforced role has no named-role ceiling; an enforced
+ * but unresolved role denies access. Other limits apply to the next request only.
  */
 export function roleChangeLosesAccess(
   cfg: OpenClawConfig,
   change: UserProfileRoleChange,
   identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
+  membership?: { before: boolean; after: boolean },
 ): boolean {
-  const definition = (role: string | null) => {
-    const { effectiveRole } = resolveOperatorRoleSelection(
+  const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
+  const definition = (role: string | null, openclawIdMember: boolean) =>
+    resolveOperatorRolePolicyForAssignment(
       change.profileId,
       role,
       cfg,
       identity?.githubLogin ?? null,
-      operatorRoleSubject({ ...identity, profileId: change.profileId }),
-    );
-    return effectiveRole ? cfg.gateway?.roles?.definitions[effectiveRole] : undefined;
-  };
-  const before = definition(change.previousRole);
-  const after = definition(change.role);
-  if (!before || !after) {
-    return before !== after;
-  }
+      { ...subject, openclawIdMember },
+    ) ?? unrestrictedOperatorRole;
+  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
   return (
     !roleScopesAllow({
       role: "operator",
@@ -148,7 +155,6 @@ export function invalidateOperatorRolePolicy(
   profileId: string,
   opts?: { roleOnly?: boolean },
 ): void {
-  assignmentRevision += 1;
   bumpGatewayAccessRevision();
   for (const reported of reportedUnknownAssignments) {
     if (reported.startsWith(`${profileId}:`)) {
@@ -173,10 +179,6 @@ export function publishOperatorRoleConfigChange(context: object | undefined): vo
   if (context) {
     notifyListeners([...policyListeners], { kind: "config", context });
   }
-}
-
-export function readOperatorRolePolicyRevision(): number {
-  return assignmentRevision;
 }
 
 /** Resolve names once for both authorization and the administrative profile projection. */
@@ -348,7 +350,7 @@ export function resolveOperatorRolePolicy(
     }
   }
   if (actor?.kind === "system") {
-    return undefined;
+    return client?.internal?.scheduledRequesterCeiling?.role;
   }
   if (actor?.kind === "operator" && authority) {
     assertAdmittedRunOperatorAuthority(authority);
@@ -408,6 +410,12 @@ export function resolveOperatorRolePolicy(
   );
 }
 
+/** A role's project grant and the verified GitHub accounts of the person it applies to. */
+export type CurrentProjectGrant = {
+  projects: NonNullable<GatewayOperatorRoleDefinition["projects"]>;
+  githubAccountIds?: readonly number[];
+};
+
 type ProjectGrantSubject =
   | { client: GatewayClient | null | undefined }
   | {
@@ -423,17 +431,25 @@ type ProjectGrantSubject =
 export function resolveCurrentProjectGrant(
   cfg: OpenClawConfig,
   subject: ProjectGrantSubject,
-): GatewayOperatorRoleDefinition["projects"] {
+): CurrentProjectGrant | undefined {
   if ("profileId" in subject) {
     const { profileId } = subject;
-    return openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
+    // One reader for the profile's identity and verified GitHub accounts.
+    const profileAccess = (id: string) => captureResidentUserProfileAccess(id);
+    const projects = openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
       const policy = resolveOperatorRolePolicyForProfile(profileId, cfg);
-      return policy &&
-        profileId &&
-        captureResidentUserProfileAccess(profileId).assertCurrent().id !== profileId
+      return policy && profileId && profileAccess(profileId).assertCurrent().id !== profileId
         ? undefined
         : policy;
     })?.projects;
+    if (!projects) {
+      return undefined;
+    }
+    // Private granted repositories also need the person's own verified GitHub access.
+    const githubAccountIds = profileId
+      ? profileAccess(profileId).readCurrentFacts().githubAccountIds
+      : undefined;
+    return githubAccountIds?.length ? { projects, githubAccountIds } : { projects };
   }
   const { client } = subject;
   if (!resolveOperatorRolePolicy(client ?? null, cfg)) {
@@ -585,7 +601,9 @@ export function assertOperatorCloudProfileDispatchAllowed(params: {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(
       ErrorCodes.FORBIDDEN,
-      "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
+      !role || role.scopes.includes(ADMIN_SCOPE)
+        ? "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it."
+        : "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
     ),
   );
 }

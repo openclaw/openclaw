@@ -19,6 +19,34 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
+  const invocation = { toolCallId: "show-card", toolName: "show_connection" };
+  const view = {
+    pluginId: "fixture",
+    viewId: "connection",
+    version: 1,
+    payload: {},
+    summary: "Connection controls.",
+  };
+  const result = {
+    role: "toolResult",
+    ...invocation,
+    content: [text(view.summary)],
+    details: {
+      pluginInlineView: view,
+      pluginInlineViewInvocation: { pluginId: view.pluginId, ...invocation },
+    },
+  };
+  expect(
+    projectChatDisplayMessages([
+      result,
+      { role: "assistant", stopReason: "stop", content: [text("NO_REPLY")] },
+    ]),
+  ).toEqual([
+    { ...result, details: { pluginView: { ...view, ...invocation, type: "plugin_view" } } },
+  ]);
+});
+
 it("keeps size recovery in text fallback without adding prose to the rich card", () => {
   const card = {
     type: "attachment_error",
@@ -154,6 +182,21 @@ function projectStable(
   }
   return projected;
 }
+
+it.each([38, undefined, 0, -1, Infinity, "38"])(
+  "projects only a positive finite model generation rate (%s)",
+  (generationTokensPerSecond) => {
+    expectSanitized(
+      assistant("Done.", { usage: { output: 190, generationTokensPerSecond } }),
+      assistant("Done.", {
+        usage: {
+          output: 190,
+          ...(generationTokensPerSecond === 38 ? { generationTokensPerSecond } : {}),
+        },
+      }),
+    );
+  },
+);
 
 it("hides private yield inputs without changing canonical arguments", () => {
   const publicInput = { acknowledgment: "Waiting." };
@@ -421,69 +464,6 @@ it.each([
   }
 });
 
-it.each(["next-renderable", "last-renderable", "last-assistant"] as const)(
-  "preserves first-accepted previews and original messages on the %s target",
-  (placement) => {
-    const baseContent = [
-      text("Canvas results"),
-      { type: "canvas", preview: { viewId: "existing", url: "/existing" } },
-      { type: "canvas", preview: { viewId: "", url: "" } },
-      ...(placement === "last-assistant" ? [{ type: "toolCall", name: "canvas" }] : []),
-    ];
-    Object.freeze(baseContent);
-    const target = Object.freeze(assistant(baseContent, { timestamp: 42 }));
-    const toolAssistant = assistant([{ type: "toolCall", name: "canvas" }], {});
-    const tools = [
-      ["existing", "/rejected-id-url"],
-      ["first", "/rejected-id-url"],
-      ["first", "/later-url"],
-      ["second", "/later-url"],
-      ["url-duplicate", "/existing"],
-      [undefined, "/url-only"],
-      [undefined, "/url-only"],
-    ].map(([id, url]) => ({
-      role: "toolResult",
-      toolName: "canvas",
-      content: JSON.stringify({ kind: "canvas", view: { ...(id ? { id } : {}), url } }),
-    }));
-    const detailTool = {
-      role: "toolResult",
-      toolName: "demo__show",
-      content: "Keep the original tool result",
-      details: {
-        mcpAppPreview: { kind: "canvas", view: { id: "app" }, mcpApp: { viewId: "app" } },
-      },
-    };
-    const pending = [...tools, detailTool];
-    const messages =
-      placement === "next-renderable"
-        ? [...pending, toolAssistant, target]
-        : placement === "last-renderable"
-          ? [target, toolAssistant, ...pending]
-          : [target, ...pending];
-    Object.freeze(messages);
-    const original = JSON.stringify(messages);
-    const targetIndex = placement === "next-renderable" ? messages.length - 1 : 0;
-    const augmented = augmentChatHistoryWithCanvasBlocks(messages);
-    expect(augmented).toHaveLength(messages.length);
-    expect(augmented[targetIndex]).toMatchObject({
-      content: [
-        ...baseContent,
-        { type: "canvas", preview: { viewId: "first", url: "/rejected-id-url" } },
-        { type: "canvas", preview: { viewId: "second", url: "/later-url" } },
-        { type: "canvas", preview: { url: "/url-only" } },
-        { type: "canvas", preview: { viewId: "app", mcpApp: { viewId: "app" } } },
-      ],
-    });
-    for (const [index, message] of messages.entries()) {
-      if (index !== targetIndex) {
-        expect(augmented[index]).toEqual(message);
-      }
-    }
-    expect(JSON.stringify(messages)).toBe(original);
-  },
-);
-
 it("restores widgets from Claude CLI results coalesced into the tool-call message", () => {
   const widget = { kind: "canvas", presentation: { target: "assistant_message" } };
   const result = JSON.stringify({ ...widget, view: { id: "cv_cli", url: "/cv_cli" } });
@@ -520,6 +500,13 @@ it("restores widgets from Claude CLI results coalesced into the tool-call messag
     content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
   expect(interrupted[3]).toBe(nextAnswer);
+});
+
+it("retains the browser download outcome without a local path", () => {
+  const browserResult = (details: object) => toolResult("browser", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(browserResult({ download: { path: "/tmp/report.pdf" } }))),
+  ).toEqual(toolRows(browserResult({ browserDownload: true })));
 });
 
 const hostTab = { targetId: "tab-1", target: "host", profile: "work" };
@@ -669,6 +656,30 @@ const terminal = (runId = "run-a") => ({
   details: { runId },
   __openclaw: { id: "terminal-" + runId, seq: 10, runId },
 });
+it("separates background deliveries from the yielded reply that actually stopped", () => {
+  const report = (runId: string, backgroundDelivery?: true) => ({
+    ...terminal(runId),
+    details: { runId, childRunId: "child-review", backgroundDelivery, error: "PRIVATE_DIAGNOSTIC" },
+  });
+  const rows = projectStable([
+    report("subagent-delivery-failure:child-review:1"),
+    report("batched-wake", true),
+    report("yielded-request"),
+    terminal("subagent-delivery-failure:user-supplied:1"),
+  ]);
+  expect(rows.map((row) => row.customType)).toEqual([
+    "subagent-delivery-failed",
+    "subagent-delivery-failed",
+    "run-failed-before-reply",
+    "run-failed-before-reply",
+  ]);
+  expect(rows.flatMap((row) => readRunFailureNotice(row)?.runId ?? [])).toEqual([
+    "yielded-request",
+    "subagent-delivery-failure:user-supplied:1",
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
 it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   "preserves shared failure text while projecting desktop notice %j",
   (desktopNotice) => {
@@ -830,7 +841,7 @@ it.each([
   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
   [
     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
 ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
   for (const content of [[], [text("Partial reply")]]) {

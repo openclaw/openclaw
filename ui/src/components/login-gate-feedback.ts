@@ -192,6 +192,23 @@ export function resolveLoginFailureFeedback(
     });
   }
 
+  if (
+    lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+    lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY
+  ) {
+    return buildFeedback(rawError, "login.failure.deviceTokenRepair", {
+      kind: "auth-failed",
+      placement: "form",
+      tone: "warn",
+      titleKey:
+        lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE
+          ? "staleTitle"
+          : "legacyTitle",
+      stepKeys: [],
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
+    });
+  }
+
   if (lastErrorCode === ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID) {
     return buildFeedback(rawError, "login.failure.bootstrapInvalid", {
       kind: "bootstrap-invalid",
@@ -201,7 +218,7 @@ export function resolveLoginFailureFeedback(
         "stepOpen",
         {
           key: "stepJson",
-          commands: ["openclaw dashboard --json"],
+          commands: ["openclaw dashboard --json --browser-only"],
         },
       ],
       docsHref: "https://docs.openclaw.ai/cli/dashboard",
@@ -265,6 +282,7 @@ export function resolveLoginFailureFeedback(
   const pairing = resolvePairingHint(rawError, lastErrorCode);
   if (pairing) {
     const copy = resolvePairingCopy(pairing.kind, params.lastErrorPairing);
+    const approve = `devices approve ${pairing.requestId ?? "--latest"}`;
     return buildFeedback(rawError, "login.failure.pairing", {
       kind: "pairing-required",
       tone: "pending",
@@ -273,15 +291,14 @@ export function resolveLoginFailureFeedback(
       summaryKey: copy.summaryKey,
       // `approve --latest` only previews the newest pending request and prints the
       // exact approve command; without a request id the steps say to run that too.
-      primaryCommand: pairing.requestId
-        ? `openclaw devices approve ${pairing.requestId}`
-        : "openclaw devices approve --latest",
+      primaryCommand: `openclaw ${approve}`,
       stepKeys: [
         ...(pairing.requestId ? [] : ["stepLatest"]),
+        "stepProfile",
         { key: "stepDashboard", commands: ["openclaw dashboard"] },
         ...(params.reconnectPending ? [] : ["stepReconnect"]),
       ],
-      stepParams: { host, ...copy.params },
+      stepParams: { host, approve, ...copy.params },
     });
   }
 
@@ -381,6 +398,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authRequired.stepPaste",
                 commands: ["openclaw gateway auth-token --show"],
               },
+              "failure.authRequired.stepProfile",
               {
                 key: "failure.authRequired.stepGenerate",
                 commands: ["openclaw doctor --generate-gateway-token"],
@@ -392,6 +410,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authFailed.stepDashboard",
                 commands: ["openclaw dashboard --no-open", "openclaw gateway auth-token --show"],
               },
+              "failure.authRequired.stepProfile",
               "failure.authFailed.stepReplace",
             ],
       stepParams: { host },

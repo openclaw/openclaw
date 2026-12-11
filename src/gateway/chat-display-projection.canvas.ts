@@ -50,6 +50,10 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
+    // Keep the outcome without exposing the local download path in chat history.
+    projected.browserDownload = true;
+  }
   const event = invocation.isError === false ? readAutomationToolCreation(name, record) : undefined;
   if (event) {
     projected.automationCreation = event;
