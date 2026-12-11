@@ -4,6 +4,7 @@ import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
+  setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   initializeGlobalHookRunner,
@@ -160,6 +161,7 @@ function makeRuntime(): CompleteAcpRuntime {
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native-session-1" })),
     advertisesHttpMcp: vi.fn(async () => false),
+    getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
     getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
     setModel: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
@@ -1099,6 +1101,81 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual(["Resumed"]);
   });
+
+  it.each([
+    { steer: true, rejection: undefined, available: true, accepted: true },
+    { steer: true, rejection: "ACP_TURN_NOT_ACTIVE", available: true, accepted: false },
+    { steer: false, rejection: undefined, available: false, accepted: false },
+  ])(
+    "steers input into the running turn only when the agent accepts it (%o)",
+    async ({ steer, rejection, available, accepted }) => {
+      let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+      vi.spyOn(
+        await import("openclaw/plugin-sdk/agent-harness-runtime"),
+        "setActiveEmbeddedRun",
+      ).mockImplementation((_sessionId, registered) => {
+        handle = registered;
+        return undefined as never;
+      });
+      const runtime = Object.assign(makeRuntime(), {
+        getCapabilities: vi.fn(async () => ({ controls: [], steer })),
+        steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+          request.assertActive?.();
+          if (rejection) {
+            throw Object.assign(new Error("no active turn"), { code: rejection });
+          }
+        }),
+      });
+      const steered = makeRecorder();
+      const onQueueAccepted = vi.fn();
+      const assertCurrent = vi.fn();
+      let outcome: unknown;
+      let turnRequestId: string | undefined;
+      streamMock.consume.mockImplementation(
+        async (params: { onPromptStarted: () => void; turn: { requestId: string } }) => {
+          turnRequestId = params.turn.requestId;
+          params.onPromptStarted();
+          const injection = handle?.messageInjectionV2;
+          expect(injection?.isAvailable()).toBe(available);
+          if (available) {
+            outcome = await injection
+              ?.queueMessageAsync?.(
+                "Also say BANANA",
+                { userTurnTranscriptRecorder: steered, onQueueAccepted },
+                {
+                  assertCurrent,
+                  prepareCurrent: async () => {},
+                  compatAssertCurrent: () => {},
+                },
+                "source-bound",
+              )
+              .catch((error: Error) => error.message);
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const result = await runAttempt(makeInput(), runtime);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(handle?.messageInjectionV2?.isAvailable()).toBe(false);
+      expect(runtime.steerTurn.mock.calls).toEqual(
+        available
+          ? [
+              [
+                expect.objectContaining({
+                  handle: { sessionKey: "native-session-1" },
+                  requestId: turnRequestId,
+                  text: "Also say BANANA",
+                }),
+              ],
+            ]
+          : [],
+      );
+      expect(assertCurrent).toHaveBeenCalledTimes(available ? 1 : 0);
+      expect(onQueueAccepted.mock.calls).toEqual(accepted ? [[true]] : []);
+      expect(steered.persistApproved).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(outcome).toBe(available && !accepted ? "no active turn" : undefined);
+    },
+  );
 });
 
 it.each([

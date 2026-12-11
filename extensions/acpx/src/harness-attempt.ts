@@ -9,6 +9,7 @@ import {
   createLazyAcpElicitationHandler,
 } from "openclaw/plugin-sdk/acp-runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -48,6 +49,9 @@ type ToolLoopback = NonNullable<
   Awaited<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
   >
+>;
+type ActiveRunInjection = NonNullable<
+  Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
@@ -167,6 +171,59 @@ export async function runAcpHarnessAttempt(params: {
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
+  let steerRequestId: string | undefined;
+  const canSteer = () => started && !settled && !signal.aborted && steerRequestId !== undefined;
+  const steer = async (
+    steerText: string,
+    options: Parameters<ActiveRunInjection["queueMessage"]>[1],
+    assertCurrent: () => void,
+    prepareCurrent?: () => Promise<void>,
+  ) => {
+    let result: { transcriptCommit: "unconfirmed"; errorMessage: string } | undefined;
+    try {
+      await prepareCurrent?.();
+      if (!handle || !steerRequestId || !canSteer()) {
+        throw new Error(`${params.label} is not accepting input for this turn`);
+      }
+      await runtime.steerTurn({
+        handle,
+        requestId: steerRequestId,
+        text: buildCurrentInboundPrompt({
+          context: options?.currentInboundContext,
+          prompt: steerText,
+        }),
+        signal,
+        assertActive: () => {
+          assertActive();
+          assertCurrent();
+        },
+      });
+      lastActivityAtMs = Date.now();
+      options?.onQueueAccepted?.(true);
+      const steered = options?.userTurnTranscriptRecorder;
+      if (steered) {
+        steered.markSentToProvider?.();
+        try {
+          await steered.persistApproved();
+          if (!steered.hasPersisted()) {
+            throw new Error("ACP steered input was not committed to its transcript");
+          }
+        } catch (error) {
+          result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
+        }
+      }
+    } finally {
+      options?.onQueueSettled?.();
+    }
+    return result;
+  };
+  const messageInjectionV2 = {
+    version: 2 as const,
+    isAvailable: canSteer,
+    queueMessage: (steerText, options, assertCurrent) => steer(steerText, options, assertCurrent),
+    queueMessageAsync: (steerText, options, preparation) =>
+      steer(steerText, options, preparation.assertCurrent, preparation.prepareCurrent),
+  } satisfies ActiveRunInjection;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -174,6 +231,8 @@ export async function runAcpHarnessAttempt(params: {
     queueMessage: async () => {
       throw new Error(`${params.label} does not support live message injection`);
     },
+    messageInjectionV2,
+    supportsTranscriptCommitWait: true,
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
     ownsLiveness: () =>
@@ -187,6 +246,7 @@ export async function runAcpHarnessAttempt(params: {
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+    taskSuggestionDeliveryMode: input.taskSuggestionDeliveryMode,
   };
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
@@ -271,6 +331,8 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
     }
     const status = await runtime.getStatus({ handle });
+    assertActive();
+    const steerable = (await runtime.getCapabilities({ handle })).steer === true;
     assertActive();
     if (contained) {
       await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
@@ -535,6 +597,9 @@ export async function runAcpHarnessAttempt(params: {
     };
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
+    if (steerable) {
+      steerRequestId = requestId;
+    }
     const elicit = createLazyAcpElicitationHandler({
       sourceSessionKey: sessionKey,
       targetSessionKey: sessionKey,
