@@ -353,6 +353,7 @@ type SqliteSessionReclamationValue =
       kind: "historical-generation";
       value: {
         archivedTranscripts: SessionLifecycleArchivedTranscript[];
+        coldFilesPending?: true;
         deleted: boolean;
         expectedEntryMismatch?: true;
       };

@@ -232,7 +232,12 @@ export async function runAcpHarnessAttempt(params: {
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
+      bridgeSession: {
+        agentId,
+        sessionKey,
+        native: true,
+        ...(contained ? { contained: true } : {}),
+      },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
@@ -291,12 +296,14 @@ export async function runAcpHarnessAttempt(params: {
       compat.thinkingLevels.includes(catalogDefault)
         ? catalogDefault
         : undefined;
-    const effort =
-      params.agent === "antigravity" ? (input.requestedThinkLevel ?? inheritedEffort) : undefined;
+    const effort = input.requestedThinkLevel ?? inheritedEffort;
     if (effort !== undefined) {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
-      if (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) {
+      if (
+        (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) &&
+        (option || inheritedEffort !== undefined)
+      ) {
         const choices =
           selected.models?.currentModelId === input.modelId && option?.values.length
             ? ` Choose one of: ${option.values.join(", ")}.`
@@ -305,7 +312,7 @@ export async function runAcpHarnessAttempt(params: {
           `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
         );
       }
-      if (option.currentValue !== effort) {
+      if (option && option.currentValue !== effort) {
         const accepted = await runtime.setConfigOption({
           handle,
           key: option.id,
