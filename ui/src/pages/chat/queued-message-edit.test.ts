@@ -160,6 +160,31 @@ it.each(["corrected prompt", "/review-this"])("keeps order and context: %s", asy
   expect(isEditing(host, "queued-2")).toBe(false);
 });
 
+it("keeps an edited row ahead of a tied arrival after the main alias merges", async () => {
+  const agentsList = makeBootRoster();
+  const { host } = queueHost([{}, { createdAt: 1_002 }], { agentsList });
+  const hello = host.hello;
+  host.agentsList = null;
+  host.hello = null;
+  expect(
+    admitForSession(host as never, captureAdmission(host, "main"), {
+      id: "before-defaults",
+      text: "alias message",
+      createdAt: 1_000,
+      sendState: "waiting-reconnect",
+    }),
+  ).toBe(true);
+  host.agentsList = agentsList;
+  host.hello = hello;
+  expect(storedOrder(host)).toEqual(["message 1", "alias message", "message 2"]);
+
+  startEdit(host, "queued-1", "message 1, corrected");
+  await submitQueuedEdit(host);
+
+  expect(storedOrder(host)).toEqual(["message 1, corrected", "alias message", "message 2"]);
+  expect(host.chatQueuedEdit).toBeNull();
+});
+
 it("keeps explicit queued edits ordered under interrupt defaults", async () => {
   const { host, sendRequest } = sendFixture(
     Array.from({ length: 3 }, () => ({ sendState: "waiting-idle" as const })),
