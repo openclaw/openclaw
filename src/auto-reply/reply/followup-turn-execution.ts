@@ -27,6 +27,7 @@ import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { consumeCollectedGroupHistory } from "./queue/delivery-context.js";
 import { consumeQueuedGroupHistory } from "./queue/group-history.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
@@ -430,11 +431,12 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
-      turn.queued.currentInboundContext = consumeQueuedGroupHistory(
-        turn.queued.currentInboundContext,
-        turn.queued.controllerClaim?.sources ??
-          turn.queued.controllerInput?.claim?.sources ?? [turn.queued],
-      );
+      const historySources = turn.queued.controllerClaim?.sources ??
+        turn.queued.controllerInput?.claim?.sources ?? [turn.queued];
+      turn.queued.currentInboundContext =
+        historySources.length > 1
+          ? consumeCollectedGroupHistory(turn.queued.currentInboundContext, historySources)
+          : consumeQueuedGroupHistory(turn.queued.currentInboundContext, historySources[0]);
       const execute = () =>
         executeAgentTurn({
           implicitChildSettlement: "turn-end",

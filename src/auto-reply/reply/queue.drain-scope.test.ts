@@ -27,13 +27,26 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
-import { collectRuntimeMetadata } from "./queue/delivery-context.js";
+import { collectRuntimeMetadata, consumeCollectedGroupHistory } from "./queue/delivery-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { attachPendingGroupHistory, consumeQueuedGroupHistory } from "./queue/group-history.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
+
+function withHistory(run: FollowupRun, body?: () => string) {
+  bindQueuedGroupHistory(run, {
+    owner: Symbol("history"),
+    key: "history",
+    includesSender: () => true,
+    own: body ? [{ senderIds: ["Alice"], renderLine: body }] : [],
+    ownText: body?.(),
+    carried: [],
+    spare: 0,
+  });
+  return run;
+}
 
 it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
   const key = "agent:main:whatsapp:group:pending-group-history";
@@ -129,22 +142,13 @@ it.each(["Friday", "Thursday"])(
         prompt: "question",
         currentInboundContext: { text: "Thursday", resumableText: "Thursday" },
       });
-      bindQueuedGroupHistory(run, {
-        owner: Symbol("history"),
-        key: "history",
-        includesSender: () => true,
-        own: [{ senderIds: ["Alice"], renderLine: () => bodies[index]! }],
-        ownText: "Thursday",
-        carried: [],
-        spare: 0,
-      });
-      return run;
+      return withHistory(run, () => bodies[index]!);
     });
     const aggregate = collectRuntimeMetadata(sources).currentInboundContext!;
     const prepared = { ...aggregate };
     bodies[0] = firstBody;
     bodies[1] = "Saturday";
-    const consumed = consumeQueuedGroupHistory(prepared, sources)!;
+    const consumed = consumeCollectedGroupHistory(prepared, sources)!;
     expect(consumed.text).toBe(`Queued #1 context:\n${firstBody}\n\nQueued #2 context:\nSaturday`);
     expect(consumed.resumableText).toBe(consumed.text);
     expect(
@@ -153,7 +157,7 @@ it.each(["Friday", "Thursday"])(
         .map(({ text }) => text),
     ).toEqual([firstBody, "Saturday"]);
     bodies.fill("Sunday");
-    expect(consumeQueuedGroupHistory(consumed, sources)).toEqual(consumed);
+    expect(consumeCollectedGroupHistory(consumed, sources)).toEqual(consumed);
     expect(consumed.text).not.toContain("Sunday");
     expect(sources.map((source) => source.currentInboundContext?.text)).toEqual([
       firstBody,
@@ -179,16 +183,7 @@ it("preserves prepared aggregate projections when only the second history change
         injectedGoalContexts: ["old goal"],
       },
     });
-    bindQueuedGroupHistory(source, {
-      owner: Symbol("prepared-history"),
-      key: "prepared-history",
-      includesSender: () => true,
-      own: [{ senderIds: ["Alice"], renderLine: () => bodies[index]! }],
-      ownText: "Thursday",
-      carried: [],
-      spare: 0,
-    });
-    return source;
+    return withHistory(source, () => bodies[index]!);
   });
   const aggregate = collectRuntimeMetadata(sources).currentInboundContext!;
   const refreshed = refreshActiveGoalContext(aggregate, undefined)!;
@@ -197,7 +192,7 @@ it("preserves prepared aggregate projections when only the second history change
     { kind: "conversation-data", text: "Late event" },
   ]);
   bodies[1] = "Saturday";
-  const consumed = consumeQueuedGroupHistory(prepared, sources)!;
+  const consumed = consumeCollectedGroupHistory(prepared, sources)!;
   expect(consumed.text).toBe(
     "Queued #1 context:\nThursday\n\nQueued #2 context:\nSaturday\n\nLate event",
   );
@@ -217,15 +212,7 @@ it("preserves a late event after preparation removes a goal-only aggregate", () 
         injectedGoalContexts: ["old goal"],
       },
     });
-    bindQueuedGroupHistory(source, {
-      owner: Symbol("empty-history"),
-      key: "empty-history",
-      includesSender: () => true,
-      own: [],
-      carried: [],
-      spare: 0,
-    });
-    return source;
+    return withHistory(source);
   });
   const refreshed = refreshActiveGoalContext(
     collectRuntimeMetadata(sources).currentInboundContext,
@@ -234,7 +221,7 @@ it("preserves a late event after preparation removes a goal-only aggregate", () 
   expect(refreshed).toBeUndefined();
   const event = { kind: "conversation-data" as const, text: "Late event" };
   const prepared = appendIsolationContext(refreshed, [event]);
-  const consumed = consumeQueuedGroupHistory(prepared, sources)!;
+  const consumed = consumeCollectedGroupHistory(prepared, sources)!;
   expect(consumed.text).toBe("Late event");
   expect(consumed.fragments).toEqual([event]);
 });
@@ -471,7 +458,7 @@ it("keeps independently queued history isolated when runtime instructions are sh
     await older.controllerInput!.settlement.promise;
     const promptA = buildIsolationPrompt({ context: a.currentInboundContext, prompt: a.prompt });
     rows.b = "B Friday";
-    const contextB = consumeQueuedGroupHistory(b.currentInboundContext, [b]);
+    const contextB = consumeQueuedGroupHistory(b.currentInboundContext, b);
     expect.soft(promptA).not.toContain("PRIVATE_B_CARRIED");
     expect.soft(promptA).not.toContain("B Thursday");
     expect.soft(contextB?.text).toContain("B Friday");
@@ -490,15 +477,7 @@ it("keeps an owned preview live until steering materializes it", () => {
     { prompt: "Which day?", currentInboundContext: { text: body } },
     { sessionKey: key, sessionId: key },
   );
-  bindQueuedGroupHistory(source, {
-    owner: Symbol("preview"),
-    key,
-    includesSender: () => true,
-    own: [{ senderIds: ["Alice"], renderLine: () => body }],
-    ownText: body,
-    carried: [],
-    spare: 0,
-  });
+  withHistory(source, () => body);
   try {
     expect(enqueueFollowupRun(key, source, { mode: "followup", cap: 1, debounceMs: 0 })).toBe(true);
     attachPendingGroupHistory(source);

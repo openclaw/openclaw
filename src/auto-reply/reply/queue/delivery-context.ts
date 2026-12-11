@@ -1,5 +1,9 @@
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type {
+  CurrentInboundPromptContext,
+  RuntimeContextFragment,
+} from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
 import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
@@ -10,13 +14,14 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
-import { collectCurrentInboundContext } from "../inbound-context-projection.js";
+import { projectActiveGoalContext } from "../inbound-meta.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
   resolveReplyPersonalToolTargets,
   resolveReplyToolAuthorityContext,
 } from "../reply-tool-authority.js";
+import { consumeQueuedGroupHistory, readQueuedGroupHistory } from "./group-history.js";
 import {
   FollowupRunDeferredError,
   isFollowupRunAborted,
@@ -282,6 +287,132 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   // still need the message id so collect groups cannot cross independent roots.
   // A routed thread already owns that boundary and remains collectable across turns.
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
+}
+
+function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
+  const contexts = items.flatMap((item, index) =>
+    item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
+  );
+  if (items.length <= 1) {
+    return contexts[0]?.context;
+  }
+  const renderField = (field: "text" | "resumableText", assessed = false) => {
+    const blocks = contexts.flatMap(({ context, index }) => {
+      const value = assessed
+        ? (context.participationAssessed?.text ?? context.text)
+        : context[field];
+      return value ? [`Queued #${index + 1} context:\n${value}`] : [];
+    });
+    return blocks.length > 0 ? blocks.join("\n\n") : undefined;
+  };
+  const text = renderField("text");
+  if (!text) {
+    return undefined;
+  }
+  const resumableText = renderField("resumableText");
+  const injectedGoalContexts = [
+    ...new Set(contexts.flatMap(({ context }) => context.injectedGoalContexts ?? [])),
+  ];
+  return {
+    text,
+    ...(resumableText ? { resumableText } : {}),
+    ...(contexts.some(({ context }) => context.participationAssessed)
+      ? {
+          participationAssessed: {
+            text: renderField("text", true)!,
+            fragments: contexts.flatMap(({ context, index }) => [
+              { kind: "runtime-instruction" as const, text: `Queued #${index + 1} context:` },
+              ...(context.participationAssessed?.fragments ??
+                context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]),
+            ]),
+          },
+        }
+      : {}),
+    fragments: contexts.flatMap(({ context, index }) => {
+      const fragments: RuntimeContextFragment[] = [
+        { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
+      ];
+      return fragments.concat(
+        context.fragments ?? [{ kind: "conversation-data", text: context.text }],
+      );
+    }),
+    promptJoiner: "\n\n",
+    ...(injectedGoalContexts.length > 0 ? { injectedGoalContexts } : {}),
+  };
+}
+
+export function consumeCollectedGroupHistory(
+  context: CurrentInboundPromptContext | undefined,
+  sources: InternalFollowupRun[],
+): CurrentInboundPromptContext | undefined {
+  if (!context) {
+    return context;
+  }
+  const project = (items: InternalFollowupRun[]): CurrentInboundPromptContext =>
+    projectActiveGoalContext(
+      collectCurrentInboundContext(items),
+      context.injectedGoalContexts?.[0],
+    ) ?? { text: "", fragments: [] };
+  const projected = sources.map((source) => ({
+    ...source,
+    currentInboundContext: readQueuedGroupHistory(source.currentInboundContext, source),
+  }));
+  if (
+    projected.every(
+      (source, index) => source.currentInboundContext === sources[index]!.currentInboundContext,
+    )
+  ) {
+    return context;
+  }
+  const previous = project(sources);
+  const next = project(projected);
+  const assessed = !context.participationAssessed && previous.participationAssessed;
+  const before = assessed || previous;
+  const after = assessed ? next.participationAssessed! : next;
+  const replace = (text: string, oldText: string, newText: string) => {
+    if (!text.startsWith(oldText)) {
+      throw new Error("Collected history no longer matches its prepared context");
+    }
+    return newText + text.slice(oldText.length);
+  };
+  const rendered = {
+    ...context,
+    text: replace(context.text, before.text, after.text),
+    fragments: [
+      ...(after.fragments ?? []),
+      ...(context.fragments?.slice(before.fragments?.length ?? 0) ?? []),
+    ],
+    ...(context.resumableText !== undefined
+      ? {
+          resumableText: replace(
+            context.resumableText,
+            previous.resumableText ?? "",
+            next.resumableText ?? "",
+          ),
+        }
+      : {}),
+    ...(context.participationAssessed
+      ? {
+          participationAssessed: {
+            text: replace(
+              context.participationAssessed.text,
+              previous.participationAssessed!.text,
+              next.participationAssessed!.text,
+            ),
+            fragments: [
+              ...next.participationAssessed!.fragments,
+              ...context.participationAssessed.fragments.slice(
+                previous.participationAssessed!.fragments.length,
+              ),
+            ],
+          },
+        }
+      : {}),
+  };
+  for (const source of sources) {
+    consumeQueuedGroupHistory(source.currentInboundContext, source);
+  }
+  return rendered;
 }
 
 function collectReplyDisposition(
