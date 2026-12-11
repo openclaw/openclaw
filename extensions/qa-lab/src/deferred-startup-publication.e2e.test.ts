@@ -145,6 +145,7 @@ export default {
             alternateModel: `mock-openai/${MODEL_ID}`,
             forcedRuntime: "openclaw",
             runtimeSelection: "configured",
+            runtimeEnvPatch: { OPENCLAW_GATEWAY_STARTUP_TRACE: "1" },
             controlUiEnabled: false,
             onListening,
             mutateConfig: (config) => ({
@@ -186,10 +187,23 @@ export default {
             "DEFERRED_STARTUP_STAGE " +
               JSON.stringify({ status: pending.status, pendingReason: pending.pendingReason }),
           );
-          await expect.poll(readiness, { timeout: 30_000, interval: 100 }).toMatchObject({
-            status: "starting",
-            pendingReason: "agent-database-inspection",
-          });
+          try {
+            await expect.poll(readiness, { timeout: 30_000, interval: 100 }).toMatchObject({
+              status: "starting",
+              pendingReason: "agent-database-inspection",
+            });
+          } catch (cause) {
+            const completed = new Set(
+              Array.from(
+                context.logs().matchAll(/\bstartup trace: (sidecars\.[a-z.-]+) \d+\.\d+ms/g),
+                ([, name]) => name,
+              ),
+            );
+            throw new Error(
+              `Deferred startup did not reach agent database inspection. Finished sidecar spans: ${[...completed].join(", ") || "none"}`,
+              { cause },
+            );
+          }
           console.log(
             "DEFERRED_STARTUP_STAGE " + JSON.stringify({ deferredPendingObserved: true }),
           );
