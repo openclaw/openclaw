@@ -237,6 +237,10 @@ it.each(["shutdown", "request"] as const)(
 it.each([
   ["getUpdates", 45000],
   ["deleteWebhook", 15000],
+  // The suite's loopback Bot API root reads as self-hosted: a local-mode server
+  // answers getFile only after it has copied the file, so it gets the download
+  // deadline instead of the 30 s public-API guard.
+  ["getFile", 120000],
 ] as const)("settles held %s at its own deadline", async (method, deadline) => {
   hold = "headers";
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

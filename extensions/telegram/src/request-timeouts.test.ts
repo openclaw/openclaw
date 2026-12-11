@@ -27,4 +27,34 @@ describe("resolveTelegramRequestTimeoutMs", () => {
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, Number.NaN)).toBe(30_000);
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, -1)).toBe(30_000);
   });
+
+  it("keeps the public getFile guard at 30 seconds", () => {
+    expect(resolveTelegramRequestTimeoutMs("getfile")).toBe(30_000);
+    expect(resolveTelegramRequestTimeoutMs("getfile", undefined, undefined, {})).toBe(30_000);
+    expect(
+      resolveTelegramRequestTimeoutMs("getfile", undefined, undefined, {
+        selfHostedBotApi: false,
+      }),
+    ).toBe(30_000);
+  });
+
+  it("gives a self-hosted Bot API the download deadline for getFile", () => {
+    // A local-mode server copies the file before answering, so 30 s aborted
+    // healthy requests and skipped attachments.
+    expect(
+      resolveTelegramRequestTimeoutMs("getfile", undefined, undefined, {
+        selfHostedBotApi: true,
+      }),
+    ).toBe(120_000);
+    // The wider bound stays inside the bounded control-plane table.
+    expect(
+      resolveTelegramRequestTimeoutMs("getchat", undefined, undefined, {
+        selfHostedBotApi: true,
+      }),
+    ).toBe(15_000);
+    // An explicit setting still wins when it is larger.
+    expect(
+      resolveTelegramRequestTimeoutMs("getfile", 300, undefined, { selfHostedBotApi: true }),
+    ).toBe(300_000);
+  });
 });
