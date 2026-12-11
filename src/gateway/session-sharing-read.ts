@@ -143,11 +143,13 @@ export function prepareSessionSharing(
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const isCreator = prepareSessionCreatorProfile(identity?.id, prepared?.aliases);
   const readMember = prepareSessionMemberProfile(identity?.id, prepared?.aliases);
-  const memberForTarget = (target: SessionSharingTarget) =>
+  const memberForTarget = (target: SessionSharingTarget, includeAccess = false) =>
     prepared
       ? readMember(
           (id) => prepared.isMember(target, id),
-          prepared.memberAccess && ((id) => prepared.memberAccess!(target, id)),
+          includeAccess && prepared.memberAccess
+            ? (id) => prepared.memberAccess!(target, id)
+            : undefined,
         )
       : { present: false };
   const sessionCap = prepared
@@ -162,13 +164,14 @@ export function prepareSessionSharing(
     ? prepared.policy
     : params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
   const accessForTarget = (target: SessionSharingTarget) => {
-    const role = roleForTarget(target);
+    const member = memberForTarget(target, true);
+    const role = resolveRole(target, prepared && member.present);
     return resolveSessionMemberAccess({
       policy: policy || (sessionCap ? { sessions: { others: sessionCap }, scopes: [] } : undefined),
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: memberForTarget(target),
+      member,
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
     });
@@ -522,26 +525,28 @@ export function prepareProjectedSessionSharing(params: {
     roleProfile:
       actor?.kind === "operator" && retained?.aliases.has(actor.profileId) ? retained : undefined,
   };
-  const retainedSnapshot = params.owner ? projectedSharingKeys.get(params.owner) : undefined;
-  const publication = runtimeConfigPublication.current;
   const principal = client?.internal?.openclawIdPrincipal;
   const subject = operatorRoleSubject(roleProfile);
   const rolesEnforced = isOperatorRoleEnforcedFor(cfg, subject) || subject.openclawIdMember;
   const policy =
     actor?.kind === "system"
-      ? undefined
+      ? client?.internal?.scheduledRequesterCeiling?.role
       : actor?.kind === "operator" && client?.internal?.operatorRunAuthority
         ? resolveOperatorRolePolicy(client, cfg)
-        : openclawIdSubjectRolePolicy(principal, () =>
-            retainedSnapshot?.sharing &&
-            publication?.config === cfg &&
-            retainedSnapshot.facts[0] === cfg &&
-            retainedSnapshot.facts[1] === publication.revision &&
-            retainedSnapshot.facts[11] === rolesEnforced &&
-            retainedSnapshot.facts[16] === roleProfile &&
-            retainedSnapshot.facts[17] === roleProfile?.role &&
-            retainedSnapshot.facts[18] === roleProfile?.githubLogin &&
-            retainedSnapshot.facts[19] === roleProfile?.profileId
+        : openclawIdSubjectRolePolicy(principal, () => {
+            const retainedSnapshot = params.owner
+              ? projectedSharingKeys.get(params.owner)
+              : undefined;
+            const publication = runtimeConfigPublication.current;
+            return retainedSnapshot?.sharing &&
+              publication?.config === cfg &&
+              retainedSnapshot.facts[0] === cfg &&
+              retainedSnapshot.facts[1] === publication.revision &&
+              retainedSnapshot.facts[11] === rolesEnforced &&
+              retainedSnapshot.facts[16] === roleProfile &&
+              retainedSnapshot.facts[17] === roleProfile?.role &&
+              retainedSnapshot.facts[18] === roleProfile?.githubLogin &&
+              retainedSnapshot.facts[19] === roleProfile?.profileId
               ? retainedSnapshot.sharing.policy
               : resolveOperatorRolePolicyForAssignment(
                   roleProfile?.profileId,
@@ -549,8 +554,8 @@ export function prepareProjectedSessionSharing(params: {
                   cfg,
                   roleProfile?.githubLogin ?? null,
                   operatorRoleSubject(roleProfile),
-                ),
-          );
+                );
+          });
   const ownerEquivalent =
     !identity && rolesEnforced && isSessionSharingOwnerEquivalent(client, actor);
   const scopes = client?.connect?.scopes;
@@ -624,13 +629,16 @@ export function prepareProjectedSessionSharing(params: {
     return snapshot.sharing;
   }
   const sharing = {
-    ...prepareSessionSharing(params, {
-      aliases: profile?.aliases ?? emptyProfileAliases,
-      sessionCap: policy?.sessions.others,
-      policy,
-      isMember,
-      memberAccess: params.memberAccess,
-    }),
+    ...prepareSessionSharing(
+      { cfg, client },
+      {
+        aliases: profile?.aliases ?? emptyProfileAliases,
+        sessionCap: policy?.sessions.others,
+        policy,
+        isMember,
+        memberAccess: params.memberAccess,
+      },
+    ),
     policy,
     /** Connection facts follow config/access publications, independently of row revisions. */
     getCacheKey() {
@@ -658,6 +666,29 @@ export function prepareProjectedSessionSharing(params: {
   return sharing;
 }
 
+export function resolveSessionListBoundary(
+  params: Pick<SessionSharingRoleParams, "cfg" | "client">,
+  prepared?: { sessionCap: ReturnType<typeof operatorSessionCap> },
+): { profileId: string; sessionCap: ReturnType<typeof operatorSessionCap> } | "none" | undefined {
+  const operatorActor = resolveGatewayOperatorRoleActor(params.client);
+  const identity = sharingIdentity(params.client, operatorActor);
+  if (isGatewayAdmin(params.client)) {
+    return undefined;
+  }
+  if (!identity) {
+    return isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
+      !isSessionSharingOwnerEquivalent(params.client, operatorActor)
+      ? "none"
+      : undefined;
+  }
+  return {
+    profileId: identity.id,
+    sessionCap: prepared
+      ? prepared.sessionCap
+      : params.cfg && operatorSessionCap(params.client, params.cfg),
+  };
+}
+
 export function createSessionListEntryFilter(
   params: Pick<SessionSharingRoleParams, "cfg" | "client"> & {
     membership?: ReadonlySet<string>;
@@ -671,24 +702,14 @@ export function createSessionListEntryFilter(
       isMember?: boolean,
     ) => boolean)
   | undefined {
-  const operatorActor = resolveGatewayOperatorRoleActor(params.client);
-  const identity = sharingIdentity(params.client, operatorActor);
-  if (isGatewayAdmin(params.client)) {
+  const boundary = resolveSessionListBoundary(params, prepared);
+  if (boundary === undefined) {
     return undefined;
   }
-  if (!identity) {
-    return isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
-      !isSessionSharingOwnerEquivalent(params.client, operatorActor)
-      ? () => false
-      : undefined;
+  if (boundary === "none") {
+    return () => false;
   }
-  const sessionCap = prepared
-    ? prepared.sessionCap
-    : params.cfg && operatorSessionCap(params.client, params.cfg);
-  return createProfileSessionEntryFilter(
-    { profileId: identity.id, sessionCap, membership: params.membership },
-    isCreator,
-  );
+  return createProfileSessionEntryFilter({ ...boundary, membership: params.membership }, isCreator);
 }
 
 export function createProfileSessionEntryFilter(

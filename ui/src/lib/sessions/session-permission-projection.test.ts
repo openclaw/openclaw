@@ -1,9 +1,11 @@
 // @vitest-environment node
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
+import * as sessionKeys from "./session-key.ts";
+import { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const scope = {
@@ -87,6 +89,38 @@ function harness(replies: Reply[]) {
 }
 
 describe("permission projection across canonical session lists", () => {
+  it("does no identity work for a presentation row that omits permission facts", () => {
+    const initial = row("agent:main:partial");
+    const permissions = createSessionPermissionProjection(
+      { snapshot: { client: null, phase: "connected", hello: null, assistantAgentId: "main" } },
+      () => ({
+        requestRevision: 1,
+        observations: {
+          publishedRow: () => initial,
+          rowRevision: () => 1,
+          inheritRow: (projectedRow) => projectedRow,
+        },
+      }),
+    );
+    permissions.claim(initial.key, "main", initial.sessionId);
+    const partial: GatewaySessionRow = {
+      key: initial.key,
+      sessionId: initial.sessionId,
+      kind: "direct",
+      rowMode: "sidebar",
+      updatedAt: 2,
+    };
+    const result = sessionsResult([partial]);
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    try {
+      expect(permissions.apply(result, () => 2, "main")).toBe(result);
+      expect(partial).not.toHaveProperty("permissionMode");
+      expect(identify).not.toHaveBeenCalled();
+    } finally {
+      identify.mockRestore();
+    }
+  });
+
   it.each(["sidebar", "dashboard"] as const)(
     "retains known permission after a %s list omits it and accepts a full-row clear",
     async (rowMode) => {

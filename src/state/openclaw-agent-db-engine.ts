@@ -87,7 +87,7 @@ export const agentEngineSchema: StoreSchema & { postgres: string } = {
   },
   postgresVectorDecoderVersion: 2,
   postgresVectorSearchVersion: 2,
-  postgresTextSearchVersion: 2,
+  postgresTextSearchVersion: 3,
   search: agentTranscriptSearchSchema,
   get postgresMigrations() {
     // SQLite workers never need historical PostgreSQL schemas. Materialize once on first use.

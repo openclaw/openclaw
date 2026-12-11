@@ -17,6 +17,7 @@ import {
 } from "../../app/server-prefs-profile.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { SessionBackground } from "../../components/session-background-host.tsx";
+import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -32,15 +33,19 @@ import "../../styles/config.css";
 import "../../styles/settings.css";
 
 let host: HTMLDivElement;
+let toastHost: HTMLElementTagNameMap["openclaw-toast-host"];
+const activeToasts = () => toastHost.querySelectorAll('.app-toast[data-active="true"]');
 beforeEach(() => {
   vi.stubGlobal("localStorage", createStorageMock());
   host = document.createElement("div");
   host.className = "content";
   host.style.cssText = "position: fixed; inset: 24px 32px; overflow: auto;";
-  document.body.append(host);
+  toastHost = document.createElement("openclaw-toast-host");
+  document.body.append(host, toastHost);
 });
 afterEach(() => {
   host.remove();
+  toastHost.remove();
   resetProfileAppearancePrefs();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -336,7 +341,7 @@ it("leaves the background page while an upload is still pending", async () => {
   }
 });
 
-it("presents background upload failure and retry without losing the selected controls", async () => {
+it("toasts an upload rejection once and preserves the ordinary replacement controls", async () => {
   const first = createDeferred<UsersBackgroundResult>();
   const second = createDeferred<UsersBackgroundResult>();
   let uploads = 0;
@@ -359,17 +364,34 @@ it("presents background upload failure and retry without losing the selected con
     expect(upload.disabled).toBe(true);
     expect(element.querySelector('[role="status"]')?.textContent).toContain("Preparing your image");
   });
-  first.reject(new Error("Synthetic upload failure"));
+  first.reject(new Error("Synthetic upload failure token=fakeValueForLocalRedactionOnly"));
   await waitForSolid(() => {
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Synthetic upload failure",
+    const notices = activeToasts();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.getAttribute("role")).toBe("alert");
+    expect(notices[0]?.querySelector(".app-toast__message")?.textContent).toBe(
+      "There was a problem updating your background.",
     );
+    expect(notices[0]?.querySelector(".app-toast__description")?.textContent).toBe(
+      "Synthetic upload failure token=[redacted]",
+    );
+    expect(element.querySelector('[role="alert"]')).toBeNull();
     expect(upload.disabled).toBe(false);
   });
+  const notice = activeToasts()[0];
+  const beforeRefresh = request.mock.calls.length;
+  gateway.publishEvent({
+    type: "event",
+    event: "users.prefs.changed",
+    payload: { keys: ["ui.background"] },
+  });
+  await waitForSolid(() => expect(request.mock.calls.length).toBeGreaterThan(beforeRefresh));
+  expect([...activeToasts()]).toEqual([notice]);
   chooseBackgroundFile(input);
   await waitForSolid(() => {
     expect(uploads).toBe(2);
     expect(upload.disabled).toBe(true);
+    expect(activeToasts()).toHaveLength(0);
     expect(element.querySelector('[role="status"]')?.textContent).toContain("Preparing your image");
     expect(element.querySelector('[role="alert"]')).toBeNull();
   });
@@ -393,6 +415,7 @@ it("presents background upload failure and retry without losing the selected con
       "Synthetic metadata failure after saving",
     );
     expect(element.querySelector('[role="status"]')).toBeNull();
+    expect(activeToasts()).toHaveLength(0);
   });
 });
 
@@ -424,7 +447,10 @@ it("retires an unresolved upload before admitting the replacement profile's uplo
   abandoned.reject(new Error("Retired upload failure"));
   await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
   chooseBackgroundFile(input);
-  await waitForSolid(() => expect(uploads).toBe(3));
+  await waitForSolid(() => {
+    expect(uploads).toBe(3);
+    expect(activeToasts()).toHaveLength(0);
+  });
 });
 
 it("keeps the current profile's upload while its background metadata refresh is pending", async () => {
@@ -450,13 +476,13 @@ it("keeps the current profile's upload while its background metadata refresh is 
   await waitForSolid(() => expect(uploads).toBe(1));
   firstUpload.reject(new Error("Previous profile's upload failed"));
   await waitForSolid(() =>
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(activeToasts()[0]?.querySelector(".app-toast__description")?.textContent).toBe(
       "Previous profile's upload failed",
     ),
   );
   holdMetadata = true;
   gateway.publish({ ...gateway.gateway.snapshot, selfUser: { id: "replacement-demo" } });
-  await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
+  await waitForSolid(() => expect(activeToasts()).toHaveLength(0));
   chooseBackgroundFile(input);
   await waitForSolid(() => {
     expect(uploads).toBe(2);
@@ -504,11 +530,12 @@ it("shows invalid background file feedback and clears it when a valid upload sta
   input.files = transfer.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await waitForSolid(() => {
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Choose a JPEG, PNG, or WebP image within the upload size limit.",
+    expect(element.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      "Choose a nonempty JPEG, PNG, or WebP image up to 8 MiB.",
     );
     expect(upload.disabled).toBe(false);
   });
+  expect(request.mock.calls.some(([method]) => method === "users.background.upload")).toBe(false);
   chooseBackgroundFile(input);
   await waitForSolid(() => {
     expect(upload.disabled).toBe(true);
@@ -521,6 +548,33 @@ it("shows invalid background file feedback and clears it when a valid upload sta
     expect(element.querySelector('[role="status"]')).toBeNull();
     expect(element.querySelector('[role="alert"]')).toBeNull();
   });
+});
+
+it("toasts the personal profile requirement before sending a background mutation", async () => {
+  const request = vi.fn((method: string, _params?: unknown, options?: { signal?: AbortSignal }) => {
+    if (method === "users.background.get" && !options?.signal) {
+      return Promise.resolve({ status: "no_durable_identity" });
+    }
+    return Promise.resolve({ status: "ok", asset: null, preference: null });
+  });
+  const { element } = await mount({}, createTestGatewayClient(request));
+  chooseBackgroundFile(element.querySelector<HTMLInputElement>("[data-background-file]")!);
+  await waitForSolid(() => {
+    const notices = activeToasts();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.getAttribute("role")).toBe("alert");
+    expect(notices[0]?.querySelector(".app-toast__message")?.textContent).toBe(
+      "There was a problem updating your background.",
+    );
+    expect(notices[0]?.querySelector(".app-toast__description")?.textContent).toBe(
+      "Connect with a personal profile to add, replace, or remove a custom background image.",
+    );
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+    expect(element.querySelector<HTMLButtonElement>("[data-background-upload]")?.disabled).toBe(
+      false,
+    );
+  });
+  expect(request.mock.calls.every(([method]) => method === "users.background.get")).toBe(true);
 });
 
 it("dismisses metadata errors on a local choice and retires reads across profiles", async () => {
@@ -608,7 +662,7 @@ it("recovers thumbnail errors without waiting for a retired image and revokes th
   first.reject(new Error("Synthetic thumbnail failure"));
   await waitForSolid(() =>
     expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Couldn’t load your background image",
+      "Couldn’t load the background image preview",
     ),
   );
   element.querySelector<HTMLButtonElement>('[data-background-source="theme"]')!.click();

@@ -162,12 +162,13 @@ export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],
 ): string[] {
-  return survivors.flatMap((survivor) => {
+  const adopted = survivors.flatMap((survivor) => {
     const session = adoptSurvivor(parent, survivor);
-    return session
-      ? [
-          `${formatProcess(survivor)} keeps running as background session ${session.id}: process list shows it and process kill ${session.id} stops it. Its later output to this command's stdout/stderr is discarded; redirect it to a file to keep it.`,
-        ]
-      : [];
+    return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
+  return adopted.length > 0
+    ? [
+        `Still running: ${adopted.join(", ")}. process kill <session> stops one; their later output is discarded.`,
+      ]
+    : [];
 }

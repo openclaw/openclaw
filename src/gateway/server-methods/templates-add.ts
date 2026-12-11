@@ -23,7 +23,7 @@ import {
 } from "../../config/runtime-write-application.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import { cronDeclarationOwnedBy } from "../../cron/declaration-owner.js";
-import { resolveTimezone } from "../../infra/format-time/format-datetime.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginInstallBatchReload } from "../../plugins/install-runtime-batch.js";
 import { reloadManagedPlugin } from "../../plugins/management-mutations.js";
@@ -66,22 +66,16 @@ import {
   startAgentOnboardingConversation,
   startTemplateDependencyConversation,
 } from "./agents-onboarding.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  prepareCronModelSelectionGuard,
+} from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
 import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
-import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
-
-function templateDeviceTimeZone(
-  client: GatewayRequestHandlerOptions["client"],
-): string | undefined {
-  const zone = client?.connect.client?.timeZone;
-  // Intl also accepts numeric offsets; they aren't IANA zones and can't follow DST.
-  return zone && !/^[+-]/.test(zone) ? resolveTimezone(zone) : undefined;
-}
 
 /**
  * What this Gateway's inventory says about each ClawHub plugin the Template references.
@@ -221,7 +215,7 @@ export async function planTemplateAddForRequest(
   options.onStage?.("source_resolution_and_plan");
   const plan = await planTemplateAddForGateway({
     source: params.source,
-    deviceTimeZone: templateDeviceTimeZone(client),
+    deviceTimeZone: resolveReportedTimeZone(client?.connect.client?.timeZone),
     onStage: options.onStage,
     ...(params.agentId ? { agentId: params.agentId } : {}),
     config,
@@ -249,7 +243,7 @@ export async function applyTemplateAddForRequest(
     options;
   // The handler option type also carries an open record; name the union so `mode` narrows.
   const params: TemplatesAddApplyParams = options.params;
-  const deviceTimeZone = templateDeviceTimeZone(client);
+  const deviceTimeZone = resolveReportedTimeZone(client?.connect.client?.timeZone);
   const configPath = resolveConfigPath();
   const configEnv = process.env;
   const assertCurrent = () => {
@@ -502,9 +496,9 @@ export async function applyTemplateAddForRequest(
           context.getRuntimeConfig,
           assertCurrent,
           async (job, cfg) => {
-            const personalSelection = await preparePersonalModelSelection(
+            const assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
               { client, context, signal },
-              job.payload.kind === "agentTurn" ? job.payload.model : undefined,
+              job.payload,
             );
             const creator = await captureCronCreatorSession(
               job,
@@ -518,10 +512,7 @@ export async function applyTemplateAddForRequest(
               },
               cfg,
             );
-            return {
-              ...creator,
-              assertPersonalModelSelectionCurrent: () => personalSelection?.assertCurrent(),
-            };
+            return { ...creator, assertPersonalModelSelectionCurrent };
           },
         ),
         rollbackNewAgent: async (

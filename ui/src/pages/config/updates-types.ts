@@ -22,8 +22,6 @@ export type UpdatesViewProps = {
   gatewayVersion: string | null;
   gatewayBuildId?: string | null;
   controlUiCommit: string | null;
-  controlUiCommitAt: string | null;
-  controlUiBuiltAt: string | null;
   connected: boolean;
   configBusy: boolean;
   canAdmin: boolean;

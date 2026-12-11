@@ -209,6 +209,7 @@ export async function prepareCodexThreadRequestContext(
       clientId: options.clientId,
       operatorBacked: source !== undefined,
       modelPolicyEnforced,
+      cacheKey: codexRunCacheKey(params),
       modelProvider:
         options.binding?.preserveNativeModel || options.binding?.connectionScope === "supervision"
           ? options.binding.modelProvider
@@ -408,12 +409,22 @@ export async function publishCodexThreadInferenceBinding(
   return params.authority ? await params.authority.withCurrent(publish) : publish();
 }
 
-export function resolveCodexThreadAgentDir(params: CodexStartOrResumeThreadParams): string {
-  const agentId = resolveSessionAgentIdsStrict({
+function codexThreadAgentId(params: CodexStartOrResumeThreadParams): string {
+  return resolveSessionAgentIdsStrict({
     config: params.params.config,
     sessionKey: params.params.sessionKey,
     agentId: params.agentId ?? params.params.agentId,
   }).sessionAgentId;
+}
+
+/** A run's own prompt-cache key, scoped to its agent: equal keys never share a route across agents. */
+function codexRunCacheKey(params: CodexStartOrResumeThreadParams): string | undefined {
+  const key = params.params.promptCacheKey?.trim();
+  return key ? JSON.stringify([codexThreadAgentId(params), key]) : undefined;
+}
+
+export function resolveCodexThreadAgentDir(params: CodexStartOrResumeThreadParams): string {
+  const agentId = codexThreadAgentId(params);
   return (
     params.agentDir ??
     params.params.agentDir ??
@@ -656,12 +667,29 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   }
   // Legacy managed layers can also pin denied features on outside requirements, as a
   // boolean, an alias such as collab, or a table such as [features.multi_agent_v2].
-  if (additionalDeniedFeatures.length > 0 && isJsonObject(features)) {
+  // The same holds for plugins this thread disables, such as Computer Use under a
+  // `computer` deny.
+  const threadPlugins = params.config?.plugins;
+  const deniedPluginIds = isJsonObject(threadPlugins)
+    ? Object.keys(threadPlugins).filter((id) => {
+        const plugin = threadPlugins[id];
+        return isJsonObject(plugin) && plugin.enabled === false;
+      })
+    : [];
+  if (additionalDeniedFeatures.length > 0 || deniedPluginIds.length > 0) {
     assertCodexManagedConfigDoesNotPinDeniedFeatures(
-      features,
-      effectiveConfig?.origins,
-      effectiveConfig?.layers,
-      additionalDeniedFeatures,
+      effectiveConfig.config,
+      effectiveConfig.origins,
+      effectiveConfig.layers,
+      [
+        ...additionalDeniedFeatures.map((feature) => ({
+          label: `feature ${feature}`,
+          paths: [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])].map(
+            (key) => `features.${key}`,
+          ),
+        })),
+        ...deniedPluginIds.map((id) => ({ label: `plugin ${id}`, paths: [`plugins.${id}`] })),
+      ],
     );
   }
   const ringZeroConfigFingerprint = ringZeroActive
@@ -722,13 +750,13 @@ const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new
   ["image_generation", ["imagegenext"]],
 ]);
 
-const isCodexFeatureEnabled = (value: unknown) =>
+const isCodexSettingEnabled = (value: unknown) =>
   value === true || (isJsonObject(value) && value.enabled === true);
 
-/** Whether an active layer that session flags cannot override itself enables one of these features. */
-function codexManagedLayerEnablesFeature(
+/** Whether an active layer that session flags cannot override itself enables one of these settings. */
+function codexManagedLayerEnablesSetting(
   layers: readonly unknown[] | null | undefined,
-  keys: readonly string[],
+  paths: readonly string[],
 ): boolean {
   return (
     layers?.some((layer) => {
@@ -743,35 +771,32 @@ function codexManagedLayerEnablesFeature(
         return false;
       }
       const config = layer.config;
-      return keys.some((key) =>
-        isCodexFeatureEnabled(readCodexConfigValue(config, `features.${key}`)),
-      );
+      return paths.some((path) => isCodexSettingEnabled(readCodexConfigValue(config, path)));
     }) === true
   );
 }
 
-/** Rejects a non-overridable effective setting that enables a safe-denied native feature. */
+/** Rejects a non-overridable effective setting that enables a denied feature or plugin. */
 function assertCodexManagedConfigDoesNotPinDeniedFeatures(
-  features: JsonObject,
+  config: JsonObject,
   origins: Record<string, { name: { type: string } } | undefined> | undefined,
   layers: readonly unknown[] | null | undefined,
-  deniedFeatures: readonly string[],
+  denied: readonly { label: string; paths: readonly string[] }[],
 ): void {
-  for (const feature of deniedFeatures) {
-    const keys = [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])];
-    for (const key of keys) {
-      if (!isCodexFeatureEnabled(features[key])) {
+  for (const { label, paths } of denied) {
+    for (const path of paths) {
+      if (!isCodexSettingEnabled(readCodexConfigValue(config, path))) {
         continue;
       }
       // Codex reports a table's (and a boolean's) origin on its enabled field.
       // Built-in defaults have no origin and remain overridable by session flags, so
       // an origin-less value is managed only when an active managed layer enables it.
-      const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
+      const origin = origins?.[`${path}.enabled`] ?? origins?.[path];
       const nonOverridable = origin
         ? !CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin.name.type)
-        : codexManagedLayerEnablesFeature(layers, keys);
+        : codexManagedLayerEnablesSetting(layers, paths);
       if (nonOverridable) {
-        throw new Error(`Codex tool policy cannot override managed feature ${feature}`);
+        throw new Error(`Codex tool policy cannot override managed ${label}`);
       }
     }
   }

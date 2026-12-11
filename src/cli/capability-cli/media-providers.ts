@@ -6,6 +6,7 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 
 async function listRuntimeGenerationProviders(
   kind: "image" | "video" | "music",
@@ -112,6 +113,10 @@ export async function listUnderstandingProviders(
       agentId,
       agentDir: resolveAgentDir(cfg, agentId),
       capability: kind,
+      resolveModelBearerToken:
+        kind === "audio"
+          ? createAudioModelBearerResolver(cfg, agentId, "infer audio providers")
+          : undefined,
       providerRegistry,
     })
   )

@@ -235,15 +235,24 @@ it("runs a script copy only with the cloner’s authority across another operato
       };
       setRuntimeConfigSnapshot(config);
       await toggle(true);
+      // The source is still live here. A different owner cannot take over the cloner's code.
+      await expect(
+        rpc(manager, "cron.update", {
+          id,
+          patch: { ownerProfileId: manager.authenticatedUserProfile.profileId },
+        }),
+      ).rejects.toThrow(/separate script/);
+      expect(await cron.readJob(id)).toMatchObject({ ownerProfileId: clonerId, enabled: true });
       await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
       const refused = (await cron.readJob(id))?.state;
       expect(refused?.lastRunStatus).toBe("error");
       expect(refused?.lastError).toContain("Choose Clone from the menu");
       expect(effect).toHaveBeenCalledTimes(2);
-      // Management can transfer as usual, but its new owner cannot reauthorize the cloner's code.
+      // The revoked source already paused the copy; a management-only transfer leaves it paused.
+      expect((await cron.readJob(id))?.enabled).toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;
       await expect(
-        rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner, enabled: true } }),
+        rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner } }),
       ).resolves.toMatchObject({ ownerProfileId: newOwner, enabled: false });
       expect((await cron.readJob(id))?.operatorSource).toBeUndefined();
       await expect(toggle(true)).rejects.toThrow(/person who made it/);

@@ -173,7 +173,11 @@ test("restricted creators preview project skills only from public repositories",
   });
 });
 
-test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (format) => {
+test.each([
+  ["claude", "commands"],
+  ["cursor", ".cursor/commands"],
+  ["cursor", "commands"],
+])("%s bundle commands in %s are slash-only", async (format, commandRoot) => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
     withSkillState(async (root) => {
       const workspace = path.join(root, "workspace");
@@ -185,7 +189,7 @@ test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (form
         frontmatterExtra: "disable-model-invocation: true",
       });
       const manifestDir = path.join(bundle, `.${format}-plugin`);
-      const commandsDir = path.join(bundle, format === "cursor" ? ".cursor/commands" : "commands");
+      const commandsDir = path.join(bundle, commandRoot);
       await fs.mkdir(manifestDir, { recursive: true });
       await fs.mkdir(commandsDir, { recursive: true });
       await fs.writeFile(
@@ -195,6 +199,7 @@ test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (form
       await fs.mkdir(path.join(bundle, "actions"));
       await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
       await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
+      await fs.writeFile(path.join(commandsDir, "manual-review.md"), "Bundle review");
       const cfg = agentConfig(workspace);
       cfg.plugins = {
         allow: ["review-bundle"],
@@ -209,6 +214,11 @@ test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (form
         source: "skill",
         skillModelVisible: false,
         skillReferenceable: true,
+      });
+      expect(commands.find((command) => command.name === "manual_review_2")).toMatchObject({
+        description: "Bundle review",
+        skillDisplayName: "/manual_review_2",
+        skillReferenceable: false,
       });
       expect(commands.find((command) => command.name === "bundle_review")).toMatchObject({
         source: "skill",

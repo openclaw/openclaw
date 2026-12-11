@@ -20,7 +20,6 @@
 /scripts/github/security-sensitive-guard.mjs @openclaw/openclaw-secops
 /scripts/github/security-review.mjs @openclaw/openclaw-secops
 /scripts/github/security-review-event.mjs @openclaw/openclaw-secops
-/scripts/github/security-review-rollout.mjs @openclaw/openclaw-secops
 /.github/security-review-policy.yml @openclaw/openclaw-secops
 /.github/actions/setup-security-review/ @openclaw/openclaw-secops
 /scripts/github/security-review-policy.mjs @openclaw/openclaw-secops

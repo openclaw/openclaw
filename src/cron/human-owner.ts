@@ -1,3 +1,4 @@
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { type OperatorRefusalCause, operatorRefusalText } from "../gateway/operator-refusal.js";
 import {
@@ -94,10 +95,20 @@ export function cronExecutionActor(
 
 /** Model runs must not borrow a retained session's previous owner's credentials. */
 export function resolveCronOwnerTransferRecoveryError(
-  job: Pick<CronStoredJob, "ownerTransferPending" | "payload">,
+  job: Pick<
+    CronStoredJob,
+    | "ownerTransferPending"
+    | "useTransferredOwnerAccount"
+    | "operatorSource"
+    | "ownerProfileId"
+    | "payload"
+  >,
 ): string | undefined {
   if (
-    job.ownerTransferPending &&
+    (job.ownerTransferPending ||
+      (job.useTransferredOwnerAccount &&
+        (!job.ownerProfileId ||
+          job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
     (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
   ) {
     return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
@@ -105,11 +116,27 @@ export function resolveCronOwnerTransferRecoveryError(
   return undefined;
 }
 
-/** A management transfer is not permission to lend the previous person's credentials. */
+/** A transferred model or fallback must not explicitly select the former owner's account. */
+export function clearCronOwnerAccountPins(job: CronStoredJob): void {
+  delete job.inferenceBinding;
+  delete job.systemEventAccount;
+  if (job.payload.kind !== "agentTurn") {
+    return;
+  }
+  if (job.payload.model) {
+    job.payload.model = splitTrailingAuthProfile(job.payload.model).model;
+  }
+  if (job.payload.fallbacks) {
+    job.payload.fallbacks = job.payload.fallbacks.map(
+      (model) => splitTrailingAuthProfile(model).model,
+    );
+  }
+}
+
+/** Remove the previous person's access without changing when the job is scheduled. */
 export function retireTransferredCronAuthority(job: CronStoredJob): void {
-  job.enabled = false;
   job.ownerTransferPending = true;
-  delete job.state.nextRunAtMs;
+  delete job.useTransferredOwnerAccount;
   delete job.operatorSource;
   delete job.inferenceBinding;
   delete job.runtimeAuthority;

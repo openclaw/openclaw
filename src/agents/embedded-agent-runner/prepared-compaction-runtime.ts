@@ -108,6 +108,7 @@ export async function buildPreparedCompactionRuntime(
     mode || participationCeiling
       ? await prepareRunSessionPermissionPolicy({
           mode,
+          fullAccessConsentSessionId: params.sessionEntry?.fullAccessConsentSessionId,
           root: root ?? (await fs.realpath(resolvedWorkspace)),
           pluginExecutionAuthority: params.pluginExecutionAuthority,
           config: params.config,
@@ -597,6 +598,8 @@ export async function buildPreparedCompactionRuntime(
       runtimePlanModelContext,
       effectiveTools,
       allowedToolNames,
+      // No tool catalog here: every tool is direct, so the prompt-policy set is the callable set.
+      capabilityToolNames: promptAllowedToolNames,
       buildSystemPromptText,
       resolvedMessageProvider,
     };

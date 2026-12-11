@@ -27,16 +27,15 @@ describe("gateway-owned sidebar section order", () => {
     };
     const confirmed = createDeferred<typeof saved>();
     const listed = createDeferred<typeof saved>();
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "sessions.groups.put") {
+    const request = sessionRequest({
+      "sessions.groups.put": (params) => {
         expect(params).toEqual({ names: ["Beta", "Alpha"], sectionOrder });
         return confirmed.promise;
-      }
-      if (method === "sessions.groups.list") {
+      },
+      "sessions.groups.list": (params) => {
         expect(params).toEqual({});
         return listed.promise;
-      }
-      throw new Error(`Unexpected request: ${method}`);
+      },
     });
     const { gateway } = createGatewayHarness(createTestGatewayClient(request), [
       "sessions.groups.put",

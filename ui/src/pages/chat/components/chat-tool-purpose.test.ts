@@ -149,6 +149,28 @@ it.each([
     "Checked knowledge publication",
   ],
   ["knowledge_verify", { records: [{ id: "decision" }] }, {}, "Checked knowledge publication"],
+  ["knowledge_merge", { undo: true }, { state: "published" }, "Undid a page merge"],
+  [
+    "knowledge_merge",
+    { undo: true },
+    { state: "accepted" },
+    "Undo a page merge · pending publication",
+  ],
+  ["knowledge_history", { sequence: 2 }, {}, "Inspected knowledge revision"],
+  ["knowledge_status", { view: "diagnostics" }, {}, "Checked knowledge vault"],
+  [
+    "knowledge_timeline",
+    { mode: "last_seen", entity: "notebook" },
+    {},
+    "Read latest dated context",
+  ],
+  ["knowledge_timeline", { mode: "day", date: "2026-12-04" }, {}, "Read knowledge for a day"],
+  [
+    "knowledge_timeline",
+    { mode: "day", date: "2026-12-04", week: true },
+    {},
+    "Read knowledge timeline",
+  ],
 ] as const)(
   "reports the recorded Knowledge operation: %s %j",
   async (name, args, result, label) => {
