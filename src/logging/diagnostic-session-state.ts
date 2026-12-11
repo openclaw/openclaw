@@ -271,7 +271,10 @@ export function readStuckSessionHealth(includeSamples: boolean, now = Date.now()
     if (!includeSamples || !state.sessionKey || isIncognitoDiagnosticSession(state)) {
       continue;
     }
-    const sample = { sessionKey: state.sessionKey, idleMs: Math.max(0, now - state.stuckSince) };
+    const sample = {
+      sessionKey: state.sessionKey,
+      idleMs: Math.floor(Math.max(0, now - state.stuckSince)),
+    };
     const rank = stuckSamples.findIndex((other) => sample.idleMs > other.idleMs);
     if (rank !== -1 || stuckSamples.length < 5) {
       stuckSamples.splice(rank === -1 ? stuckSamples.length : rank, 0, sample);

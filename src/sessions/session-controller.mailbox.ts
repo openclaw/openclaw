@@ -304,7 +304,7 @@ function reserveOrJoinSessionControllerSource(
     abortSignal: signals.length > 1 ? AbortSignal.any(signals) : cancellation.signal,
     instance: Object.freeze({ id: randomUUID() }),
     sequence: ++mailbox.nextSequence,
-    reservedAt: Math.floor(performance.now()),
+    reservedAt: performance.now(),
     sourceTurnId: reservationId ?? params.sourceTurnId,
     protocolRunId: params.protocolRunId,
     sourceSessionId: params.sourceSessionId,

@@ -16,6 +16,9 @@ export class SessionTurnHealthWindow {
   constructor(private readonly capacity = 4096) {}
 
   terminal(runId: string, turn: Turn) {
+    if (!runId) {
+      return;
+    }
     const previous = this.turns.get(runId);
     if (previous && previous.seq > turn.seq) {
       return;
@@ -43,7 +46,10 @@ export class SessionTurnHealthWindow {
     ) {
       return;
     }
-    const failed = event.type === "harness.run.error" || event.outcome === "error";
+    const failed =
+      event.type === "harness.run.error" ||
+      event.outcome === "error" ||
+      (prior?.failed === true && event.outcome !== "completed");
     this.terminal(id, {
       at: event.ts,
       seq: event.seq,
@@ -86,6 +92,9 @@ let active: SessionTurnHealthWindow | undefined;
 let unsubscribe: (() => void) | undefined;
 
 export function startSessionTurnHealth() {
+  if (unsubscribe) {
+    return;
+  }
   const window = new SessionTurnHealthWindow();
   const after = getInternalDiagnosticEventSequence();
   active = window;

@@ -8,17 +8,17 @@ import { readPendingQueueHealth } from "./session-pending-queue.js";
 
 it("combines mailbox waits with the oldest FIFO head, not the highest-priority head", async () => {
   const lane = "health-fixture";
-  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  const now = vi.spyOn(performance, "now").mockReturnValue(100.75);
   setCommandLaneConcurrency(lane, 0);
   const older = enqueueCommandInLane(lane, async () => {}, { priority: "background" });
-  now.mockReturnValue(150);
+  now.mockReturnValue(150.4);
   const input = reserveSessionControllerSource("agent:test:health", {
     policy: { mode: "followup" },
   });
   now.mockReturnValue(175);
   const newer = enqueueCommandInLane(lane, async () => {}, { priority: "foreground" });
   try {
-    now.mockReturnValue(200);
+    now.mockReturnValue(200.9);
     expect(readPendingQueueHealth()).toEqual({ depth: 3, maxWaitMs: 100 });
     setCommandLaneConcurrency(lane, 1);
     await Promise.all([older, newer]);

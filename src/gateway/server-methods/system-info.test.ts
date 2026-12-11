@@ -5,6 +5,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { validateSystemInfoResult } from "../../../packages/gateway-protocol/src/index.js";
 import * as diskSpace from "../../infra/disk-space.js";
+import {
+  getDiagnosticSessionState,
+  resetDiagnosticSessionStateForTest,
+} from "../../logging/diagnostic-session-state.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -192,6 +196,35 @@ describe("system.info", () => {
       cpuModel: payload.cpuModel,
       eventLoop: { cpuCoreRatio: 0.6 },
     });
+  });
+
+  it("serves integer ages for public stuck samples only to admins, and counts both sessions for readers", async () => {
+    const publicKey = "agent:demo:dashboard:public";
+    const privateKey = "agent:demo:dashboard:incognito-private";
+    try {
+      for (const sessionKey of [publicKey, privateKey]) {
+        getDiagnosticSessionState({ sessionKey }).stuckSince = Date.now() - 150_000.75;
+      }
+      for (const scopes of [["operator.admin"], ["operator.read"]]) {
+        const respond = vi.fn();
+        await requestSystemInfo(respond, {}, { connect: { scopes } });
+        const [ok, payload] = respond.mock.lastCall ?? [];
+        expect(ok).toBe(true);
+        expect(validateSystemInfoResult(payload)).toBe(true);
+        expect(payload.sessionHealth.stuckCount).toBe(2);
+        expect(JSON.stringify(payload)).not.toContain(privateKey);
+        if (scopes.includes("operator.admin")) {
+          expect(payload.sessionHealth.stuckSamples).toEqual([
+            { sessionKey: publicKey, idleMs: 150000 },
+          ]);
+        } else {
+          expect(payload.sessionHealth).not.toHaveProperty("stuckSamples");
+          expect(JSON.stringify(payload)).not.toContain(publicKey);
+        }
+      }
+    } finally {
+      resetDiagnosticSessionStateForTest();
+    }
   });
 
   it("omits session metrics rather than reporting healthy zeros when diagnostics are disabled", async () => {

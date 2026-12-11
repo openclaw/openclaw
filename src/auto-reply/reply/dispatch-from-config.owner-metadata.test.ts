@@ -7,6 +7,13 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import * as entryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { stopGatewayDiagnosticHeartbeat } from "../../logging/diagnostic.js";
+import { startEnabledDiagnosticHeartbeatForTest } from "../../logging/diagnostic.test-support.js";
+import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
@@ -49,6 +56,7 @@ async function gather(
   cfg: OpenClawConfig,
   dispatcher: ReturnType<typeof createReplyDispatcher>,
   resources: DisposableStack,
+  runId?: string,
 ) {
   const gathered = await gatherDispatchRequest(
     {
@@ -63,6 +71,7 @@ async function gather(
         CommandAuthorized: false,
       },
       dispatcher,
+      replyOptions: { runId },
     },
     undefined,
     false,
@@ -75,6 +84,30 @@ async function gather(
   }
   return gathered;
 }
+
+it("preserves failed resolutions and replaces run duration with successful end-to-end dispatch latency", async () => {
+  const cfg = await createOwnerState("dispatch-turn-health");
+  using resources = new DisposableStack();
+  startEnabledDiagnosticHeartbeatForTest();
+  resources.defer(stopGatewayDiagnosticHeartbeat);
+  const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+  const at = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  for (const failed of [true, false]) {
+    clock.mockReturnValue(at);
+    const runId = failed ? "missing-stop" : "success";
+    const { state: dispatch } = await gather(cfg, dispatcher, resources, runId);
+    recordResolvedSessionTurn(runId, failed, failed ? undefined : 25);
+    expect(readSessionTurnHealth().turnErrors).toBe(1);
+    startSessionTurnHealth();
+    clock.mockReturnValue(at + 175);
+    dispatch.recordProcessed("completed");
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: 1,
+      replyLatency: failed ? { p95Ms: null, sampleCount: 0 } : { p95Ms: 175, sampleCount: 1 },
+    });
+  }
+});
 
 it.each([
   ["read-recovery", {}, true],
