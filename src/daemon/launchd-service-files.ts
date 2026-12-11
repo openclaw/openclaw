@@ -660,15 +660,15 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   if (!(await isManagedReleaseLauncher(launcher, env))) {
-    return;
+    return undefined;
   }
   const agent = await captureManagedGatewayLaunchAgent(env, false);
   if (!agent || !agent.packagedRoot) {
-    return;
+    return undefined;
   }
   const { readInstallOwner } = await import("../infra/install-owner.js");
   if ((await readInstallOwner(agent.packagedRoot))?.owner !== "macos-app") {
-    return;
+    return undefined;
   }
   const { resolveStateDir } = await import("../config/paths.js");
   const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
