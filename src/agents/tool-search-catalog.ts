@@ -376,11 +376,25 @@ export function setToolSearchPinnedMcpAliases(
   }
   const previous = metadata.pinnedMcpAliases;
   metadata.pinnedMcpAliases = aliases;
+  let directNames: Set<string> | undefined;
   return Boolean(
     (previous || aliases) &&
-    current.entries.some(
-      ({ name }) => Boolean(previous?.has(name)) !== Boolean(aliases?.has(name)),
-    ),
+    current.entries.some(({ name }) => {
+      if (Boolean(previous?.has(name)) === Boolean(aliases?.has(name))) {
+        return false;
+      }
+      directNames ??= collectDirectCatalogNames(metadata.directTools, metadata.directClientTools);
+      return !directNames.has(name);
+    }),
+  );
+}
+
+function collectDirectCatalogNames(
+  directTools: readonly AnyAgentTool[] = [],
+  directClientTools: readonly CatalogTool[] = [],
+): Set<string> {
+  return new Set(
+    [...directTools.filter(shouldCatalogTool), ...directClientTools].map((tool) => tool.name),
   );
 }
 
@@ -394,9 +408,7 @@ function finalizeCatalogAvailability(
   const orderedEntries = entries.toSorted((a, b) => a.id.localeCompare(b.id));
   // Selected-out eligible tools still own their native names. Recording the collision
   // on descriptors keeps cached directories and name-based lookup in agreement.
-  const directNames = new Set(
-    [...directTools.filter(shouldCatalogTool), ...directClientTools].map((tool) => tool.name),
-  );
+  const directNames = collectDirectCatalogNames(directTools, directClientTools);
   // Client definitions win exact-name shadows, matching the guest projection.
   const tools = [
     ...directTools,

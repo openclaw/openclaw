@@ -197,7 +197,8 @@ async function plan(
       preparedToolBase,
       bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
       abortSignal: abort.signal,
-      executeCodeModeTool: async ({ tool: target, toolCallId, input, signal, onUpdate }) => {
+      executeCodeModeTool: async (request) => {
+        const { tool, toolCallId, input, signal, onUpdate, acceptResultBeforeProjection } = request;
         const { ExtensionRunner, createExtensionRuntime } =
           await import("../../sessions/extensions/index.js");
         const context = new ExtensionRunner(
@@ -207,7 +208,9 @@ async function plan(
           SessionManager.inMemory(),
           attempt.modelRegistry,
         ).createContext();
-        return target.execute(toolCallId, input, signal, onUpdate, context);
+        return acceptResultBeforeProjection(
+          await tool.execute(toolCallId, input, signal, onUpdate, context),
+        );
       },
     });
     await options.exerciseLiveCatalog?.(result, uncompactedTools);
