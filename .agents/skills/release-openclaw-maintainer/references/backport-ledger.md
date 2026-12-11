@@ -55,7 +55,7 @@ Send `Accept: application/json` and an identifying User-Agent, e.g.
    same fixes concurrently and may consult the ledger at any time. Share useful
    findings without assuming another baseline needs the same adaptation. Update
    the observed head and review stale assessments rather than merely replacing
-   their SHA. Keep deferred/blocked work for the next owner.
+   their SHA. Record each not-selected candidate with its reason.
 5. **Checkpoint:** after every release-branch change and immediately before
    handoff, complete the release-owner checkpoint below. A branch push, local
    candidate, or old assessment is not a checkpoint receipt.
@@ -71,8 +71,8 @@ from two things: the shared candidate records, which describe fixes on `main` an
 release-only fixes made on other lines, and
 its own release record and assessments, which say what this line did with each
 fix. Another release's assessment is useful evidence, never this release's
-decision. Anything a later owner of the same line needs, including deferred and
-unshipped fixes, goes into the ledger rather than a message.
+decision. Anything a later owner of the same line needs, including not-selected
+fixes and their reasons, goes into the ledger rather than a message.
 
 ## Enforced release-owner checkpoint
 
@@ -92,12 +92,11 @@ publication or handoff.
    Updating only `assessedSha` is not reassessment. Do not create or refresh
    historical rows outside the scope.
 3. Revision-check each assessment write and record one explicit disposition:
-   proposed/queued (`needed` plus notes), included (`already_present` plus exact
-   destination or ancestry evidence), deferred (`needed` or `not_affected` with
-   `applicabilityReason: deferred`, an owner, and what would let it resume), or
-   blocked (`handling: blocked` only when a named decision is needed, such as a
-   schema, config, public-contract, permission, or policy change, plus who
-   decides). A missing test environment is a deferral, not a block. Count a
+   proposed/queued (`needed` plus notes, while preparation is open), included
+   (`already_present` plus exact destination or ancestry evidence), not
+   selected (`needed` with `applicabilityReason: policy_excluded` and the
+   reason), or `not_affected`. Use `deferred` and `handling: blocked` only
+   under the [final-decision rule](backport-discovery.md#decide-and-present-the-set). Count a
    destination only if it is on the release branch, and mark a partial `-x`
    pick `adaptation_required`. Preserve genuine release-only identities; never
    infer a canonical main commit from titles or PR-number similarity.
@@ -160,8 +159,9 @@ including release blockers and release-first fixes, with source/destination
 commits, disposition, adaptations,
 dependencies/exclusions, and proof. Account for reverts and partial or
 superseding fixes; don't count later branch commits as shipped. Leave every
-unshipped in-scope `needed` fix with a `deferred` or `policy_excluded` reason
-for the next release on the same line.
+unshipped in-scope `needed` fix as not selected with its reason. Fix stale,
+wrong, or duplicate rows yourself from branch history; do not ask the operator
+how to clean up the ledger.
 
 Use the existing checkpoint flow for corrections. Note the checked range and any
 unresolved gaps in closeout evidence; if access is unavailable, use the
@@ -197,8 +197,8 @@ canonical main commit can be established; do not guess lineage from titles.
    compact manager session record. The current ledger has no notification outbox;
    do not put ephemeral session keys or delivery receipts in assessment notes.
 5. Reconcile the owner's response into the assessment: included applications get
-   destination commit refs and proof; queued, deferred, not-affected, blocked,
-   covered, or rejected outcomes keep the reason and evidence. Refresh
+   destination commit refs and proof; not-selected, not-affected, covered, or
+   rejected outcomes keep the reason and evidence. Refresh
    `assessedSha` only after the branch is actually reassessed.
 
 If no ongoing owner session exists, the durable assessment is the handoff for the
@@ -214,7 +214,7 @@ assessment for the target release:
 
 - `applicability`: `unknown`, `needed`, `already_present`, or `not_affected`.
 - `handling`: `unknown`, `straightforward`, `adaptation_required`, or `blocked`.
-- `notes`: proposed/approved/included/deferred/skipped disposition and why.
+- `notes`: proposed/approved/included/not-selected disposition and why.
 - `adaptationDetails`: conflicts, code changes, or deviations from the source fix.
 - `destinationCommitRefs`: string array of actual release-branch commit refs.
 - `supportingEvidence`: string array of validation results or proof links.
@@ -223,8 +223,7 @@ assessment for the target release:
 - `assessedSha`: release head actually assessed; refresh after reassessment,
   not just to clear a stale flag.
 
-Deferral is not necessarily blocked; one release's exclusion does not make a fix
-globally `not_a_hotfix`. Keep P0/P1/P2 priority in rationale/evidence, separate from
+One release's exclusion does not make a fix globally `not_a_hotfix`. Keep P0/P1/P2 priority in rationale/evidence, separate from
 API severity.
 
 ## API essentials

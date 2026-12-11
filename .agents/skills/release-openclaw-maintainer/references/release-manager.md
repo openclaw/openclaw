@@ -149,7 +149,7 @@ owner, not to alternate credentials that bypass a refusal. Independent work can
 continue. The manager's progress view names who must unblock the remaining step.
 
 At closeout, reconcile each owner's verified result, selected pending surfaces,
-retro/ledger PR, repair PR disposition, cleanup, and deferred-hotfix owner.
+retro/ledger PR, repair PR disposition, and cleanup.
 Deduplicate shared lessons and follow-ups; per-release retrospectives retain
 their own evidence. Do not report the campaign complete while a release is
 merely dispatched, waiting for approval, or awaiting an unacknowledged handoff.

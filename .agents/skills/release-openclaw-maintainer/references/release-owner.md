@@ -15,9 +15,9 @@ before changing state. Reconcile disagreement rather than guessing from a date.
 the channel's baseline, not a SemVer major/minor promise or permission to add
 unrelated features during stabilization.
 
-| Channel         | Patch baseline                                               | Feature baseline                                                                                        |
-| --------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| Beta            | Current selected beta train plus approved backports           | One pinned `origin/main` cut for a new beta train                                                       |
+| Channel         | Patch baseline                                                | Feature baseline                                                                                         |
+| --------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Beta            | Current selected beta train plus approved backports           | One pinned `origin/main` cut for a new beta train                                                        |
 | Stable          | Selected previous stable release line plus approved backports | Selected beta candidate plus approved backports, then stable/full qualification                          |
 | Extended-stable | Active maintenance line plus approved backports               | Approved completed-month stable base plus approved backports, establishing the eligible maintenance line |
 
@@ -71,7 +71,7 @@ a new approval gate; an operator instruction alone cannot bypass enforced gates.
 
 Before requesting stable/extended-stable approval, finish authorized preparation
 and present the exact version, candidate/Release SHA, qualifying run, selected
-surfaces, included/deferred changes, and remaining risks. Approval is the final
+surfaces, included/not-selected changes, and remaining risks. Approval is the final
 human step for that prepared result, not a reason to stop early. A request to
 prepare only ends with this reviewable handoff, not a claim of publication.
 
@@ -92,7 +92,7 @@ the merged-commit backport set. An open report is not automatically a blocker
 or an approved backport. Route a confirmed missing fix to one main repair owner;
 track its resolution or explicit deferral without repeatedly sweeping the backlog.
 
-Record proposed, approved, included, deferred, not-affected, and blocked changes
+Record proposed, approved, included, not-selected, and not-affected changes
 in the [backport ledger](backport-ledger.md) when available, with
 assessments for this release and links to the existing selection/proof evidence.
 Use local evidence if access is unavailable; ledger synchronization does not
@@ -190,7 +190,7 @@ Finish the [backport ledger integrity check](backport-ledger.md#final-closeout-i
 findings and operator corrections from the start, not only the final context
 window. Resolve release-created repair PRs and cleanup under the shared release
 boundaries; the retrospective PR is the explicitly required open deliverable.
-Report verified artifacts, included/deferred fixes, evidence gaps, retrospective
+Report verified artifacts, included/not-selected fixes, evidence gaps, retrospective
 PR, and any explicitly handed-off work. Do not call a pending handoff or
 publication approval wait “released.”
 
