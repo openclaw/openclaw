@@ -157,7 +157,6 @@ describe("worktree GC inventories", () => {
       const inspections = vi.spyOn(checkoutInspection, "inspectManagedWorktreeCheckout");
 
       const first = await service.gc();
-      // A switched branch is still session work: its HEAD is snapshotted and removed.
       expect(first.removed).toEqual([moved!.id]);
       expect(first.issues).toContainEqual(
         expect.objectContaining({

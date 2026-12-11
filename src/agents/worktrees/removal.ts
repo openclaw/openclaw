@@ -376,7 +376,6 @@ async function removeSettledManagedWorktree(
             ["rev-parse", "--verify", `${snapshotRef}^{commit}`],
             gitOptions,
           );
-    // A renamed recorded branch is gone; restore re-creates it at the snapshotted HEAD.
     const branchRef = `refs/heads/${record.branch}`;
     const deletionOptions =
       snapshot &&

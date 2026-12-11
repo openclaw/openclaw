@@ -98,11 +98,6 @@ function missingPathOrThrow(error: unknown): undefined {
   return undefined;
 }
 
-/**
- * Snapshots capture HEAD even after a rename, switch or detach. Restore re-creates the
- * recorded branch at that HEAD, so a remaining recorded branch must be free and hold no
- * commits HEAD lacks.
- */
 export async function requireManagedWorktreeHead(
   record: ManagedWorktreeRecord,
   options: GitOptions,
@@ -116,16 +111,29 @@ export async function requireManagedWorktreeHead(
   if (symbolic.code === 0 && symbolic.stdout.trim() === branchRef) {
     return head;
   }
-  // for-each-ref patterns also match descendant refs; compare the exact refname.
-  const entries = await requireGit(
-    record.repoRoot,
-    ["for-each-ref", "--format=%(refname)%09%(worktreepath)", branchRef],
-    options,
-  );
-  const occupied = entries
+  const entry = (
+    await requireGit(
+      record.repoRoot,
+      ["for-each-ref", "--format=%(refname)%09%(worktreepath)", branchRef],
+      options,
+    )
+  )
     .split("\n")
-    .find((line) => line.startsWith(`${branchRef}\t`))
-    ?.slice(branchRef.length + 1);
+    .map((line) => line.split("\t"))
+    .find(([ref]) => ref === branchRef);
+  if (entry === undefined) {
+    const probe = await runGit(record.repoRoot, ["update-ref", "--stdin"], {
+      ...options,
+      input: `start\ncreate ${branchRef} ${head}\nprepare\nabort\n`,
+    });
+    if (probe.code !== 0) {
+      throw new WorktreeBranchMovedError(
+        `${record.branch} cannot be re-created next to an existing branch; checkout preserved.`,
+      );
+    }
+    return head;
+  }
+  const occupied = entry[1];
   const diverged =
     (await requireGit(
       record.repoRoot,

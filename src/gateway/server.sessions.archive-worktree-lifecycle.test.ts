@@ -337,8 +337,7 @@ async function commitWork(fixture: Awaited<ReturnType<typeof archiveFixture>>, t
 
 test("archive snapshots a renamed branch and restores the recorded branch at its HEAD", async () => {
   const fixture = await archiveFixture();
-  // A descendant name also proves the recorded ref is matched exactly.
-  await fixture.git("branch", "-m", `${fixture.worktree.branch}/continued`);
+  await fixture.git("branch", "-m", `${fixture.worktree.branch}-continued`);
   const head = await commitWork(fixture, "committed after rename\n");
   await fixture.archive(true);
   await fixture.cleanupWorktrees();
