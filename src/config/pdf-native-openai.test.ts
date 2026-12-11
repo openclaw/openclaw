@@ -46,7 +46,6 @@ describe("saved PDF native OpenAI opt-in", () => {
   it.each([undefined, false, true])(
     "retains the authored setting and existing provider order on read/write (%s)",
     async (enabled) => {
-      // Also exercises the public schema-derived config type.
       const typed: Pick<AgentDefaultsConfig, "pdfNativeOpenai"> = {
         pdfNativeOpenai: enabled,
       };

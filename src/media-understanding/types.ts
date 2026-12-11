@@ -32,7 +32,6 @@ type MediaUnderstandingProviderRequest = ImagesDescriptionInput & {
 
 export type VideoDescriptionRequest = MediaUnderstandingProviderRequest;
 
-/** Native document input, admitted by the caller's full-document upload policy. */
 export type PdfAnalysisRequest = {
   pdfs: readonly Buffer[];
   model: string;

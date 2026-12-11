@@ -40,7 +40,6 @@ export async function analyzeOpenAiPdf(
     capability: "other",
     transport: "http",
   });
-  // The supported root spellings all address the Platform's /v1 endpoint.
   const url = "https://api.openai.com/v1/responses";
   const json = await postJsonResponse({
     url,
@@ -98,7 +97,7 @@ export async function analyzeOpenAiPdf(
     .join("")
     .trim();
   if (!text) {
-    throw new Error("OpenAI PDF response missing output text.");
+    throw new Error("OpenAI returned no text for this PDF. Try again with a smaller page range.");
   }
   return { text };
 }

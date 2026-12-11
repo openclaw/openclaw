@@ -454,8 +454,6 @@ export function createPdfTool(options?: {
             !password
           ) {
             const extractions = await getExtractions();
-            // Reuse the extractor's validated completeness facts; unknown/custom
-            // extraction metadata cannot authorize sending unselected pages.
             const complete = extractions.every(({ metadata }) => {
               const pages = metadata?.pages;
               return (

@@ -56,14 +56,11 @@ async function runCase(
       }
     };
     const analyze = vi.fn(async (req: PdfAnalysisRequest) => {
-      // The real bundled callback also awaits its module before transport preparation.
       await Promise.resolve();
       if (stage === "provider") {
         current = false;
       }
       if (stage === "dns") {
-        // Explicit lookup exercises the real final-dispatch guard; fetch mocks
-        // otherwise intentionally bypass DNS to keep bundled provider tests hermetic.
         const { response, release } = await fetchWithSsrFGuard({
           url: "https://api.openai.com/v1/responses",
           init: { method: "POST", body: "synthetic PDF transport fixture" },
@@ -116,7 +113,6 @@ async function runCase(
     const authority = createAdmittedRunOperatorAuthority({
       profileId: "pdf-authority-fixture",
       scopes: ["operator.write"],
-      // Deliberately assert-only: a signal is optional in the native source contract.
       assertCurrent: owner === "operator" ? assertCurrent : () => {},
       modelPolicy: prepareOperatorModelPolicy({
         cfg: config,

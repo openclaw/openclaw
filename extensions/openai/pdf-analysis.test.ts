@@ -103,6 +103,11 @@ describe("OpenAI native PDF transport", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("suggests a smaller page range when OpenAI returns no text", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ output: [] }));
+    await expect(analyze()).rejects.toThrow("Try again with a smaller page range.");
+  });
+
   it("redacts provider failures and does not retry the paid submission", async () => {
     fetchMock.mockResolvedValueOnce(new Response("bad synthetic-fixture-key", { status: 401 }));
     await expect(analyze()).rejects.not.toThrow("synthetic-fixture-key");
