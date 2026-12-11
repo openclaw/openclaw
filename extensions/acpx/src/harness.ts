@@ -204,7 +204,12 @@ export function createAcpAgentHarness(params: {
       if (handle) {
         handles.push({
           ...handle,
-          bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
+          bridgeSession: {
+            sessionKey: input.sessionKey,
+            agentId: input.agentId,
+            native: true,
+            ...(variant === ":contained" ? { contained: true } : {}),
+          },
         });
       }
     }
@@ -221,6 +226,47 @@ export function createAcpAgentHarness(params: {
     );
     for (const handle of handles) {
       await runtime.prepareFreshSession({ handle });
+    }
+  };
+  type SessionRetirementMutation = Parameters<
+    Parameters<NonNullable<AgentHarnessV2["withSessionDeletion"]>>[1]
+  >[0];
+  const withSessionRetirement = async <T>(
+    input: {
+      agentId: string;
+      sessionId: string;
+      previousSessionId?: string;
+      sessionKey: string;
+      assertCurrent: () => void;
+    },
+    run: (mutation: SessionRetirementMutation) => Promise<T>,
+  ): Promise<T> => {
+    input.assertCurrent();
+    const { createNativeSessionCommitFinalizer } =
+      await import("openclaw/plugin-sdk/agent-harness-session-runtime");
+    let committed = false;
+    try {
+      const mutation = {
+        commit: () => {
+          committed = true;
+        },
+        rollback: () => {
+          committed = false;
+        },
+      };
+      return await run(createNativeSessionCommitFinalizer(mutation));
+    } finally {
+      if (committed) {
+        for (const sessionId of new Set([
+          input.sessionId,
+          input.previousSessionId ?? input.sessionId,
+        ])) {
+          await retire(
+            { agentId: input.agentId, sessionId, sessionKey: input.sessionKey },
+            input.assertCurrent,
+          );
+        }
+      }
     }
   };
   return {
@@ -381,6 +427,7 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
+        logger: params.api.logger,
       });
     },
     async compact(input: AgentHarnessCompactParams<2>) {
@@ -444,26 +491,8 @@ export function createAcpAgentHarness(params: {
         );
       }
     },
-    async withSessionDeletion(input, run) {
-      const { createNativeSessionCommitFinalizer } =
-        await import("openclaw/plugin-sdk/agent-harness-session-runtime");
-      let committed = false;
-      try {
-        const mutation = {
-          commit: () => {
-            committed = true;
-          },
-          rollback: () => {
-            committed = false;
-          },
-        };
-        return await run(createNativeSessionCommitFinalizer(mutation));
-      } finally {
-        if (committed) {
-          await retire(input, input.assertCurrent);
-        }
-      }
-    },
+    withSessionContextReset: withSessionRetirement,
+    withSessionDeletion: withSessionRetirement,
     async dispose() {
       generation.abort();
       await params.shutdown();
