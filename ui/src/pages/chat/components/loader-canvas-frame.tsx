@@ -51,16 +51,7 @@ export function LoaderCanvasFrame(props: {
               if (!response.ok || !/^text\/html\b/iu.test(type)) {
                 throw new Error(t("chat.attachments.previewUnavailable"));
               }
-              const [source, { prepareHtmlPreviewAssets }, { readGatewayDocumentAssets }] =
-                await Promise.all([
-                  response.text(),
-                  import("./chat-html-preview-assets.ts"),
-                  import("./chat-html-preview-gateway-assets.ts"),
-                ]);
-              const prepared = await prepareHtmlPreviewAssets(source, mode !== "strict", (refs) =>
-                readGatewayDocumentAssets(src, refs),
-              );
-              return prepared.html;
+              return await response.text();
             },
             { loadingValue: undefined },
           );
@@ -89,6 +80,7 @@ export function LoaderCanvasFrame(props: {
                         sourceIdentity={src}
                         title={props.title}
                         embedSandboxMode={mode}
+                        assetBaseUrl={src}
                         style={{
                           display: "flex",
                           flex: "1 1 auto",

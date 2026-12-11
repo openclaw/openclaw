@@ -968,6 +968,7 @@ describe("Gateway canvas documents behind a remote-access loader", () => {
       const preview = root.container.querySelector("openclaw-chat-html-preview")!;
       expect(preview).toMatchObject({
         html: "<h1>Hosted canvas</h1>",
+        assetBaseUrl: entryUrl,
         embedSandboxMode: surface === "strict transcript" ? "strict" : "scripts",
       });
       expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
