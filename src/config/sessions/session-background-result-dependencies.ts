@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
@@ -155,9 +156,7 @@ export function reportUnavailableBackgroundResultPlacementIds(
       ...identity,
       resultEntryIds: [...resultEntryIds],
     });
-  } catch {
-    /* Emission is best effort and never fails the read. */
-  }
+  } catch {}
 }
 
 export function findUnavailableBackgroundResultPlacementResultIds(
@@ -172,7 +171,7 @@ export function findUnavailableBackgroundResultPlacementResultIds(
   }
   const unavailable = new Set<string>();
   for (const entry of entries) {
-    for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
+    for (const id of scanPlacementResultIds(entry)) {
       const result = byId.get(id);
       const record = asOptionalRecord(result);
       if (record?.type !== "message" || !isPendingBackgroundResultMessage(record.message)) {
@@ -181,4 +180,21 @@ export function findUnavailableBackgroundResultPlacementResultIds(
     }
   }
   return [...unavailable];
+}
+
+function scanPlacementResultIds(entry: unknown): readonly string[] {
+  const record = asOptionalRecord(entry);
+  if (record?.type !== "custom" || record.customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
+    return [];
+  }
+  const data = asOptionalRecord(record.data);
+  const afterEntryId = data?.afterEntryId;
+  if (afterEntryId !== null && typeof afterEntryId !== "string") {
+    return [];
+  }
+  const ids = data?.resultEntryIds;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return [];
+  }
+  return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
 }

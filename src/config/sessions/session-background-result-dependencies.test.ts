@@ -91,6 +91,24 @@ it("finds no unavailable placement ids while every payload resolves", () => {
   expect(findUnavailableBackgroundResultPlacementResultIds(entries)).toEqual([]);
 });
 
+it("ignores malformed placement markers without validating them eagerly", () => {
+  const malformed = {
+    type: "custom",
+    id: "malformed-placement",
+    customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    data: { resultEntryIds: ["ghost"] },
+  };
+  const plain = { type: "message", id: "m1", message: { role: "user", content: "hi" } };
+  expect(findUnavailableBackgroundResultPlacementResultIds([malformed, plain])).toEqual([]);
+  expect(
+    findUnavailableBackgroundResultPlacementResultIds([
+      malformed,
+      placementEvent("placement", ["ghost"]),
+      plain,
+    ]),
+  ).toEqual(["ghost"]);
+});
+
 it("finds placement ids whose payload is absent or no longer pending", () => {
   const placement = placementEvent("placement", ["result-1", "ghost"]);
   const plain = { type: "message", id: "m1", message: { role: "user", content: "hi" } };
