@@ -144,8 +144,15 @@ export function prepareRetainedProviderCatalog(
   );
   const provenProviders =
     inventory?.pluginFingerprint === pluginFingerprint ? keptProviders : new Set<string>();
-  const retainedInventory: PreparedModelCatalogInventory | undefined =
-    inventory && keptProviders.size
+  const sameInventory =
+    params.retainNativeInventory &&
+    inventory?.key === inventoryKey &&
+    inventory.pluginFingerprint === pluginFingerprint &&
+    provenProviders.size === inventory.providers.size &&
+    hasSamePreparedModelCatalogAuth(previousAuth, facts);
+  const retainedInventory: PreparedModelCatalogInventory | undefined = sameInventory
+    ? { ...inventory, nativeSource, catalog: { ...inventory.catalog } }
+    : inventory && keptProviders.size
       ? {
           ...selectPreparedModelCatalogInventory(inventory, (provider) =>
             keptProviders.has(normalizeProvider(provider)),
@@ -153,7 +160,7 @@ export function prepareRetainedProviderCatalog(
           nativeSource,
         }
       : undefined;
-  if (retainedInventory) {
+  if (retainedInventory && !sameInventory) {
     retainedInventory.providers = new Map(
       [...retainedInventory.providers].map(([provider, providerFacts]) => [
         provider,

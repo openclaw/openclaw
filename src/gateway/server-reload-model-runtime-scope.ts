@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
@@ -32,12 +33,37 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
-      const preservePluginGenerations =
+      const previousModels = baseline.config.agents?.defaults?.models;
+      const models = nextConfig.agents?.defaults?.models;
+      const retainNativeInventory =
         !pluginCapabilitiesChanged &&
+        models !== undefined &&
+        previousModels !== undefined &&
+        changedPaths.some((path) => path.startsWith("agents.defaults.models.")) &&
         changedPaths.every(
           (path) =>
-            !isProviderAuthRelevantReloadPath(path) || path === "auth" || path.startsWith("auth."),
+            path === "meta" ||
+            path.startsWith("meta.") ||
+            (path.startsWith("agents.defaults.models.") && path.endsWith(".alias")),
+        ) &&
+        isDeepStrictEqual(
+          previousModels,
+          Object.fromEntries(
+            Object.entries(models).map(([ref, { alias: _alias, ...options }]) => {
+              const alias = previousModels[ref]?.alias;
+              return [ref, alias === undefined ? options : { ...options, alias }];
+            }),
+          ),
         );
+      const preservePluginGenerations =
+        retainNativeInventory ||
+        (!pluginCapabilitiesChanged &&
+          changedPaths.every(
+            (path) =>
+              !isProviderAuthRelevantReloadPath(path) ||
+              path === "auth" ||
+              path.startsWith("auth."),
+          ));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       return {
         required:
@@ -46,6 +72,7 @@ export function createGatewayModelRuntimeReload() {
         agentIds,
         scope: {
           ...(agentIds ? { agentIds } : {}),
+          ...(retainNativeInventory ? { retainNativeInventory: true } : {}),
           ...(preservePluginGenerations ? { preservePluginGenerations: true } : {}),
         },
         sourceConfig: baseline.sourceConfig,
@@ -99,22 +126,21 @@ export async function pruneRemovedProviderModelCatalogs(
   }
 }
 
-export function refreshModelRuntimeAfterHotReload(params: {
+export function refreshModelRuntimeAfterHotReload({
+  config,
+  ...options
+}: {
   config: OpenClawConfig;
-  agentIds: ReadonlySet<string> | undefined;
+  agentIds?: ReadonlySet<string>;
+  retainNativeInventory?: boolean;
   preservePluginGenerations?: boolean;
   pluginMetadataSnapshot: PluginMetadataSnapshot | undefined;
   isPublicationCurrent?: () => boolean;
 }): Promise<void> {
-  return refreshPreparedModelRuntimeSnapshots(params.config, {
+  return refreshPreparedModelRuntimeSnapshots(config, {
+    ...options,
     catalogMode: "static",
     joinSupersedingPublication: true,
-    ...(params.preservePluginGenerations ? { preservePluginGenerations: true } : {}),
-    ...(params.isPublicationCurrent ? { isPublicationCurrent: params.isPublicationCurrent } : {}),
     allowGatewaySubagentBinding: true,
-    ...(params.agentIds ? { agentIds: params.agentIds } : {}),
-    ...(params.pluginMetadataSnapshot
-      ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
-      : {}),
   });
 }
