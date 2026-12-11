@@ -252,11 +252,10 @@ export function createAcpAgentHarness(params: {
       return await run(createNativeSessionCommitFinalizer(mutation));
     } finally {
       if (committed) {
-        const sessionIds =
-          input.previousSessionId && input.previousSessionId !== input.sessionId
-            ? [input.sessionId, input.previousSessionId]
-            : [input.sessionId];
-        for (const sessionId of sessionIds) {
+        for (const sessionId of new Set([
+          input.sessionId,
+          input.previousSessionId ?? input.sessionId,
+        ])) {
           await retire(
             { agentId: input.agentId, sessionId, sessionKey: input.sessionKey },
             input.assertCurrent,

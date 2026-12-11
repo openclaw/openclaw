@@ -196,7 +196,9 @@ async function withAcpxHarnessFixture(
         runTurn,
       });
     } finally {
-      await Promise.all(harnesses.map((entry) => entry.dispose?.()));
+      for (const entry of harnesses) {
+        await entry.dispose?.();
+      }
     }
   });
 }
@@ -231,7 +233,6 @@ describe("ACP harness withSessionContextReset", () => {
         },
       });
 
-      // Verify the committed host rewind retired the persisted ACPX native session record.
       const store = createFileSessionStore({ stateDir: path.join(resolveStateDir(), "acpx") });
       const resourceKey = `agent:${scope.agentId}:harness:acp-pi:${scope.sessionId}`;
       const retiredRecord = await store.load(resourceKey);
@@ -301,7 +302,6 @@ describe("ACP harness withSessionContextReset", () => {
         },
       );
 
-      // Re-running on the predecessor session must start a fresh native ACP session seeded once from the branch.
       const turn2 = await ctx.runTurn(predecessorScope, "after-predecessor-retire", "run-2");
       expect(turn2.nativeSessionId).not.toBe(turn1.nativeSessionId);
       expect(turn2.history).toHaveLength(1);
