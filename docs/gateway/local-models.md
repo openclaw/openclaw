@@ -419,6 +419,10 @@ the line check. This heuristic can miss loops and can stop legitimate output wit
 sufficiently dominant repetition. Output limits still bound requests that the
 detector misses.
 
+A block that keeps growing only whitespace (newlines, spaces or tabs) stops
+sooner: when its trailing whitespace run reaches 4,096 characters, it is stopped
+the same way.
+
 When it triggers, OpenClaw stops the model request and reports a repetition
 failure. The affected unfinished block is replaced with
 `[Repetitive output stopped]` in session history, so later turns do not imitate
