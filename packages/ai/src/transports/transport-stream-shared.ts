@@ -672,11 +672,11 @@ export function assignTransportErrorDetails(
       createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
     );
   }
-  // A failure after terminal accounting cannot erase it. Earlier cumulative
-  // snapshots and initial zeros never establish a complete response total.
   if (output.usage.usageReport?.state !== "available") {
-    output.usage.usageReport = { state: "unavailable" };
     output.usage.contextUsage = { state: "unavailable" };
+    if (output.responseId || output.content.length > 0) {
+      output.usage.usageReport = { state: "unavailable" };
+    }
   }
   if (
     projection.stopReason === "error" &&
