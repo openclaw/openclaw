@@ -849,6 +849,32 @@ it.each(["denied", "empty"])("preserves Doctor's refusal for foreign Linux %s ar
   expect(inspectOtherOpenClawProcesses()).toHaveProperty("error");
 });
 
+it.each([
+  ["Z", "1", true],
+  ["Z", "2", false],
+  ["S", "1", false],
+] as const)(
+  "finishes the census for a foreign %s process with %s thread(s)",
+  (state: string, threads: string, finishes: boolean) => {
+    processRow(peer, [], { uid: 2000, state });
+    const readFile = read.getMockImplementation()!;
+    read.mockImplementation((file: string) =>
+      file === `/proc/${peer}/status`
+        ? `Uid:\t2000\t2000\t2000\t2000\nState:\t${state} (fixture)\nThreads:\t${threads}\n`
+        : readFile(file),
+    );
+    if (finishes) {
+      expect(inspectOtherOpenClawProcesses()).toEqual({ pids: [] });
+      expect(inspectOtherOpenClawProcesses(references)).toMatchObject({
+        matchingPids: [],
+        unverifiedPids: [],
+      });
+    } else {
+      expect(inspectOtherOpenClawProcesses()).toHaveProperty("error");
+    }
+  },
+);
+
 it("retains known matching PIDs when later inspection exhausts the census budget", () => {
   let now = 0;
   vi.spyOn(Date, "now").mockImplementation(() => now);

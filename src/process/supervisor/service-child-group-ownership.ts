@@ -67,6 +67,22 @@ function readLinuxProcessUid(pid: number): number | undefined {
 }
 
 /**
+ * A terminal task that kept no sibling threads owns no file descriptors, so an empty
+ * cmdline is death evidence rather than a permission boundary. procfs stays readable
+ * for foreign zombies even when the signal probe answers EPERM.
+ */
+function isTerminalLinuxProcess(pid: number): boolean {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    const state = /^State:[ \t]+(\S)/m.exec(status)?.[1];
+    const threads = /^Threads:[ \t]+(\d+)[ \t]*$/m.exec(status)?.[1];
+    return (state === "Z" || state === "X") && threads === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * For the relay's own anchor group: only kernel absence, observed outside the owned group, confirms extinction.
  * Unlike `isProcessGroupGone`, EPERM deliberately stays "not gone" here (kernel-only proof).
  */
@@ -192,7 +208,7 @@ export function* readProcessGroupMembers(
         // userspace process (including a zombie leader with surviving threads).
         const flags = Number(stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[6]);
         const kernelThread = Number.isInteger(flags) && (flags & 0x0020_0000) !== 0;
-        if (!kernelThread && !isPidDefinitelyDead(pid)) {
+        if (!kernelThread && !isPidDefinitelyDead(pid) && !isTerminalLinuxProcess(pid)) {
           const inspectorUid = process.getuid?.();
           if (uid !== undefined && inspectorUid !== undefined && uid !== inspectorUid) {
             opaqueForeignOwner = true;
