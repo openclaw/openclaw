@@ -680,7 +680,9 @@ it.each(["blue", "red"])(
     if (color === "blue") {
       expect(find("speed-option", "on")?.getAttribute("aria-checked")).toBe("true");
     } else {
-      expect(find("speed-option")).toBeNull();
+      expect(control.fastMode).toBeUndefined();
+      expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("false");
+      expect(find("speed-option", "on")).toBeNull();
     }
     expect(find("speed-option", "ultrafast")).toBeNull();
     expect(container.querySelector("[data-chat-speed-option]:disabled")).toBeNull();
