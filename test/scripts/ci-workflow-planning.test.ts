@@ -4094,6 +4094,7 @@ describe("ci workflow guards", () => {
       steps: {
         dist_build: { outputs: {}, outcome: "success" as const },
         built_artifact_checks: { outputs: {}, outcome: "success" as const },
+        built_verification_ready: { outputs: {}, outcome: "success" as const },
       },
     };
     const evaluateCondition = (expression: string) =>
@@ -4282,6 +4283,7 @@ describe("ci workflow guards", () => {
         steps: {
           dist_build: { outputs: {}, outcome: "success" as const },
           built_artifact_checks: { outputs: {}, outcome: "success" as const },
+          built_verification_ready: { outputs: {}, outcome: "success" as const },
         },
       };
       const steps = workflow.jobs["build-artifacts"].steps as WorkflowStep[];
@@ -13693,6 +13695,7 @@ describe("ci workflow guards", () => {
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
+      "verify-built-artifacts",
       "control-ui-performance",
       "native-i18n",
       "checks-ui",
@@ -13763,6 +13766,42 @@ describe("ci workflow guards", () => {
     expect(resultRows).toHaveLength(gate.needs.length);
   });
 
+  it("requires the dist verifier only for full FRV with the native lane", () => {
+    const workflow = readCiWorkflow();
+    const select = workflow.jobs.preflight.outputs.split_built_verification;
+    const context = {
+      eventName: "workflow_dispatch" as const,
+      dispatchId: "full-release-validation-example",
+      steps: {
+        manifest: {
+          outputs: {
+            validation_tier: "full",
+            release_scope: "full",
+            run_macos_swift: "true",
+            run_build_artifacts: "true",
+          },
+        },
+      },
+    };
+    expect(evaluateWorkflow(select, context)).toBe(true);
+    expect(evaluateWorkflow(select, { ...context, dispatchId: "ordinary-ci" })).toBe(false);
+    expect(evaluateWorkflow(select, { ...context, releaseGate: true })).toBe(false);
+
+    const verify = workflow.jobs["verify-built-artifacts"];
+    const selected = { preflightOutputs: { split_built_verification: "true" } };
+    const producer = (id: string) => ({
+      "build-artifacts": { outputs: { verification_dist_id: id } },
+    });
+    expect(evaluateWorkflow(verify.if, { ...selected, additionalNeeds: producer("123") })).toBe(
+      true,
+    );
+    expect(evaluateWorkflow(verify.if, { ...selected, additionalNeeds: producer("") })).toBe(false);
+    const results = renderCiGateEnvironment(selected, { "verify-built-artifacts": "skipped" });
+    expect(runCiGateFixture(results).status).toBe(1);
+    expect(verify.needs).toEqual(["preflight", "build-artifacts"]);
+    expect(workflow.jobs["macos-swift"].needs).not.toContain("verify-built-artifacts");
+  });
+
   it("ci-gate selection projections match their owning job predicates", () => {
     const workflow = readCiWorkflow();
     const step = requiredWorkflowStep(workflow.jobs["ci-gate"].steps, "Verify selected CI lanes");
@@ -13809,6 +13848,7 @@ describe("ci workflow guards", () => {
           "",
         )
         .replace(/needs\.build-artifacts\.outputs\.published_driver_artifact_id != ''\s*&&\s*/u, "")
+        .replace(/\s*&&\s*needs\.build-artifacts\.outputs\.verification_dist_id != ''$/u, "")
         .replace(
           /\s*&&\s*\(needs\.build-artifacts\.result == 'success' \|\| needs\.build-artifacts\.result == 'skipped'\)$/u,
           "",
@@ -14209,6 +14249,7 @@ describe("ci workflow guards", () => {
             ),
             shared_sdk_declarations: String(selected),
             reuse_browser_extension_build: String(selected),
+            split_built_verification: String(selected),
             validation_tier: "full",
             checkout_revision: qualificationSha,
           },

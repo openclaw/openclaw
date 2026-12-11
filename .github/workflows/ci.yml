@@ -243,6 +243,7 @@ jobs:
       checks_windows_matrix: ${{ steps.manifest.outputs.checks_windows_matrix }}
       run_macos_node: ${{ steps.manifest.outputs.run_macos_node }}
       macos_node_matrix: ${{ steps.manifest.outputs.macos_node_matrix }}
+      split_built_verification: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && steps.manifest.outputs.validation_tier != 'main' && !inputs.release_gate && steps.manifest.outputs.release_scope == 'full' && steps.manifest.outputs.compatibility_target != 'true' && steps.manifest.outputs.run_macos_swift == 'true' && steps.manifest.outputs.run_build_artifacts == 'true' }}
       run_macos_swift: ${{ steps.manifest.outputs.run_macos_swift }}
       run_mlx_native_proof: ${{ steps.manifest.outputs.run_mlx_native_proof }}
       run_openclawkit_tests: ${{ steps.manifest.outputs.run_openclawkit_tests }}
@@ -1825,13 +1826,14 @@ jobs:
     needs: [preflight]
     if: needs.preflight.outputs.run_build_artifacts == 'true'
     outputs:
+      verification_dist_id: ${{ steps.verification_dist_upload.outputs.artifact-id }}
       control_ui_i18n_result: ${{ steps.control_ui_i18n_result.outputs.result }}
       published_driver_artifact_id: ${{ steps.published_driver_package_upload.outputs.artifact-id }}
       published_driver_sha256: ${{ steps.published_driver_package.outputs.sha256 }}
       native_runtime_artifact_id: ${{ steps.native_runtime_upload.outputs.artifact-id }}
       bundled_recovery_runtime: ${{ steps.native_runtime_package.outputs.bundled-recovery }}
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
-    timeout-minutes: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))) && 35 || 20 }}
+    runs-on: &build_artifacts_runner ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
+    timeout-minutes: &build_artifacts_timeout ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))) && 35 || 20 }}
     # Keep hosted/Boat budgets and cache ownership distinct.
     # Build first; serialize dist mutations, RSS, CLI and low-core Gateway proofs.
     # Restore only the full worker seed; frozen candidates retain their own build contract.
@@ -1845,7 +1847,8 @@ jobs:
           CHECKOUT_SHA: &checkout_sha ${{ needs.preflight.outputs.checkout_revision }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: *owned_checkout_run
-      - name: Setup Node environment
+      - &build_artifacts_node_setup
+        name: Setup Node environment
         id: node_setup
         uses: ./.ci-harness/.github/actions/setup-node-env
         with:
@@ -2038,24 +2041,57 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Smoke test CLI launcher help
-        if: *dist_build_ready
+      - name: Pack built artifacts for verification
+        id: pack_verification_dist
+        if: ${{ !cancelled() && (needs.preflight.outputs.split_built_verification == 'true') && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob globstar
+          paths=(dist packages/*/dist extensions/*/src/host/**/.bundle.hash extensions/*/src/host/**/*.bundle.js)
+          if [[ -d dist-runtime ]]; then
+            paths+=(dist-runtime)
+          fi
+          tar -czf "$RUNNER_TEMP/verification-dist.tgz" "${paths[@]}"
+
+      - name: Upload built artifacts for verification
+        id: verification_dist_upload
+        if: ${{ !cancelled() && steps.pack_verification_dist.outcome == 'success' }}
+        uses: *upload_artifact_v7
+        with:
+          name: verification-dist-${{ needs.preflight.outputs.checkout_revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verification-dist.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Select in-job built artifact checks
+        id: built_verification_ready
+        if: ${{ !cancelled() && !(needs.preflight.outputs.split_built_verification == 'true') && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') }}
+        run: ':'
+
+      - &verify_built_smoke_help
+        name: Smoke test CLI launcher help
+        if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' }}
         run: node openclaw.mjs --help
 
-      - name: Smoke test CLI launcher status json
-        if: *dist_build_ready
+      - &verify_built_smoke_status
+        name: Smoke test CLI launcher status json
+        if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' }}
         run: node openclaw.mjs status --json --timeout 1
 
-      - name: Smoke test built CLI with Bun
-        if: ${{ !cancelled() && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && needs.preflight.outputs.frozen_target != 'true' }}
+      - &verify_built_smoke_bun
+        name: Smoke test built CLI with Bun
+        if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' && needs.preflight.outputs.frozen_target != 'true' }}
         run: |
           source .ci-harness/scripts/ci-collect-checks.sh
           run_check bun-help bun openclaw.mjs --help
           run_check bun-status bun openclaw.mjs status --json --timeout 1
           finish_checks
 
-      - name: Verify built browser native host
-        if: ${{ !cancelled() && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && needs.preflight.outputs.run_browser_native_host == 'true' && (needs.preflight.outputs.frozen_target != 'true' || hashFiles('extensions/browser/src/browser/extension-install.native-host.e2e.test.ts') != '') }}
+      - &verify_built_browser_native
+        name: Verify built browser native host
+        if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' && needs.preflight.outputs.run_browser_native_host == 'true' && (needs.preflight.outputs.frozen_target != 'true' || hashFiles('extensions/browser/src/browser/extension-install.native-host.e2e.test.ts') != '') }}
         env:
           FROZEN_TARGET: &frozen_target ${{ needs.preflight.outputs.frozen_target }}
           OPENCLAW_E2E_USE_PREBUILT_DIST: "1"
@@ -2111,9 +2147,10 @@ jobs:
           console.log(JSON.stringify({ proof: "browser-native-host", fullNames: expectedNames, passed: expectedNames.length, failed: 0, pending: 0 }));
           BROWSER_PROOF_REPORT
 
-      - name: Restore built-source compiled Vitest workers
+      - &verify_built_worker_cache
+        name: Restore built-source compiled Vitest workers
         id: built_worker_cache
-        if: ${{ !cancelled() && needs.preflight.outputs.cache_mode != 'off' && runner.os == 'Linux' && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && ((needs.preflight.outputs.run_proof_tier == 'true' && needs.preflight.outputs.run_checks == 'true') || needs.preflight.outputs.run_checks_node_core_dist == 'true' || needs.preflight.outputs.run_built_source_verifiers == 'true') }}
+        if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' && needs.preflight.outputs.cache_mode != 'off' && runner.os == 'Linux' && ((needs.preflight.outputs.run_proof_tier == 'true' && needs.preflight.outputs.run_checks == 'true') || needs.preflight.outputs.run_checks_node_core_dist == 'true' || needs.preflight.outputs.run_built_source_verifiers == 'true') }}
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2122,8 +2159,9 @@ jobs:
           restore-keys: |
             ${{ github.repository }}-vitest-workers-built-v1-protected-${{ steps.node_setup.outputs.node-toolchain-cache-key }}-
 
-      - name: Run built artifact checks
-        if: *dist_build_ready
+      - &verify_built_run_checks
+        name: Run built artifact checks
+        if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' }}
         id: built_artifact_checks
         env:
           PARALLEL_GATEWAY_WATCH: ${{ runner.environment != 'github-hosted' && 'true' || 'false' }}
@@ -2352,9 +2390,10 @@ jobs:
           done
           exit "$failures"
 
-      - name: Upload Discord component attachment proof
+      - &verify_built_discord_proof
+        name: Upload Discord component attachment proof
         if: >-
-          always() && needs.preflight.outputs.run_discord_component_proof == 'true' &&
+          always() && (!(needs.preflight.outputs.split_built_verification == 'true') || github.job == 'verify-built-artifacts') && needs.preflight.outputs.run_discord_component_proof == 'true' &&
           (steps.built_artifact_checks.outcome == 'success' || steps.built_artifact_checks.outcome == 'failure')
         uses: *upload_artifact_v7
         with:
@@ -2365,8 +2404,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload startup memory report
-        if: always()
+      - &verify_built_memory_report
+        name: Upload startup memory report
+        if: always() && (!(needs.preflight.outputs.split_built_verification == 'true') || github.job == 'verify-built-artifacts')
         uses: *upload_artifact_v7
         with:
           name: startup-memory
@@ -2374,8 +2414,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload gateway watch regression artifacts
-        if: always() && needs.preflight.outputs.run_gateway_watch == 'true'
+      - &verify_built_watch_report
+        name: Upload gateway watch regression artifacts
+        if: always() && (!(needs.preflight.outputs.split_built_verification == 'true') || github.job == 'verify-built-artifacts') && needs.preflight.outputs.run_gateway_watch == 'true'
         uses: *upload_artifact_v7
         with:
           name: gateway-watch-regression
@@ -7090,6 +7131,7 @@ jobs:
       - security-fast
       - check-plan
       - build-artifacts
+      - verify-built-artifacts
       - control-ui-performance
       - native-i18n
       - checks-ui
@@ -7175,6 +7217,7 @@ jobs:
       - security-fast
       - check-plan
       - build-artifacts
+      - verify-built-artifacts
       - control-ui-performance
       - native-i18n
       - checks-ui
@@ -7249,6 +7292,7 @@ jobs:
             security-fast=${{ needs.security-fast.result }}|true
             check-plan=${{ needs.check-plan.result }}|${{ needs.preflight.outputs.run_check_plan }}
             build-artifacts=${{ needs.build-artifacts.result }}|${{ needs.preflight.outputs.run_build_artifacts }}
+            verify-built-artifacts=${{ needs.verify-built-artifacts.result }}|${{ needs.preflight.outputs.split_built_verification == 'true' }}
             control-ui-performance=${{ needs.control-ui-performance.result }}|${{ needs.preflight.outputs.run_control_ui_performance }}
             native-i18n=${{ needs.native-i18n.result }}|${{ needs.preflight.outputs.run_native_i18n }}
             checks-ui=${{ needs.checks-ui.result }}|${{ needs.preflight.outputs.run_ui_tests }}
@@ -7333,6 +7377,7 @@ jobs:
       - check-plan
       - security-fast
       - build-artifacts
+      - verify-built-artifacts
       - control-ui-performance
       - native-i18n
       - checks-ui
@@ -7378,3 +7423,40 @@ jobs:
     with:
       role: normalCi
       target_sha: *checkout_sha
+
+  verify-built-artifacts:
+    permissions:
+      contents: read
+      actions: read
+    needs: [preflight, build-artifacts]
+    if: ${{ !cancelled() && needs.preflight.outputs.split_built_verification == 'true' && needs.build-artifacts.outputs.verification_dist_id != '' }}
+    runs-on: *build_artifacts_runner
+    timeout-minutes: *build_artifacts_timeout
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_SHA: *checkout_sha
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: *owned_checkout_run
+      - *build_artifacts_node_setup
+      - name: Download built artifacts for verification
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-artifacts.outputs.verification_dist_id }}
+          path: ${{ runner.temp }}
+      - name: Restore built artifacts for verification
+        id: built_verification_ready
+        shell: bash
+        run: tar -xzf "$RUNNER_TEMP/verification-dist.tgz"
+      - *verify_built_smoke_help
+      - *verify_built_smoke_status
+      - *verify_built_smoke_bun
+      - *verify_built_browser_native
+      - *verify_built_worker_cache
+      - *verify_built_run_checks
+      - *verify_built_discord_proof
+      - *verify_built_memory_report
+      - *verify_built_watch_report

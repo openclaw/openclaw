@@ -530,7 +530,12 @@ App tests wait for `build-artifacts` before allocating their macOS runner, so Li
 runner queueing cannot consume the native test job's 30-minute budget. They download
 the producer's artifact by its output ID and verify the selected checkout SHA before
 execution. Failed-job reruns retain the successful producer's artifact output.
-The aggregate CI gate still requires the Linux checks and both native phases.
+In full release validation with the app test lane selected, `build-artifacts`
+hands its built output to `verify-built-artifacts` by artifact ID. The Linux
+verifier and macOS app tests can then run concurrently without a Mac polling for
+its runtime. Ordinary CI and compatibility targets keep verification in the
+build job. The aggregate CI gate requires the selected verifier and both native
+phases.
 
 Full nonpublishing manual validation also stages the exact candidate runtime and runs
 ordinary bundled recovery and relaunch through two fresh `.app` test-host processes.

@@ -8875,10 +8875,7 @@ describe("frozen CI compatibility contracts", () => {
           repository: "openclaw/openclaw",
           runAttempt: 1,
           frozenTarget,
-          steps: {
-            dist_build: { outputs: {}, outcome: "success" },
-            dist_build_cache: { outputs: {} },
-          },
+          steps: { built_verification_ready: { outputs: {}, outcome: "success" } },
         }),
       ).toBe(!frozenTarget);
     }
