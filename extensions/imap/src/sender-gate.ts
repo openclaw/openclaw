@@ -252,7 +252,6 @@ export async function evaluateImapSender(params: {
     return { accepted: false as const, reason: "invalid-from" as const, transient: false as const };
   }
   const sender = fromValues[0].address;
-  // Only the allowlist ignores local-part case; token and DKIM binding use the original sender.
   const senderKey = sender.toLowerCase();
   const at = senderKey.lastIndexOf("@");
   const domainEntry = senderKey.slice(at);

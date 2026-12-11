@@ -31,7 +31,6 @@ describe("IMAP sender allowlist", () => {
       }
       const raw = Buffer.from(`From: <${from}>\r\nTo: reader+test-token@example.com\r\n\r\nMail`);
       const mail = await simpleParser(raw);
-      // An unmatched token falls through to freshness before any DNS can run.
       const verdict = await evaluateImapSender({
         account,
         mail,
