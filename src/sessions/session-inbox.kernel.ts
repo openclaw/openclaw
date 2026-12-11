@@ -6,12 +6,14 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 
-export type SessionInboxKind =
-  | "subagent_completion"
-  | "final_reply"
-  | "cron_notice"
-  | "session_message";
-export type SessionInboxState = "pending" | "appended" | "delivered";
+const KINDS = ["subagent_completion", "final_reply", "cron_notice", "session_message"] as const;
+const STATES = ["pending", "appended", "delivered"] as const;
+export type SessionInboxKind = (typeof KINDS)[number];
+export type SessionInboxState = (typeof STATES)[number];
+
+function isMember<T extends string>(values: readonly T[], value: string): value is T {
+  return values.some((member) => member === value);
+}
 
 export type SessionInboxInsert = {
   targetAgentId: string;
@@ -106,20 +108,30 @@ export function listOpenSessionInboxRowsInDatabase(
   if (targetSessionKey !== undefined) {
     query = query.where("target_session_key", "=", targetSessionKey);
   }
-  return executeSqliteQuerySync(db, query.orderBy("id")).rows.map((row) => ({
-    id: Number(row.id),
-    targetAgentId: row.target_agent_id,
-    targetSessionKey: row.target_session_key,
-    kind: row.kind as SessionInboxKind,
-    idempotencyKey: row.idempotency_key,
-    payload: JSON.parse(row.payload_json) as unknown,
-    state: row.state as SessionInboxState,
-    sendStartedAt: row.send_started_at === null ? null : Number(row.send_started_at),
-    attempts: Number(row.attempts),
-    nextAttemptAt: row.next_attempt_at === null ? null : Number(row.next_attempt_at),
-    lastError: row.last_error,
-    createdAt: Number(row.created_at),
-  }));
+  // The table CHECK constraints admit only these values; skip anything a future writer adds.
+  return executeSqliteQuerySync(db, query.orderBy("id")).rows.flatMap((row) => {
+    const { kind, state } = row;
+    const payload: unknown = JSON.parse(row.payload_json);
+    if (!isMember(KINDS, kind) || !isMember(STATES, state)) {
+      return [];
+    }
+    return [
+      {
+        id: row.id,
+        targetAgentId: row.target_agent_id,
+        targetSessionKey: row.target_session_key,
+        kind,
+        idempotencyKey: row.idempotency_key,
+        payload,
+        state,
+        sendStartedAt: row.send_started_at,
+        attempts: row.attempts,
+        nextAttemptAt: row.next_attempt_at,
+        lastError: row.last_error,
+        createdAt: row.created_at,
+      },
+    ];
+  });
 }
 
 /** Delivered rows stay as idempotency tombstones until this retention passes. */
