@@ -32,7 +32,8 @@ vi.mock("../harness/runtime-plugin.js", () => ({
     state.ensureSelectedAgentHarnessPlugin(params),
 }));
 
-vi.mock("./run-entry-runtime.js", () => ({
+vi.mock("./run-entry-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./run-entry-runtime.js")>()),
   resolveRunEntryCandidateRoute: ({ provider }: { provider: string }) =>
     state.cliBackends.has(provider) ? { kind: "cli", backend: provider } : { kind: "embedded" },
 }));
