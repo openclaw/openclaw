@@ -1,6 +1,10 @@
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 
-export type TrajectoryRuntimeRetentionInput = { sessionId: string; maxGlobalRuntimeBytes?: number };
+export type TrajectoryRuntimeRetentionInput = {
+  sessionId: string;
+  maxGlobalRuntimeBytes?: number;
+  trajectoryArchiveGuard?: boolean;
+};
 
 export function readTrajectoryRuntimeRetentionLease(attachment: unknown): Int32Array {
   if (
@@ -19,6 +23,7 @@ export type TrajectoryRuntimeRetentionPlan = {
   cutoff: number;
   maxBytes: number;
   sessionId: string;
+  archiveAcknowledgedThrough?: number;
   runs: {
     sessionId: string;
     runId: string | null;
@@ -26,6 +31,7 @@ export type TrajectoryRuntimeRetentionPlan = {
     bytes: number;
     events: number;
     order: string;
+    archiveCursor?: number | null;
   }[];
 };
 

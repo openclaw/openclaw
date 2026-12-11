@@ -27,6 +27,7 @@ import {
   type SqliteWorkerOperationAdmission,
 } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../state/openclaw-agent-execution-admission-contract.js";
@@ -52,6 +53,7 @@ type TrajectoryRuntimeSinkParams = {
   env: NodeJS.ProcessEnv;
   maxRuntimeFileBytes: number;
   maxGlobalRuntimeBytes?: number;
+  trajectoryArchiveGuard?: boolean;
   sessionFile?: string;
   sessionId: string;
   sessionKey?: string;
@@ -208,6 +210,16 @@ function buildSqliteTrajectoryRuntimeSink(
     | undefined;
   let unsettledAppend: SqliteWorkerError | undefined;
   const trimPending = () => {
+    if (
+      params.trajectoryArchiveGuard &&
+      !discardPrevious &&
+      queuedBytes > params.maxRuntimeFileBytes &&
+      pendingEvents.size > 1
+    ) {
+      createSubsystemLogger("trajectory").warn(
+        `Trajectory archive capture queue exceeded its byte limit; uncommitted events will be discarded (queuedBytes=${queuedBytes}, maxBytes=${params.maxRuntimeFileBytes}).`,
+      );
+    }
     // Keep an oversized newest event so its append still expires the disk window.
     while (queuedBytes > params.maxRuntimeFileBytes && pendingEvents.size > 1) {
       const [oldest, oldestBytes] = pendingEvents.entries().next().value!;
@@ -247,6 +259,7 @@ function buildSqliteTrajectoryRuntimeSink(
               discardPrevious: batch.discardPrevious,
               maxRuntimeBytes: params.maxRuntimeFileBytes,
               maxGlobalRuntimeBytes: params.maxGlobalRuntimeBytes,
+              trajectoryArchiveGuard: params.trajectoryArchiveGuard,
               sessionId: marker.sessionId,
             },
             params.assertCommitAllowed,
@@ -313,7 +326,7 @@ function buildSqliteTrajectoryRuntimeSink(
     },
     write: (event: TrajectoryEvent, line: string) => {
       const bytes = Buffer.byteLength(line, "utf8") + 1;
-      pendingEvents.set({ runId: event.runId, ts: event.ts, line }, bytes);
+      pendingEvents.set({ runId: event.runId, ts: event.ts, type: event.type, line }, bytes);
       queuedBytes += bytes;
       trimPending();
       scheduleFlush();

@@ -196,6 +196,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/state/user-profile-catalog-identity.read.test.ts",
   "src/talk/client-voice-session-store.test.ts",
   "src/trajectory/command-export.test.ts",
+  "src/trajectory/runtime-archive.sqlite.test.ts",
   "src/trajectory/runtime-retention.sqlite.test.ts",
   "src/trajectory/runtime-store.sqlite.test.ts",
   "src/state/openclaw-agent-db.checkonce.test.ts",

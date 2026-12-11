@@ -31,6 +31,7 @@ const log = createSubsystemLogger("trajectory");
 const CONFLICT_RETRY_MS = 60_000;
 const DELETE_BATCH_PAUSE_MS = 100;
 const MAX_DELETE_BATCHES_PER_SWEEP = 128;
+const MAX_ARCHIVE_BATCHES_PER_SWEEP = 128;
 
 /** One lifecycle-owned sweep; reads never hold the canonical writer reservation. */
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
@@ -43,6 +44,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   const input = {
     sessionId: params.input.sessionId,
     maxGlobalRuntimeBytes: params.input.maxGlobalRuntimeBytes,
+    trajectoryArchiveGuard: params.input.trajectoryArchiveGuard,
   };
   // The executor reuses this receipt object until its physical owner retires.
   const state = trajectoryRuntimeRetentionState(identity);
@@ -112,6 +114,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
     let deleted = 0;
     let deletedBytes = 0;
     let outcome = "revoked";
+    let archiveLagMs: number | null = null;
+    let archiveBackfillComplete: boolean | undefined;
+    let headroom: number | undefined;
     try {
       const retained = await captureOpenClawAgentDatabaseExecutionAsync(options, {
         expectedIdentity: identity,
@@ -155,6 +160,22 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         return result;
       };
       await nextTurn(undefined, { signal: controller.signal });
+      if (input.trajectoryArchiveGuard) {
+        for (let index = 0; index < MAX_ARCHIVE_BATCHES_PER_SWEEP; index++) {
+          const progress = await execute((worker) =>
+            worker.execute({ type: "trajectory.archive.advance", input: { now } }),
+          );
+          archiveLagMs = progress.oldestUnacknowledgedAgeMs;
+          archiveBackfillComplete = progress.backfillComplete;
+          if (!progress.more) {
+            break;
+          }
+          if (index === MAX_ARCHIVE_BATCHES_PER_SWEEP - 1) {
+            state.retryAt = Date.now() + CONFLICT_RETRY_MS;
+          }
+          await nextTurn(undefined, { signal: controller.signal });
+        }
+      }
       const sweepId = await execute((worker) =>
         worker.execute({ type: "trajectory.retention.begin", input: undefined }),
       );
@@ -192,6 +213,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         snapshot = undefined;
         deleted += result.deleted;
         deletedBytes += result.deletedBytes;
+        headroom = result.archiveHeadroom;
         if (result.complete || result.refresh) {
           outcome = result.complete ? "complete" : "snapshot changed";
           if (result.refresh && !retry) {
@@ -204,10 +226,13 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
       outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {
       const summary = `Trajectory retention for agent ${options.agentId}: ${outcome}; deleted ${deleted} runs (${deletedBytes} logical bytes)`;
-      if (outcome.startsWith("deferred:")) {
-        log.warn(summary);
+      const archive = input.trajectoryArchiveGuard
+        ? `; archive lag ms=${archiveLagMs ?? "none"}, backfill complete=${archiveBackfillComplete ?? "unknown"}, logical headroom bytes=${headroom ?? "unknown"}`
+        : "";
+      if (outcome.startsWith("deferred:") || (headroom !== undefined && headroom < 0)) {
+        log.warn(summary + archive);
       } else {
-        log.info(summary);
+        log.info(summary + archive);
       }
       await cleanup();
     }
