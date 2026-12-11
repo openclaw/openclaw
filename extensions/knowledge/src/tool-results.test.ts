@@ -261,7 +261,7 @@ it("reads one sandbox snapshot for two separately cited identical quotes", async
 it.each([false, true])(
   "recovers an accepted note at the diary write boundary (empty: %s)",
   async (empty) => {
-    const { f, progress, diaryPath } = selectDiary(await registered());
+    const { f, progress, diaryPath, tool } = selectDiary(await registered());
     const quote = empty ? "Nothing new." : "The west gate jammed.";
     writeFileSync(diaryPath, quote);
     const access = accessFor(toolContext(f.api), true);
@@ -283,6 +283,10 @@ it.each([false, true])(
         "agent",
       ),
     ).rejects.toThrow("Interrupted note");
+    expect(await tool("knowledge_status")).toMatchObject({
+      store: "recovery-required",
+      vault: f.config.vaultId,
+    });
     expect((await progress({ operation: "check" })).completed).toEqual([]);
     expect(interrupted.mutation(access, requestId).receipt?.state).toBe("accepted");
     const outcome = empty

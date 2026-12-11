@@ -42,7 +42,7 @@ import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
-import { canonical, scopeKey } from "./storage-types.js";
+import { blocked, canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import { parsePolicy } from "./stores-config.js";
@@ -671,6 +671,17 @@ export function createKnowledgeService(
             runtime.client.call("catalog", access),
           );
         } catch (e) {
+          if (e instanceof Error && e.message === blocked().message) {
+            access.assertCurrent();
+            return {
+              ...notReady(
+                access.agentId,
+                "recovery-required",
+                "A previous change is unfinished. Check its history before retrying it.",
+              ),
+              vault: runtime.vaultId,
+            };
+          }
           // A provisioned store that fails its identity checks is reported, never replaced.
           // SAFETY: the store runtime and storage client reject only with Error objects.
           if (!(e as Error).message.includes("identity or storage is unavailable")) {
