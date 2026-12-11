@@ -37,6 +37,12 @@ import type { PreparedOutboundBatch } from "./prepared-batch.js";
 import type { OutboundSendDeps } from "./send-deps.js";
 import type { OutboundSessionContext } from "./session-context.js";
 
+type PublicQueuedDeliveryOwner = Omit<QueuedDeliveryOwner, "ack"> & {
+  ack(
+    options?: Omit<NonNullable<Parameters<QueuedDeliveryOwner["ack"]>[0]>, "confirmedDelivery">,
+  ): Promise<void>;
+};
+
 type ConversationDeliveryAttemptAuthority = Omit<
   Extract<DurableDeliveryCompletion, { kind: "conversation" }>,
   "kind"
@@ -258,7 +264,7 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
   skipQueue?: boolean;
   /** @internal Fence recovery ownership at the same provider boundary as live sends. */
   deliveryProducerClaimId?: string;
-  deliveryQueueOwner?: QueuedDeliveryOwner;
+  deliveryQueueOwner?: PublicQueuedDeliveryOwner;
   /** @internal Keep the exact live producer claim alive during platform preparation. */
   deliveryProducerLeaseRequired?: boolean;
   /** @internal Recovery already ran provider admission after its pending-row re-read. */
@@ -273,7 +279,11 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
 };
 
 /** Private owner facts excluded from SDK delivery parameters. */
-export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
+export type InternalDeliverOutboundPayloadsParams = Omit<
+  DeliverOutboundPayloadsParams,
+  "deliveryQueueOwner"
+> & {
+  deliveryQueueOwner?: QueuedDeliveryOwner;
   cronRunReceipt?: CronRunDeliveryReceipt;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
