@@ -7076,6 +7076,7 @@
     {"path":"apps/ios/ThirdParty/ESPProvision/ESPProvision/Utility/ESPErrors.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.6a179d183e251a9b","source":"Wi-Fi status: disconnected"},
     {"path":"apps/ios/ThirdParty/ESPProvision/ESPProvision/Utility/ESPErrors.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.d76c23447eceb15f","source":"Wi-Fi status: network not found"},
     {"path":"apps/ios/ThirdParty/ESPProvision/ESPProvision/Utility/ESPErrors.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.07ba5b6c83780511","source":"Wi-Fi status: unknown error"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatPeerAuthors.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.802abe23f229ab9d","source":"Message"},
     {"path":"apps/ios/Sources/Design/AutomationExamples.swift","kind":"ui-call","surface":"apple","id":"native.apple.4518334cd2b081ce","source":"Start with an example"},
     {"path":"apps/ios/Sources/Design/AutomationExamples.swift","kind":"ui-call","surface":"apple","id":"native.apple.f3ebf23520df298b","source":"Tap an example to edit it. Nothing runs until you save."},
     {"path":"apps/ios/Sources/Design/AutomationExamples.swift","kind":"ui-call","surface":"apple","id":"native.apple.f0ddba164e14fbc3","source":"Your agent can run tasks for you on a schedule, even while you’re away."},
