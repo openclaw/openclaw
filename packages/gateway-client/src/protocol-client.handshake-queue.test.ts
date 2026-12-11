@@ -109,6 +109,71 @@ it("queues opening and signing requests until hello publishes, with connect firs
   ]);
   expect(client.hasPendingRequests).toBe(false);
 });
+it("pipelines only the first cursor subscription on each advertising socket", async () => {
+  const { client, connections } = startProtocolHarness();
+  const method = "sessions.messages.subscribe";
+  for (const [index, supported] of [true, false, true].entries()) {
+    const connection = connections[index];
+    assert(connection);
+    receiveConnectChallenge(connection, {
+      nonce: "challenge",
+      capabilities: supported ? ["chat-cursor-subscribe-pipeline-v1"] : [],
+    });
+    const order: string[] = [];
+    const send = (label: string, name: string, cursor: unknown) =>
+      client.request(
+        name,
+        { key: "main", initialHistory: { cursor } },
+        {
+          onSent: () => order.push(label),
+        },
+      );
+    const replies = [
+      send("ordinary", "status", "saved"),
+      send("cursorless", method, undefined),
+      send("invalid", method, 42),
+      send("first", method, "saved"),
+      send("second", method, "saved"),
+    ];
+    expect(connection.frames.map((frame) => frame.method)).toEqual(
+      supported ? ["connect", method] : ["connect"],
+    );
+    expect(order).toEqual(supported ? ["first"] : []);
+    if (supported) {
+      const connect = connection.frames[0];
+      assert(connect);
+      respond(
+        connection,
+        connect.id,
+        {
+          code: "UNAVAILABLE",
+          message: "gateway starting",
+          retryable: true,
+          retryAfterMs: 1,
+          details: { reason: "startup-sidecars", method: "connect" },
+        },
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lastFrame(connection)).toEqual(connect);
+      replies.push(send("after-retry", method, "saved"));
+      expect(order).toEqual(["first"]);
+    }
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(
+      supported
+        ? ["first", "ordinary", "cursorless", "invalid", "second", "after-retry"]
+        : ["ordinary", "cursorless", "invalid", "first", "second"],
+    );
+    for (const frame of connection.frames.slice(1)) {
+      respond(connection, frame.id, {});
+    }
+    await Promise.all(replies);
+    connection.close(1012, "reconnect");
+    await vi.advanceTimersToNextTimerAsync();
+  }
+});
 it("stops releasing held requests when an earlier onSent closes before its close event", async () => {
   const { client, connection } = startProtocolHarness(
     { resolveClose: () => ({ retry: false, notify: false }) },
