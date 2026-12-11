@@ -1,8 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import {
+  emitInternalDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -17,6 +18,11 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import {
+  readSessionTurnHealth,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import { runClaudeCliAgentTurnWithDiagnostics } from "./run-diagnostics.js";
 
 const parentTrace: DiagnosticTraceContext = {
@@ -129,6 +135,47 @@ describe("Claude CLI run diagnostics", () => {
     for (const { event } of diagnostics.events) {
       expect(event).toMatchObject({ trigger: "session-activity-summary" });
     }
+  });
+
+  it("does not sample a CLI yield or its processed receipt but samples the resumed reply", async () => {
+    using cleanup = new DisposableStack();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    cleanup.defer(() => clock.mockRestore());
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    const runId = "cli-child-handoff";
+    const lifecycle = captureLifecycle(runId);
+    await lifecycle.run(async () => {
+      clock.mockReturnValue(121_000);
+      return {
+        meta: {
+          durationMs: 120_000,
+          yielded: true,
+          livenessState: "paused",
+          stopReason: "end_turn",
+        },
+      };
+    });
+    expect(lifecycle.eventOf("run.completed").outcome).toBe("completed");
+    emitInternalDiagnosticEvent({
+      type: "message.processed",
+      channel: "webchat",
+      runId,
+      outcome: "completed",
+      durationMs: 120_000,
+    });
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: 0,
+      replyLatency: { sampleCount: 0, p95Ms: null },
+    });
+    await lifecycle.run(async () => {
+      clock.mockReturnValue(121_042);
+      return success("done", 42);
+    });
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: 0,
+      replyLatency: { sampleCount: 1, p95Ms: 42 },
+    });
   });
 
   it("nests model calls beneath synthetic run and harness spans", async () => {

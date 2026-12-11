@@ -19,6 +19,7 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
 import { resolveDiagnosticModelResponse } from "../diagnostic-model-response.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { isSignalTimeoutReason, isTimeoutError } from "../failover-error.js";
@@ -189,6 +190,12 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
       },
       completionPrivateData("messageContent", runErrorMessage),
     );
+    if (
+      runOutcome === "completed" &&
+      (result.meta.yielded || result.meta.livenessState === "paused")
+    ) {
+      recordResolvedSessionTurn(params.runId, false);
+    }
     emitTrustedDiagnosticEventWithPrivateData(
       {
         type: "harness.run.completed",
