@@ -722,15 +722,14 @@ export function createBrowserTool(
                 const status = await loginCompletion;
                 signal?.throwIfAborted();
                 assertInvocationCurrent?.();
-                const targetId = tabIdentity?.targetId;
-                const outcome = jsonResult({ status, targetId });
-                return status === "handed_back" && targetId
+                const outcome = jsonResult({ status, targetId: tabIdentity?.targetId });
+                return status === "handed_back" && tabIdentity
                   ? await appendNavigatedPageState({
                       getConfig,
                       result: outcome,
-                      targetId,
+                      targetId: tabIdentity.targetId,
                       target: baseUrl,
-                      profile,
+                      profile: tabIdentity.profile,
                       signal,
                     })
                   : outcome;
