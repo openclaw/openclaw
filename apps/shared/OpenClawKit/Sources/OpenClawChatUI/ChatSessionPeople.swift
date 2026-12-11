@@ -127,6 +127,7 @@ extension OpenClawChatViewModel {
     public func loadSessionMembers() {
         let presence = self.sessionPresence
         guard self.gatewayHasMultiplePeople, presence.membersTask == nil else { return }
+        let target = self.currentSessionTarget
         let session = self.currentSessionSnapshot()
         let transport = self.transport
         presence.membersTask = Task { [weak presence] in
@@ -142,6 +143,7 @@ extension OpenClawChatViewModel {
             // Not an owner or admin: the sheet shows who it knows from presence and the session.
             guard let members = try? await lease.request(request, as: ChatSessionMembers.self),
                   !Task.isCancelled else { return }
+            presence?.membersRoute = (target, lease)
             presence?.members = members
         }
     }

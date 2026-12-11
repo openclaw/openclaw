@@ -6,6 +6,7 @@ import Foundation
 public struct OpenClawChatCollaborationRouteLease: Sendable {
     public let routeID: UUID
     public let methods: Set<String>?
+    public let canWrite: Bool
     /// The signed-in person's profile ID, when the Gateway names one.
     public let userID: String?
     /// This connection's presence row: the roster leaves it out of the people viewing a chat.
@@ -19,6 +20,7 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
         routeID: UUID,
         methods: Set<String>?,
         userID: String?,
+        canWrite: Bool = false,
         connectionID: String? = nil,
         hasMultiplePeople: Bool? = nil,
         isCurrent: @escaping @Sendable () async -> Bool,
@@ -26,6 +28,7 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
     {
         self.routeID = routeID
         self.methods = methods
+        self.canWrite = canWrite
         self.userID = userID
         self.connectionID = connectionID
         self.hasMultiplePeople = hasMultiplePeople
