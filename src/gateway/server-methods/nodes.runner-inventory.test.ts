@@ -316,8 +316,10 @@ describe("nodeHandlers node.runnerInventory.update", () => {
     await expectCurrentNodes(transport);
     for (const method of ["environments.list", "environments.status"] as const) {
       const respond = vi.fn();
+      const params = method === "environments.list" ? {} : { environmentId: "node:node-1" };
       await environmentsHandlers[method]?.({
-        params: method === "environments.list" ? {} : { environmentId: "node:node-1" },
+        req: { type: "req", id: method, method, params },
+        params,
         respond,
         context: { nodeRegistry: registry, getRuntimeConfig: () => config },
       } as never);
