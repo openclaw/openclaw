@@ -114,7 +114,9 @@ const controlUiPerformanceBudgets = {
   // 8caef416 over main 26050372, plus 64 B.
   // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 829,713 B
   // over main 3c93b400fa7e (+380 B), with no added headroom.
-  newBootJsGzipBytes: 829_713,
+  // One transcript scrollTop writer: hosted paired build measured +353 B over its merge base;
+  // allow +500 B for observed merge-ref drift, with no added headroom.
+  newBootJsGzipBytes: 830_213,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).

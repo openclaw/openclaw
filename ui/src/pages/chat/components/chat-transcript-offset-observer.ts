@@ -188,7 +188,7 @@ export function scrollTranscriptOffset(
     writeTranscriptScroll(
       element,
       offset + (options.adjustments ?? 0),
-      shrinkingSmoothEnd ? "smooth" : options.behavior,
+      shrinkingSmoothEnd ? "smooth" : (options.behavior ?? "auto"),
     );
   }
   // TanStack omits behavior for measurement, anchor sync, and compensation retries.
