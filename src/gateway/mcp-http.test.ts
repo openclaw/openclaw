@@ -60,7 +60,6 @@ async function activeAdmission(runId: string): Promise<AdmittedRunContext> {
 type MockBeforeToolCallHookResult = Awaited<ReturnType<typeof runBeforeToolCallHook>>;
 
 type ScopedToolsCall = Parameters<typeof resolveGatewayScopedTools>[0] & {
-  yieldContextCacheKey?: string;
   nodeExecAllowed?: boolean;
 };
 
@@ -1335,7 +1334,7 @@ describe("mcp loopback server", () => {
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps explicit non-owner and unknown-owner loopback cache entries separate", async () => {
+  it("keeps explicit non-owner and unknown-owner loopback tools separate", async () => {
     const baseContext = {
       cfg: { session: { mainKey: "main" } },
       currentChannelId: "telegram:chat123",
@@ -1395,8 +1394,6 @@ describe("mcp loopback server", () => {
     expect(fullSession.toolSchema.map((tool) => tool.name)).toContain("exec");
     expect(deniedOverride.toolSchema.map((tool) => tool.name)).not.toContain("exec");
     expect(fullOverride.toolSchema.map((tool) => tool.name)).toContain("exec");
-    expect(await resolve({ execSession: { permissionMode: "read-only" } })).toBe(readOnly);
-    expect(await resolve({ execOverrides: { mode: "deny" } })).toBe(deniedOverride);
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(4);
   });
 
