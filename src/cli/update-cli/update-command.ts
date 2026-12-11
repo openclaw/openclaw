@@ -17,6 +17,7 @@ import { VERSION } from "../../version.js";
 import type { createUpdateProgress } from "./progress.js";
 import { confirmUpdateDowngrade, type UpdateCommandOptions } from "./shared.js";
 import {
+  type ManagedReleaseOutcome,
   reportPreMutationUpdateResult,
   tryRunReleaseUpdateCommand,
   withUpdateAdmissionReporting,
@@ -53,7 +54,7 @@ type PreparedUpdate = NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand
 export async function updateCommand(
   inputOpts: UpdateCommandOptions,
   executorOptions?: UpdateCommandExecutorOptions,
-): Promise<void> {
+): Promise<void | ManagedReleaseOutcome> {
   return await withSystemPackageOwnershipRun(() =>
     withDeferredDebugProxyCapture(async () => {
       const { tryRunImmutableUpdateCommand } = await import("./update-command-immutable.js");
@@ -77,7 +78,7 @@ async function updateCommandWithRuntime(
   inputOpts: UpdateCommandOptions,
   retainRuntime: RetainUpdateRuntime,
   executorOptions?: UpdateCommandExecutorOptions,
-): Promise<void> {
+): Promise<void | ManagedReleaseOutcome> {
   const invocationCwd = tryProcessCwd();
   const recoveryState: UpdateCommandRecoveryState = {
     triageTarget: { env: resolveServiceRefreshEnv(process.env, invocationCwd) },
@@ -118,8 +119,9 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
-            return;
+          const release = await tryRunReleaseUpdateCommand(inputOpts, prepared, env);
+          if (release) {
+            return release;
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
             defaultRuntime.error("Warning: Debug HTTP capture is disabled during update dry runs.");

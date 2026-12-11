@@ -324,10 +324,12 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
-export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
+export async function runReleaseUpdateCli(
+  opts: ReleaseUpdateOptions,
+): Promise<UpdateRunRecord | undefined> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
-    return;
+    return undefined;
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
@@ -384,7 +386,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
             );
           }
           process.exitCode = decision === "cancelled" ? 0 : 1;
-          return;
+          return undefined;
         }
       }
     }
@@ -559,6 +561,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
       : 1;
+  return record;
 }
 
 function writeUpdateChannel(channel: UpdateChannel | undefined) {

@@ -1,15 +1,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { maybeOfferUpdateBeforeDoctor } from "../../commands/doctor-update.js";
 import type * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
+import { runCommandWithTimeout } from "../../process/exec.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import type * as ReleaseCliModule from "../../update/cli.js";
 import { checkUpdateInstallationSlot } from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
+import { createCliTtyMock } from "../test-runtime-capture.js";
 import type * as SharedModule from "./shared.js";
 import type * as AdmissionModule from "./update-command-admission-report.js";
 import type * as AdmittedModule from "./update-command-admitted.js";
@@ -163,6 +167,61 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await home.restore();
 });
+it("resumes an accepted managed Git update in the selected CLI, preserving profile, arguments and exit status", async () => {
+  facts.kind = "git";
+  await runCommandWithTimeout(["git", "init", facts.root], { timeoutMs: 10_000 });
+  vi.stubEnv("OPENCLAW_PROFILE", "doctor-repro");
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", undefined);
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+  const receipt = path.join(home.home, "child.json");
+  const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
+  await fs.mkdir(path.dirname(launcher), { recursive: true });
+  await fs.writeFile(
+    launcher,
+    [
+      'import { writeFileSync } from "node:fs";',
+      `writeFileSync(` +
+        JSON.stringify(receipt) +
+        `, JSON.stringify({ args: process.argv.slice(2), profile: process.env.OPENCLAW_PROFILE, state: process.env.OPENCLAW_STATE_DIR, noAutoUpdate: process.env.OPENCLAW_NO_AUTO_UPDATE, updateInProgress: process.env.OPENCLAW_UPDATE_IN_PROGRESS }));`,
+      "process.exitCode = 17;",
+    ].join("\n"),
+  );
+  const args = ["--profile", "doctor-repro", "doctor", "--deep"];
+  const tty = createCliTtyMock([process.stdin]);
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  try {
+    tty.set(true);
+    process.argv = [process.execPath, path.join(facts.root, "openclaw.mjs"), ...args];
+    release.mockResolvedValueOnce(
+      createUpdateRunRecordFixture("doctor-release", { status: "succeeded" }),
+    );
+    const confirm = vi.fn(async () => true);
+    await expect(
+      maybeOfferUpdateBeforeDoctor({
+        options: { deep: true },
+        root: facts.root,
+        confirm,
+        outro: vi.fn(),
+      }),
+    ).resolves.toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(process.exitCode).toBe(17);
+    expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual({
+      args,
+      profile: "doctor-repro",
+      state: process.env.OPENCLAW_STATE_DIR,
+      noAutoUpdate: "1",
+    });
+    expect(process.env.OPENCLAW_NO_AUTO_UPDATE).toBeUndefined();
+  } finally {
+    process.argv = argv;
+    process.exitCode = exitCode;
+    tty.restore();
+    vi.unstubAllEnvs();
+  }
+});
+
 const options = () => ({ run: { runId: "routing-test", env: process.env } });
 async function converted(relativeSlot = "openclaw") {
   const prefix = resolvePrefix();

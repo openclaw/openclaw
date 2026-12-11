@@ -90,6 +90,17 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "asks for ordinary repair consent after an update (answer=%s)",
+  async (answer) => {
+    vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    confirmMock.mockResolvedValueOnce(answer);
+    await expect(makePrompter({}).confirmAutoFix(repairPrompt)).resolves.toBe(answer);
+    expect(confirmMock).toHaveBeenCalledOnce();
+  },
+);
+
 it("refuses interactive-only repairs without a terminal even with --yes", async () => {
   const repair = makePrompter({ yes: true }, false);
   await expect(repair.confirmRuntimeRepair(interactivePrompt)).resolves.toBe(false);

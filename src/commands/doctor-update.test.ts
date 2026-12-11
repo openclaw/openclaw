@@ -55,6 +55,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
   vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", undefined);
   vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", undefined);
   tty.set(true);
   vi.spyOn(fs, "realpath").mockImplementation(async (candidate) => String(candidate));
@@ -136,6 +137,35 @@ it.each([undefined, "still-starting"] as const)(
     }
   },
 );
+
+it("honors the automatic-update opt-out before Git discovery", async () => {
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
+  await expectSkipped();
+  expect(mocks.git).not.toHaveBeenCalled();
+  expect(process.env.OPENCLAW_UPDATE_IN_PROGRESS).toBeUndefined();
+});
+
+it.each([
+  ["running", true],
+  [undefined, true],
+  ["skipped", false],
+  ["failed", false],
+  ["rolled-back", false],
+] as const)(
+  "preserves managed update outcome %s without claiming Doctor ran",
+  async (status, stop) => {
+    mocks.updateCommand.mockResolvedValue({ status, launcher: "/unused" });
+    await expect(offer()).resolves.toBe(stop);
+    expect(mocks.outro).not.toHaveBeenCalled();
+  },
+);
+
+it("does not resume the old Doctor when the updater returns without a result", async () => {
+  mocks.updateCommand.mockResolvedValue(undefined);
+  await expect(offer()).resolves.toBe(true);
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  expect(mocks.outro).not.toHaveBeenCalledWith(expect.stringContaining("doctor already ran"));
+});
 
 it.each([
   ["another checkout", gitResult(0, "/repo/other\n"), true],

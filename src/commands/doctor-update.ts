@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { getPrimaryCommand } from "../cli/argv.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../infra/install-owner.js";
@@ -49,6 +50,7 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
   const updateInProgress = isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
   const canOfferUpdate =
     !updateInProgress &&
+    !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE) &&
     params.options.nonInteractive !== true &&
     params.options.yes !== true &&
     params.options.repair !== true &&
@@ -74,9 +76,9 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
       return false;
     }
     const { updateCommand } = await import("../cli/update-cli/update-command.js");
-    let handled = false;
+    let handled: boolean | undefined;
     let readinessUnverified = false;
-    await updateCommand({
+    const release = await updateCommand({
       sourceUpdate: { root: params.root },
       timeout: String(UPDATE_RUNNER_TIMEOUT_MS / 1000),
       onResult: (result) => {
@@ -86,6 +88,26 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
         handled = result.status === "ok" || readinessUnverified;
       },
     });
+    if (release?.status === "succeeded") {
+      // The release owner verified Gateway readiness, not interactive Doctor.
+      const { runRespawnChildWithSignalBridge } =
+        await import("../process/respawn-child-runner.js");
+      const args =
+        getPrimaryCommand(process.argv) === "doctor" ? process.argv.slice(2) : ["doctor"];
+      params.outro("Update completed. Continuing Doctor with the active OpenClaw release.");
+      process.exitCode = await runRespawnChildWithSignalBridge({
+        command: process.execPath,
+        args: [release.launcher, ...args],
+        env: { ...process.env, OPENCLAW_NO_AUTO_UPDATE: "1" },
+        onError: (error) => params.outro("Could not start the active Doctor: " + String(error)),
+      });
+      return true;
+    }
+    if (release) {
+      // An unobserved or still-running activation can outlive the client.
+      // The updater printed its outcome; do not reopen state in this process.
+      return release.status === "running" || release.status === undefined;
+    }
     if (handled) {
       params.outro(
         readinessUnverified
@@ -93,7 +115,7 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
           : "Update completed (doctor already ran as part of the update).",
       );
     }
-    return handled;
+    return handled ?? true;
   }
 
   if (git === "not-git") {

@@ -168,7 +168,10 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     "follows %s without reading the Gateway token store after restart dispatch",
     async (restartMethod) => {
       await withWireGateway({ restartMethod }, async (peer) => {
-        await peer.update();
+        await expect(peer.update()).resolves.toMatchObject({
+          runId: peer.runId,
+          status: "succeeded",
+        });
         expect(peer.requests).toEqual([restartMethod, "update.runs.get"]);
         expect(peer.receipts[0]?.params).not.toHaveProperty("timeoutMs");
         expect(peer.tokens).toEqual(["wire-test-token", "wire-test-token"]);
@@ -207,7 +210,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           }
           await waitForFast(() => expect(completed).toBe(true));
           expect(await withinTest(settled, signal)).toEqual([
-            { status: "fulfilled", value: undefined },
+            { status: "fulfilled", value: peer.output },
           ]);
           expect(peer.requests).toEqual(["update.run", "update.runs.get"]);
           expect(peer.json).toEqual([peer.output]);
@@ -329,7 +332,10 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
               expect(String(error)).toMatch(/did not finish|timeout/i);
               expect(formatCliJsonFailure(error)).not.toHaveProperty("runId");
             } else {
-              expect(outcome).toEqual({ status: "fulfilled", value: undefined });
+              expect(outcome).toEqual({
+                status: "fulfilled",
+                value: scenario === "first status" ? undefined : running,
+              });
               if (scenario === "first status") {
                 if (json) {
                   expect(peer.json).toEqual([{ status: "unknown", runId: peer.runId }]);
