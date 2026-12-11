@@ -11,7 +11,10 @@ import * as workerAdmission from "../infra/sqlite-worker-store.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
-import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeRegistryScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../process/command-queue.js";
 import { CommandLane } from "../process/lanes.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -42,10 +45,6 @@ import type { CronJob, CronJobCreate } from "./types.js";
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-event-source-" });
 
 let mcpEventsRegistry: ReturnType<typeof loadPluginRegistryHandle>;
-
-function withMcpEvents<T>(run: () => T): T {
-  return withPluginRuntimeRegistryScope(mcpEventsRegistry, run);
-}
 
 const services: CronService[] = [];
 const pendingResult = (reason: "paused" | "busy" | "stopped") => ({ kind: "pending", reason });
@@ -104,6 +103,14 @@ async function fixture(overrides: Partial<CronServiceDeps> = {}) {
     }),
   );
   services.push(cron);
+  const runWithMcp = <T>(fn: () => T) =>
+    getPluginRuntimeGatewayRequestScope()?.pluginRegistry
+      ? fn()
+      : withPluginRuntimeRegistryScope(mcpEventsRegistry, fn);
+  const rawAdd = cron.add.bind(cron);
+  const rawUpdate = cron.update.bind(cron);
+  cron.add = (...args) => runWithMcp(() => rawAdd(...args));
+  cron.update = (...args) => runWithMcp(() => rawUpdate(...args));
   await cron.start();
   const input: CronJobCreate = cronTestInput({
     name: "event handler",
@@ -115,7 +122,7 @@ async function fixture(overrides: Partial<CronServiceDeps> = {}) {
     wakeMode: "now",
     payload: { kind: "agentTurn", message: "Summarize the received change.", toolsAllow: ["read"] },
   });
-  const job = await withMcpEvents(() => cron.add(input));
+  const job = await cron.add(input);
   const queue = eventQueue(job);
   const run = (options: CronEventRunOptions) => cron.runEvent(job.id, options);
   return {
@@ -185,12 +192,9 @@ describe("event automation durable admission", () => {
       cache: false,
       throwOnLoadError: true,
     });
-    expect(mcpEventsRegistry.services.map(({ pluginId }) => pluginId)).toContain("mcp-events");
   });
   afterAll(async () => {
-    if (mcpEventsRegistry) {
-      await disposePluginRegistryInstances(mcpEventsRegistry);
-    }
+    await disposePluginRegistryInstances(mcpEventsRegistry);
   });
   afterEach(async () => {
     for (const cron of services.splice(0)) {
@@ -204,36 +208,31 @@ describe("event automation durable admission", () => {
     ["add", "mcp-events", "MCP event source options require server, name, and object arguments"],
     ["update", "kitchen", 'Unknown cron event source "kitchen"'],
     ["update", "mcp-events", "MCP event source options require server, name, and object arguments"],
-  ] as const)(
-    "rejects %s of an unusable %s schedule before commit",
-    async (operation, source, error) => {
-      const f = await fixture();
-      const schedule = {
-        kind: "event" as const,
-        source,
-        options: { event: "diner.customer", kind: "arrived" },
-      };
-      await expect(
-        withMcpEvents(() =>
-          operation === "add"
-            ? f.cron.add({ ...f.input, name: "unusable event", schedule })
-            : f.cron.update(f.job.id, { schedule }),
-        ),
-      ).rejects.toThrow(error);
-      expect((await loadCronStore(f.storePath)).jobs).toMatchObject([
-        { id: f.job.id, schedule: f.input.schedule },
-      ]);
-    },
-  );
+  ] as const)("rejects %s of an unusable %s schedule before commit", async (op, source, error) => {
+    const f = await fixture();
+    const schedule = {
+      kind: "event" as const,
+      source,
+      options: { event: "diner.customer", kind: "arrived" },
+    };
+    await expect(
+      op === "add"
+        ? f.cron.add({ ...f.input, name: "unusable event", schedule })
+        : f.cron.update(f.job.id, { schedule }),
+    ).rejects.toThrow(error);
+    expect((await loadCronStore(f.storePath)).jobs).toMatchObject([
+      { id: f.job.id, schedule: f.input.schedule },
+    ]);
+  });
 
-  it("saves an MCP webhook schedule with no connection and keeps it editable without the plugin", async () => {
+  it("saves valid event schedules, allows non-schedule edits without the plugin, and allows validatorless services", async () => {
     const f = await fixture();
     const schedule = {
       kind: "event" as const,
       source: "mcp-events",
       options: { server: "kitchen", name: "diner.customer", arguments: {} },
     };
-    const saved = await withMcpEvents(() => f.cron.update(f.job.id, { schedule }));
+    const saved = await f.cron.update(f.job.id, { schedule });
     expect(saved.schedule).toEqual(schedule);
     await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
       f.cron.update(saved.id, { name: "Paused webhook", enabled: false }),
@@ -241,37 +240,24 @@ describe("event automation durable admission", () => {
     expect((await loadCronStore(f.storePath)).jobs).toMatchObject([
       { id: saved.id, name: "Paused webhook", enabled: false, schedule },
     ]);
-  });
 
-  it("preserves registered event-source services that omit optional option validation", async () => {
-    const f = await fixture();
     const customRegistry = createEmptyPluginRegistry();
     customRegistry.services.push({
       pluginId: "custom-events",
       source: "test",
       service: { id: "custom-events", start() {} },
     });
-    const addedSchedule = {
-      kind: "event" as const,
-      source: "custom-events",
-      options: { topic: "orders" },
-    };
-    const updatedSchedule = {
-      kind: "event" as const,
-      source: "custom-events",
-      options: { topic: "invoices" },
-    };
+    const added = { kind: "event" as const, source: "custom-events", options: { topic: "orders" } };
+    const edited = { kind: "event" as const, source: "custom-events", options: { topic: "paid" } };
     const created = await withPluginRuntimeRegistryScope(customRegistry, () =>
-      f.cron.add({ ...f.input, name: "custom event", schedule: addedSchedule }),
+      f.cron.add({ ...f.input, name: "custom event", schedule: added }),
     );
     const updated = await withPluginRuntimeRegistryScope(customRegistry, () =>
-      f.cron.update(created.id, { schedule: updatedSchedule }),
+      f.cron.update(created.id, { schedule: edited }),
     );
-    expect(updated.schedule).toEqual(updatedSchedule);
+    expect(updated.schedule).toEqual(edited);
     expect((await loadCronStore(f.storePath)).jobs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: created.id, schedule: updatedSchedule }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ id: created.id, schedule: edited })]),
     );
   });
 
@@ -551,39 +537,31 @@ describe("event automation durable admission", () => {
     f.cron.resumeScheduling();
     cronConfig.triggers.enabled = false;
     expect(await f.run(options)).toEqual(pendingResult("paused"));
-    await expect(
-      withMcpEvents(() => f.cron.add({ ...f.input, name: "blocked source" })),
-    ).rejects.toThrow("cron.triggers.enabled: false");
+    await expect(f.cron.add({ ...f.input, name: "blocked source" })).rejects.toThrow(
+      "cron.triggers.enabled: false",
+    );
     cronConfig.triggers.enabled = true;
     f.cron.stop();
     await f.cron.waitForIdle();
     expect(await f.run(options)).toEqual(pendingResult("stopped"));
     expect(await f.queue.listClaims()).toMatchObject([{ attempts: 0 }]);
     await f.cron.start();
-    const equivalent = await withMcpEvents(() =>
-      f.cron.update(f.job.id, {
-        schedule: {
-          kind: "event",
-          source: "mcp-events",
-          options: { arguments: { b: 2, a: 1 }, name: "changed", server: "test" },
-        },
-      }),
-    );
+    const equivalent = await f.cron.update(f.job.id, {
+      schedule: {
+        kind: "event",
+        source: "mcp-events",
+        options: { arguments: { b: 2, a: 1 }, name: "changed", server: "test" },
+      },
+    });
     expect(equivalent.state.sourceIdentity).toBe(f.job.state.sourceIdentity);
     await f.cron.update(f.job.id, { enabled: false });
     await f.cron.update(f.job.id, { enabled: true });
     expect(await f.run(options)).toEqual({ kind: "invalidated" });
     const before = await f.cron.readJob(f.job.id);
-    const restored = await withMcpEvents(async () => {
-      await f.cron.update(f.job.id, {
-        schedule: {
-          kind: "event",
-          source: "mcp-events",
-          options: { server: "B", name: "changed" },
-        },
-      });
-      return await f.cron.update(f.job.id, { schedule: f.input.schedule });
+    await f.cron.update(f.job.id, {
+      schedule: { kind: "event", source: "mcp-events", options: { server: "B", name: "changed" } },
     });
+    const restored = await f.cron.update(f.job.id, { schedule: f.input.schedule });
     expect(restored.state.sourceIdentity).not.toBe(before?.state.sourceIdentity);
     expect(f.runIsolatedAgentJob).not.toHaveBeenCalled();
     expect(await f.queue.listClaims()).toHaveLength(1);
@@ -639,9 +617,7 @@ describe("event automation durable admission", () => {
 
   it("does not cancel or dead-letter another source when one event guard fails at batch commit", async () => {
     const f = await fixture();
-    const sibling = await withMcpEvents(() =>
-      f.cron.add({ ...f.input, name: "valid sibling source" }),
-    );
+    const sibling = await f.cron.add({ ...f.input, name: "valid sibling source" });
     const jobs = [f.job, sibling];
     const queues = [f.queue, eventQueue(sibling)];
     const events = jobs.map((job, index) => eventInput(job, "source-" + index, { index }));
@@ -814,16 +790,14 @@ describe("event automation durable admission", () => {
       ownerSessionKey: owner.sessionKey,
       ownerAccountId: owner.accountId,
     };
-    const created = await withMcpEvents(() =>
-      f.cron.add(
-        {
-          ...f.input,
-          name: "account event",
-          owner,
-          payload: { kind: "agentTurn", message: "Keep creator policy." },
-        },
-        { scheduledToolPolicy: policy },
-      ),
+    const created = await f.cron.add(
+      {
+        ...f.input,
+        name: "account event",
+        owner,
+        payload: { kind: "agentTurn", message: "Keep creator policy." },
+      },
+      { scheduledToolPolicy: policy },
     );
     const persisted = (await loadCronStore(f.storePath)).jobs.find((job) => job.id === created.id);
     expect(persisted?.payload.toolsAllow).toEqual(["*"]);
