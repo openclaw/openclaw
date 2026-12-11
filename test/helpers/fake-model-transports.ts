@@ -3,6 +3,7 @@
 // with one text reply or one tool call in that transport's streaming format.
 import type { ServerResponse } from "node:http";
 import { crc32 } from "node:zlib";
+import { omitResponsesReplayEnvelopes } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../src/config/types.models.js";
 
 const FAKE_TRANSPORTS = [
@@ -14,9 +15,7 @@ const FAKE_TRANSPORTS = [
 ] as const;
 export type FakeTransport = (typeof FAKE_TRANSPORTS)[number];
 export type FakeReply =
-  // `compaction`: the provider compacted the request (Responses server-side compaction) and
-  // returns its checkpoint before the reply.
-  | { text: string; thinking?: string; compaction?: true }
+  | { text: string; thinking?: string }
   | { tool: string; args: Record<string, unknown> }
   | { calls: Array<{ tool: string; args: Record<string, unknown> }>; thinking?: string };
 /** Canonical JSON of the cache-relevant request parts; `text` joins them for searching. */
@@ -82,7 +81,9 @@ export function readWireRequest(api: FakeTransport, body: Record<string, unknown
     messages = (body.messages ?? []) as unknown[];
   }
   const systemJson = json(system);
-  const messageJson = messages.map(json);
+  const messageJson = (
+    api === "openai-responses" ? omitResponsesReplayEnvelopes(messages) : messages
+  ).map(json);
   return {
     system: systemJson,
     tools: json(tools),
@@ -104,12 +105,7 @@ export function requestSession(request: WireRequest): string | undefined {
 export function latestInput(request: WireRequest): string {
   const reply = request.messages.findLastIndex((message) => {
     const item = JSON.parse(message) as { role?: unknown; type?: unknown };
-    return (
-      item.role === "assistant" ||
-      item.role === "model" ||
-      item.type === "function_call" ||
-      item.type === "compaction"
-    );
+    return item.role === "assistant" || item.role === "model" || item.type === "function_call";
   });
   return request.messages.slice(reply + 1).join("\n");
 }
@@ -173,21 +169,6 @@ export function toolNames(tools: string): string[] {
         : [tool],
     )
     .map(toolName);
-}
-
-/** `request` without the named tools (Gemini nests them under `functionDeclarations`). */
-export function withoutTools(request: WireRequest, names: readonly string[]): WireRequest {
-  const keep = (tool: Record<string, unknown>) => !names.includes(toolName(tool));
-  const tools = (JSON.parse(request.tools) as Array<Record<string, unknown>>).filter(keep);
-  for (const tool of tools) {
-    // A fresh parse, so changing it in place is safe; the key keeps its position.
-    if (Array.isArray(tool.functionDeclarations)) {
-      tool.functionDeclarations = (
-        tool.functionDeclarations as Array<Record<string, unknown>>
-      ).filter(keep);
-    }
-  }
-  return { ...request, tools: JSON.stringify(tools) };
 }
 
 /**
@@ -313,13 +294,8 @@ export function writeReply(
         };
     sse(response, [chunk(delta, null), chunk({}, isText ? "stop" : "tool_calls")], true);
   } else if (api === "openai-responses") {
-    const checkpoint =
-      "compaction" in reply && reply.compaction
-        ? [{ type: "compaction", id: `cmp_${n}`, encrypted_content: `checkpoint-${n}` }]
-        : [];
     const items = isText
       ? [
-          ...checkpoint,
           {
             type: "message",
             id: `msg_${n}`,

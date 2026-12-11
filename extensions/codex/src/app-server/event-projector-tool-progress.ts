@@ -9,14 +9,15 @@ import {
 import {
   inferToolMetaFromArgs,
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import {
   auditNativeToolTerminalStatus,
@@ -80,7 +81,7 @@ export type ToolTranscriptResultInput = {
   outcomeUnknown?: true;
   captureTruncated?: true;
   details?: unknown;
-  resultContentSource?: "network";
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -110,9 +111,9 @@ export class CodexToolProgressProjection {
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly emitAgentEvent: (
-      event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+      event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
     ) => void,
   ) {}
 
@@ -179,11 +180,13 @@ export class CodexToolProgressProjection {
     callId: string;
     tool: string;
     asyncStarted?: boolean;
-    terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
+    terminalResolution?: ReturnType<NonNullable<CodexRunAttemptParams["observeToolTerminal"]>>;
     success: boolean;
     terminalType?: "blocked" | "completed" | "error";
     sideEffectEvidence?: boolean;
     contentItems: CodexDynamicToolCallOutputContentItem[];
+    details?: unknown;
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
   }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);

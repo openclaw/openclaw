@@ -147,8 +147,8 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
   const { ctxPayload, persistedSessionKey, record, replyPlan } = processContext;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
-  // Notices keep the eligible source even after an answer consumes the first-reply slot.
-  const statusReplyToId = sourceReplyReference.peek();
+  // Notices and queued answers need the eligible source without consuming the live reply slot.
+  const sourceReplyToId = sourceReplyReference.peek();
   let adoptedThreadId: string | undefined;
   // Delivery is dispatch-scoped: the model may continue after the message tool
   // returns, but that continuation cannot undo the visible thread reply.
@@ -180,7 +180,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     beginDiscordActiveTurnThreadRoute(ctxPayload.SessionKey, {
       accountId,
       sourceChannelId: messageChannelId,
-      sourceMessageId: ctx.canonicalMessageId ?? message.id,
+      sourceMessageId: message.id,
       onThreadAdopted: async (threadId) => {
         // Route identity must change before migration so a successful thread
         // reply remains current-source even when moving the draft later fails.
@@ -545,7 +545,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           ...deliveryOptions,
           replies: [finalPayload],
           target: deliverTarget,
-          replyToId: reference && (isStatusNotice ? statusReplyToId : reference.use()),
+          replyToId: reference && (isStatusNotice ? sourceReplyToId : reference.use()),
           allowedMentions,
           kind: info.kind,
         });
@@ -644,6 +644,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
+        queuedOriginReply: sourceReplyToId
+          ? {
+              source: "implicit",
+              replyToId: sourceReplyToId,
+              mode: replyToMode === "all" ? "all" : "first",
+            }
+          : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
         // The primary turn already owns one correlation; each queued followup
         // needs a fresh owner so its eventual delivery clears room history.

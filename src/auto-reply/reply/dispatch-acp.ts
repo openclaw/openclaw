@@ -555,13 +555,13 @@ export async function tryDispatchAcpReplyCore(
         return left.sequence - right.sequence;
       })
       .map((entry) => entry.attachment);
-    const turnPromptText = useMediaAttachments
-      ? appendRecentHistoryImageContext({
-          promptText,
-          images: recentHistoryImages,
-        })
-      : promptText;
-    transcriptPromptText = turnPromptText;
+    const withRecentImages = (text: string) =>
+      useMediaAttachments
+        ? appendRecentHistoryImageContext({ promptText: text, images: recentHistoryImages })
+        : text;
+    const turnPromptText = withRecentImages(promptText);
+    const transcript = params.ctx.MediaUnderstandingTranscriptText;
+    transcriptPromptText = transcript === undefined ? turnPromptText : withRecentImages(transcript);
     if (!turnPromptText && attachments.length === 0) {
       const counts = delivery.applyRoutedCounts(params.dispatcher.getQueuedCounts());
       params.recordProcessed("completed", { reason: "acp_empty_prompt" });
@@ -581,13 +581,17 @@ export async function tryDispatchAcpReplyCore(
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
     const onElicitation = createLazyAcpElicitationHandler({
-      channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
       sourceSessionKey: sessionKey,
       targetSessionKey: canonicalSessionKey,
       outerRequestId: requestId,
       agentId: acpAgentId,
       runId: auditRunId,
-      delivery,
+      delivery: {
+        channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
+        onBlockReply: async (payload) => {
+          await delivery.deliver("block", payload);
+        },
+      },
       isActive: () =>
         params.abortSignal?.aborted !== true &&
         admittedRunContext === turnAdmission &&

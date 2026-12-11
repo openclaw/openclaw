@@ -1,4 +1,5 @@
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import { isValidSchemaMinReader } from "../infra/database-engine/schema-floor.js";
 import {
   createSqliteQueryCache,
   getNodeSqliteKysely,
@@ -139,12 +140,7 @@ function readStateSchemaVersionFacts(
       ? readStateSchemaContentVersionRow(db)?.min_reader
       : row?.min_reader;
   const minReader = storedFloor ?? writerVersion;
-  if (
-    typeof minReader !== "number" ||
-    !Number.isSafeInteger(minReader) ||
-    minReader < (writerVersion === 0 ? 0 : 1) ||
-    minReader > writerVersion
-  ) {
+  if (typeof minReader !== "number" || !isValidSchemaMinReader(writerVersion, minReader)) {
     throw new SqliteSchemaMismatchError(
       `Invalid shared state min_reader in ${CONTENT_VERSION_KEY}.`,
     );

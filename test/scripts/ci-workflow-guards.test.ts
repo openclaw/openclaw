@@ -2074,7 +2074,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/failure.json",
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/summary.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/summary.json",
+      ".artifacts/upgrade-survivor/release-update-survivor/healthy/public-dist-tags.json",
       ".artifacts/upgrade-survivor/release-update-survivor/crash/crash-after-migration.json",
+      ".artifacts/upgrade-survivor/release-update-survivor/crash/public-dist-tags.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/backward-read.json",
       ".artifacts/upgrade-survivor/release-update-survivor/migration-bulk-access.json",
       ".artifacts/upgrade-survivor/release-update-survivor/downgrade/downgrade-source.json",
@@ -3030,7 +3032,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("checks release fast lane test growth against the shallow pull request merge base", () => {
+  it("selects the shallow pull request merge base for security checks", () => {
     const securitySteps = readCiWorkflow().jobs["security-fast"].steps as WorkflowStep[];
     const checkoutIndex = securitySteps.findIndex((step) => step.name === "Checkout");
     const checkout = expectDefined(securitySteps[checkoutIndex], "security checkout");
@@ -3071,20 +3073,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       ).trim();
     git(source, "init", "--initial-branch=main");
     writeFileSync(path.join(source, "base.txt"), "base\n");
-    for (const file of collectRuntimeImportClosure(process.cwd(), [
-      "scripts/check-test-lines-ratchet.mts",
-    ])) {
-      mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
-      copyFileSync(file, path.join(source, file));
-    }
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
     git(source, "checkout", "-b", "pull-request");
     for (let index = 0; index < 3; index++) {
-      writeFileSync(
-        path.join(source, "change.test.ts"),
-        `export const change = ${index};\n`.repeat(401),
-      );
+      writeFileSync(path.join(source, "change.test.ts"), `export const change = ${index};\n`);
       git(source, "add", ".");
       git(source, "commit", "-m", `change ${index}`);
     }
@@ -3124,51 +3117,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(output, "utf8").trim()).toBe(`sha=${base}`);
     expect(git(selected, "diff", "--name-only", base, "HEAD")).toBe("change.test.ts");
-    const budget = expectDefined(
-      securitySteps.find((step) => step.name === "Check release fast lane test-line budget"),
-      "release fast lane budget check",
-    );
-    expect(budget["continue-on-error"]).not.toBe(true);
-    for (const [eventName, fastLane, outcome, admitted] of [
-      ["pull_request", "true", "success", true],
-      ["pull_request", "false", "success", false],
-      ["push", "true", "success", false],
-      ["pull_request", "true", "failure", false],
-    ] as const) {
-      expect(
-        Boolean(
-          evaluateWorkflowExpression(budget.if, {
-            eventName,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: { release_fast_lane: fastLane },
-            steps: { node_setup: { outcome, outputs: {} } },
-          }),
-        ),
-      ).toBe(admitted);
-    }
-    const check = () =>
-      runWorkflowShellScript(expectDefined(budget.run, "budget script"), {
-        cwd: selected,
-        env: {
-          ...process.env,
-          BASE_SHA: base,
-          OPENCLAW_RELEASE_CONTEXT_REF: "",
-          GITHUB_ACTIONS: "true",
-          GITHUB_EVENT_NAME: "pull_request",
-          GITHUB_BASE_REF: "main",
-          GITHUB_REF: "refs/pull/1/merge",
-        },
-      });
-    const unallocated = check();
-    expect(unallocated.status, unallocated.stdout + unallocated.stderr).toBe(1);
-    expect(unallocated.stderr).toContain("Net test lines: +401; allowance: 400;");
-    mkdirSync(path.join(selected, "config/test-lines-allocations"), { recursive: true });
-    writeFileSync(path.join(selected, "config/test-lines-allocations/regression.txt"), "1\n");
-    git(selected, "add", "config/test-lines-allocations/regression.txt");
-    const allocated = check();
-    expect(allocated.status, allocated.stdout + allocated.stderr).toBe(0);
-    expect(allocated.stdout).toContain("allocation credit: 1.");
   });
 
   it("keeps action manifests within the runner's anchor-free YAML grammar", () => {
@@ -4047,7 +3995,7 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
-  it("retains and publishes source workers from hosted cache warming", () => {
+  it("retains and publishes full and runtime source workers from hosted cache warming", () => {
     const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
       .steps as WorkflowStep[];
     const setup = requiredWorkflowStep(steps, "Setup Node environment");
@@ -4058,6 +4006,53 @@ server.listen(0, "127.0.0.1", () => {
     expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(warm));
     expect(save.uses).toBe(CACHE_SAVE_V5);
     expect(save.with).toEqual(requiredWorkflowStep(steps, "Save compiled Vitest workers").with);
+    const prepareRuntime = requiredWorkflowStep(
+      steps,
+      "Prepare hosted runtime compiled Vitest workers",
+    );
+    const saveRuntime = requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers");
+    expect(steps.indexOf(prepareRuntime)).toBeGreaterThan(steps.indexOf(warm));
+    expect(steps.indexOf(saveRuntime)).toBeGreaterThan(steps.indexOf(prepareRuntime));
+    expect(prepareRuntime.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(prepareRuntime.run).toContain("await prepareVitestWorkerCache('runtime')");
+    expect(saveRuntime.uses).toBe(CACHE_SAVE_V5);
+    expect(saveRuntime.with).toEqual(
+      requiredWorkflowStep(steps, "Save runtime compiled Vitest workers").with,
+    );
+    for (const [platform, mode, outcome, prepared, prefix, shouldPrepare, shouldSave] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-only", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome },
+          "hosted-runtime-workers": { outputs: {}, outcome: prepared },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(saveRuntime.if, "runtime worker publication"),
+          context,
+        ),
+      ).toBe(shouldSave);
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(prepareRuntime.if, "runtime worker preparation"),
+          context,
+        ),
+      ).toBe(shouldPrepare);
+    }
     for (const [platform, mode, outcome, expected] of [
       ["linux-hosted", "read-write", "success", true],
       ["linux", "read-write", "success", false],
@@ -4548,7 +4543,7 @@ server.listen(0, "127.0.0.1", () => {
   });
 
   it("retains fetch deadlines in other standalone workflows", () => {
-    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "30s"]] as const;
+    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "120s"]] as const;
 
     for (const [workflowPath, timeoutSeconds] of workflowPaths) {
       const workflow = readFileSync(workflowPath, "utf8");
@@ -6015,7 +6010,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       if (task === "bundled-protocol") {
         expect(consumers.map(({ args }) => args)).toEqual(
           eventName === "pull_request"
-            ? [["protocol:check"]]
+            ? [["gateway:validators:check"], ["protocol:check"]]
             : [["test:bundled"], ["protocol:check"]],
         );
       } else if (task === "guards") {
@@ -8056,7 +8051,47 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       /\$\{RUNNER_TEMP\}\/bin\/(?:cargo-tauri|minisign)/u,
     );
   }
+  const qualifyWindows = linux.jobs.qualify_windows;
+  expect(qualifyWindows.needs).toEqual(["validate_release", "build_windows"]);
+  expect(qualifyWindows.permissions).toEqual({ contents: "read" });
+  expect(JSON.stringify(qualifyWindows)).not.toContain("${{ secrets.");
+  const qualificationSteps = qualifyWindows.steps as WorkflowStep[];
+  expect(
+    qualificationSteps.find(({ uses }) => uses?.startsWith("actions/checkout"))?.with,
+  ).toMatchObject({
+    ref: "${{ needs.validate_release.outputs.tooling_sha }}",
+    "persist-credentials": false,
+  });
+  const builtInstallerId = "${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}";
+  expect(
+    qualificationSteps.find(({ uses }) => uses === DOWNLOAD_ARTIFACT_V8)?.with?.["artifact-ids"],
+  ).toBe(builtInstallerId);
+  expect(qualificationSteps.find(({ id }) => id === "install")).toMatchObject({
+    env: {
+      EXPECTED_MANIFEST_SHA256: "${{ needs.build_windows.outputs.manifest_sha256 }}",
+      RELEASE_TAG: "${{ needs.validate_release.outputs.release_tag }}",
+    },
+    run: "node apps/linux/tests/windows_installer_smoke.mjs",
+  });
+  expect(qualifyWindows.outputs).toEqual({
+    artifact_id: builtInstallerId,
+    sha256: "${{ steps.install.outputs.sha256 }}",
+  });
+  const qualifiedInstallerId = "${{ needs.qualify_windows.outputs.artifact_id }}";
   const windowsSigner = linux.jobs.sign_windows;
+  expect(windowsSigner.needs).toEqual(["validate_release", "qualify_windows"]);
+  const windowsSigningSteps = windowsSigner.steps as WorkflowStep[];
+  expect(
+    windowsSigningSteps.find(({ name }) => name === "Download unsigned Windows installer")?.with,
+  ).toEqual({ "artifact-ids": qualifiedInstallerId, path: "dist/windows" });
+  const checkSigningInput = windowsSigningSteps.find(
+    ({ name }) => name === "Validate Windows signing input",
+  );
+  expect(checkSigningInput?.env?.QUALIFIED_SHA256).toBe(
+    "${{ needs.qualify_windows.outputs.sha256 }}",
+  );
+  expect(checkSigningInput?.run).toContain("if ($hash -ne $env:QUALIFIED_SHA256) { throw");
+  expect(windowsSigner.outputs.sha256).toBe("${{ steps.signature.outputs.sha256 }}");
   expect(windowsSigner.environment).toBe("release-signing");
   expect(windowsSigner.permissions).toEqual({ contents: "read", "id-token": "write" });
   expect(JSON.stringify(windowsSigner)).not.toContain("actions/checkout");
@@ -8069,32 +8104,36 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
   for (const [enabled, result, expected] of [
     ["true", "success", true],
     ["true", "failure", false],
+    ["true", "skipped", false],
+    ["true", "cancelled", false],
     ["false", "success", false],
   ]) {
     expect(
       runInNewContext(windowsSigner.if.replace(/^\$\{\{|\}\}$/gu, ""), {
         vars: { OPENCLAW_RELEASE_WINDOWS_SIGNED: enabled },
-        needs: { build_windows: { result } },
+        needs: { qualify_windows: { result } },
       }),
     ).toBe(expected);
   }
-  for (const [enabled, signed, expected] of [
+  for (const [enabled, signed, signsWhenQualified] of [
     ["true", "failure", false],
     ["true", "skipped", false],
     ["true", "success", true],
     ["false", "skipped", true],
   ]) {
-    expect(
-      runInNewContext(linux.jobs.sign_desktop.if.replace(/^\$\{\{|\}\}$/gu, ""), {
-        always: () => true,
-        vars: { OPENCLAW_RELEASE_WINDOWS_SIGNED: enabled },
-        needs: {
-          validate_release: { outputs: { desktop_test_bundles: "false" } },
-          build_windows: { result: "success" },
-          sign_windows: { result: signed },
-        },
-      }),
-    ).toBe(expected);
+    for (const qualified of ["success", "failure", "skipped", "cancelled"]) {
+      expect(
+        runInNewContext(linux.jobs.sign_desktop.if.replace(/^\$\{\{|\}\}$/gu, ""), {
+          always: () => true,
+          vars: { OPENCLAW_RELEASE_WINDOWS_SIGNED: enabled },
+          needs: {
+            validate_release: { outputs: { desktop_test_bundles: "false" } },
+            qualify_windows: { result: qualified },
+            sign_windows: { result: signed },
+          },
+        }),
+      ).toBe(qualified === "success" && signsWhenQualified);
+    }
   }
   const desktopSigningJob = linux.jobs.sign_desktop;
   const desktopSigningSteps = desktopSigningJob.steps as WorkflowStep[];
@@ -8107,7 +8146,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
   expect(
     requiredWorkflowStep(desktopSigningSteps, "Download finalized Windows updater installer").with,
   ).toEqual({
-    "artifact-ids": "${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}",
+    "artifact-ids": qualifiedInstallerId,
     path: "dist/signing-input/windows",
   });
   for (const enabled of ["true", "false"]) {
@@ -8123,12 +8162,15 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     expect(selected[0]?.with?.["artifact-ids"]).toBe(
       enabled === "true"
         ? "${{ needs.sign_windows.outputs.signed_installer_artifact_id }}"
-        : "${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}",
+        : qualifiedInstallerId,
     );
   }
   const signDesktop = requiredWorkflowStep(
     desktopSigningSteps,
     "Sign finalized desktop updater bundles",
+  );
+  expect(signDesktop.env?.WINDOWS_SHA256).toBe(
+    "${{ vars.OPENCLAW_RELEASE_WINDOWS_SIGNED == 'true' && needs.sign_windows.outputs.sha256 || needs.qualify_windows.outputs.sha256 }}",
   );
   expect(requiredWorkflowStep(desktopSigningSteps, "Install trusted signing tools")).toEqual(
     signingToolsInstaller,
@@ -8138,7 +8180,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     [
       desktopSigningJob,
       signDesktop,
-      ["validate_release", "build_macos", "build_windows", "sign_windows"],
+      ["validate_release", "build_macos", "qualify_windows", "sign_windows"],
       3,
     ],
   ] as const) {
@@ -8677,6 +8719,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       step: WorkflowStep,
       tools: ReturnType<typeof writeSigningToolFixtures>,
       desktop = true,
+      windowsSha256 = "",
     ) =>
       spawnSync("bash", ["-c", step.run ?? ""], {
         cwd: root,
@@ -8686,6 +8729,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
           PATH: tools.path,
           RELEASE_TAG: "v2026.8.2",
           DESKTOP_TEST_BUNDLES: String(desktop),
+          WINDOWS_SHA256: windowsSha256,
           RUNNER_TEMP: root,
           TAG_SHA: "a".repeat(40),
           MINISIGN_BINARY_SHA256: tools.minisignBinarySha256,
@@ -8718,7 +8762,22 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
         writeFileSync(file, artifact.bytes);
       }
       const tools = writeSigningToolFixtures(root);
-      expectProcessExit(runSigning(root, signingStep, tools, desktop));
+      const windows = paths.find(({ name }) => name.endsWith(".exe"));
+      if (windows) {
+        const rejected = runSigning(root, signingStep, tools, desktop, "0".repeat(64));
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain("computed checksum did NOT match");
+        expect(existsSync(tools.tauriLog)).toBe(false);
+      }
+      expectProcessExit(
+        runSigning(
+          root,
+          signingStep,
+          tools,
+          desktop,
+          windows ? digest(Buffer.from(windows.bytes)) : "",
+        ),
+      );
       for (const artifact of paths) {
         expect(readFileSync(path.join(root, artifact.input), "utf8")).toBe(artifact.bytes);
         expect(

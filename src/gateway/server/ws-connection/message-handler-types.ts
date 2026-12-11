@@ -26,6 +26,7 @@ import type { RemoteIngressPrincipalSnapshot } from "../client-identity-types.js
 import type { GatewayClientRegistry } from "../client-registry.js";
 import type {
   GatewayConnectionTransport,
+  GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "../connection-transport.js";
 import type { GatewayWsBrowserOrigin, GatewayWsClient, WsHandshakePhase } from "../ws-types.js";
@@ -88,7 +89,7 @@ export type GatewayWsMessageHandlerParams = {
   buildRequestContext: () => GatewayRequestContext;
   nodeLifecycleDispatch: GatewayNodeLifecycleDispatchTracker;
   refreshHealthSnapshot: GatewayRequestContext["refreshHealthSnapshot"];
-  send: (obj: unknown) => WsSendResult;
+  send: (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => WsSendResult;
   close: (code?: number, reason?: string) => void;
   isClosed: () => boolean;
   clearHandshakeTimer: () => void;

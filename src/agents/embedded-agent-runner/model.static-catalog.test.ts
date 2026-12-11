@@ -19,8 +19,7 @@ const azureEndpoint = "https://example.openai.azure.com/openai/v1";
 
 const manifestMocks = vi.hoisted(() => ({
   getCurrentPluginMetadataSnapshot: vi.fn(),
-  listOpenClawPluginManifestMetadata: vi.fn(),
-  loadPluginManifest: vi.fn(),
+  loadBundledPluginManifestRegistry: vi.fn(),
   loadPluginManifestRegistryCore: vi.fn(),
 }));
 const providerMocks = vi.hoisted(() => ({
@@ -32,18 +31,14 @@ const providerMocks = vi.hoisted(() => ({
   runProviderStaticCatalog: vi.fn(),
 }));
 
-vi.mock("../../plugins/manifest-metadata-scan.js", () => ({
-  listOpenClawPluginManifestMetadata: manifestMocks.listOpenClawPluginManifestMetadata,
-}));
-
 vi.mock("../../plugins/current-plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/current-plugin-metadata-snapshot.js")>()),
   getCurrentPluginMetadataSnapshot: manifestMocks.getCurrentPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/manifest.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../plugins/manifest.js")>()),
-  loadPluginManifest: manifestMocks.loadPluginManifest,
+vi.mock("../../plugins/manifest-registry-build.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/manifest-registry-build.js")>()),
+  loadBundledPluginManifestRegistry: manifestMocks.loadBundledPluginManifestRegistry,
 }));
 
 vi.mock("../../plugins/manifest-registry.js", async (importOriginal) => ({

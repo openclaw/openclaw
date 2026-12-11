@@ -160,9 +160,8 @@ export function CloudWorkersPage() {
       catalogRequest?.abort();
     };
   });
-  const editableConfig = configSave.config;
 
-  const profiles = createMemo(() => readCloudWorkerProfiles(editableConfig()));
+  const profiles = createMemo(() => readCloudWorkerProfiles(configSave.config()));
 
   function hasManageAccess(): boolean {
     return canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
@@ -220,7 +219,7 @@ export function CloudWorkersPage() {
 
   async function saveProfile(draft: CloudWorkerProfileDraft) {
     const editingId = view.editor?.kind === "edit" ? view.editor.profileId : null;
-    const config = editableConfig();
+    const config = configSave.config();
     if (!view.editor || !config || !canManage()) {
       return;
     }
@@ -439,12 +438,13 @@ export function CloudWorkersPage() {
   function Editor() {
     const editing = () => view.editor?.kind === "edit";
     const advertised = createMemo(() => {
-      const snapshot = configProjection.read().state.configSnapshot;
+      const { configSnapshot: snapshot, configNeedsApply } = configProjection.read().state;
       const configured = profiles().find((profile) => profile.id === view.draft.id);
-      // Match resolved revisions; the raw-file hash is only the config write precondition.
+      // Match applied revisions, not raw-file hashes; unapplied writes keep stale revision fields.
       if (
         !editing() ||
         !configured ||
+        configNeedsApply ||
         !snapshot?.appliedConfigHash ||
         snapshot.configRevisionHash !== snapshot.appliedConfigHash ||
         catalog()?.appliedHash !== snapshot.appliedConfigHash ||
@@ -675,7 +675,7 @@ export function CloudWorkersPage() {
               </Show>
               <SettingsSection
                 title={t("cloudWorkersPage.environments.machines")}
-                count={editableConfig() ? profiles().length : undefined}
+                count={configSave.config() ? profiles().length : undefined}
                 actions={
                   <Show when={!saving() && canManage()}>
                     <button class="btn btn--sm primary" type="button" onClick={() => openEditor()}>
@@ -688,7 +688,7 @@ export function CloudWorkersPage() {
                   each={profiles()}
                   fallback={
                     <Switch>
-                      <Match when={editableConfig()}>
+                      <Match when={configSave.config()}>
                         <SettingsEmpty message={t("cloudWorkersPage.empty")} />
                       </Match>
                       <Match when={configProjection.read().state.configLoading}>

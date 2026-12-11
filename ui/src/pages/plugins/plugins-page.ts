@@ -105,6 +105,7 @@ export function createPluginsPage(options: {
     pathname: () => routeData?.location.pathname,
     accessBlockedReason,
     setMessage,
+    setPageNotice: (pageNotice) => setState({ pageNotice }),
     publish,
   });
   const help = createPluginHelp(context);
@@ -140,6 +141,11 @@ export function createPluginsPage(options: {
   const skillPreview = createPluginPreview(gateway);
   const mcpLogin = createPluginMcpLogin(gateway, {
     getDetail: () => state.detail,
+    list: {
+      accounts: (pluginId) =>
+        state.result?.plugins.find((plugin) => plugin.id === pluginId)?.mcpAuth,
+      refresh: () => refreshCatalog(),
+    },
     getName: (pluginId) => state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name,
     refresh: showDetails,
     setMessage,
@@ -153,6 +159,7 @@ export function createPluginsPage(options: {
     publish,
   );
   let write: Promise<boolean> | undefined;
+  let credentialFeedback: Parameters<typeof runtime.flushFormChanges>[0];
   const patch = (path: Array<string | number>, value: unknown): boolean => {
     if (!canEditConfig()) {
       return false;
@@ -164,7 +171,7 @@ export function createPluginsPage(options: {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      write = runtime.flushFormChanges();
+      write = runtime.flushFormChanges(credentialFeedback);
     }
     return true;
   };
@@ -189,14 +196,16 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        // Awaited writes and discards can settle before the presentation catches up.
-        get saveError() {
-          return runtime.state.lastError;
-        },
-        onDiscard: () => runtime.discardFormValue(field.path),
-        onCommit: async (path, value) => {
+        onDiscard: (reportFailure) => runtime.discardFormValue(field.path, reportFailure),
+        onCommit: async (path, value, reportFailure) => {
           const previous = write;
-          const accepted = field.onPatch(path, value);
+          credentialFeedback = reportFailure;
+          let accepted: ReturnType<typeof field.onPatch>;
+          try {
+            accepted = field.onPatch(path, value);
+          } finally {
+            credentialFeedback = undefined;
+          }
           // Nested drafts may accept an edit without publishing a complete value.
           // Only the flush captured by this edit can acknowledge its persistence.
           return accepted !== false && write && write !== previous ? write : false;
@@ -247,6 +256,7 @@ export function createPluginsPage(options: {
     },
     onError: (error) => {
       setState({ error: formatUiError(error) });
+      consumePromptLink();
       if (surface === "settings" && !details.inspection.receipt()) {
         void showDetails(activeRoutePluginId());
       }
@@ -425,6 +435,7 @@ export function createPluginsPage(options: {
       void refreshCatalog();
     }
     ensureInitialData();
+    consumePromptLink();
   }
 
   function applyRouteData(data: PluginsRouteData, refreshInventory: boolean) {
@@ -453,6 +464,7 @@ export function createPluginsPage(options: {
             : installedPluginDetailTabFromHash(data.location.hash),
       });
     }
+    consumePromptLink();
     if (readAccess === false) {
       return;
     }
@@ -467,6 +479,12 @@ export function createPluginsPage(options: {
       void refreshCatalog(gateway.client, inventory);
     }
     ensureInitialData(refreshInventory && !inventory);
+  }
+
+  function consumePromptLink() {
+    if (surface === "discovery" && (state.result || state.error || readAccess === false)) {
+      void promptLaunch.consumePublishedLink(routeData?.location, activeRoutePluginId());
+    }
   }
 
   function invalidateRequests(invalidateCatalog: boolean, retirePresentation = true) {
@@ -510,6 +528,7 @@ export function createPluginsPage(options: {
       icons.installed.reset();
     }
     setState({ result, messages: consent.reconcileInstallMessages(result) });
+    consumePromptLink();
     discovery.inventoryChanged();
     // Installed identity needs reconciliation; an uninstalled catalog read stays independent.
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;

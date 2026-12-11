@@ -4,6 +4,12 @@ import OpenClawProtocol
 /// Pure grouping/filtering shared by the Apple sessions sidebars. Kept UI-free
 /// so pin/search/ordering rules stay unit-testable across macOS and iOS.
 public enum ChatSessionSidebarModel {
+    static func isSidebarRun(_ key: String) -> Bool {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = key.split(separator: ":")
+        return key.hasPrefix("subagent:") || (parts.count >= 4 && parts[0] == "agent" && parts[2] == "subagent")
+    }
+
     enum ActivityKind: Equatable, Sendable {
         case attention, running, queued, failed, finished, idle, unknown
     }
@@ -221,6 +227,7 @@ public enum ChatSessionSidebarModel {
         lineageRootKey: String? = nil,
         childMembership: [String: [String]] = [:],
         allowedAgentIDs: Set<String>? = nil,
+        placesFamilies: Bool = false,
         now: Date = .now) -> [Section]
     {
         let identity: (OpenClawChatSessionEntry) -> String = { row in
@@ -300,6 +307,14 @@ public enum ChatSessionSidebarModel {
             #else
             return sections
             #endif
+        }
+        if placesFamilies {
+            return self.familySections(
+                visible,
+                homeKeys: [mainSessionKey, resolvedMainSessionKey],
+                groups: groups,
+                pinnedOrder: pinnedOrder,
+                includeEmptyGroups: includeEmptyGroups)
         }
         // Explicit pin and category placement takes precedence over ancestry.
         let pinnedRows = visible.filter { $0.pinned == true }
@@ -413,7 +428,7 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    private static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
+    static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
         let status = session.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isQueued = status == "queued"
         let isRunning = !isQueued &&
@@ -468,10 +483,11 @@ public enum ChatSessionSidebarModel {
         }
         var session = scopedSessions[index]
         let candidate = OpenClawChatSessionObserverDigest(digest)
-        let activeRunIds = self.normalizedActiveRunIds(session.activeRunIds)
         guard self.isRunning(session),
               let runId = ChatPayloadDecoding.trimmedNonEmptyString(candidate.runId),
-              activeRunIds.contains(runId)
+              session.activeRunIds?.contains(where: {
+                  ChatPayloadDecoding.trimmedNonEmptyString($0) == runId
+              }) == true
         else { return scopedSessions }
 
         if let previous = session.observerDigest,

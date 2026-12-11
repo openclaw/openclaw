@@ -10,17 +10,16 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import type { AssistantMessage } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import { SessionManager, type AgentSession } from "../../sessions/index.js";
 import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
 
 const hoisted = vi.hoisted(() => ({
   installContextEngineLoopHook: vi.fn(),
@@ -57,9 +56,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
   return {
     activeSession,
     attempt: {
-      config: {
-        agents: { defaults: { compaction: { midTurnPrecheck: { enabled: true } } } },
-      },
+      config: {},
       contextTokenBudget: 1_024,
       model: { api: "anthropic-messages", contextWindow: 2_048 },
       modelId: "model-1",
@@ -69,7 +66,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
-    getCompactionReplayEnabled: () => false,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
@@ -144,46 +140,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
     for (const { callback } of completed) {
       callback(1);
     }
-  });
-
-  it("tracks mid-turn requests and restores attempt-local transforms", async () => {
-    const input = createInput();
-    const originalTransform = input.activeSession.agent.transformContext;
-    const guards = installEmbeddedAttemptContextGuards(input as never);
-    const request = {
-      context: { messages: [{ role: "user" as const, content: "x".repeat(8_000), timestamp: 1 }] },
-    };
-    input.activeSession[agentSessionDeferThresholdCompaction] = true;
-    await expect(
-      guards.checkMidTurnPrecheck({
-        context: { messages: [{ role: "user", content: "x".repeat(3_200), timestamp: 1 }] },
-      }),
-    ).resolves.toBeLessThan(1_024);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-    await expect(guards.checkMidTurnPrecheck(request)).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()?.promptBudgetBeforeReserve).toBe(1_024);
-    input.activeSession[agentSessionDeferThresholdCompaction] = false;
-    await expect(guards.checkMidTurnPrecheck(request)).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
-      route: "compact_only",
-      promptBudgetBeforeReserve: 960,
-    });
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-
-    const messages: AgentMessage[] = [
-      { role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 },
-    ];
-    await input.activeSession.agent.transformContext?.(messages, new AbortController().signal);
-    expect(hoisted.invalidateComputerFrameIfMissing).toHaveBeenCalledWith({
-      contextEpoch: input.computerContextEpoch,
-      imagesBlocked: false,
-      messages,
-    });
-
-    const removeToolResultGuard = hoisted.installToolResultContextGuard.mock.results[0]?.value;
-    guards.remove();
-    expect(input.activeSession.agent.transformContext).toBe(originalTransform);
-    expect(removeToolResultGuard).toHaveBeenCalledOnce();
   });
 
   it("hydrates current images and their failure notice before context transforms", async () => {
@@ -263,33 +219,83 @@ describe("installEmbeddedAttemptContextGuards", () => {
     expect(removeLoopHook).toHaveBeenCalledOnce();
   });
 
-  it("bounds the result a prior afterToolCall hook returned and spills it", async () => {
+  it("prices tool-loop assembly from the provider-measured request and reports the engine's request", () => {
+    // Budget pricing reads only the agent's tool list from the session.
+    const activeSession = {
+      agent: { transformContext: undefined, state: { tools: [] } },
+    } as unknown as AgentSession;
+    const input = createInput({
+      activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+      activeSession,
+      getSystemPrompt: () => "system",
+    });
+    input.attempt = { ...input.attempt, runId: "guards-run", model: cacheModel } as never;
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    const loop = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    const user = { role: "user" as const, content: "go", timestamp: 1 };
+    const reply = assistant("reply");
+    const measured = {
+      ...reply,
+      usage: {
+        ...reply.usage,
+        input: 900,
+        output: 100,
+        totalTokens: 1_000,
+        contextUsage: { state: "available" as const, promptTokens: 900, totalTokens: 1_000 },
+      },
+    };
+
+    expect(loop.getAssemblyBudget([user])).toMatchObject({
+      contextWindowTokens: 1_024,
+      reserveTokens: 64,
+      source: "transcript_estimate",
+      compactionDeclined: false,
+    });
+    const budget = loop.getAssemblyBudget([
+      user,
+      measured,
+      makeTextToolResult("t1", "read", "ok", false, 2),
+    ]);
+    expect(budget).toMatchObject({ source: "provider_context_usage", measuredTokens: 1_000 });
+    expect(budget.promptTokens).toBeGreaterThan(1_000);
+    declineEngineCompaction("guards-run");
+    try {
+      expect(loop.getAssemblyBudget([user]).compactionDeclined).toBe(true);
+    } finally {
+      clearBoundaryMaintenance("guards-run");
+    }
+
+    expect(guards.engineRequestedCompaction()).toBe(false);
+    loop.onCompactionRequest(true);
+    expect(guards.engineRequestedCompaction()).toBe(true);
+    loop.onCompactionRequest(false);
+    expect(guards.engineRequestedCompaction()).toBe(false);
+  });
+
+  it("spills bounded results where the attempt's read tool can open them", async () => {
     const huge = `${"row\n".repeat(30_000)}LAST`;
-    const previous = vi.fn(async () => ({ content: [{ type: "text" as const, text: huge }] }));
-    const spillOwner = { agentId: "main", sessionKey: randomUUID() };
+    const spillOwner = { agentId: "main", sessionId: randomUUID() };
     const input = createInput({
       spillOwner,
       sessionManager: guardSessionManager(SessionManager.inMemory(), {
         contextWindowTokens: 200_000,
       }),
     });
-    Object.assign(input.activeSession.agent, { afterToolCall: previous });
 
     const guards = installEmbeddedAttemptContextGuards(input as never);
-    const update = await input.activeSession.agent.afterToolCall?.({
-      result: { content: [{ type: "text", text: "small" }], details: {} },
-    } as never);
+    const bounded = await boundSessionToolResult(input.sessionManager, {
+      content: [{ type: "text", text: huge }],
+      details: {},
+    });
     guards.remove();
 
-    const text = update?.content?.[0]?.type === "text" ? update.content[0].text : "";
-    const spill = isRecord(update?.details) ? update.details.spill : undefined;
+    const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
+    const spill = isRecord(bounded.details) ? bounded.details.spill : undefined;
     const path = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
     onTestFinished(() => rm(path, { force: true }));
-    expect(previous).toHaveBeenCalledOnce();
     expect(text.length).toBeLessThan(huge.length);
     expect(text).toMatch(/LAST$/u);
     expect(text).toContain(`Full output: ${path}`);
-    expect(input.activeSession.agent.afterToolCall).toBe(previous);
     const root = await mkdtemp(nodePath.join(tmpdir(), "spill-hook-workspace-"));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const read = createCoreCodingTools({
@@ -307,9 +313,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
     }).find((tool) => tool.name === "read")!;
     const page = await read.execute("read-bounded-spill", { path, offset: 2, limit: 2 });
     expect(JSON.stringify(page.content)).toContain("row");
-    expect(await boundSessionToolResult(input.sessionManager, page, { owner: spillOwner })).toBe(
-      page,
-    );
+    expect(await boundSessionToolResult(input.sessionManager, page)).toBe(page);
   });
 
   it("does not inspect providers when attempt configuration is absent", () => {

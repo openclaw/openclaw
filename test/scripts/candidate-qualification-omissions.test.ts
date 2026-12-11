@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -17,6 +17,68 @@ import { readFixtureJson } from "./z0632-fixtures.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const workflow = readWorkflow(".github/workflows/full-release-validation.yml");
 const targetSha = "a".repeat(40);
+
+it.each([
+  { reuseStatus: 3, workflowStatus: 91 },
+  { reuseStatus: 1, workflowStatus: 1 },
+  { reuseStatus: 4, workflowStatus: 4 },
+])(
+  "only starts fresh CI dispatch on a reuse miss (exit $reuseStatus)",
+  ({ reuseStatus, workflowStatus }) => {
+    const root = tempDirs.make("waived-normal-ci-reuse-");
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "node"),
+      `#!/bin/sh\ncase "$*" in *--waiver-only*) exit 3;; esac\nexit ${reuseStatus}\n`,
+      { mode: 0o755 },
+    );
+    const calls = join(root, "calls");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+case "$1:$2" in
+  api:*/commits/*) echo "$PARENT_WORKFLOW_SHA" ;;
+  api:*/actions/workflows/ci.yml) echo 11 ;;
+  workflow:run) printf '%s\n' "$3" > "$CALLS"; exit 91 ;;
+  *) exit 92 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const run = String(step("normal_ci", "Dispatch CI").run)
+      .replaceAll(
+        "${{ fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}",
+        "false",
+      )
+      .replaceAll("${{ needs.resolve_target.outputs.target_version }}", "2026.9.23");
+    const result = spawnSync("bash", ["-e", "-c", run], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: {
+        ...workflowEnv(),
+        PATH: bin + delimiter + process.env.PATH,
+        CALLS: calls,
+        GITHUB_WORKSPACE: root,
+        GITHUB_STEP_SUMMARY: join(root, "summary"),
+        CHILD_EVIDENCE_REUSE: "true",
+        CHILD_WORKFLOW_KIND: "ci",
+        CHILD_WORKFLOW_REF: "release-ci/fixture",
+        PARENT_WORKFLOW_SHA: "b".repeat(40),
+        GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN: "HTTP 5[0-9][0-9]",
+        TARGET_REF: targetSha,
+      },
+    });
+    expect(result.status, result.stderr).toBe(workflowStatus);
+    if (reuseStatus === 3) {
+      expect(readFileSync(calls, "utf8").trim()).toBe("ci.yml");
+    } else {
+      expect(result.stderr).toContain("refusing fresh dispatch");
+      expect(() => readFileSync(calls)).toThrow(/ENOENT/u);
+    }
+  },
+);
 const contextRef = "release/2026.9.7";
 // The workflow verifies this descriptor before the request and dispatch steps.
 const qualificationAdmission = JSON.stringify({ runId: "55", runAttempt: 1 });

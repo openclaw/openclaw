@@ -113,7 +113,8 @@ and launch options, activation cooldown, all three public opt-outs, and retentio
 of the working node when a candidate is malformed. A same-state Gateway/node
 case confirms that the Gateway process, configuration, and global installation
 stay unchanged while the node activates its private runtime. A separate cell
-runs the published `openclaw@2026.9.4` updater against the candidate.
+runs the published `openclaw@2026.9.4` updater against the candidate; set
+`OPENCLAW_NODE_UPDATE_PUBLISHED_DRIVER` to use another published version.
 
 A legacy-plugin case returns from its command while a child keeps running,
 then proves that a missing idle-work callback blocks activation both during
@@ -431,8 +432,8 @@ updater-owned restart. Both modes require a clean `doctor --lint --json` report.
 
 Schema snapshots record both published `userVersion` and applied `contentVersion`
 in `schema-before.json` and `schema-after.json`. The lane compares applied content
-with the candidate package's schema constants. Since #141109, shared-state
-publication can lag completed migrations by the legacy updater's five-minute
+with the candidate package's schema constants. Shared-state publication
+can lag completed migrations by the legacy updater's five-minute
 terminal grace period; requiring the published number immediately would reject a
 healthy upgrade. Agent schemas still use their published version. The observer
 opens databases read-only and never triggers migrations or publication. See

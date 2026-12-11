@@ -25,8 +25,8 @@ export function SidebarListGroup(props: {
             </span>
           </span>
           <span class="sidebar-recent-sessions__label-text">{props.label}</span>
-          {props.indicator}
         </button>
+        {props.indicator}
       </div>
       <Show when={props.open}>{props.children}</Show>
     </div>

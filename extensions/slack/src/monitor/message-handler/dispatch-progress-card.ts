@@ -116,7 +116,9 @@ export function createSlackDraftProgressCardRuntime(params: {
     status: Exclude<DraftProgressCardState, "working">,
     options: { snapshot?: ChannelProgressDraftCompositorSnapshot; postIfMissing?: boolean } = {},
   ): Promise<boolean> => {
-    if (!params.draftStream || !params.enabled) {
+    // A native turn has no draft card; it posts one only as the terminal
+    // line for a native card Slack left in its running state.
+    if (!params.draftStream || (!params.enabled && !options.postIfMissing)) {
       return false;
     }
     await params.draftStream.dropDetachedMessages();

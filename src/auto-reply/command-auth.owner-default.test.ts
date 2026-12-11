@@ -78,6 +78,24 @@ describe("senderIsOwner only reflects explicit owner authorization", () => {
     ],
     ["owner match", discordConfig(["456"]), sender("456"), { senderIsOwner: true }],
     [
+      "account-qualified owner match",
+      discordConfig(["account:discord:primary:456"]),
+      sender("456", { AccountId: "PRIMARY" }),
+      { senderIsOwner: true },
+    ],
+    [
+      "account-qualified owner excludes another account",
+      discordConfig(["account:discord:primary:456"]),
+      sender("456", { AccountId: "secondary" }),
+      { senderIsOwner: false },
+    ],
+    [
+      "global owner still spans accounts",
+      discordConfig(["discord:456"]),
+      sender("456", { AccountId: "secondary" }),
+      { senderIsOwner: true },
+    ],
+    [
       "wildcard is not ownership",
       discordConfig(["*"]),
       sender("anyone"),

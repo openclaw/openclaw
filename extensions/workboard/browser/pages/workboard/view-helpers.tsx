@@ -36,10 +36,11 @@ export type BoardAutomationState = { jobId: string } & (
 );
 
 export type WorkboardProps = {
+  getRecoveryStorage?: () => ControlUiHost["recoveryStorage"];
   heading?: JSX.Element;
   scopeControl?: () => JSX.Element;
   revision?: number;
-  pageError?: string | null;
+  initialError?: string;
   overlayOpen?: boolean;
   presented?: boolean;
   detailBoardAutomation?: BoardAutomationState;
@@ -51,13 +52,13 @@ export type WorkboardProps = {
   canModelOverride?: boolean;
   agentsList: WorkboardAgentsList | null;
   defaultAgentId?: string | null;
-  sessions: GatewaySessionRow[];
+  sessions: ReadonlyMap<string, GatewaySessionRow>;
   sessionResolution?: WorkboardSessionResolution;
   scopeAgentId?: string | null;
   onClearAgentScope?: () => void;
   showAgentFilter?: boolean;
   onOpenSession: ControlUiHost["sessions"]["open"];
-  onBoardFilterChange?: (boardFilter: string) => void;
+  onNavigate?: (boardFilter: string, cardId?: string) => void;
   onNewBoard?: () => void;
   onRequestUpdate?: () => void;
 };
@@ -199,13 +200,6 @@ export function refreshStatusLabel(state: WorkboardUiState) {
   return state.lastRefreshError ? t("workboard.refreshError") : "";
 }
 
-export function workboardErrorMessage(
-  state: Pick<WorkboardUiState, "error" | "lastRefreshError">,
-  pageError?: string | null,
-) {
-  return state.error ?? pageError ?? state.lastRefreshError;
-}
-
 export function canMutate(workboard: WorkboardProps): boolean {
   return workboard.canWrite !== false && workboardMutationsReady(getWorkboardState(workboard.host));
 }
@@ -285,8 +279,41 @@ export function matchesCardQuery(card: WorkboardCard, search: string): boolean {
     .some((value) => value.toLowerCase().normalize("NFC").includes(query));
 }
 
-export function isWorkboardSessionChoice(session: GatewaySessionRow): boolean {
-  if (session.archived || isReservedSessionKey(session.key)) {
+export function workboardSessionName(
+  session:
+    | {
+        key: string;
+        label?: string;
+        displayName?: string;
+        derivedTitle?: string;
+      }
+    | null
+    | undefined,
+): string | undefined {
+  if (!session) {
+    return undefined;
+  }
+  for (const title of [session.label, session.displayName, session.derivedTitle]) {
+    const name = title?.trim();
+    if (name && name !== session.key) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+export function workboardLinkedSessionTitle(session: Parameters<typeof workboardSessionName>[0]) {
+  return (
+    workboardSessionName(session) ??
+    t(session ? "workboard.untitledSession" : "workboard.linkedSession")
+  );
+}
+
+export function isWorkboardSessionChoice(
+  session: GatewaySessionRow,
+  alreadyLinked: boolean,
+): boolean {
+  if ((!alreadyLinked && session.archived) || isReservedSessionKey(session.key)) {
     return false;
   }
   const raw = [session.key, session.label, session.displayName]
@@ -306,7 +333,7 @@ export function workboardScopeSessionChoices(
     choices.set(session.key, session.label || session.derivedTitle || session.key);
   }
   for (const session of roster) {
-    if (isWorkboardSessionChoice(session)) {
+    if (isWorkboardSessionChoice(session, false)) {
       choices.set(
         session.key,
         session.displayName || session.label || choices.get(session.key) || session.key,

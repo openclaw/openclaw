@@ -545,6 +545,7 @@ it.each(dispatchCases)(
                 : {}),
             },
             thinkLevel: "off",
+            thinking: { kind: "resolved", level: "off" },
             apiKeyInfo: preparedAuth
               ? { apiKey: sourceApiKey, source: "fixture", mode: "api-key" }
               : null,
@@ -825,7 +826,7 @@ it.each(dispatchCases)(
             expect(outcome.error).toBeInstanceOf(Error);
             expect(outcome.error).toMatchObject({
               message:
-                "failed to hydrate 1 structured image attachment(s) for plugin harness input",
+                "failed to hydrate 1 structured image attachment(s) for plugin harness input (no image available from source)",
             });
             expect(runAttempt).not.toHaveBeenCalled();
             return;

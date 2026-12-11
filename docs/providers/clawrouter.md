@@ -126,8 +126,7 @@ progress narration, Activity recaps, Side chat, and composer predictions:
 
 OpenClaw selects it only when your key's model catalog lists it. Other vendors,
 and keys without that grant, keep the behavior of having no automatic utility
-model. GPT-6 Luna is text-only through ClawRouter, so Side chat questions with
-images need an image-capable `utilityModel`. An explicit `utilityModel`, or
+model. An explicit `utilityModel`, or
 `""` to disable utility routing, always wins.
 
 ## Decision models
@@ -248,6 +247,26 @@ APIs. Leave batch API indexing disabled. If you set
 vectors of any other size. Omit it for the model's native size. A forbidden or
 unknown model fails with the router's HTTP error; `fallback: "none"` prevents
 cross-provider recovery. These settings do not add image or audio embeddings.
+
+For native Bedrock text embeddings, select the exact `bedrock/<upstream-model>`
+catalog identity, such as `bedrock/amazon.titan-embed-text-v2:0`. The bridge
+requires a recent proxy-key catalog with the `aws-bedrock` provider, `embed_text`
+endpoint, POST `/model/${model}/invoke` route and matching `aws_bedrock.invoke`
+formats. The selected model must have only the embedding capability and match
+its declared upstream identity. Native and manifest calls use that same model;
+manifest calls include it as `pathParams.model`.
+
+Only the nine qualified Titan text, Cohere, Nova and Marengo identities are
+accepted. Profile prefixes are exact: the qualified Marengo 2.7 identity includes
+`us.`, while an undeclared regional profile, custom alias or Titan image model
+does not inherit permission. A simultaneous OpenAI-format offer cannot replace
+the Bedrock contract. These restrictions apply to routed memory embeddings;
+direct Amazon Bedrock configuration keeps its existing behavior.
+
+The router key remains the only credential sent. Missing keys do not fall back
+to AWS credentials or signing. The bridge rejects stale or foreign catalog scope,
+oversized requests, malformed vectors and partial batches without replaying a
+paid request. It forwards observed usage without inventing token counts or prices.
 
 See [Memory search](/concepts/memory-search) and
 [embedding dimensions](/reference/memory-config#provider-specific-config).
@@ -391,9 +410,10 @@ describes protocol support only. A catalog model is advertised for chat when:
 A model can declare optional `input` modalities (`["text"]` or `["text", "image"]`).
 A valid declaration takes precedence over built-in modality inference: explicit
 text-only models never gain image support from their names. Malformed declarations
-are treated as text-only. When `input` is absent, OpenClaw retains its existing
-family inference and recognizes exact known native OpenAI image-capable models;
-unknown model names do not inherit image support from a new GPT generation prefix.
+are treated as text-only. When `input` is absent, the row takes `input` and
+reasoning from the bundled first-party catalog row with the same upstream model id
+and API. A model with no such row is text-only and non-reasoning unless the router
+lists its reasoning efforts; OpenClaw never infers capabilities from model names.
 
 OpenAI Responses and Anthropic Messages rows also receive the model facts that
 the bundled OpenAI and Anthropic catalogs declare for the same upstream model id
@@ -411,7 +431,8 @@ Successful catalog responses, including an empty granted-model list, are reused
 for one hour per endpoint and resolved credential. Ordinary model-list reads
 serve retained inventory while expired data refreshes in the background. Use
 **Refresh** in Models to discover changes immediately; explicit refresh bypasses
-the response cache. A model that needs a new wire protocol requires plugin
+the response cache. The next turn rechecks the refreshed offer for the same
+endpoint and credential. A model that needs a new wire protocol requires plugin
 support first. Cached inventory is not authorization: ClawRouter checks current
 grants and budgets when a model request is dispatched.
 

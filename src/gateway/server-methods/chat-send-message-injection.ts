@@ -16,8 +16,11 @@ import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js"
 import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch-from-config.audit.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { hasInboundAudio } from "../../auto-reply/reply/inbound-media.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
-import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/message-injection-authority.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
+import {
+  MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
+} from "../../auto-reply/reply/message-injection-authority.js";
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
@@ -119,7 +122,7 @@ export function createChatSendMessageInjectionStarter(params: {
   userTurnTranscriptRecorder: NonNullable<
     ReplyBackendQueueMessageOptions["userTurnTranscriptRecorder"]
   >;
-  replaceQuestion?: (assertCurrent: () => void) => Promise<void>;
+  replaceQuestion?: () => void;
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -155,10 +158,8 @@ export function createChatSendMessageInjectionStarter(params: {
       assertCurrent,
     });
     let handedOff = false;
-    let questionReplacement: Promise<void> | undefined;
     let join: Awaited<ReturnType<typeof prepareReplyMessageContinuation>> | undefined;
-    const release = async () => {
-      await questionReplacement;
+    const release = () => {
       if (join?.kind === "prepared") {
         join.release();
       }
@@ -170,11 +171,12 @@ export function createChatSendMessageInjectionStarter(params: {
           delivery.assertCurrent();
           return true;
         } catch (error) {
-          if (!(error instanceof MessageInjectionTargetUnavailableError)) {
+          const policyMismatch = error instanceof MessageInjectionPolicyMismatchError;
+          if (!policyMismatch && !(error instanceof MessageInjectionTargetUnavailableError)) {
             throw error;
           }
           params.logGateway.warn(rejectionMessage, {
-            reason: "terminal-delivery-unavailable",
+            reason: policyMismatch ? error.reason : "terminal-delivery-unavailable",
             runId: clientRunId,
             activeRunId: target.runId,
             sessionKey,
@@ -277,7 +279,10 @@ export function createChatSendMessageInjectionStarter(params: {
       } catch (error) {
         assertCurrent();
         params.logGateway.warn(rejectionMessage, {
-          reason: "terminal-delivery-unavailable",
+          reason:
+            error instanceof MessageInjectionPolicyMismatchError
+              ? error.reason
+              : "terminal-delivery-unavailable",
           runId: clientRunId,
           activeRunId: target.runId,
           sessionKey,
@@ -327,7 +332,7 @@ export function createChatSendMessageInjectionStarter(params: {
           currentInboundContext: p.replyToId
             ? undefined
             : {
-                text: buildInboundUserContextPrefix(ctx, resolveEnvelopeFormatOptions(cfg), entry),
+                text: buildInboundUserContext(ctx, resolveEnvelopeFormatOptions(cfg), entry).text,
               },
           canAdmit: () => {
             admissionRefused = !canAdmit();
@@ -364,17 +369,15 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {
-                  if (accepted) {
+                  if (accepted && !params.abortSignal.aborted) {
                     // Admit the actual message before waking the waiting tool.
-                    questionReplacement = replaceQuestion(() => {
-                      assertCurrent();
-                      preparedJoin?.read();
-                      delivery.assertCurrent();
-                    }).catch(() => {
+                    try {
+                      replaceQuestion();
+                    } catch {
                       params.logGateway.warn(
                         "Could not replace the pending question with chat input.",
                       );
-                    });
+                    }
                   }
                 },
               }
@@ -415,7 +418,7 @@ export function createChatSendMessageInjectionStarter(params: {
       return admissionRefused ? undefined : attempt;
     } finally {
       if (!handedOff) {
-        await release();
+        release();
       }
     }
   };
