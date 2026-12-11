@@ -76,6 +76,7 @@ type MediaAuthorization = {
 };
 
 type TelegramMediaGroupInput = MediaAuthorization & {
+  warnInChat: boolean;
   ctx: TelegramContext;
   msg: Message;
   storeAllowFrom: string[];
@@ -323,11 +324,15 @@ export function createTelegramInboundMedia({
     return "process";
   };
 
-  const sendMediaWarning = (
-    warning: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec" | "msg">,
+  const sendMediaWarning = async (
+    warning: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec" | "msg" | "warnInChat">,
+    disposition: TelegramGroupMediaDisposition,
     text: string,
-  ) =>
-    withTelegramApiErrorLogging({
+  ) => {
+    if (!warning.warnInChat || disposition === "silent-ingest") {
+      return;
+    }
+    await withTelegramApiErrorLogging({
       operation: "sendMessage",
       runtime,
       fn: () =>
@@ -339,6 +344,7 @@ export function createTelegramInboundMedia({
           },
         }),
     }).catch(() => {});
+  };
 
   const processMediaGroup = async (entry: BufferedMediaGroupEntry) => {
     try {
@@ -445,10 +451,11 @@ export function createTelegramInboundMedia({
           skippedCount++;
         }
       }
-      if (skippedCount > 0 && mediaDisposition !== "silent-ingest") {
+      if (skippedCount > 0) {
         const verb = skippedCount === 1 ? "was" : "were";
         await sendMediaWarning(
           { ...entry, ...primary, chatId: primary.msg.chat.id },
+          mediaDisposition,
           `⚠️ Received ${allMedia.length - skippedCount} of ${entry.messages.length} ${resolveAlbumMediaNoun(albumMediaKinds)} — ${skippedCount} could not be fetched and ${verb} skipped.`,
         );
       }

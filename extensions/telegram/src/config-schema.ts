@@ -81,6 +81,7 @@ const TelegramCapabilitiesSchema = z.union([
     .strict(),
 ]);
 const TelegramErrorPolicySchema = z.enum(["always", "once", "silent"]).optional();
+const TelegramMediaWarningsSchema = z.enum(["chat", "agent"]).optional();
 const TelegramTopicSchema = z
   .object({
     requireMention: z.boolean().optional(),
@@ -94,6 +95,7 @@ const TelegramTopicSchema = z
     systemPrompt: z.string().optional(),
     agentId: z.string().optional(),
     errorPolicy: TelegramErrorPolicySchema,
+    mediaWarnings: TelegramMediaWarningsSchema,
   })
   .strict();
 
@@ -104,6 +106,7 @@ const TelegramGroupSchema = buildGroupEntrySchema({
   groupPolicy: GroupPolicySchema.optional(),
   topics: z.record(z.string(), TelegramTopicSchema.optional()).optional(),
   errorPolicy: TelegramErrorPolicySchema,
+  mediaWarnings: TelegramMediaWarningsSchema,
 });
 
 // Root and per-account config share this exact group schema in published declarations.
@@ -139,6 +142,7 @@ const TelegramDirectSchema = z
       .record(z.string(), TelegramTopicSchema.omit({ requireMentionInBotThreads: true }).optional())
       .optional(),
     errorPolicy: TelegramErrorPolicySchema,
+    mediaWarnings: TelegramMediaWarningsSchema,
     requireTopic: z.boolean().optional(),
     autoTopicLabel: AutoTopicLabelSchema,
   })
@@ -261,6 +265,7 @@ const TelegramAccountSchemaBase = z
     linkPreview: z.boolean().optional(),
     silentErrorReplies: z.boolean().optional(),
     errorPolicy: TelegramErrorPolicySchema,
+    mediaWarnings: TelegramMediaWarningsSchema,
     apiRoot: z.string().url().optional(),
     trustedLocalFileRoots: z
       .array(z.string())

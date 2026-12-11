@@ -296,6 +296,88 @@ describe("createTelegramBot channel_post media", () => {
   );
 
   it.each([
+    ["global agent", 196532, "agent", undefined, undefined, undefined, true, false],
+    ["account agent", 196533, "chat", "agent", undefined, undefined, false, false],
+    ["group restores chat", 196534, "agent", "agent", "chat", undefined, false, true],
+    ["topic selects agent", 196535, "chat", "chat", "chat", "agent", true, false],
+  ] as const)(
+    "routes media warnings with %s while preserving the agent notice",
+    async (_name, messageId, root, account, group, topic, oversize, warnInChat) => {
+      setTelegramConfig({
+        mediaWarnings: root,
+        accounts: {
+          staff: {
+            ...(account ? { mediaWarnings: account } : {}),
+            groupPolicy: "open",
+            groups: {
+              "-100456": {
+                requireMention: false,
+                mediaWarnings: group,
+                topics: { "42": { mediaWarnings: topic } },
+              },
+            },
+          },
+        },
+      });
+      saveRemoteMedia.mockRejectedValueOnce(
+        oversize
+          ? new MediaFetchError("max_bytes", "payload exceeds maxBytes")
+          : new MediaFetchError("fetch_failed", "download failed"),
+      );
+      await createTelegramBot({ accountId: "staff" });
+      await dispatchTelegramGroupPhoto({ messageId, topicId: 42, caption: "Staff photo" });
+      expect(sendMessageSpy).toHaveBeenCalledTimes(warnInChat ? 1 : 0);
+      if (warnInChat) {
+        expectTelegramDownloadWarning(messageId, undefined, groupChat.id);
+      }
+      expect(replySpy).toHaveBeenCalledOnce();
+      expectUnavailableMediaPayload(
+        "image",
+        "Staff photo",
+        oversize ? "[media unavailable: file exceeds 100MB limit]" : undefined,
+      );
+    },
+  );
+
+  it.each([
+    {
+      name: "DM selects agent over channel",
+      messageId: 196536,
+      config: { mediaWarnings: "chat", direct: { "1234": { mediaWarnings: "agent" } } },
+      accountId: undefined,
+      warnInChat: false,
+    },
+    {
+      name: "account DM restores chat over account and channel DM",
+      messageId: 196537,
+      config: {
+        mediaWarnings: "agent",
+        direct: { "1234": { mediaWarnings: "agent" } },
+        accounts: {
+          staff: { mediaWarnings: "agent", direct: { "1234": { mediaWarnings: "chat" } } },
+        },
+      },
+      accountId: "staff",
+      warnInChat: true,
+    },
+  ] as const)(
+    "honors direct peer precedence: $name",
+    async ({ messageId, config, accountId, warnInChat }) => {
+      setTelegramConfig({ dmPolicy: "open", allowFrom: ["*"], ...config });
+      saveRemoteMedia.mockRejectedValueOnce(new MediaFetchError("fetch_failed", "download failed"));
+      await createTelegramBot({ accountId });
+      await handleUpdate()(createTelegramPrivateMediaContext({ messageId, fileId: "dm-photo" }));
+      if (warnInChat) {
+        expectTelegramDownloadWarning(messageId);
+      } else {
+        expect(sendMessageSpy).not.toHaveBeenCalled();
+      }
+      expect(replySpy).toHaveBeenCalledOnce();
+      expectUnavailableMediaPayload("image");
+    },
+  );
+
+  it.each([
     ["topic enables group", false, true, true],
     ["topic disables group", true, false, false],
     ["unauthorized prefixed mention-optional command", true, undefined, false],
@@ -563,6 +645,7 @@ describe("createTelegramBot channel_post media", () => {
 
       expect(runtimeError).not.toHaveBeenCalled();
       expect(saveRemoteMedia).toHaveBeenCalledTimes(1);
+      expect(sendMessageSpy).not.toHaveBeenCalled();
       expect(replySpy).toHaveBeenCalledOnce();
     });
   });

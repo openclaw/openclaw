@@ -68,6 +68,8 @@ export type TelegramCustomCommand = {
   description: string;
 };
 
+type TelegramMediaWarnings = "chat" | "agent";
+
 export type TelegramAccountConfig = CommonChannelMessagingConfig<
   TelegramCapabilitiesConfig,
   string | number,
@@ -125,6 +127,7 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
     silentErrorReplies?: boolean;
     /** Controls outbound error reporting: always, once per cooldown window, or silent. */
     errorPolicy?: "always" | "once" | "silent";
+    mediaWarnings?: TelegramMediaWarnings;
     /** Custom Telegram Bot API root URL (e.g. "https://my-proxy.example.com" or a local Bot API server), not a /bot<TOKEN> endpoint. */
     apiRoot?: string;
     /** Trusted local filesystem roots for self-hosted Telegram Bot API absolute file_path values. */
@@ -146,6 +149,7 @@ export type TelegramTopicConfig = Omit<CommonChannelGroupConfig, "tools" | "tool
   agentId?: string;
   /** Controls outbound error reporting for this topic. */
   errorPolicy?: "always" | "once" | "silent";
+  mediaWarnings?: TelegramMediaWarnings;
 };
 
 export type TelegramGroupConfig = Omit<TelegramTopicConfig, "agentId"> &
@@ -172,6 +176,7 @@ export type TelegramDirectConfig = Omit<CommonChannelGroupConfig, "requireMentio
   requireTopic?: boolean;
   /** Controls outbound error reporting for this DM. */
   errorPolicy?: "always" | "once" | "silent";
+  mediaWarnings?: TelegramMediaWarnings;
   /** Auto-rename DM forum topics on first message using LLM. Default: true. */
   autoTopicLabel?: AutoTopicLabelConfig;
 };
