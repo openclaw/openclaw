@@ -123,8 +123,12 @@ impl TrayHandles {
                 && current.is_some()
                 && snapshot.runtime_path != current;
             let item = self.runtime_action.clone();
+            let app = self._tray.app_handle().clone();
             let _ = self._tray.app_handle().run_on_main_thread(move || {
-                let _ = item.set_enabled(enabled);
+                if item.is_enabled().ok() != Some(enabled) {
+                    let _ = item.set_enabled(enabled);
+                    crate::gateway_windows::refresh_settings(&app);
+                }
             });
         }
     }

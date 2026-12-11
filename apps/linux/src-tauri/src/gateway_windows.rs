@@ -2875,6 +2875,12 @@ fn local_settings_url(url: &Url) -> bool {
         && url.path() == "/gateways.html"
 }
 
+pub(crate) fn refresh_settings(app: &AppHandle) {
+    if let Some(view) = app.get_webview(SETTINGS) {
+        notify_profile_view(&view, &json!({}));
+    }
+}
+
 pub(crate) fn open_settings(app: &AppHandle) -> Result<(), String> {
     app.state::<GatewayWindows>()
         .routing
@@ -2883,9 +2889,7 @@ pub(crate) fn open_settings(app: &AppHandle) -> Result<(), String> {
         .explicit_selection();
     schedule_primary_refresh(app, "main");
     if let Some(window) = app.get_window(SETTINGS) {
-        if let Some(view) = app.get_webview(SETTINGS) {
-            notify_profile_view(&view, &json!({}));
-        }
+        refresh_settings(app);
         window
             .show()
             .map_err(|_| "Could not show Gateway settings.")?;
