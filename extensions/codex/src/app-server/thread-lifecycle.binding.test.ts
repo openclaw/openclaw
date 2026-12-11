@@ -2336,10 +2336,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
               ["gpt-5.6-sol", "v2"],
               ["gpt-6-sol", "v2"],
             ] as const
-          ).map(([model, multiAgentVersion]) => ({
-            ...createModelFixture(model),
-            multiAgentVersion,
-          })),
+          ).map(([model, multiAgentVersion]) =>
+            Object.assign(createModelFixture(model), { multiAgentVersion }),
+          ),
           nextCursor: null,
         };
       }
