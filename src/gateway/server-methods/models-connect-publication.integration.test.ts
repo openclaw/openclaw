@@ -1,5 +1,5 @@
 import { beforeAll, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import * as catalogNegotiation from "../../../packages/gateway-client/src/model-catalog-connect.js";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -191,25 +191,20 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
     expect(publications).toMatchObject(snapshot({ agentId: "alpha" }, [model("first")]));
     expect(publications[0]).not.toHaveProperty("revision");
     expect(publications[0]).not.toHaveProperty("unchanged");
-    // The production Node client does not offer receipts. Add only the optional
-    // connect field at its actual WebSocket send boundary for these fixtures.
-    const send = WebSocket.prototype.send;
+    const resolveCatalog = catalogNegotiation.resolveModelCatalogConnect;
     let knownRevision = "";
     const receiptClient = async (agentId: string) => {
-      using _ = vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (
-        this: WebSocket,
-        ...args: Parameters<typeof send>
-      ) {
-        if (typeof args[0] === "string") {
-          const frame = JSON.parse(args[0]);
-          if (frame.type === "req" && frame.method === "connect") {
-            frame.params.knownModelCatalogRevision = knownRevision;
-            args[0] = JSON.stringify(frame);
-          }
-        }
-        return Reflect.apply(send, this, args);
-      });
-      return await connect({ modelCatalog: { agentId } });
+      const modelCatalog = { agentId };
+      using _ = vi
+        .spyOn(catalogNegotiation, "resolveModelCatalogConnect")
+        .mockImplementation((params) =>
+          resolveCatalog(
+            params.modelCatalog === modelCatalog
+              ? { ...params, knownModelCatalogRevision: knownRevision }
+              : params,
+          ),
+        );
+      return await connect({ modelCatalog });
     };
     {
       await using prime = await receiptClient("alpha");
