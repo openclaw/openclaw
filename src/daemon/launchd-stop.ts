@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { resolveConfigPath } from "../config/paths.js";
+import { normalizeStateDirEnv, resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { loadGlobalRuntimeDotEnvFilesAsync } from "../infra/dotenv-global.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
@@ -40,22 +41,19 @@ import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import {
   LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
-  readLaunchAgentProgramArgumentsFromFile,
   resolveGeneratedEnvWrapperLayout,
 } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
   probeLaunchAgentState,
+  readCorrespondingLaunchAgentCommandForProbe,
   readLaunchAgentProgramArguments,
   readLaunchAgentRuntime,
   resolveLaunchAgentGatewayContext,
   resolveLaunchAgentGuiDomain,
   type LaunchAgentProbeResult,
 } from "./launchd-runtime.js";
-import {
-  resolveLaunchAgentEnvironmentReadOptions,
-  resolveLaunchAgentPlistPath,
-} from "./launchd-service-files.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { formatLine } from "./output.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
@@ -437,14 +435,11 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     probe.sourcePath && path.isAbsolute(probe.sourcePath) ? probe.sourcePath : undefined;
   const inferredHome = sourcePath ? inferHomeFromLaunchAgentPlistPath(sourcePath) : undefined;
   const plistReadEnv = inferredHome ? { ...serviceEnv, HOME: inferredHome } : serviceEnv;
-  const plistCommand = await (
-    sourcePath
-      ? readLaunchAgentProgramArgumentsFromFile(sourcePath, {
-          ...resolveLaunchAgentEnvironmentReadOptions(plistReadEnv, label),
-          generatedEnvironmentLabel: label,
-        })
-      : readLaunchAgentProgramArguments(serviceEnv)
-  ).catch(() => null);
+  const plistCommand = await readCorrespondingLaunchAgentCommandForProbe({
+    env: plistReadEnv,
+    label,
+    probe,
+  }).catch(() => null);
 
   const loadedEnv = probe.environment;
   const loadedArgs = probe.programArguments;
@@ -467,12 +462,27 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
 
   const jobEnv: NodeJS.ProcessEnv = {
     ...(inferredHome ? { HOME: inferredHome } : {}),
-    ...loadedEnv,
     ...plistCommand?.environment,
+    ...loadedEnv,
   };
   if (!jobEnv.HOME && serviceEnv.HOME) {
     jobEnv.HOME = serviceEnv.HOME;
   }
+  normalizeStateDirEnv(jobEnv);
+  const initialJobStateDir = resolveStateDir(jobEnv);
+  const stateEnvPath = path.join(initialJobStateDir, ".env");
+  const configEnvPath = path.join(
+    path.dirname(resolveConfigPath(jobEnv, initialJobStateDir)),
+    ".env",
+  );
+  await loadGlobalRuntimeDotEnvFilesAsync({
+    env: jobEnv,
+    stateEnvPath,
+    ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
+      ? {}
+      : { additionalEnvPaths: [configEnvPath] }),
+  }).catch(() => undefined);
+  normalizeStateDirEnv(jobEnv);
 
   const currentStateDir = normalizePathForCompare(resolveStateDir(serviceEnv));
   const serviceStateDir = normalizePathForCompare(resolveStateDir(jobEnv));
@@ -487,7 +497,7 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
   }
 
   const jobArgs =
-    plistCommand?.programArguments ?? unwrapLaunchAgentProgramArguments(loadedArgs, label);
+    unwrapLaunchAgentProgramArguments(loadedArgs, label) ?? plistCommand?.programArguments;
   const currentPort =
     (port !== undefined ? parseTcpPort(String(port)) : null) ??
     parseTcpPortFromArgs(process.argv) ??

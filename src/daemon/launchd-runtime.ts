@@ -337,6 +337,53 @@ export async function readCorrespondingLaunchAgentCommand(
   });
 }
 
+export async function readCorrespondingLaunchAgentCommandForProbe(params: {
+  env: GatewayServiceEnv;
+  label: string;
+  probe: Extract<LaunchAgentProbeResult, { state: "running" }>;
+  timeoutMs?: number;
+}): Promise<GatewayServiceCommandConfig | null> {
+  const { env, label, probe, timeoutMs = 5_000 } = params;
+  const plistPath =
+    probe.sourcePath && path.isAbsolute(probe.sourcePath)
+      ? probe.sourcePath
+      : resolveLaunchAgentPlistPath(env);
+  let rawPlist: Buffer;
+  try {
+    rawPlist = await fs.readFile(plistPath);
+  } catch {
+    return null;
+  }
+  const plist = await decodeLaunchdPlistMetadata(rawPlist, timeoutMs).catch(() => null);
+  if (!plist) {
+    return null;
+  }
+  const args = plist.ProgramArguments;
+  const environment = plist.EnvironmentVariables ?? {};
+  if (
+    probe.programArguments?.length &&
+    isStringArray(args) &&
+    !isDeepStrictEqual(args, probe.programArguments)
+  ) {
+    return null;
+  }
+  if (
+    probe.environment &&
+    isStringRecord(environment) &&
+    !isDeepStrictEqual(
+      withLaunchAgentEnvironmentMetadata(environment, probe.environment, label),
+      probe.environment,
+    )
+  ) {
+    return null;
+  }
+  return resolveLaunchAgentProgramArguments(plist, plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    generatedEnvironmentLabel: label,
+    timeoutMs,
+  });
+}
+
 export async function readLaunchAgentProgramArguments(
   env: GatewayServiceEnv,
   options?: GatewayServiceReadOptions,
