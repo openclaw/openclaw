@@ -364,6 +364,7 @@ const ConfigUiHintSchema = closedObject({
   // The placeholder describes an inherited default, not an example input.
   inheritedDefault: Type.Optional(Type.Boolean()),
   presentation: Type.Optional(Type.Literal("phone-number")),
+  directoryPicker: Type.Optional(stringLiteralUnion(["user", "group"])),
   itemTemplate: Type.Optional(Type.Unknown()),
 });
 
