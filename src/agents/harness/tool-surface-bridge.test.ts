@@ -157,11 +157,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     );
     runtimes.push(runtime);
     const surface = runtime.compactTools(tools(["read", "fixture_target"]));
-    const describe = expectDefined(
+    const describeTool = expectDefined(
       surface.tools.find((tool) => tool.name === "tool_describe"),
       "listed tool_describe",
     );
-    expect((await describe.execute("describe", { id: "read" })).details).toMatchObject({
+    expect((await describeTool.execute("describe", { id: "read" })).details).toMatchObject({
       gated: true,
       participation: { status: "requestable", tool: "tool_describe" },
     });
