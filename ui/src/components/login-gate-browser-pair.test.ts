@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { selectBrowserGatewayConnectAuth } from "../api/gateway-connect-plan.ts";
+import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
 import { createBrowserPairSession } from "../lib/browser-pair.ts";
 import { loadDeviceAuthToken, loadOrCreateDeviceIdentity } from "../lib/nodes/index.ts";
 // Preloaded so the gate's lazy card import resolves within one fake-timer settle.
@@ -546,17 +546,21 @@ describe("browser pairing", () => {
     await pair.start(url);
     await settle();
     expect(pair.onApproved).toHaveBeenCalledWith(url);
-    // The next connect selects the received token even though nothing was persisted.
-    const auth = selectBrowserGatewayConnectAuth(
-      { url, token: "", password: "", bootstrapToken: "" },
-      { role: "operator", deviceId: "0123456789abcdef" },
-      false,
-      false,
-    );
-    expect(auth).toMatchObject({
-      resolvedDeviceToken: "device-token",
+    const plan = await buildBrowserGatewayConnectPlan({
+      opts: { url },
+      nonce: "pairing-challenge",
+      challengeTs: Date.now(),
+      generation: 1,
+      serverCapabilities: [],
+      signal: new AbortController().signal,
+      remoteIngress: false,
+      pendingDeviceTokenRetry: false,
+    });
+    expect(plan.selectedAuth).toMatchObject({
+      resolvedDeviceToken: approved.deviceToken,
       usingStoredDeviceToken: true,
     });
+    expect(plan.params.auth?.deviceToken).toBe(approved.deviceToken);
   });
 
   it("offers pairing only for the Gateway serving this page", () => {
