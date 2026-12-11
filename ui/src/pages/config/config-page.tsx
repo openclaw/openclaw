@@ -19,7 +19,6 @@ import { configSettingSection } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { pathForPluginCategory } from "../plugins/route-data.ts";
 import { createConfigPage } from "./config-page-state.ts";
 import { defaultConfigSelection, type ConfigPageId } from "./config-sections.ts";
 import { mcpSettingsSchema, readMcpAppsEnabled } from "./mcp-schema.ts";
@@ -219,7 +218,7 @@ function ConfigBody(props: {
         <MemorySettingsPage
           configObject={props.configObject}
           mutationDisabled={props.state.mutationDisabled()}
-          pluginsHref={pathForPluginCategory("memory", context().basePath)}
+          pluginsHref={`${pathForRoute("plugins", context().basePath)}?category=memory`}
           memoryImportHref={pathForRoute("memory-import", context().basePath)}
           routeData={props.routeData}
           admittedRoute={props.state.admittedRoute}

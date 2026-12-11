@@ -15,6 +15,11 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createCredentialPresentation } from "./credential-presentation.ts";
 import { installedPluginDetailTabFromHash } from "./detail-tabs.ts";
+import {
+  pluginDiscoverySearch,
+  pluginDiscoverySelectionFromSearch,
+  type PluginDiscoverySelection,
+} from "./discovery-selection.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
 import { createPluginHelp } from "./plugin-help.ts";
 import { createPluginMcpLogin } from "./plugin-mcp-login.ts";
@@ -37,10 +42,7 @@ import {
   type PluginMutationAction,
 } from "./plugins-page-model.ts";
 import {
-  pluginDiscoverySearch,
-  pluginDiscoverySelectionFromSearch,
   pluginsRouteLocation,
-  type PluginDiscoverySelection,
   type PluginsInventoryRead,
   type PluginsRouteData,
 } from "./route-data.ts";

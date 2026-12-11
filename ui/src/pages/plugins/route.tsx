@@ -4,11 +4,7 @@ import type { SolidRouteProps } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
-import {
-  pluginDiscoverySearch,
-  pluginsRouteLocation,
-  type PluginsRouteData,
-} from "./route-data.ts";
+import { pluginsRouteLocation, type PluginsRouteData } from "./route-data.ts";
 
 type PluginsSurface = "discovery" | "settings";
 
@@ -20,10 +16,7 @@ function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: Plug
     gcTime: surface === "discovery" ? 0 : undefined,
     loaderDeps: (_context: ApplicationContext, location: RouteLocation) => {
       const routeLocation = pluginsRouteLocation(location);
-      const search =
-        surface === "discovery"
-          ? pluginDiscoverySearch(routeLocation.search, { intent: "all", category: null })
-          : routeLocation.search;
+      const search = routeLocation.search.replace(/\b(category|intent)=[^&]*/g, "");
       return `${routeLocation.pathname}\u0000${search}\u0000${routeLocation.hash}`;
     },
     loader: (context: ApplicationContext, options: RouteLoaderOptions) => {

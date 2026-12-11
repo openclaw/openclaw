@@ -9,10 +9,10 @@ import type {
   PluginDiscoveryEntry,
   PluginDiscoveryResult,
 } from "../../lib/plugins/index.ts";
+import type { PluginDiscoveryIntent, PluginDiscoverySelection } from "./discovery-selection.ts";
 import { createOverviewPreviews } from "./plugin-overview-previews.ts";
-import type { PluginDiscoverySelection } from "./route-data.ts";
 
-export type PluginDiscoveryIntent = "all" | "bundled" | "trending" | "official" | "featured";
+export type { PluginDiscoveryIntent };
 export type PluginDiscoveryState = {
   result: PluginDiscoveryResult | null;
   readonly hasCurrentResult: boolean;
