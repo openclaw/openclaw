@@ -150,7 +150,6 @@ export default {
             mutateConfig: (config) => ({
               ...config,
               session: { store: storePath },
-              skills: { workshop: { autonomous: { mode: "off" } } },
               models: {
                 ...config.models,
                 providers: {
