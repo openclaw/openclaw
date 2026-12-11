@@ -436,7 +436,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests).toHaveLength(1);
   });
 
-  it("keeps the Persistent deadline through a tool without renewing it or leaking it into normal mode", async () => {
+  it.each([false, true])("Persistent tool continuation (reopened: %s)", async (reopened) => {
     const persistentModel = { ...astra, id: "gpt-6.3-astra" };
     const tool = { ...wireCall("lookup", "lookup"), status: "completed" };
     const event = completedEvent("resp_tool", "");
@@ -476,6 +476,31 @@ describe("native OpenAI Responses SSE continuation", () => {
     const options = { persistentReasoning: { started: false }, onPayload };
     const tools = [functionTool("lookup")];
     const messages: Context["messages"] = [userMessage("lookup", 1)];
+    const reasoning = {
+      type: "reasoning",
+      id: "rs_old",
+      summary: [],
+      encrypted_content: "opaque",
+    };
+    if (reopened) {
+      const seed = completedEvent("resp_seed", "ready");
+      sseState.outcomes.unshift(
+        sdkEvents(outputItem("added", reasoning), outputItem("done", reasoning), {
+          ...seed,
+          response: { ...seed.response, output: [reasoning, ...seed.response.output] },
+        }),
+      );
+      const prior = userMessage("first question", 0);
+      const completed = await run(
+        { messages: [prior], tools },
+        { onPayload, persistentReasoning: { started: false } },
+        persistentModel,
+      );
+      expect(completed.stopReason).toBe("stop");
+      messages.unshift(prior, completed);
+      cleanupSessionResources();
+      sseState.requests.length = 0;
+    }
     const first = await run({ messages, tools }, options, persistentModel);
     expect(first.stopReason, first.errorMessage).toBe("toolUse");
     const call = first.content.find((item) => item.type === "toolCall");
@@ -493,13 +518,31 @@ describe("native OpenAI Responses SSE continuation", () => {
     const answer = await run({ messages, tools }, options, persistentModel);
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
     for (const request of sseState.requests) {
-      expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
+      expect(request.reasoning).toEqual(
+        reopened ? undefined : { experimental: { persistent: { deadline: "24h" } } },
+      );
       expect(request.tools).toMatchObject([
         { type: "function", name: "lookup" },
         { type: "clock" },
       ]);
       expect(request).not.toHaveProperty("background");
     }
+    expect(sseState.requests[0]).not.toHaveProperty("previous_response_id");
+    const task = { role: "user", content: [{ type: "input_text", text: "lookup" }] };
+    expect(sseState.requests[0]?.input).toMatchObject(
+      reopened
+        ? [
+            { role: "user", content: [{ type: "input_text", text: "first question" }] },
+            { type: "reasoning", summary: [], encrypted_content: "opaque" },
+            { role: "assistant", content: [{ text: "ready" }] },
+            {
+              type: "configuration_update",
+              reasoning: { experimental: { persistent: { deadline: "24h" } } },
+            },
+            task,
+          ]
+        : [task],
+    );
     expect(sseState.requests[1]).toMatchObject({
       previous_response_id: "resp_tool",
       input: [{ type: "function_call_output", call_id: "call_lookup", output: "ok" }],

@@ -3,12 +3,45 @@ import type {
   ResponsesContinuationRequest,
   ResponsesSteeringContinuationMode,
 } from "./openai-responses-continuation.js";
+import { jsonValuesEqual } from "./openai-responses-json-projection.js";
 
 // Public Responses input item; the installed SDK predates configuration updates.
 export type ResponsesConfigurationUpdate = {
   type: "configuration_update";
   reasoning: { effort: string };
 };
+
+const persistentReasoning = { experimental: { persistent: { deadline: "24h" } } } as const;
+export type ResponsesPersistentUpdate = {
+  type: "configuration_update";
+  reasoning: typeof persistentReasoning;
+};
+
+export function preparePersistentTurn(
+  request: ResponsesContinuationRequest,
+  afterFinalAnswer: boolean,
+): ResponsesContinuationRequest {
+  const input = request.input;
+  const user =
+    afterFinalAnswer && input
+      ? input.findLastIndex((item) => "role" in item && item.role === "user")
+      : -1;
+  if (
+    !input ||
+    user < 1 ||
+    !input.some((item, index) => index < user && item.type === "reasoning")
+  ) {
+    return { ...request, reasoning: persistentReasoning };
+  }
+  const { reasoning: _effort, ...rest } = request;
+  return {
+    ...rest,
+    input: input.toSpliced(user, 0, {
+      type: "configuration_update",
+      reasoning: persistentReasoning,
+    }),
+  };
+}
 
 export function isConfigurationUpdate(value: unknown): value is ResponsesConfigurationUpdate {
   return (
@@ -53,6 +86,23 @@ export function replayResponsesReasoningUpdates(
   previousOutputLength: number,
   steering?: ResponsesSteeringContinuationMode,
 ): ResponsesContinuationRequest {
+  if (
+    request.model === "gpt-6.3-astra" &&
+    previous.input &&
+    request.input &&
+    jsonValuesEqual(request.reasoning, persistentReasoning)
+  ) {
+    const index = previous.input.findIndex(
+      (item) =>
+        item.type === "configuration_update" &&
+        jsonValuesEqual(item.reasoning, persistentReasoning),
+    );
+    const update = previous.input[index];
+    if (update) {
+      const { reasoning: _activation, ...rest } = request;
+      return { ...rest, input: request.input.toSpliced(index, 0, update) };
+    }
+  }
   if (
     (steering !== "required-input" &&
       (!supportsResponsesReasoningUpdate(previous) ||
