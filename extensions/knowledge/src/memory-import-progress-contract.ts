@@ -120,12 +120,17 @@ const dateRoles = {
     /\b(?:expires?(?:[ _](?:at|on))?|expiry(?:[ _]date)?|expiration(?:[ _]date)?|valid (?:until|through))[\s:=]*$/iu,
 };
 
+function isLessPreciseDate(coarser: string, finer: string) {
+  return (
+    coarser.length <= 10 && finer.startsWith(coarser) && /^[-T]/.test(finer.slice(coarser.length))
+  );
+}
+
 function datedAssertion(
   text: string,
   occurrence: string,
   field: ClaimDateField,
-  start = 0,
-  end = text.length,
+  { start = 0, end = text.length, summary = false } = {},
 ) {
   let matched = false;
   let conflict = false;
@@ -168,9 +173,8 @@ function datedAssertion(
     const supports =
       (isOccurrencePeriod(date) || validSourceDate(date)) &&
       (date === occurrence ||
-        (occurrence.length <= 10 &&
-          date.startsWith(occurrence) &&
-          /^[-T]/.test(date.slice(occurrence.length))) ||
+        isLessPreciseDate(occurrence, date) ||
+        (summary && isLessPreciseDate(date, occurrence)) ||
         (date.length > 10 && occurrence.length > 10 && sameTemporalDate(date, occurrence)));
     if (!supports) {
       conflict = true;
@@ -201,7 +205,7 @@ function citedDate(
   if (!isOccurrencePeriod(value) && !validSourceDate(value)) {
     return false;
   }
-  const claimDate = datedAssertion(statement, value, field);
+  const claimDate = datedAssertion(statement, value, field, { summary: true });
   if (claimDate.conflict) {
     return false;
   }
@@ -213,7 +217,10 @@ function citedDate(
       return false;
     }
     do {
-      const witness = datedAssertion(excerpt, value, field, start, start + witnessText.length);
+      const witness = datedAssertion(excerpt, value, field, {
+        start,
+        end: start + witnessText.length,
+      });
       if (!witness.matched || witness.conflict || !/[\p{L}\p{N}]/u.test(witness.assertion)) {
         return false;
       }

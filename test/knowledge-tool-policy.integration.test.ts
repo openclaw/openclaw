@@ -685,16 +685,18 @@ it("saves paraphrases with their own verified date clauses and recovers an older
       excerpt,
       items: [
         { ...summary, date_clause: orchard },
+        event("The committee held its March 2022 session.", "2022-03-02", orchard),
         event("The Aster flight never departed.", "2023-04-18", flight),
         event("Bracken lodging shut its doors.", "2023-04-18", hotel),
         event("The Cedar board assembled.", "2022-03-02", "The Cedar board met on March 2, 2022."),
       ],
     },
   });
-  expect(saved.saved).toBe(4);
+  expect(saved.saved).toBe(5);
   await expect(run(saved.nextCall)).resolves.toMatchObject({ completed: [path] });
   for (const [term, date, citation] of [
     ["Orchard", "2022-03-02", orchard],
+    ["session", "2022-03-02", orchard],
     ["Bracken", "2023-04-18", hotel],
     ["Aster", undefined, excerpt],
     ["Cedar", undefined, excerpt],
