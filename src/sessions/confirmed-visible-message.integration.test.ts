@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -34,6 +36,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
@@ -49,10 +52,14 @@ import {
 } from "../plugins/runtime.js";
 import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
+import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -406,12 +413,18 @@ describe("confirmed visible message ownership", () => {
   }
 
   async function expectHistory(
-    scope: { sessionKey: string; storePath: string },
+    scope: { sessionKey: string; storePath: string; sessionId?: string },
     ...texts: string[]
   ) {
     const entry = loadSessionEntryReadOnly(scope);
     expect(entry).toBeDefined();
-    const events = await loadTranscriptEvents({ ...scope, sessionId: entry!.sessionId });
+    if (scope.sessionId !== undefined) {
+      expect(entry!.sessionId).toBe(scope.sessionId);
+    }
+    const events = await loadTranscriptEvents({
+      ...scope,
+      sessionId: scope.sessionId ?? entry!.sessionId,
+    });
     expect(events.map(readTranscriptEventMessage).filter(Boolean)).toEqual(
       texts.map((text) =>
         expect.objectContaining({ role: "assistant", content: [{ type: "text", text }] }),
@@ -500,6 +513,82 @@ describe("confirmed visible message ownership", () => {
       ).toMatchObject([{ kind: "group", sessionKey: inboundRoute.sessionKey, role: "primary" }]);
     });
   });
+
+  it.each([
+    {
+      version: "v2026.12.7",
+      schema: 45,
+      sha256: "88d4fb7041a4167301913ffe96a09211cee71e9eb4aaefad43db0e0c7ad4064d",
+    },
+    {
+      version: "pre-218155",
+      schema: 47,
+      sha256: "21967934705236aa042c2e0db21766cea8405916184ef0cb14586b89e18b9989",
+    },
+  ])(
+    "cold-opens $version Telegram bindings: the DM still mirrors and General stays out of Home",
+    async ({ version, schema, sha256 }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      await withRecoveryChannel(telegramPlugin, async (storePath) => {
+        const scope = { agentId: "main", storePath };
+        const home = { ...scope, sessionKey: "agent:main:main", sessionId: "compat-home" };
+        const general = { ...scope, sessionKey: "agent:main:telegram:group:-100123:topic:1" };
+        const dm = { channel: "telegram", to: "telegram:67890" };
+        const topic = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
+        const file = resolveOpenClawAgentSqlitePath({ agentId: scope.agentId });
+        const fixture = new URL(
+          `../../test/fixtures/sqlite/telegram-home-bindings-${version}.sqlite.gz.base64`,
+          import.meta.url,
+        );
+        const bytes = gunzipSync(Buffer.from(await fs.readFile(fixture, "utf8"), "base64"));
+        expect(createHash("sha256").update(bytes).digest("hex")).toBe(sha256);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, bytes, { flag: "wx" });
+        const readStoredLinks = () => {
+          using disk = openNodeSqliteDatabase(file, { readOnly: true });
+          return disk
+            .prepare(`SELECT c.conversation_id, c.delivery_target AS target, c.kind, sc.role
+            FROM conversations c JOIN session_conversations sc USING (conversation_id)
+            WHERE sc.session_id = ? ORDER BY c.delivery_target`)
+            .all(home.sessionId);
+        };
+        const before = readStoredLinks();
+        expect(before).toMatchObject([
+          { target: topic.to, kind: "direct", role: "participant" },
+          { target: dm.to, kind: "direct", role: "participant" },
+        ]);
+        if (schema < OPENCLAW_AGENT_SCHEMA_VERSION) {
+          await withAgentDatabaseMaintenanceLease({}, (lease) =>
+            migrateOpenClawAgentDatabaseForMaintenance(
+              { agentId: scope.agentId, pathname: file },
+              lease,
+            ),
+          );
+        }
+
+        expect(loadSessionEntryReadOnly(home)).toMatchObject({
+          sessionId: "compat-home",
+          chatType: "direct",
+          delivery: { kind: "external", context: topic },
+        });
+        expect(await listConversations(scope, { channel: "telegram" })).toMatchObject([
+          { target: dm.to, kind: "direct", role: "participant", sessionKey: home.sessionKey },
+        ]);
+        await expectHistory(home, "Home before upgrade");
+        expect(readStoredLinks()).toEqual(before);
+        const cfg: OpenClawConfig = { session: { store: storePath, dmScope: "main" } };
+        expect(await recoverText(cfg, topic, "group after restart")).toEqual([]);
+        await expectHistory(general, "group after restart");
+        await expectHistory(home, "Home before upgrade");
+        expect(await recoverText(cfg, dm, "DM after restart")).toEqual([]);
+        await expectHistory(home, "Home before upgrade", "DM after restart");
+        await expectHistory(general, "group after restart");
+      });
+    },
+  );
 
   it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({

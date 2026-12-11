@@ -21,6 +21,14 @@ const stateCorpusTests = ["test/state-upgrade.e2e.test.ts"];
 
 const historicalFixtureInputs = [
   [
+    "test/fixtures/sqlite/telegram-home-bindings-pre-218155.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
+  [
+    "test/fixtures/sqlite/telegram-home-bindings-v2026.12.7.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
+  [
     "test/fixtures/sqlite/openclaw-agent-schema-v21.sql",
     [
       ...agentV24Tests,

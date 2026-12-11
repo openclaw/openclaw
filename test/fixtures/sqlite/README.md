@@ -78,3 +78,27 @@ config last-touched timestamp were omitted. Journal paths use `__FIXTURE_ROOT__`
 the historical transcript's cwd uses a synthetic path with its byte count
 updated. The helper changes the synthetic agent name to reuse the same schema
 for two independent databases. No candidate storage owner initializes the fixture.
+
+## Telegram Home binding upgrade fixture
+
+`telegram-home-bindings-v2026.12.7.sqlite.gz.base64` is a cleanly closed agent
+database from release `v2026.12.7` (`717efdcffbbea0a66b5c6113889e1d0562550e3c`, agent schema 45).
+In an empty synthetic state directory the released `replaceSessionEntrySync`
+writer saved a DM address, then a General-topic reply address, on the same Home
+session. Both were recorded as direct participant links; the serialized
+`session_nodes.entry_json` contains the latter address. No conversation rows
+were edited. The historical transcript writer then appended one synthetic Home
+message, `Home before upgrade`. No messages were sent externally. Only the agent
+database is included.
+
+Raw SQLite SHA-256: `88d4fb7041a4167301913ffe96a09211cee71e9eb4aaefad43db0e0c7ad4064d`.
+The confirmed-visible-message integration test checks the digest, runs the normal
+agent schema upgrade, inspects both retained rows, and reopens the store to check
+DM and General recovery. It does not run a binding migration.
+
+The same session and transcript writes on the pre-PR main commit
+`265e5d67bc7cc9c1966ded959ff09e7eaabc9c56` produced
+`telegram-home-bindings-pre-218155.sqlite.gz.base64` (agent schema 47;
+raw SHA-256 `21967934705236aa042c2e0db21766cea8405916184ef0cb14586b89e18b9989`).
+This second case cold-opens directly when the schema is current. Both snapshots
+passed SQLite integrity checking. Neither contains live account data.
