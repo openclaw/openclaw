@@ -1593,7 +1593,7 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
+    { params: { agentId: "worker" }, messageIncludes: "This chat can only create automations" },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
       messageIncludes: "invalid cron.add params: session target outside caller scope",
@@ -1608,6 +1608,31 @@ describe("cron method validation", () => {
     });
     expect(context.cron.add).not.toHaveBeenCalled();
     expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes });
+  });
+
+  it("directs an administrator’s cross-agent creation to the Automations page without saving", async () => {
+    const client = callerClient("ops");
+    const identity = client.internal!.agentRuntimeIdentity!;
+    const scope = createCronCreatorAuthorityRunScope(
+      identity.operationalRunInstance.runId,
+      { kind: "local" },
+      { source: "operator" },
+    );
+    identity.cronToolsAllowCapture = "final-executable-surface";
+    identity.cronCreatorAuthorityGrant = mintCronCreatorAuthorityGrant(scope);
+    try {
+      const { context, respond } = await invokeCronAdd(agentTurnCronParams({ agentId: "worker" }), {
+        client,
+      });
+      expect(context.cron.add).not.toHaveBeenCalled();
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes:
+          "This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent.",
+      });
+    } finally {
+      revokeCronCreatorAuthorityRunScope(scope);
+    }
   });
 
   it.each([{ agentId: "ops", sessionKey: "agent:ops:discord:group:ops" }])(
@@ -2099,6 +2124,32 @@ describe("cron method validation", () => {
   }
   const cliModelPatch = (model: string) => ({
     payload: { kind: "agentTurn", message: "updated", model },
+  });
+
+  it("requires the account owner to write a personal fallback, but not to inherit it", async () => {
+    const pin = `openai/test@personal:${crypto.randomUUID()}:${crypto.randomUUID()}`;
+    const payload = {
+      kind: "agentTurn" as const,
+      message: "hello",
+      fallbacks: ["openai/shared", pin],
+    };
+    const added = await invokeCronAdd(agentTurnCronParams({ payload }));
+    const updated = await invokeCronUpdate({ id: "cron-1", patch: { payload } }, createCronJob());
+    for (const { respond } of [added, updated]) {
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes: "authorized connection",
+      });
+    }
+    expect(added.context.cron.add).not.toHaveBeenCalled();
+    expect(updated.context.cron.update).not.toHaveBeenCalled();
+
+    const inherited = await invokeCronUpdate(
+      { id: "cron-1", patch: { description: "New description" } },
+      createCronJob({ payload }),
+    );
+    expectCronSuccess(inherited.respond);
+    expect(inherited.context.committedUpdates[0]?.patch).not.toHaveProperty("payload");
   });
 
   it("accepts a CLI-backed model with a selected profile on cron.update", async () => {

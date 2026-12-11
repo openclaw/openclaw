@@ -47,6 +47,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
   const context = useApplication();
   const [actionRead, setActionRead] = createSignal<{ promise: Promise<void> } | null>(null);
   let lifetime = new AbortController();
+  const [lifetimeRevision, setLifetimeRevision] = createSignal(0, { ownedWrite: true });
   const actionLifetimes = new Map<
     AbortSignal,
     { entry: ControlUiRegistration<ControlUiAction>; abort: AbortController }
@@ -84,6 +85,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     lifetime.abort();
     actionLifetimes.clear();
     lifetime = new AbortController();
+    setLifetimeRevision((value) => value + 1);
   });
   const source = createMemo(() =>
     projectSource(
@@ -204,7 +206,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
   const actions = createMemo(() => {
     const runtime = source().read();
     // Target changes retire the invocation before this presentation is recomputed.
-    void [props.sessionKey, props.agentId, props.presented];
+    lifetimeRevision();
     return (
       runtime
         ?.registrations("actions")

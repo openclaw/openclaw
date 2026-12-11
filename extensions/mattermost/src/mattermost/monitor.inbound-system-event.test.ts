@@ -668,17 +668,30 @@ describe("mattermost inbound user posts", () => {
       ConversationRouteContextObserved: true,
       ConversationRoutePeerId: "chan-1",
       GroupSpace: "team-1",
+      GroupSubject: "Town Square",
       NativeChannelId: "chan-1",
       InboundAccessAuthorized: true,
       OriginatingChannel: "mattermost",
       Provider: "mattermost",
     });
+    expect(ctx?.GroupChannel).toBeUndefined();
     expect(ctx?.media).toEqual(media.map((attachment) => expect.objectContaining(attachment)));
     expect(ctx?.media?.[0]?.path).toBeUndefined();
     expect(ctx?.media?.[0]?.url).toBeUndefined();
     const diagnostics = verboseDebug.mock.calls.flat().join("\n");
     expect(diagnostics).not.toContain("a".repeat(199));
     expect(diagnostics).toContain(`id=post-regular len=${expectedBody.length}`);
+  });
+
+  it("uses the channel name for the session title when the display name is empty", async () => {
+    mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, display_name: "" });
+    const ctx = await receivePost({
+      id: "post-without-display-name",
+      message: "hello",
+      includeChannelLabels: false,
+    });
+
+    expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
   it.each([

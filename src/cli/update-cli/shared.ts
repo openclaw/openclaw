@@ -466,6 +466,7 @@ export async function ensureGitCheckout(params: {
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
 }): Promise<GitCheckoutResult> {
+  await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(params.dir);
   const gitEnv = params.env ?? (await createGlobalInstallEnv());
   const dirExists = await pathExists(params.dir);
   if (!dirExists || !(await isGitCheckout(params.dir))) {
@@ -658,6 +659,7 @@ export async function requestUpdateDowngradeConfirmation(params: {
   currentVersion: string | null;
   targetVersion: string | null;
   tag: string;
+  signal?: AbortSignal;
 }): Promise<"confirmed" | "cancelled" | "confirmation-required"> {
   if (!process.stdin.isTTY || params.json) {
     return "confirmation-required";
@@ -667,7 +669,11 @@ export async function requestUpdateDowngradeConfirmation(params: {
     await import("../../../packages/terminal-core/src/prompt-style.js");
   const targetLabel = params.targetVersion ?? `${params.tag} (unknown)`;
   const message = `Downgrading from ${params.currentVersion} to ${targetLabel} can break configuration. Continue?`;
-  const ok = await confirm({ message: stylePromptMessage(message), initialValue: false });
+  const ok = await confirm({
+    message: stylePromptMessage(message),
+    initialValue: false,
+    signal: params.signal,
+  });
   return isCancel(ok) || !ok ? "cancelled" : "confirmed";
 }
 

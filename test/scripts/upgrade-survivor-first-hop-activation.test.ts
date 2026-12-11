@@ -57,6 +57,13 @@ it("accepts preparation without replacing serving bytes, but rejects reuse or pa
 it("requires the prepared run to finish and the authenticated Gateway to serve its exact build", () => {
   const prepared = preparedRun();
   const settled = { ...prepared, phase: "finished", status: "succeeded" };
+  const candidate = { version: target, buildId: "candidate-build" };
+  const trial = {
+    ...candidate,
+    phase: "committed",
+    runId: prepared.runId,
+    outcome: { status: "succeeded" },
+  };
   const probe = {
     targets: [
       {
@@ -66,11 +73,32 @@ it("requires the prepared run to finish and the authenticated Gateway to serve i
       },
     ],
   };
-  expect(() => assertActivatedFirstHop(prepared, settled, probe, target)).not.toThrow();
-  expect(() => assertActivatedFirstHop(prepared, prepared, probe, target)).toThrow();
+  expect(() => assertActivatedFirstHop(prepared, settled, probe, candidate, trial)).not.toThrow();
+  expect(() => assertActivatedFirstHop(prepared, prepared, probe, candidate, trial)).toThrow();
   expect(() =>
-    assertActivatedFirstHop(prepared, { ...settled, runId: "other-update" }, probe, target),
+    assertActivatedFirstHop(
+      prepared,
+      { ...settled, runId: "other-update" },
+      probe,
+      candidate,
+      trial,
+    ),
   ).toThrow("different update");
+  expect(() =>
+    assertActivatedFirstHop(prepared, settled, probe, candidate, {
+      ...trial,
+      phase: "rolled-back",
+    }),
+  ).toThrow("rolled-back");
+  expect(() =>
+    assertActivatedFirstHop(
+      prepared,
+      settled,
+      probe,
+      { ...candidate, buildId: "different-archive" },
+      trial,
+    ),
+  ).toThrow("different candidate");
   probe.targets[0]!.server.version = baseline;
-  expect(() => assertActivatedFirstHop(prepared, settled, probe, target)).toThrow();
+  expect(() => assertActivatedFirstHop(prepared, settled, probe, candidate, trial)).toThrow();
 });

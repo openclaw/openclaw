@@ -93,6 +93,12 @@ on the same state directory. If the old container resumes after takeover, it can
 briefly run alongside the replacement until its next restart. SQLite's native
 locking still protects the database file.
 
+If the container stopped while Doctor was restoring a managed Gateway,
+its `.gateway-restoration` reservation can still block maintenance in the
+replacement container. This reservation has no heartbeat. After verifying that
+the original container stopped, use `openclaw gateway recover-lock` as described
+below, then retry Doctor.
+
 ### Supervisor-verified recovery
 
 Set `OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1` on every process that can take

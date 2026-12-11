@@ -117,9 +117,6 @@ export function collectConfiguredModelRefs(
       asOptionalRecord(agent.subagents)?.model,
       "selector",
     );
-    if (isRecord(agent.compaction)) {
-      pushModelRef(`${path}.compaction.model`, agent.compaction.model, "selector");
-    }
     if (isRecord(agent.models)) {
       for (const modelRef of Object.keys(agent.models)) {
         pushModelRef(`${path}.models.${modelRef}`, modelRef, "literal");

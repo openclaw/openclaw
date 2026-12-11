@@ -16,12 +16,13 @@ limited device credential.
 ```bash
 openclaw dashboard
 openclaw dashboard --no-open
-openclaw dashboard --json
+openclaw dashboard --json --browser-only
 openclaw dashboard --yes
 ```
 
 - `--no-open`: print the URL but do not launch a browser.
-- `--json`: print one machine-readable connection object without opening a browser, using the clipboard, prompting, or starting the Gateway.
+- `--json`: print one machine-readable connection object without opening a browser, using the clipboard, prompting, or starting the Gateway. The desktop integration output can include shared Gateway credentials.
+- `--browser-only`: with `--json`, omit shared Gateway credentials and return the one-time browser recovery link. Requires `--json`.
 - `--yes`: start/install the Gateway without prompting when needed.
 
 ## Browser selection
@@ -83,7 +84,22 @@ directory. Installing the background service does not resolve a database version
 
 ## Machine-readable output
 
-Use `--json` for desktop integrations and scripts that need the resolved Control UI URL:
+### Browser recovery
+
+For headless browser pairing or recovery after clipboard/browser delivery fails, use:
+
+```bash
+openclaw dashboard --json --browser-only
+```
+
+Open `browserUrl` within ten minutes. This mode keeps the existing single-use handoff and
+`browserBootstrapExpiresAtMs`, but makes `url` equal the clean `httpUrl`, sets `tokenIncluded`
+to `false`, and omits `gatewayPassword`. It never includes the shared token or password in the
+successful JSON response. `browserUrl` is still a credential: keep it and the JSON output private.
+
+### Desktop integrations
+
+Plain `--json` preserves the shared-auth contract used by desktop native RPC clients:
 
 ```bash
 openclaw dashboard --json
@@ -91,11 +107,13 @@ openclaw dashboard --json
 
 The response includes the backward-compatible shared-auth `url`, plus `browserUrl`,
 `browserBootstrapExpiresAtMs`, `httpUrl`, `wsUrl`, `port`, and `tokenIncluded`. Browser integrations
-should open `browserUrl`; native RPC clients that need the shared Gateway credential can continue to
+should use `--json --browser-only` and open `browserUrl`; native RPC clients that need the shared Gateway credential can continue to
 use `url`. If the Gateway is not ready or a browser handoff cannot be issued, the command returns
 `{"ok":false,"error":{"type":"cli_error","message":"..."},"reason":"..."}` and exits non-zero.
 The dashboard-specific `reason` remains beside the shared error envelope. SecretRef-managed shared tokens are never included
-in `url`.
+in `url`. Password-mode output can include the plaintext `gatewayPassword` unless the password
+is SecretRef-managed. Do not use plain `--json` for browser recovery or paste its output into logs
+or support requests; use `--json --browser-only` instead.
 Failures also print the error and a next-step diagnostic command to stderr; stdout remains one JSON object.
 
 For terminal HTTP failures, an unreadable repair diagnostic leaves the observed HTTP status
@@ -117,7 +135,7 @@ Notes:
   one-time `browserUrl`, never the shared token. SecretRef-managed shared tokens therefore do not leak
   into terminal output, clipboard history, or browser-launch arguments.
 - The command reports the one-time pairing link as copied or opened only after that handoff succeeds.
-- If neither clipboard nor browser delivery succeeds, run `openclaw dashboard --json` on the Gateway
+- If neither clipboard nor browser delivery succeeds, run `openclaw dashboard --json --browser-only` on the Gateway
   host and open its short-lived `browserUrl` within ten minutes, regardless of the shared-auth mode.
   Treat this URL as a credential: do not paste it or the JSON output into logs or support requests.
 - The clean printed URL and SSH tunnel instructions provide network access, not browser pairing or

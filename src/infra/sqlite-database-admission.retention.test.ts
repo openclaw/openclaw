@@ -16,6 +16,7 @@ import { runPostgresTransactionSync } from "./postgres-sync/transaction.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import type { PostgresSqlConnection } from "./sql-connection.js";
 import { readSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
+import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import {
   admitSqliteDatabaseFactValue,
@@ -50,6 +51,7 @@ import {
   readSqliteDatabaseIntegrityVerification as readIntegrity,
   recordSqliteDatabaseIntegrity as recordIntegrity,
   readSqliteDatabaseWriteTokenForPath as pathToken,
+  retainSqliteDatabaseAdmissionForPath as retainAdmissionForPath,
   retireSqliteDatabaseAdmissionForPath as retireAdmission,
   retainPreparedSqliteDatabaseAdmissionLocation as retainPreparedLocation,
   revokeSqliteDatabaseAdmissions as revokeAdmissions,
@@ -139,6 +141,20 @@ function recordsFor(location: string) {
   return captureAdmissions().filter((record) => record.location === location);
 }
 
+it("reuses a live generation when the descriptor owner retains it again", () => {
+  using fixture = databaseFixture("sqlite-retain-same-descriptor-");
+  const [before] = recordsFor(fixture.location);
+  const opened = fstatSync(before!.descriptor, { bigint: true });
+  const vector = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+  const retained = sqliteDatabaseAdmissionState.registry.retainDescriptor(
+    fixture.location,
+    before!.descriptor,
+    opened,
+  );
+  expect(retained.generation).toBe(before!.generation);
+  expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)).toBe(vector);
+});
+
 it("worker release leaves unrelated receipt scopes unvisited", () => {
   using affected = databaseFixture("sqlite-release-affected-");
   using unrelated = databaseFixture("sqlite-release-unrelated-");
@@ -151,7 +167,7 @@ it("worker release leaves unrelated receipt scopes unvisited", () => {
   const owner = 123456;
   const references = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(owner, references);
+  record.references = new Map(record.references).set(owner, references);
   Atomics.store(record.writerDiagnostic, 1, owner + 1);
   registry.publish(record);
   const stale = structuredClone(registry.capture());
@@ -281,8 +297,9 @@ it("retires the final closed handle's facts while preserving open siblings and d
     using open = vi.spyOn(fs, "openSync");
     using read = vi.spyOn(fs, "readFileSync");
     using lstat = vi.spyOn(fs, "lstatSync");
+    expect(retainPreparedLocation(location)).toBe(false);
     expect(retainPreparedLocation(location, original.physicalIdentity)).toBe(true);
-    expect(retainPreparedLocation(location, original.physicalIdentity)).toBe(true);
+    expect(retainPreparedLocation(location, "recorded")).toBe(true);
     expect(recordsFor(location)[0]?.generationId).toBe(original.generationId);
     expect(recordsFor(location)[0]?.descriptor).toBe(original.descriptor);
     for (const probe of [stat, fstat, realpath, open, read, lstat]) {
@@ -651,6 +668,7 @@ it.each([false, true])(
       expect(await reply.promise).toEqual({ value: 42, admissionId });
       expect(worker.threadId).toBeGreaterThan(0);
       const descriptor = recordsFor(location)[0]!.descriptor;
+      const beforeSibling = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
       const siblingRelay = createSqliteDatabaseAdmissionRelay(() => {});
       const siblingWorker = new Worker(
         script,
@@ -659,8 +677,20 @@ it.each([false, true])(
       sibling = { worker: siblingWorker, relay: siblingRelay };
       trackWorker(siblingWorker);
       expect((await once(siblingWorker, "message"))[0]).toEqual({ value: 42, admissionId });
+      expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY) === beforeSibling).toBe(false);
       database.close();
       expect(recordsFor(location)).toHaveLength(1);
+      const published = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+      for (let operation = 0; operation < 24; operation++) {
+        const borrow = retainAdmissionForPath(location)!;
+        try {
+          await command("read", { value: 42, admissionId });
+          expect(borrow.isCurrent()).toBe(true);
+        } finally {
+          borrow.release();
+        }
+      }
+      expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY) === published).toBe(true);
       await command("close");
       expect(recordsFor(location)).toHaveLength(1);
       await command("open", { value: 42, admissionId });
@@ -671,6 +701,11 @@ it.each([false, true])(
       await siblingWorker.terminate();
       await siblingRelay.finish();
       sibling = undefined;
+      expect(
+        readAdmissions(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY))?.some(
+          (record) => record.location === location,
+        ),
+      ).toBe(false);
       expect(recordsFor(location)).toEqual([]);
       const calls = new Map<string, number>();
       const originals = Object.getOwnPropertyDescriptors(fs);
@@ -754,6 +789,20 @@ it.each([false, true])(
 const key = { name: "test.engine-admission", read: (value: unknown) => value };
 const schemaKey = { ...key, name: "test.engine-schema-admission", schemaDependent: true };
 
+it("borrows a legacy host admission until the host retires it", () => {
+  using fixture = databaseFixture("sqlite-legacy-admission-");
+  const { database, location } = fixture;
+  const { racingDescriptor: _racingDescriptor, ...snapshot } = structuredClone(
+    recordsFor(location)[0]!,
+  );
+  const worker = new SqliteDatabaseAdmissionRegistry();
+  worker.install([snapshot]);
+  expect(worker.forLocation(location)?.facts.has("sqlite-schema")).toBe(true);
+  expect(worker.retireDescriptor(snapshot.identity, {})).toBe(false);
+  database.close();
+  expect(worker.forLocation(location)).toBeUndefined();
+});
+
 it("prepared facts follow a worker whose snapshot predates the host seed", () => {
   using fixture = databaseFixture("sqlite-prepared-publication-");
   const { database, location } = fixture;
@@ -771,9 +820,18 @@ it("prepared facts follow a worker whose snapshot predates the host seed", () =>
     "worker-publication",
   );
   worker.publish(workerRecord);
-  installAdmissions(worker.capture());
+  const [before] = recordsFor(location);
+  const incoming = structuredClone(worker.capture());
+  installAdmissions(incoming);
   expect(getFact(database, schemaKey)).toBe("worker replacement");
   expect(read()).toBe("worker replacement");
+  const [after] = recordsFor(location);
+  expect(before!.facts.get(schemaKey.name)?.value).toBe("host seed");
+  expect(after!.references).toBe(before!.references);
+  expect(after!.writeScopes).toBe(before!.writeScopes);
+  const vector = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+  installAdmissions(incoming);
+  expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)).toBe(vector);
 });
 
 it.each([

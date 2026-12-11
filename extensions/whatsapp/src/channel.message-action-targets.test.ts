@@ -18,4 +18,26 @@ describe("WhatsApp message action targets", () => {
       aliasSpec?.resolveDeliveryTarget?.({ args: { chatJid: "invalid@jid" } }),
     ).toBeUndefined();
   });
+
+  it.each(["react", "upload-file"] as const)(
+    "resolves the chatJid spellings accepted by %s",
+    (action) => {
+      const aliasSpec = whatsappPlugin.actions?.messageActionTargetAliases?.[action];
+
+      for (const key of ["chatJid", "chat_jid"]) {
+        for (const [input, expected] of [
+          ["15551234567@s.whatsapp.net", "+15551234567"],
+          ["whatsapp:12345-67890@g.us", "12345-67890@g.us"],
+          ["12345@newsletter", "12345@newsletter"],
+        ]) {
+          expect(aliasSpec?.resolveDeliveryTarget?.({ args: { [key]: input } })).toBe(expected);
+        }
+      }
+      expect(
+        aliasSpec?.resolveDeliveryTarget?.({
+          args: { chatJid: "12345@g.us", chat_jid: "67890@g.us" },
+        }),
+      ).toBe("12345@g.us");
+    },
+  );
 });

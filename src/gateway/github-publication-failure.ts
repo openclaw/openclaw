@@ -113,20 +113,6 @@ export class GitHubPublicationWorkspaceChangedError extends GitHubPublicationKno
   }
 }
 
-/** The session worktree has a branch checked out other than the branch this session publishes. */
-export class GitHubPublicationSessionBranchMismatchError extends GitHubPublicationKnownFailure {
-  constructor(branches: { session: string; checkedOut: string }) {
-    const { session, checkedOut } = branches;
-    super(
-      `The session worktree has branch ${checkedOut} checked out, but this session publishes branch ${session}.`,
-      {
-        code: "workspace_changed",
-        nextAction: `In the session worktree, rename the branch back with \`git branch -m ${checkedOut} ${session}\`, or switch to it with \`git switch ${session}\` if it still exists, then request publication again. Publication only pushes the session branch.`,
-      },
-    );
-  }
-}
-
 export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownFailure {
   constructor(options: { originalPullRequest?: boolean } = {}) {
     super("GitHub publication cannot safely extend the published branch.", {
@@ -332,6 +318,13 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
   if (message && asOptionalRecord(error)?.code === WORKSPACE_RESULT_LIMIT_ERROR_CODE) {
     return { code: "workspace_changed", nextAction: message };
   }
+  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
+    const reason = /[.!?]$/u.test(message) ? message : `${message}.`;
+    return {
+      code: "workspace_changed",
+      nextAction: `${reason} Remove it from the session worktree, then retry.`,
+    };
+  }
   if (message.includes("publication workspace base")) {
     return {
       code: "unavailable",
@@ -356,13 +349,6 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
     return {
       code: "session_changed",
       nextAction: "Open the current session worktree and request publication again.",
-    };
-  }
-  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "Remove the unsupported Git transport or replacement configuration from the session worktree, then retry.",
     };
   }
   if (message.includes("workspace") || message.includes("branch changed")) {

@@ -177,25 +177,7 @@ describe("trajectory runtime", () => {
           code: "return (await large_history({})).count;",
           awaitResults: true,
         });
-        expect(result.content).toEqual([
-          {
-            type: "text",
-            text: JSON.stringify({
-              status: "completed",
-              telemetry: {
-                catalogSize: 1,
-                sources: { openclaw: 1, mcp: 0, client: 0 },
-                counterScope: harness.catalogRef.current?.counterScope,
-                searchCount: 0,
-                describeCount: 0,
-                callCount: 1,
-                visibleTools: ["exec", "wait"],
-              },
-              output: [],
-              value: 4_000,
-            }),
-          },
-        ]);
+        expect(result.content).toEqual([{ type: "text", text: "4000" }]);
         await trajectoryRecorder.flush();
         const content = [{ type: "text", text: `${originalText.slice(0, 8_000)}\n…(truncated)…` }];
         const activity = expectDefined(

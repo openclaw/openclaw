@@ -1061,11 +1061,14 @@ up; a tool that keeps the database open for the whole update still stops the
 migration, and the error names the database it could not take over. Close that
 tool, then run `openclaw update repair`.
 
-The 2026.9.9 updater itself keeps its shared state database open while waiting
-for Doctor. If the older updater's fingerprint matches and SQLite admits a
-writer beside the WAL reader, Doctor can migrate shared state under its normal
-maintenance transactions and use fresh migration backups. It does not authorize
-the old updater to restore its snapshot over writes it could not attribute.
+Some shipped updaters keep their shared state database open while waiting for
+Doctor. After the captured inventory matches, SQLite can admit a writer beside
+that WAL reader. Doctor then uses its normal maintenance transactions and fresh
+migration backups for shared state, while captured companion databases retain
+their own exclusion and write-generation checks. This applies to both older
+physical fingerprints and committed fingerprints returned by a newer backup
+worker. It does not authorize the updater to restore its snapshot over writes
+it could not attribute.
 
 The post-plugin Doctor runs for plugin changes, deferred model retirement, and
 pending deferred plugin migrations. Before each Doctor, the updater observes its
@@ -1484,9 +1487,13 @@ SQLite upgrades default to a whole-database `quick_check`, a full
 existing foreign-key checks. This avoids checking every unrelated index against
 its table during a routine upgrade. An agent database version step checks only the
 schema catalog and the tables it declares, so upgrade downtime does not grow with
-unrelated agent history; the next Gateway start checks the whole database in the
-background. Other structural corruption and corruption in the migration's affected
-tables still refuse the migration; quarantine and rollback behavior are unchanged.
+unrelated agent history. A committed version step keeps an earlier full
+verification of the same file, for example from a clean-close seal, so restarts
+after the update do not rescan it; see
+[version migrations keep full verification](/reference/database-schemas/integrity-and-recovery#version-migrations-keep-full-verification).
+Otherwise the next Gateway start checks the whole database in the background. Other structural
+corruption and corruption in the migration's affected tables still refuse the
+migration; quarantine and rollback behavior are unchanged.
 Historical upgrades use the same default even when recovery requires a full-file
 backup. Automatic original-state captures and disposable update rehearsals also
 honor the requested check, including same-version Doctor repairs. Automatic rollback
@@ -1501,9 +1508,12 @@ openclaw doctor --fix --full-integrity-check
 
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `openclaw update --full-integrity-check` before creating an update run. They do
-not support this selection. Run the Doctor command above separately when you
-need full migration checks, then update without the flag. Doctor does not turn
-an already-current database into a separate verification job.
+not support this selection. On the first forward switch to dev, retry without
+this flag, keeping `--reapply-local-overrides` if you requested it. After the dev
+Gateway starts, run the Doctor command above for any remaining migrations. It
+does not recheck completed migrations or scan an already-current database.
+On other prepared updates, run Doctor separately when you need full checks for
+Doctor migrations, then update without the flag.
 
 The default can miss an index/table mismatch in an untouched table. Use the full
 check when you need that coverage; it can take considerably longer on large

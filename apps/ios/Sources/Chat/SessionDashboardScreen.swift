@@ -22,7 +22,7 @@ struct SessionDashboardScreen: View {
         let url = Self.dashboardURL(config: config, sessionKey: self.sessionKey, agentId: self.agentId)
         let accessCookieAdmission = AuthenticatedControlUI.dashboardAccessCookieAdmission(
             url: url,
-            requiresCookie: authorization != nil,
+            requiresCookie: authorization?.requiresForegroundSignIn == true,
             cookieForURL: { authorization?.dashboardCookie($0) })
         let authScript: String?
         let authScriptProvider: (@MainActor () async -> String?)?
@@ -62,6 +62,7 @@ struct SessionDashboardScreen: View {
                     basicProxyCredentialProvider: {
                         AuthenticatedControlUI.basicProxyCredential(config: config)
                     },
+                    basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
                     allowedMainFramePathPrefix: Self.dashboardPathPrefix(config: config),
                     onMainFrameNavigationOutsideScope: {
                         self.dismiss()
