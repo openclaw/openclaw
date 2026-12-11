@@ -384,7 +384,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         )?.prepare?.();
         const messageActionTurnCapability = turn.followupRun.run.scheduledAutomation
           ? params.scheduledMessageActionTurnCapability
-          : mintReplyMessageActionTurnCapability(turn, params.runId);
+          : mintReplyMessageActionTurnCapability(turn, params.runId, params.runAbortSignal);
         try {
           const common = {
             ...runOptions,

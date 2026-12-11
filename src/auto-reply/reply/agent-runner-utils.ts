@@ -35,7 +35,6 @@ import type { SessionEntry } from "../../config/sessions.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
-  resolveMessageActionTurnCapabilityLifetime,
 } from "../../gateway/message-action-turn-capability.js";
 import {
   buildAgentHookContextChannelFields,
@@ -378,6 +377,7 @@ export function buildModelResolveContext(
 export function mintReplyMessageActionTurnCapability(
   turn: Pick<AgentTurnParams, "followupRun" | "sessionCtx" | "opts" | "runtimePolicySessionKey">,
   runId: string,
+  abortSignal?: AbortSignal,
 ): string | undefined {
   // An event's captured delivery route is not a new trusted channel turn, including
   // for successors detached from the event occurrence.
@@ -459,7 +459,8 @@ export function mintReplyMessageActionTurnCapability(
       hasRepliedRef: context.hasRepliedRef,
       sameChannelThreadRequired: context.sameChannelThreadRequired,
     },
-    ...resolveMessageActionTurnCapabilityLifetime(turn.followupRun.run.timeoutMs),
+    expiresWithRun: true,
+    abortSignal,
   });
 }
 

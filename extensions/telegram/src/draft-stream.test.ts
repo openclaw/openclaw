@@ -254,6 +254,40 @@ describe("createTelegramDraftStream", () => {
     },
   );
 
+  it.each(["refused", "unconfirmed"])(
+    "retries only the old preview when deletion is %s",
+    async (outcome) => {
+      await withFakeTimers(async () => {
+        const { api, stream } = createForceNewMessageHarness();
+        if (outcome === "refused") {
+          api.deleteMessage.mockRejectedValueOnce(new Error("temporary failure"));
+        } else {
+          api.deleteMessage.mockResolvedValueOnce(false);
+        }
+        api.deleteMessage.mockResolvedValueOnce(false);
+        await updateAndFlush(stream, "Progress");
+        await stream.clear();
+        stream.forceNewMessage();
+        await updateAndFlush(stream, "Retained answer");
+        await stream.stop();
+        stream.forceNewMessage();
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(api.deleteMessage.mock.calls).toEqual([[123, 17]]);
+        await vi.runAllTimersAsync();
+        expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+        await stream.clear();
+        await vi.runAllTimersAsync();
+        await stream.clear();
+        await vi.runAllTimersAsync();
+        expect(api.deleteMessage.mock.calls).toEqual([
+          [123, 17],
+          [123, 17],
+          [123, 17],
+        ]);
+      });
+    },
+  );
+
   it("does not report a first preview cleared while its send is in flight", async () => {
     await withFakeTimers(async () => {
       const send = createDeferred<MockSentMessage>();

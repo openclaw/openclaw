@@ -7,7 +7,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveCurrentPromptReaction,
   resolveMessageActionTurnAuthorization,
-  resolveMessageActionTurnCapability,
+  inactiveMessageActionTurnError,
+  type MessageActionTurnInactiveReason,
 } from "../../gateway/message-action-turn-capability.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
@@ -36,7 +37,16 @@ export function createMessageToolTurnAuthority(params: {
   }
   const lookup =
     agentId && sessionKey ? { token, agentId, runId, sessionKey, sessionId } : undefined;
-  const resolve = () => lookup && resolveMessageActionTurnAuthorization(lookup);
+  const resolve = (recordInactive?: (reason: MessageActionTurnInactiveReason) => void) => {
+    if (!token?.trim()) {
+      return undefined;
+    }
+    const deny = (reason: MessageActionTurnInactiveReason): never => {
+      recordInactive?.(reason);
+      throw inactiveMessageActionTurnError(reason);
+    };
+    return lookup ? resolveMessageActionTurnAuthorization(lookup, deny) : deny("identity mismatch");
+  };
   return {
     captureCaller: (
       signal: AbortSignal | undefined,
@@ -54,12 +64,15 @@ export function createMessageToolTurnAuthority(params: {
         }
       });
     },
-    beginInvocation: (action: string) => {
+    beginInvocation: (
+      action: string,
+      recordInactive?: (reason: MessageActionTurnInactiveReason) => void,
+    ) => {
       // Native publication can follow tool construction; only the exact run may fill that gap.
       const sourceReplyOperation =
         capturedSourceReplyOperation ??
         (sessionId && runId ? findSessionControllerOperationByRunId(runId) : undefined);
-      const authorization = resolve();
+      const authorization = resolve(recordInactive);
       const isRead = isFencedProviderReadAction(action);
       const dashboardRead = authorization?.assertDashboardReadCurrent;
       const readOnly = dashboardRead || authorization?.channelReadSource;
@@ -87,9 +100,7 @@ export function createMessageToolTurnAuthority(params: {
       };
     },
     assertCurrent: () => {
-      if (token?.trim() && (!lookup || !resolveMessageActionTurnCapability(lookup))) {
-        throw new Error("message action turn capability is no longer active");
-      }
+      resolve();
     },
   };
 }

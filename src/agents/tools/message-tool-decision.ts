@@ -1,6 +1,7 @@
 /** Exact-run decision receipts for message-tool boundaries without a durable owner. */
 import { recordMessageActionDecision } from "../../audit/message-action-decision.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
+import type { MessageActionTurnInactiveReason } from "../../gateway/message-action-turn-capability.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { MessageActionDeniedError } from "../../infra/outbound/message-action-denial.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -90,13 +91,13 @@ export function createMessageToolDecisionRecorder(params: {
         throw error;
       }
     },
-    recordTurnCapabilityInactive() {
+    recordTurnCapabilityInactive: (reason: MessageActionTurnInactiveReason) => {
       record({
         outcome: "denied",
         reasonCode: "message_turn_capability_inactive",
         coverageState: "enforced",
         policyRefs: ["message-turn-capability:active"],
-        summary: "Message action was denied because its turn capability was no longer active.",
+        summary: `Message action was denied because its turn capability was no longer active (${reason}).`,
         remediation: [
           {
             code: "start_new_message_turn",

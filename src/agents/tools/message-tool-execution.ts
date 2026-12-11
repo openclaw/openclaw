@@ -267,6 +267,11 @@ function* createMessageToolSteps(
         throw new Error("File output requires an owning agent session.");
       }
       delete params.output;
+      const decisions = createMessageToolDecisionRecorder({
+        actionId: toolCallId,
+        action,
+        channel: decisionChannel,
+      });
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
@@ -277,7 +282,7 @@ function* createMessageToolSteps(
         assertDashboardReadCurrent,
         hasChannelTurnContext,
         gatewayTurnCapability,
-      } = turnAuthority.beginInvocation(action);
+      } = turnAuthority.beginInvocation(action, decisions.recordTurnCapabilityInactive);
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");
@@ -291,11 +296,6 @@ function* createMessageToolSteps(
           preparedMessageToolCatalog,
         },
       );
-      const decisions = createMessageToolDecisionRecorder({
-        actionId: toolCallId,
-        action,
-        channel: decisionChannel,
-      });
       const executionIdentityToken =
         !options?.runId || decisions.executionIdentityToken?.runId === options.runId
           ? decisions.executionIdentityToken
@@ -304,10 +304,6 @@ function* createMessageToolSteps(
       const scopedGrant =
         scheduledRead ??
         (isScheduledMessageWriteAction(action) ? messageActionAuthorization.scheduled : undefined);
-      if (normalizeOptionalString(options?.messageActionTurnCapability) && !trustedTurnContext) {
-        decisions.recordTurnCapabilityInactive();
-        throw new Error("message action turn capability is no longer active");
-      }
       const scheduled = messageActionAuthorization.scheduled;
       const assertActionCurrent = composeSessionSourceAssertion(
         [assertCaller, scopedGrant?.assertSourceCurrent ?? scheduled?.assertCurrent],
@@ -596,9 +592,10 @@ function* createMessageToolSteps(
                   ...turnCapability.selectMessageActionRequesterIdentity(trustedTurnContext),
                   messageActionAuthorization,
                   assertDirectAdapterHandoff: assertActionCurrent,
-                  onPlatformSendDispatch: messageActionAuthorization.scheduled
-                    ? async () => assertActionCurrent()
-                    : undefined,
+                  onPlatformSendDispatch:
+                    hasChannelTurnContext || messageActionAuthorization.scheduled
+                      ? async () => assertActionCurrent()
+                      : undefined,
                   skipQueue: Boolean(messageActionAuthorization.scheduled),
                   senderIsOwner: options?.senderIsOwner,
                   conversationReadOrigin: options?.conversationReadOrigin,
