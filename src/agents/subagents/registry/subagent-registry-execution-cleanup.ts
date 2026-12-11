@@ -16,6 +16,7 @@ import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
 } from "../../bash-process-control.js";
+import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -221,6 +222,11 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       log.warn("failed to stop an ended subagent's processes", { childSessionKey, error });
     });
   }
+}
+
+export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
+  const ended = endedSubagentTask(childSessionKey, childAgentId);
+  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
 }
 
 /** Capture controller topology once for a synchronous cancellation selection. */

@@ -986,6 +986,55 @@ describe("Gateway canvas documents behind a remote-access loader", () => {
       root.unmount();
     },
   );
+  it("reads a side-panel document through the page instead of an uncarried sandboxed frame", async () => {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    const fetch = vi.fn(
+      async () =>
+        new Response("<h1>Side panel canvas</h1>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const fixture = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const provider = createSolidApplicationContextProvider({
+      gateway: fixture.gateway,
+    } as ApplicationContext);
+    const root = mountSolid(
+      () => (
+        <SidebarPanel
+          content={{ kind: "canvas", docId: "cv_loader", entryUrl, preferredHeight: 300 }}
+          showingRawText={false}
+          error={null}
+          onRetry={() => {}}
+          onClose={() => {}}
+          onViewRawText={() => {}}
+          onClick={() => {}}
+          onKeydown={() => {}}
+          attachmentRuntime={{}}
+        />
+      ),
+      { wrapper: provider.wrapper },
+    );
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(root.container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+    );
+    expect(root.container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+      html: "<h1>Side panel canvas</h1>",
+      assetBaseUrl: entryUrl,
+      embedSandboxMode: "scripts",
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+    expect(root.container.querySelector("iframe.chat-tool-card__preview-frame")).toBeNull();
+    expect(
+      root.container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+    ).toBe("300px");
+    root.unmount();
+  });
+
   it("retries a Gateway canvas document whose first read failed", async () => {
     document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
     document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");

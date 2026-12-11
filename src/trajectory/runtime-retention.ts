@@ -1,4 +1,4 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as pause } from "node:timers/promises";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { readSqliteInspectionBudgetAsync } from "../infra/sqlite-readonly-worker.js";
@@ -20,6 +20,7 @@ import { captureOpenClawStateReadContext } from "../state/openclaw-state-worker-
 import type {
   TrajectoryRuntimeRetentionInput,
   TrajectoryRuntimeRetentionPlan,
+  TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 import {
   trajectoryRuntimeRetentionDue,
@@ -28,19 +29,20 @@ import {
 import { invalidateTrajectoryRuntimeWindowFacts } from "./runtime-window-facts.js";
 
 const log = createSubsystemLogger("trajectory");
+const CONFLICT_RETRY_MS = 60_000;
+const DELETE_BATCH_PAUSE_MS = 100;
+const MAX_DELETE_BATCHES_PER_SWEEP = 128;
+const MAX_ARCHIVE_BATCHES_PER_SWEEP = 128;
 
 /** One lifecycle-owned sweep; reads never hold the canonical writer reservation. */
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   identity: AgentDatabaseExecutionFileIdentity;
   options: OpenClawAgentDatabaseOptions;
-  input: TrajectoryRuntimeRetentionInput;
+  sessionId: string;
+  readRetentionPolicy: () => TrajectoryRuntimeRetentionPolicy;
   assertCurrent?(this: void): void;
 }): Promise<void> | undefined {
-  const { identity, options, assertCurrent: assertSourceCurrent } = params;
-  const input = {
-    sessionId: params.input.sessionId,
-    maxGlobalRuntimeBytes: params.input.maxGlobalRuntimeBytes,
-  };
+  const { identity, options, readRetentionPolicy, assertCurrent: assertSourceCurrent } = params;
   // The executor reuses this receipt object until its physical owner retires.
   const state = trajectoryRuntimeRetentionState(identity);
   if (state.pending) {
@@ -51,8 +53,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
     return undefined;
   }
   const { physicalIdentity } = identity;
-  // Interrupted sweeps wait for the next interval too; appends must not amplify contention.
+  const retry = state.retryAt !== undefined;
   state.sweptAt = now;
+  state.retryAt = undefined;
   const controller = new AbortController();
   const lease = new Int32Array(new SharedArrayBuffer(4));
   Atomics.store(lease, 0, 1);
@@ -105,6 +108,13 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   }
   const retainedReader = reader;
   state.pending = runInDetachedAsyncContext(async () => {
+    let deleted = 0;
+    let deletedBytes = 0;
+    let outcome = "revoked";
+    let archiveLagMs: number | null = null;
+    let archiveBackfillComplete: boolean | undefined;
+    let headroom: number | undefined;
+    let input: TrajectoryRuntimeRetentionInput | undefined;
     try {
       const retained = await captureOpenClawAgentDatabaseExecutionAsync(options, {
         expectedIdentity: identity,
@@ -115,8 +125,24 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         retained.assertCurrent();
         assertSourceCurrent?.();
       };
+      await nextTurn(undefined, { signal: controller.signal });
+      const policy = readRetentionPolicy();
+      input = { sessionId: params.sessionId, ...policy };
+      const assertPolicyCurrent = () => {
+        const live = readRetentionPolicy();
+        if (
+          live.trajectoryArchiveGuard !== policy.trajectoryArchiveGuard ||
+          live.maxGlobalRuntimeBytes !== policy.maxGlobalRuntimeBytes
+        ) {
+          state.retryAt = Date.now();
+          throw new Error(
+            "Trajectory retention policy changed during sweep; retrying on the next append",
+          );
+        }
+      };
       const execute = async <T>(operation: (worker: AgentDatabaseExecutionScope) => Promise<T>) => {
         assertCurrent();
+        assertPolicyCurrent();
         const result = await runOpenClawAgentWorkerWrite(
           options,
           () =>
@@ -129,6 +155,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
                     (request, grant) => {
                       binding.authorize(request);
                       assertCurrent();
+                      assertPolicyCurrent();
                       if (!grant()) {
                         throw new Error("Trajectory retention authority expired");
                       }
@@ -147,7 +174,22 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         }
         return result;
       };
-      await nextTurn(undefined, { signal: controller.signal });
+      if (policy.trajectoryArchiveGuard) {
+        for (let index = 0; index < MAX_ARCHIVE_BATCHES_PER_SWEEP; index++) {
+          const progress = await execute((worker) =>
+            worker.execute({ type: "trajectory.archive.advance", input: { now } }),
+          );
+          archiveLagMs = progress.oldestUnacknowledgedAgeMs;
+          archiveBackfillComplete = progress.backfillComplete;
+          if (!progress.more) {
+            break;
+          }
+          if (index === MAX_ARCHIVE_BATCHES_PER_SWEEP - 1) {
+            state.retryAt = Date.now() + CONFLICT_RETRY_MS;
+          }
+          await pause(DELETE_BATCH_PAUSE_MS, undefined, { signal: controller.signal });
+        }
+      }
       const sweepId = await execute((worker) =>
         worker.execute({ type: "trajectory.retention.begin", input: undefined }),
       );
@@ -169,7 +211,11 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
             timeoutMs,
           },
         );
-      for (;;) {
+      outcome = "batch limit reached";
+      for (let batch = 0; batch < MAX_DELETE_BATCHES_PER_SWEEP; batch++) {
+        if (batch > 0) {
+          await pause(DELETE_BATCH_PAUSE_MS, undefined, { signal: controller.signal });
+        }
         assertCurrent();
         const result = await execute((worker) => {
           invalidateTrajectoryRuntimeWindowFacts(identity);
@@ -179,15 +225,29 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
           });
         });
         snapshot = undefined;
+        deleted += result.deleted;
+        deletedBytes += result.deletedBytes;
+        headroom = result.archiveHeadroom;
         if (result.complete || result.refresh) {
+          outcome = result.complete ? "complete" : "snapshot changed";
+          if (result.refresh && !retry) {
+            state.retryAt = Date.now() + CONFLICT_RETRY_MS;
+          }
           break;
         }
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        log.warn(`Trajectory retention deferred until the next sweep: ${String(error)}`);
-      }
+      outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {
+      const summary = `Trajectory retention for agent ${options.agentId}: ${outcome}; deleted ${deleted} runs (${deletedBytes} logical bytes)`;
+      const archive = input?.trajectoryArchiveGuard
+        ? `; archive lag ms=${archiveLagMs ?? "none"}, backfill complete=${archiveBackfillComplete ?? "unknown"}, logical headroom bytes=${headroom ?? "unknown"}`
+        : "";
+      if (outcome.startsWith("deferred:") || (headroom !== undefined && headroom < 0)) {
+        log.warn(summary + archive);
+      } else {
+        log.info(summary + archive);
+      }
       await cleanup();
     }
   });
