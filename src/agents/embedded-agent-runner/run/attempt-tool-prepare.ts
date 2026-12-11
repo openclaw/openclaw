@@ -246,19 +246,37 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const cronCreatorToolAllowlistCaptureRef: CronToolsAllowCaptureRef = {};
   const inheritedToolAllowlist: string[] = [];
   const additionalInheritedToolNamesRef: string[] = [];
-  const generationCleanups: Array<(reason: string) => Promise<void>> = [];
-  const retiringGenerations = new Set<Promise<void>>();
-  let retiredCleanupFailed = false;
-  const retireToolGeneration = (reason: string) => {
-    const cleanups = generationCleanups.splice(0);
-    const settled = Promise.allSettled(cleanups.map(async (cleanup) => await cleanup(reason))).then(
-      (results) => {
-        retiredCleanupFailed ||= results.some((result) => result.status === "rejected");
+  const createCleanupGroup = () => {
+    const cleanups: Array<(reason: string) => Promise<void>> = [];
+    const retiring = new Set<Promise<void>>();
+    let failure: PromiseRejectedResult | undefined;
+    return {
+      cleanups,
+      release: async (reason: string, requireSuccess = false) => {
+        if (cleanups.length) {
+          const settled = Promise.allSettled(
+            cleanups.splice(0).map(async (fn) => await fn(reason)),
+          ).then((results) => {
+            failure ??= results.find((result) => result.status === "rejected");
+          });
+          retiring.add(settled);
+          void settled.then(() => retiring.delete(settled));
+        }
+        // Replaced generations may still be releasing resources in this group.
+        await Promise.all(retiring);
+        if (failure) {
+          recordAgentCleanupFailure();
+          if (requireSuccess) {
+            throw failure.reason;
+          }
+        }
       },
-    );
-    retiringGenerations.add(settled);
-    void settled.then(() => retiringGenerations.delete(settled));
+    };
   };
+  const beforeResult = createCleanupGroup();
+  const retained = createCleanupGroup();
+  const retireToolGeneration = (reason: string) =>
+    Promise.all([beforeResult.release(reason), retained.release(reason)]);
   const spawnWorkspaceDir =
     params.setup.effectiveCwd !== params.setup.effectiveWorkspace
       ? params.setup.resolvedWorkspace
@@ -478,7 +496,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
         skillInstructionDeliveryCache,
-        registerRunCleanup: (cleanup) => generationCleanups.push(cleanup),
+        registerRunCleanup: (cleanup, timing) =>
+          (timing === "before-result" ? beforeResult : retained).cleanups.push(cleanup),
         inboundEventKind: attempt.currentInboundEventKind,
         inputProvenance: attempt.inputProvenance,
         disableMessageTool: attempt.disableMessageTool,
@@ -557,11 +576,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolAbortController.abort();
     // Retained cancellation signals must not keep this run's lazy stack frames alive.
     materializeErrorStack(toolAbortController.signal.reason);
-    retireToolGeneration(reason);
-    await Promise.all(retiringGenerations);
-    if (retiredCleanupFailed) {
-      recordAgentCleanupFailure();
-    }
+    await retireToolGeneration(reason);
   };
 
   // Until preparation returns, the attempt cannot own these registered resources.
@@ -584,7 +599,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolAbortController.abort(createCodeModePermissionChangeReason());
         materializeErrorStack(toolAbortController.signal.reason);
         revokeApprovals();
-        retireToolGeneration("cancel");
+        void retireToolGeneration("cancel");
         params.runAbortController.signal.throwIfAborted();
         toolAbortController = new AbortController();
         toolAbortSignal = AbortSignal.any([
@@ -638,6 +653,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       replaySafetyOptions,
       runtimeCapabilityProfile,
       releaseTools,
+      releaseTurnTools: (reason: string) => beforeResult.release(reason, true),
       toolSearchCatalogRef,
       toolSurfaceRuntime,
       fixedListing,

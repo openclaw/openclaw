@@ -20,6 +20,7 @@ import {
   resolveImageSanitizationLimits,
 } from "../image-sanitization.js";
 import { readNodePermissionError } from "../node-permission-error.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { markToolExecutionRefused } from "../tool-effect-receipt.js";
 import { sanitizeContentBlocksImages } from "../tool-images.js";
@@ -272,7 +273,7 @@ export function createComputerTool(options?: {
   /** Host-prepared effective paired-node action surface for pre-execution serialization. */
   pairedNodeComputerUse?: PreparedPairedComputerUse;
   /** Attempt owner for deterministic provider-execution cleanup. */
-  registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
+  registerRunCleanup?: OpenClawSharedToolsOptions["registerRunCleanup"];
 }): AnyAgentTool {
   const executionId = options?.computerExecutionId ?? crypto.randomUUID();
   const hasCleanupOwner = options?.registerRunCleanup !== undefined;

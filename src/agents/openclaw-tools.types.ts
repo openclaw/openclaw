@@ -115,7 +115,10 @@ export type OpenClawSharedToolsOptions = {
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;
   /** Registers run-owned cleanup for tools that hold node resources. */
-  registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
+  registerRunCleanup?: (
+    cleanup: (reason: string) => Promise<void>,
+    timing?: "before-result",
+  ) => void;
   inboundEventKind?: InboundEventKind;
   disableMessageTool?: boolean;
   swarmCollector?: boolean;

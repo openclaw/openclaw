@@ -138,6 +138,7 @@ async function plan(
       replaySafetyOptions: { declaredReplaySafe: () => undefined },
       runtimeCapabilityProfile: resolveConversationCapabilityProfile({ config, agentId: "main" }),
       releaseTools: async () => surface.cleanup(),
+      releaseTurnTools: async () => {},
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,

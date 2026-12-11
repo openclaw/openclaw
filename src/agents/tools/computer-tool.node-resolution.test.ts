@@ -19,6 +19,7 @@ import {
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
+import { createAgentCleanupScope } from "../run-cleanup-timeout.js";
 import type { ComputerToolTransport } from "./computer-tool.js";
 import {
   callGatewayToolMock,
@@ -575,7 +576,10 @@ describe("createComputerTool node resolution", () => {
           errors: [failure],
         });
       } else {
-        await expect(cleanup("completion")).resolves.toBeUndefined();
+        const receipt = createAgentCleanupScope();
+        const close = cleanup;
+        await expect(receipt.run(() => close("completion"))).resolves.toBeUndefined();
+        expect(receipt.outcome).toBe("uncertain");
       }
     },
   );

@@ -1,6 +1,7 @@
 import { imageMimeFromFormat } from "@openclaw/media-core/mime";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type {
   ComputerActParams,
   ComputerActResult,
@@ -14,6 +15,8 @@ import {
   parseComputerActResult,
   parseScreenSnapshotResult,
 } from "../../plugins/computer-use-contract.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
+import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
 import {
   NOT_COMPUTER_CAPABLE_HINT,
   resolveComputerBinding,
@@ -133,11 +136,11 @@ export class ComputerToolSession {
       transport?: ComputerToolTransport;
       gatewayStatus?: GatewayComputerStatus;
       onCapabilitiesChanged: (capabilities?: ComputerUseCapabilityDescriptor) => void;
-      registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
+      registerRunCleanup?: OpenClawSharedToolsOptions["registerRunCleanup"];
       getOperationQueue: () => Promise<unknown>;
     },
   ) {
-    options.registerRunCleanup?.((reason) => this.dispose(reason));
+    options.registerRunCleanup?.((reason) => this.dispose(reason), "before-result");
   }
 
   private assertOpen(): void {
@@ -628,9 +631,19 @@ export class ComputerToolSession {
           this.options.transport ||
           binding?.host.host === "gateway" ||
           (binding?.host.host === "node" && binding.host.environmentId !== undefined);
-        const failures = results.flatMap((result, index) =>
-          result.status === "rejected" && ownsCleanup(targets[index]) ? [result.reason] : [],
-        );
+        const failures = results.flatMap((result, index) => {
+          if (result.status !== "rejected") {
+            return [];
+          }
+          if (ownsCleanup(targets[index])) {
+            return [result.reason];
+          }
+          recordAgentCleanupFailure();
+          createSubsystemLogger("agents/computer").warn(
+            `Paired desktop close failed: ${formatErrorMessage(result.reason)}`,
+          );
+          return [];
+        });
         if (failures.length > 0) {
           throw new AggregateError(failures, "computer: session desktop cleanup failed");
         }
