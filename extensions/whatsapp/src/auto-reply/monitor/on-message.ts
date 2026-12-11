@@ -209,6 +209,7 @@ export function createWebOnMessageHandler(params: {
         groupHistoryKey,
         admission.ingress.admission === "dispatch",
         edit,
+        account.authDir,
       );
     if (msg.event.isEdit && msg.wasMentioned === false) {
       const messageId = msg.event.id;

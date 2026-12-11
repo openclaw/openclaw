@@ -143,12 +143,16 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
     ) => {
-      const admissionCfg = options.loadConfig?.() ?? options.cfg;
-      const admissionPolicy = resolveWhatsAppInboundPolicy({
-        cfg: admissionCfg,
-        accountId: options.accountId,
-        selfE164,
-      });
+      // A queued message keeps its authenticated receive identity. Its final
+      // context-bound decision admits a new turn under the current policy.
+      const admissionCfg = contextBinding ? (options.loadConfig?.() ?? options.cfg) : cfg;
+      const admissionPolicy = contextBinding
+        ? resolveWhatsAppInboundPolicy({
+            cfg: admissionCfg,
+            accountId: options.accountId,
+            selfE164,
+          })
+        : policy;
       return await resolveWhatsAppIngressAccess({
         cfg: admissionCfg,
         policy: admissionPolicy,
@@ -158,13 +162,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         contextBinding,
       });
     };
-    const ingressAccess = await resolveWhatsAppIngressAccess({
-      cfg,
-      policy,
-      isGroup: group,
-      conversationId,
-      senderId: accessSenderId,
-    });
+    const ingressAccess = await resolveChannelIngress();
     const { senderAccess } = ingressAccess;
     if (group && senderAccess.decision !== "allow") {
       logAccessDenial(senderAccess.reasonCode);

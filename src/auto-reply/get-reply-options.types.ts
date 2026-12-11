@@ -213,6 +213,7 @@ export type GetReplyOptions = {
     key: string;
     limit: number;
     rowCount: number;
+    getRevision?: () => number;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
   };

@@ -82,6 +82,7 @@ function refreshActiveGoalContextText(
   const markerIndex = retained.findLastIndex(
     (block) => block === CURRENT_MESSAGE_MARKER || block === OPTIONAL_CURRENT_MESSAGE_MARKER,
   );
+  // A thread marker can precede a separate inline current-message header.
   const anchorIndex =
     markerIndex >= 0
       ? markerIndex
@@ -94,10 +95,12 @@ function refreshActiveGoalContextText(
   return retained.join("\n\n");
 }
 
-export function projectActiveGoalContext(
+/** Refreshes the captured goal when a queued turn is admitted. */
+export function refreshActiveGoalContext(
   context: CurrentInboundPromptContext | undefined,
-  activeGoalContext: string | undefined,
+  sessionEntry: SessionEntry | undefined,
 ): CurrentInboundPromptContext | undefined {
+  const activeGoalContext = formatActiveGoalContext(sessionEntry);
   if (!context) {
     return activeGoalContext
       ? { text: activeGoalContext, injectedGoalContexts: [activeGoalContext] }
@@ -135,14 +138,6 @@ export function projectActiveGoalContext(
       : {}),
     injectedGoalContexts: activeGoalContext ? [activeGoalContext] : undefined,
   };
-}
-
-/** Refreshes the captured goal when a queued turn is admitted. */
-export function refreshActiveGoalContext(
-  context: CurrentInboundPromptContext | undefined,
-  sessionEntry: SessionEntry | undefined,
-): CurrentInboundPromptContext | undefined {
-  return projectActiveGoalContext(context, formatActiveGoalContext(sessionEntry));
 }
 
 function normalizePromptMediaPath(value: unknown): string | undefined {
@@ -575,6 +570,8 @@ export function buildInboundUserContext(
       ? {
           owner: pending.owner,
           key: pending.key,
+          getRevision: pending.getRevision,
+          renderedRevision: pending.getRevision?.() ?? 0,
           includesSender: pending.includesSender,
           own: [],
           carried: [],

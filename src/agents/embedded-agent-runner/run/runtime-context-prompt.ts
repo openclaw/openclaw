@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { consumeQueuedGroupHistory } from "../../../auto-reply/reply/queue/group-history.js";
+import {
+  consumePendingGroupHistory,
+  getPendingSteeringSource,
+} from "../../../auto-reply/reply/queue/group-history.js";
 import {
   setRuntimeContextDataRanges,
   type RuntimeContextDataRange,
@@ -92,9 +95,8 @@ function createSteeringRuntimeContext(
   if (!context) {
     return undefined;
   }
-  const consumed = consumeQueuedGroupHistory(context)!;
   const fragments = (
-    consumed.fragments ?? [{ kind: "conversation-data" as const, text: consumed.text }]
+    context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
   )
     .filter((fragment) => fragment.text.trim())
     .map((fragment) => Object.assign({}, fragment));
@@ -119,22 +121,26 @@ export function attachSteeringRuntimeContext(
   if (!context) {
     return;
   }
+  const source = getPendingSteeringSource(context);
   const timestamp = Date.now();
-  let pending: CurrentInboundPromptContext | undefined = context;
-  let runtimeContext: RuntimeContextCustomMessage | undefined;
+  let pending = source;
+  let snapshot = source ? undefined : createSteeringRuntimeContext(context);
   Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
     configurable: true,
     enumerable: true,
-    value: () => {
-      if (pending) {
-        runtimeContext = createSteeringRuntimeContext(pending);
-        if (runtimeContext) {
-          runtimeContext.timestamp = timestamp;
+    value: source
+      ? () => {
+          if (pending) {
+            consumePendingGroupHistory(pending);
+            snapshot = createSteeringRuntimeContext(pending.currentInboundContext);
+            if (snapshot) {
+              snapshot.timestamp = timestamp;
+            }
+            pending = undefined;
+          }
+          return snapshot;
         }
-        pending = undefined;
-      }
-      return runtimeContext;
-    },
+      : snapshot,
   });
 }
 

@@ -1,9 +1,6 @@
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  CurrentInboundPromptContext,
-  RuntimeContextFragment,
-} from "../../../agents/internal-runtime-context.js";
+import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
 import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
@@ -14,14 +11,13 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
-import { projectActiveGoalContext } from "../inbound-meta.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
   resolveReplyPersonalToolTargets,
   resolveReplyToolAuthorityContext,
 } from "../reply-tool-authority.js";
-import { consumeQueuedGroupHistory } from "./group-history.js";
+import { consumePendingGroupHistory } from "./group-history.js";
 import {
   FollowupRunDeferredError,
   isFollowupRunAborted,
@@ -289,6 +285,13 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
 }
 
+export function consumeCollectedInboundContext(items: readonly InternalFollowupRun[]) {
+  for (const item of items) {
+    consumePendingGroupHistory(item);
+  }
+  return collectCurrentInboundContext(items);
+}
+
 function collectCurrentInboundContext(
   items: readonly FollowupRun[],
 ): FollowupRun["currentInboundContext"] {
@@ -341,30 +344,6 @@ function collectCurrentInboundContext(
     promptJoiner: "\n\n",
     ...(injectedGoalContexts.length > 0 ? { injectedGoalContexts } : {}),
   };
-}
-
-export function consumeCollectedGroupHistory(
-  context: CurrentInboundPromptContext | undefined,
-  sources: readonly InternalFollowupRun[],
-): CurrentInboundPromptContext | undefined {
-  if (
-    !context ||
-    !sources.some((source) => source.pendingGroupHistory && !source.pendingGroupHistory.consumed)
-  ) {
-    return context;
-  }
-  for (const source of sources) {
-    consumeQueuedGroupHistory(source.currentInboundContext, source);
-  }
-  const projected = projectActiveGoalContext(
-    collectCurrentInboundContext(sources),
-    context.injectedGoalContexts?.[0],
-  );
-  if (projected?.participationAssessed && !context.participationAssessed) {
-    const { participationAssessed, ...base } = projected;
-    return { ...base, ...participationAssessed };
-  }
-  return projected;
 }
 
 function collectReplyDisposition(

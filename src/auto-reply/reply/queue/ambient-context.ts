@@ -58,6 +58,7 @@ export function carryPendingGroupHistory(
     if (combined.length > target.spare) {
       target.truncated = true;
     }
+    target.renderedRevision = undefined;
     target.carried = target.spare ? combined.slice(-target.spare) : [];
   } catch {
     // A channel's optional filter cannot block the queue's terminal overflow settlement.

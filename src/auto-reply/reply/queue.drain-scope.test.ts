@@ -19,14 +19,17 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { buildInboundUserContext, refreshActiveGoalContext } from "./inbound-meta.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
-import { collectRuntimeMetadata, consumeCollectedGroupHistory } from "./queue/delivery-context.js";
+import {
+  collectRuntimeMetadata,
+  consumeCollectedInboundContext,
+} from "./queue/delivery-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { queuedSteeringContext } from "./queue/group-history.js";
 import { clearFollowupQueue } from "./queue/state.js";
@@ -34,13 +37,15 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-function withHistory(run: FollowupRun, body?: () => string) {
+function withHistory(run: FollowupRun, body: () => string, getRevision: () => number) {
   bindQueuedGroupHistory(run, {
     owner: Symbol("history"),
     key: "history",
     includesSender: () => true,
-    own: body ? [{ senderIds: ["Alice"], renderLine: body }] : [],
-    ownText: body?.(),
+    getRevision,
+    renderedRevision: getRevision(),
+    own: [{ senderIds: ["Alice"], renderLine: body }],
+    ownText: body(),
     carried: [],
     spare: 0,
   });
@@ -50,6 +55,7 @@ function withHistory(run: FollowupRun, body?: () => string) {
 it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
+  let revision = 0;
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
     const entries = bodies.map((_, index) => ({
       sender: "Room",
@@ -64,6 +70,7 @@ it("carries visible quiet rows across speakers without replacing the queued repl
       {
         owner,
         key,
+        getRevision: () => revision,
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
@@ -107,6 +114,7 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
     older[1] = "quiet corrected";
     newer[0] = "newest corrected";
+    revision++;
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
       calls.push(run);
@@ -132,42 +140,26 @@ it("carries visible quiet rows across speakers without replacing the queued repl
   }
 });
 
-it("freezes each collected input in its own slot after goal and participation preparation", () => {
-  const bodies = ["Thursday", "Thursday"];
-  const sources = bodies.map((_, index) => {
-    const fragment = { kind: "conversation-data" as const, text: "Thursday" };
-    return withHistory(
-      createRun({
-        prompt: "Which day?",
-        currentInboundContext: {
-          text: "Thursday\n\nold goal",
-          resumableText: "Thursday",
-          fragments: [fragment],
-          participationAssessed: { text: "Thursday\n\nold goal", fragments: [fragment] },
-          injectedGoalContexts: ["old goal"],
-        },
-      }),
-      () => bodies[index]!,
-    );
-  });
-  const aggregate = refreshActiveGoalContext(
-    collectRuntimeMetadata(sources).currentInboundContext,
-    undefined,
-  )!;
-  const { participationAssessed, ...rest } = aggregate;
-  const prepared = { ...rest, ...participationAssessed };
-  bodies[1] = "Friday";
-  const consumed = consumeCollectedGroupHistory(prepared, sources)!;
-  bodies.fill("Saturday");
-  expect(consumed.text).toBe("Queued #1 context:\nThursday\n\nQueued #2 context:\nFriday");
-  expect(consumed.resumableText).toBe(consumed.text);
+it("keeps identical text in distinct collected slots when only one source is edited", () => {
+  let second = "Thursday";
+  let revision = 0;
+  const sources = [() => "Thursday", () => second].map((body) =>
+    withHistory(
+      createRun({ prompt: "Which day?", currentInboundContext: { text: body() } }),
+      body,
+      () => revision,
+    ),
+  );
+  const initial = collectRuntimeMetadata(sources).currentInboundContext!;
+  second = "Friday";
+  revision++;
+  const submitted = consumeCollectedInboundContext(sources)!;
+  second = "Saturday";
+  expect(initial.text).toBe("Queued #1 context:\nThursday\n\nQueued #2 context:\nThursday");
+  expect(submitted.text).toBe("Queued #1 context:\nThursday\n\nQueued #2 context:\nFriday");
   expect(
-    consumed.fragments?.filter((f) => f.kind === "conversation-data").map((f) => f.text),
+    submitted.fragments?.filter((f) => f.kind === "conversation-data").map((f) => f.text),
   ).toEqual(["Thursday", "Friday"]);
-  expect(sources.map((s) => s.currentInboundContext?.text)).toEqual([
-    "Thursday\n\nold goal",
-    "Friday\n\nold goal",
-  ]);
 });
 
 it.each([
@@ -355,6 +347,7 @@ it("reads only this steer's live rows and freezes the submitted input", () => {
   const shared = { kind: "runtime-instruction" as const, text: "Shared instructions" };
   let day = "Thursday",
     other = "Unrelated";
+  let revision = 0;
   const make = (read: () => string) =>
     withHistory(
       createRun({
@@ -362,20 +355,29 @@ it("reads only this steer's live rows and freezes the submitted input", () => {
         currentInboundContext: appendCurrentInboundContext({ text: read() }, [shared]),
       }),
       read,
+      () => revision,
     );
-  const a = make(() => day),
+  const readDay = vi.fn(() => day);
+  const a = make(readDay),
     b = make(() => other);
   const context = queuedSteeringContext(a)!;
   const otherContext = queuedSteeringContext(b)!;
   const message = { role: "user" as const, content: "Which day?", timestamp: 0 };
   attachSteeringRuntimeContext(message, context);
+  readDay.mockClear();
   expect(context.text).toContain("Thursday");
+  expect({ ...context }.fragments).toEqual(context.fragments);
+  expect(readDay).not.toHaveBeenCalled();
   day = "Friday";
+  revision++;
   expect(context.text).toBe("Friday\n\nShared instructions");
+  expect(context.fragments?.[0]?.text).toBe("Friday");
+  expect(readDay).toHaveBeenCalledTimes(1);
   expect(otherContext.text).toBe("Unrelated\n\nShared instructions");
   const submitted = getSteeringRuntimeContext(message)!;
   day = "Saturday";
   other = "Still separate";
+  revision++;
   expect(submitted.content).toContain("Friday");
   expect(getSteeringRuntimeContext(message)).toBe(submitted);
   expect(context.text).toBe("Friday\n\nShared instructions");

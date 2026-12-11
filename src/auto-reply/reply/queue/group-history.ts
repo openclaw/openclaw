@@ -1,14 +1,30 @@
 import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
 import { markInboundContextLabel } from "../inbound-context-marker.js";
-import {
-  isFollowupRunAborted,
-  type InternalFollowupRun,
-  type QueuedGroupHistory,
-} from "./types.js";
+import { isFollowupRunAborted, type InternalFollowupRun } from "./types.js";
 
 const steeringSources = new WeakMap<CurrentInboundPromptContext, InternalFollowupRun>();
 
-function renderGroupHistory(current: CurrentInboundPromptContext, history: QueuedGroupHistory) {
+function unreadHistory(source: InternalFollowupRun) {
+  const history = source.pendingGroupHistory;
+  return history &&
+    !history.consumed &&
+    (history.own.length || history.carried.length || history.truncated) &&
+    !source.controllerInput?.retirementRequested &&
+    !isFollowupRunAborted(source)
+    ? history
+    : undefined;
+}
+
+export function attachPendingGroupHistory(source: InternalFollowupRun): void {
+  const history = unreadHistory(source);
+  const current = source.currentInboundContext;
+  if (!history || !current) {
+    return;
+  }
+  const revision = history.getRevision?.() ?? 0;
+  if (history.renderedRevision === revision) {
+    return;
+  }
   const ownText = history.ownText;
   const refreshed =
     ownText && history.own.length
@@ -27,7 +43,13 @@ function renderGroupHistory(current: CurrentInboundPromptContext, history: Queue
           ...history.carried.map((row) => row.renderLine()),
         ].join("\n")
       : undefined;
+  history.renderedRevision = revision;
   const previousCarried = history.carriedText;
+  if (refreshed === ownText && carried === previousCarried) {
+    return;
+  }
+  history.ownText = refreshed;
+  history.carriedText = carried;
   const replaceOwn = (text: string) =>
     ownText && refreshed ? text.replace(ownText, () => refreshed) : text;
   const render = (text: string) => {
@@ -45,51 +67,32 @@ function renderGroupHistory(current: CurrentInboundPromptContext, history: Queue
         : replaceOwn(fragment.text),
     })),
   ];
-  return {
-    ownText: refreshed,
-    carriedText: carried,
-    context: {
-      ...current,
-      text: render(current.text),
-      ...(current.resumableText !== undefined
-        ? { resumableText: render(current.resumableText) }
-        : {}),
-      ...(current.participationAssessed
-        ? {
-            participationAssessed: {
-              text: render(current.participationAssessed.text),
-              fragments: fragments(current.participationAssessed.fragments),
-            },
-          }
-        : {}),
-      fragments: fragments(
-        current.fragments ?? [{ kind: "conversation-data", text: current.text }],
-      ),
-    },
+  source.currentInboundContext = {
+    ...current,
+    text: render(current.text),
+    ...(current.resumableText !== undefined
+      ? { resumableText: render(current.resumableText) }
+      : {}),
+    ...(current.participationAssessed
+      ? {
+          participationAssessed: {
+            text: render(current.participationAssessed.text),
+            fragments: fragments(current.participationAssessed.fragments),
+          },
+        }
+      : {}),
+    fragments: fragments(current.fragments ?? [{ kind: "conversation-data", text: current.text }]),
   };
 }
 
-export function attachPendingGroupHistory(run: InternalFollowupRun): void {
-  const history = run.pendingGroupHistory;
-  const current = run.currentInboundContext;
-  if (!current || !history || history.consumed) {
-    return;
+export function consumePendingGroupHistory(source: InternalFollowupRun): void {
+  const history = unreadHistory(source);
+  if (history) {
+    attachPendingGroupHistory(source);
+    history.consumed = true;
+    history.own = [];
+    history.carried = [];
   }
-  const rendered = renderGroupHistory(current, history);
-  run.currentInboundContext = rendered.context;
-  history.ownText = rendered.ownText;
-  history.carriedText = rendered.carriedText;
-}
-
-function unreadHistory(source: InternalFollowupRun) {
-  const history = source.pendingGroupHistory;
-  return history &&
-    !history.consumed &&
-    (history.own.length || history.carried.length || history.truncated) &&
-    !source.controllerInput?.retirementRequested &&
-    !isFollowupRunAborted(source)
-    ? history
-    : undefined;
 }
 
 export function queuedSteeringContext(
@@ -105,8 +108,8 @@ export function queuedSteeringContext(
       Object.defineProperty(context, field, {
         enumerable: true,
         get() {
-          const history = unreadHistory(source);
-          return (history ? renderGroupHistory(current, history).context : current)[field];
+          attachPendingGroupHistory(source);
+          return source.currentInboundContext![field];
         },
       });
     }
@@ -115,23 +118,6 @@ export function queuedSteeringContext(
   return context;
 }
 
-export function consumeQueuedGroupHistory(
-  context: CurrentInboundPromptContext | undefined,
-  owner?: InternalFollowupRun,
-): CurrentInboundPromptContext | undefined {
-  const source = owner ?? (context && steeringSources.get(context));
-  const current = source?.currentInboundContext;
-  const history = source && unreadHistory(source);
-  if (!current || !context || !history) {
-    return context;
-  }
-  const target = owner ? context : current;
-  if (target !== current) {
-    Object.assign(target, renderGroupHistory(target, history).context);
-  }
-  Object.assign(current, renderGroupHistory(current, history).context);
-  history.consumed = true;
-  history.own = [];
-  history.carried = [];
-  return target;
+export function getPendingSteeringSource(context: CurrentInboundPromptContext) {
+  return steeringSources.get(context);
 }

@@ -48,10 +48,11 @@ type QuietGroupRow = {
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender"
+  "owner" | "key" | "includesSender" | "getRevision"
 > & {
   own: QuietGroupRow[];
   ownText?: string;
+  renderedRevision?: number;
   carriedText?: string;
   spare: number;
   carried: QuietGroupRow[];

@@ -33,7 +33,7 @@ import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
   bindGroupHistoryRows,
-  groupHistoryOwner,
+  groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
@@ -513,8 +513,11 @@ export async function processMessage(params: {
             ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
               ? {
                   pendingGroupHistory: {
-                    owner: groupHistoryOwner(params.groupHistories),
-                    key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
+                    ...groupHistoryScope(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                    ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
                     senders: new WeakMap(

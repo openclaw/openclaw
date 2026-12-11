@@ -36,6 +36,7 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { consumeCollectedInboundContext } from "./queue/delivery-context.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
 import {
@@ -494,9 +495,31 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
         }
       }
-      if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {
-        const { participationAssessed, ...context } = turn.queued.currentInboundContext;
-        turn.queued.currentInboundContext = { ...context, ...participationAssessed };
+      const selectParticipationContext = (
+        context: InternalFollowupRun["currentInboundContext"],
+      ) => {
+        if (participation?.reply && context?.participationAssessed) {
+          const { participationAssessed, ...rest } = context;
+          return { ...rest, ...participationAssessed };
+        }
+        return context;
+      };
+      turn.queued.currentInboundContext = selectParticipationContext(
+        turn.queued.currentInboundContext,
+      );
+      const historySources: readonly InternalFollowupRun[] =
+        params.queued.controllerClaim?.sources ?? sources;
+      if (
+        kind === "queued_followup" &&
+        historySources.some(
+          ({ pendingGroupHistory: history }) =>
+            history && (history.own.length || history.carried.length || history.truncated),
+        )
+      ) {
+        turn.consumePendingHistory = () =>
+          selectParticipationContext(
+            refreshActiveGoalContext(consumeCollectedInboundContext(historySources), activeEntry),
+          );
       }
       if (participation?.reply && turn.queued.groupParticipation?.promptComponentByMode) {
         readSourceReplyDeliveryRuntime(turn.queued.run)?.selectPromptComponents(

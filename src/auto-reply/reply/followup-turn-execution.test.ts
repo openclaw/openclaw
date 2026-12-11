@@ -102,6 +102,7 @@ describe("executeFollowupTurn", () => {
   it("consumes single-source history through its claim after preparation", async () => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
+    let revision = 0;
     const source = createTurn().queued;
     source.run.sessionKey = q.key;
     source.run.sessionId = q.key;
@@ -114,6 +115,7 @@ describe("executeFollowupTurn", () => {
       carried: [],
       spare: 0,
       ownText: body,
+      getRevision: () => revision,
     });
     const execution = createDeferred();
     try {
@@ -126,6 +128,7 @@ describe("executeFollowupTurn", () => {
             opts: {
               onQueuedFollowupAdmitted: async () => {
                 body = "Friday";
+                revision++;
                 enqueueSystemEvent(
                   "Late notice",
                   withSystemEventOwner({ sessionKey: q.key }, source.run.agentId),

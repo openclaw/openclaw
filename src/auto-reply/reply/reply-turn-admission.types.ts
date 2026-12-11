@@ -99,6 +99,7 @@ export type AdmittedFollowupTurn = {
   preflightCompactionApplied: boolean;
   preflightFailurePayload?: ReplyPayload;
   preflightError?: Error;
+  consumePendingHistory?: () => InternalFollowupRun["currentInboundContext"];
   releaseSourceAdmission?: () => Promise<void>;
 };
 
