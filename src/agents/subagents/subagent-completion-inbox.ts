@@ -1,11 +1,7 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
-import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
   drainSessionInbox,
@@ -35,8 +31,6 @@ import {
   subagentCompletionInboxTarget,
   type SubagentCompletionInboxPayload,
 } from "./subagent-completion-inbox.kernel.js";
-
-const NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 
 function readCompletionPayload(row: SessionInboxRow): SubagentCompletionInboxPayload {
   // SAFETY: buildSubagentCompletionInboxRow is the only writer of subagent_completion rows.
@@ -94,50 +88,6 @@ function buildCompletionEvent(
   };
 }
 
-async function settleAppendedRows(rows: readonly SessionInboxRow[]): Promise<SessionInboxMark[]> {
-  const payloads = rows.map((row) => readCompletionPayload(row));
-  const first = payloads[0]!;
-  const requester = await loadRequesterSessionEntry(
-    first.requesterSessionKey,
-    first.requesterAgentId,
-  );
-  const sessionId = requester.entry?.sessionId;
-  if (sessionId && requester.agentId && !isSessionRunActive(sessionId)) {
-    const runId = `inbox:${rows.map((row) => row.id).join(",")}`;
-    const labels = payloads.map((payload) => `"${payload.label.slice(0, 80)}"`);
-    const one = labels.length === 1;
-    const notice = `Couldn't deliver ${one ? `the automatic follow-up from ${labels[0]}` : `automatic follow-ups from ${labels.length} helpers`}. ${one ? "Its status is" : "Their statuses are"} saved for the next turn.`;
-    const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
-      appendSessionTranscriptReport(
-        {
-          agentId: requester.agentId,
-          sessionKey: requester.canonicalKey,
-          storePath: requester.storePath,
-          sessionId,
-        },
-        {
-          kind: "custom",
-          customTypes: [NOTICE_CUSTOM_TYPE],
-          selectReport: (latest) =>
-            isRecord(latest?.details) && latest.details.runId === runId
-              ? undefined
-              : {
-                  customType: NOTICE_CUSTOM_TYPE,
-                  display: true,
-                  excludeFromContext: true,
-                  content: notice,
-                  details: { runId },
-                },
-        },
-      ),
-    );
-    if (!appended.ok) {
-      throw new Error(`Child status notice could not be appended: ${appended.error.code}`);
-    }
-  }
-  return [{ ids: rows.map((row) => row.id), state: "delivered" }];
-}
-
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
 ): Promise<readonly SessionInboxMark[]> {
@@ -146,9 +96,9 @@ export async function deliverSubagentCompletions(
   if (!first) {
     return [];
   }
-  const restored = rows.filter((row) => row.state === "appended");
-  if (restored.length > 0) {
-    return await settleAppendedRows(restored);
+  const appended = rows.filter((row) => row.state === "appended");
+  if (appended.length > 0) {
+    return [{ ids: appended.map((row) => row.id), state: "delivered" }];
   }
   if (hasRunningCompletionChild(first)) {
     return [];
@@ -202,9 +152,9 @@ export async function deliverSubagentCompletions(
       incarnation: sessionId,
     }),
   });
-  let appended: Promise<void> | undefined;
+  let accepted: Promise<void> | undefined;
   const markAppended = () => {
-    appended ??= markSessionInboxRows([{ ids, state: "appended" }]);
+    accepted ??= markSessionInboxRows([{ ids, state: "appended" }]);
   };
   try {
     const delivery = await deliverSubagentAnnouncement({
@@ -236,9 +186,9 @@ export async function deliverSubagentCompletions(
       onAccepted: markAppended,
       onExecutionStarted: markAppended,
     });
-    const accepted = appended !== undefined;
-    await appended;
-    if (delivery.delivered || delivery.path === "steered" || accepted) {
+    const wasAccepted = accepted !== undefined;
+    await accepted;
+    if (delivery.delivered || delivery.path === "steered" || wasAccepted) {
       return [{ ids, state: "delivered" }];
     }
     throw new Error(delivery.error ?? delivery.reason ?? "subagent completion was not delivered");
