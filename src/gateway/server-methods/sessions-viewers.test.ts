@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../../../packages/gateway-protocol/src/schema/sessions-viewer-presence.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 
 const sessionsListHandler = vi.hoisted(() =>
   vi.fn(async ({ respond }: GatewayRequestHandlerOptions) => {
@@ -22,12 +23,15 @@ function request(
   method: "sessions.viewers.set" | "sessions.subscribe",
   params: Record<string, unknown>,
   context: Partial<GatewayRequestContext> = { subscribeSessionEvents },
-  connId: string | null = "control-ui-1",
+  peer: string | GatewayRequestHandlerOptions["client"] = "control-ui-1",
 ) {
   const handler = expectDefined(sessionSubscriptionHandlers[method], method);
   return callAgentHandler(handler, method, params, {
     context: context as GatewayRequestContext,
-    client: connId === null ? null : ({ connId } as never),
+    client:
+      typeof peer === "string"
+        ? { connId: peer, connect: gatewayConnect(["operator.read"]) }
+        : peer,
   });
 }
 
@@ -105,6 +109,37 @@ describe("sessions.viewers.set", () => {
 });
 
 describe("sessions.subscribe", () => {
+  it("replaces one socket's event keys without loading a list or resetting message preferences", async () => {
+    const client: NonNullable<GatewayRequestHandlerOptions["client"]> = {
+      connId: "roster",
+      connect: gatewayConnect(["operator.read"]),
+    };
+    const subscribe = (params: Record<string, unknown>) =>
+      request("sessions.subscribe", params, { subscribeSessionEvents }, client);
+    for (const keys of [["agent:work:one"], ["agent:main:two"], []]) {
+      expectReply(
+        await subscribe({ eventSessionKeys: keys }),
+        true,
+        { subscribed: true },
+        undefined,
+      );
+      expect(client.eventSessionKeys).toEqual(new Set(keys));
+    }
+    expectReply(
+      await subscribe({ includeMessageBodies: true }),
+      true,
+      { subscribed: true },
+      undefined,
+    );
+    expect(client.eventSessionKeys).toEqual(new Set());
+    expectReply(await subscribe({}), true, { subscribed: true }, undefined);
+    expect(client.eventSessionKeys).toBeUndefined();
+    expect(client.includeSessionMessageBodies).toBe(true);
+    expect(sessionsListHandler).not.toHaveBeenCalled();
+    await subscribe({ eventSessionKeys: ["agent:work:one"], limit: 1 });
+    expect(sessionsListHandler.mock.calls.at(-1)?.[0].params).toEqual({ limit: 1 });
+    expect(client.eventSessionKeys).toEqual(new Set(["agent:work:one"]));
+  });
   it("registers events before projecting an atomic bootstrap roster", async () => {
     const respond = await request("sessions.subscribe", { limit: 1, ownerFirst: true });
 

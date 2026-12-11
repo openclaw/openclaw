@@ -19,6 +19,7 @@ import {
   type ConnectionSessionRows,
 } from "./session-ancestor-references.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
+import { sessionObserverScopeKey } from "./session-observer-model.js";
 import { receivesLegacySessionPins } from "./session-pin-compatibility.js";
 import {
   createSessionRowDeltaDiffer,
@@ -29,7 +30,30 @@ import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { serializeSessionRow } from "./session-row-serialization.js";
+import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
+
+const rosterActivityReasons = new Set([
+  "participants",
+  "agent.input.queued",
+  "agent.input.settled",
+  "agent.run.started",
+  "placement",
+]);
+
+function isRosterTurnActivity(event: string, source: Record<string, unknown>): boolean {
+  if (source.catalogChanged === true) {
+    return false;
+  }
+  return (
+    event === "session.message" ||
+    (event === "sessions.changed" &&
+      (typeof source.reason === "string"
+        ? rosterActivityReasons.has(source.reason)
+        : source.reason === undefined &&
+          (source.phase === "start" || source.phase === "model" || source.phase === "end")))
+  );
+}
 
 type PublicationEnvelope = {
   payload: Record<string, unknown>;
@@ -191,6 +215,8 @@ export function prepareSessionEventProjection(
       return undefined;
     }
     const query = { key: source.sessionKey, agentId: scope[1] };
+    let subscriptionKeys: string[] | undefined;
+    let watchKey: string | undefined;
     const rows = read ?? projection;
     const record = rows.describe(query);
     if (
@@ -276,6 +302,29 @@ export function prepareSessionEventProjection(
       if (!connection.isCurrentProjection(projection) || !projection.isCurrent(record)) {
         return undefined;
       }
+      const watch = client.eventSessionKeys;
+      const ancestorOnly =
+        watch &&
+        isRosterTurnActivity(event, source) &&
+        !(
+          event === "session.message" &&
+          (client.includeSessionMessageBodies ?? client.connect.includeSessionMessageBodies)
+        ) &&
+        !watch.has((watchKey ??= sessionObserverScopeKey(query.key, query.agentId))) &&
+        !(
+          client.connId &&
+          connection.hasExactObserver(
+            client.connId,
+            (subscriptionKeys ??= resolveSessionSubscriptionKeys(
+              query.key,
+              query.agentId,
+              scope[2],
+            )),
+          )
+        );
+      if (ancestorOnly && (!watch.size || event === "session.message")) {
+        return undefined;
+      }
       const currentAccessRevision = readGatewayAccessRevision();
       const recipient = presentRecipient(client, runProjector);
       if (
@@ -289,7 +338,8 @@ export function prepareSessionEventProjection(
         accessRevision = currentAccessRevision;
         factsRevision = recipient.factsRevision;
       }
-      const displayAudiences = (audiences[recipient.displayVariant] ??= new Map());
+      const displayAudiences: typeof contentAudiences = (audiences[recipient.displayVariant] ??=
+        new Map());
       const audienceKey = recipient.getAudienceKey();
       let audience = displayAudiences.get(audienceKey);
       if (!audience) {
@@ -332,6 +382,13 @@ export function prepareSessionEventProjection(
           contentAudiences.set(contentKey, audience);
         }
         displayAudiences.set(audienceKey, audience);
+      }
+      if (ancestorOnly) {
+        return audience.ancestors?.some(({ row }) =>
+          watch.has(row.agentId ? sessionObserverScopeKey(row.key, row.agentId) : row.key),
+        )
+          ? { payload: { reason: "update", ts: source.ts } }
+          : undefined;
       }
       const rowDeltas = hasGatewayClientCap(
         client.connect.caps,

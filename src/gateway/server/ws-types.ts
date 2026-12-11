@@ -61,6 +61,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   presenceKey?: string;
   /** Last projected roster handed to this transport; absent after a drop or reset request. */
   presenceSnapshot?: PresenceDeliverySnapshot;
+  eventSessionKeys?: ReadonlySet<string>;
   /** Connection-local override for clients that opt out of roster message bodies. */
   includeSessionMessageBodies?: boolean;
   /** Connection-owned timing facts, reconciled across live peers independently of the TTL cache. */
