@@ -80,7 +80,10 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       __proto__: null,
       bridgeCode,
       name: diagnostic(() => error?.name ?? "Error", "Error"),
-      message: diagnostic(() => error?.message ?? error, "Error"),
+      message: diagnostic(() => {
+        const message = error?.message ?? error;
+        return error instanceof GuestTypeError && typeof message === "string" ? message + mcpMissingMemberHint(message) : message;
+      }, "Error"),
       stack: diagnostic(() => {
         const stack = error?.stack;
         return typeof stack === "string" ? stack : "";
@@ -336,7 +339,69 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
 
   function namespaceFunction(namespaceId, path) {
     const callablePath = Object.freeze((Array.isArray(path) ? path : []).map((entry) => String(entry)));
-    return (...args) => request("namespace", [namespaceId, callablePath, args]);
+    const call = (...args) => request("namespace", [namespaceId, callablePath, args]);
+    // Models reach for describe() on the namespace function itself; give it the same
+    // header and schema a catalog.search(...) handle's describe() returns.
+    if (namespaceId === "mcp" && callablePath.length >= 2 && callablePath.at(-1) !== "$api") {
+      Object.defineProperty(call, "describe", {
+        value: () => request("namespace", [namespaceId, [callablePath[0], "$api"], [callablePath.slice(1).join("."), { schema: true }]]),
+        // Search handles reuse this function and define their own describe().
+        configurable: true,
+      });
+    }
+    return call;
+  }
+
+  // A guessed MCP member surfaces as a bare "is not a function" TypeError, which
+  // gives the model no path to the real callable name.
+  function mcpMemberSuggestions(name, keys) {
+    const fold = (value) => value.toLowerCase().replace(/[_-]/g, "");
+    const wanted = fold(name);
+    const distance = (a, b) => {
+      let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+      for (let i = 1; i <= a.length; i += 1) {
+        const current = [i];
+        for (let j = 1; j <= b.length; j += 1) {
+          current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        }
+        previous = current;
+      }
+      return previous[b.length];
+    };
+    return keys
+      .filter((key) => key !== "$api")
+      .map((key) => {
+        const folded = fold(key);
+        const score = folded === wanted ? 0 : folded.includes(wanted) || wanted.includes(folded) ? 1 : 1 + distance(folded, wanted);
+        return { key, score };
+      })
+      .filter((entry) => entry.score <= Math.max(2, Math.floor(wanted.length / 3)))
+      .sort((a, b) => a.score - b.score || a.key.localeCompare(b.key))
+      .slice(0, 3)
+      .map((entry) => entry.key);
+  }
+
+  // Reads only own data properties, so value getters (network content) never run.
+  function mcpMissingMemberHint(message) {
+    const match = /^(MCP(?:\.[A-Za-z_$][\w$]*)+) is not a function$/.exec(message);
+    const root = Object.getOwnPropertyDescriptor(namespaceGlobals, "MCP")?.value;
+    if (!match || !root) return "";
+    const segments = match[1].split(".").slice(1);
+    let current = root;
+    let label = "MCP";
+    for (const segment of segments) {
+      const own = current && typeof current === "object" ? Object.getOwnPropertyDescriptor(current, segment) : undefined;
+      if (!own) {
+        const suggestions = current && typeof current === "object" ? mcpMemberSuggestions(segment, Object.keys(current)) : [];
+        return " " + label + " has no member " + stringifyJson(segment) + "." +
+          (suggestions.length ? " Did you mean " + suggestions.map((entry) => label + "." + entry).join(", ") + "?" : "") +
+          " Find tools with catalog.search(query); a handle's describe() shows its inputs.";
+      }
+      if (!("value" in own)) return "";
+      current = own.value;
+      label += "." + segment;
+    }
+    return "";
   }
 
   function deserializeNamespaceValue(namespaceId, value) {

@@ -737,6 +737,44 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
     },
   );
 
+  it("describes an MCP namespace function the same way as its search handle", async () => {
+    const target = invoiceTool("listInvoices");
+    const result = await discovery([target])(`
+      const described = await MCP.accounting.listInvoices.describe();
+      const [handle] = await catalog.search("MCP.accounting.listInvoices", { limit: 1 });
+      const viaHandle = await handle.describe();
+      return {
+        sameHeader: described.header === viaHandle.header,
+        sameTools: JSON.stringify(described.tools) === JSON.stringify(viaHandle.tools),
+        handleDescribeIsOwn: handle.describe !== MCP.accounting.listInvoices.describe,
+        called: await MCP.accounting.listInvoices({ currency: "USD" }),
+      };
+    `);
+    expectCompleted(result, {
+      sameHeader: true,
+      sameTools: true,
+      handleDescribeIsOwn: true,
+      called: { structuredContent: { toolName: "listInvoices", input: { currency: "USD" } } },
+    });
+    expect(target.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "MCP.accounting.list_invoices({})",
+      'MCP.accounting has no member "list_invoices". Did you mean MCP.accounting.listInvoices?',
+    ],
+    [
+      "MCP.accounting.listInvoice({})",
+      'MCP.accounting has no member "listInvoice". Did you mean MCP.accounting.listInvoices?',
+    ],
+  ])("names the real MCP member when %s is guessed", async (call, hint) => {
+    const target = invoiceTool("listInvoices");
+    const result = await discovery([target])(`return await ${call};`);
+    expect(result).toMatchObject({ status: "failed", error: expect.stringContaining(hint) });
+    expect(target.execute).not.toHaveBeenCalled();
+  });
+
   it("finds native and MCP capabilities by intent and calls the correct colliding namespace", async () => {
     const { config, catalogRef, ctx, tools } = createCodeModeHarness();
     const native = pluginTool("invoices", "Find overdue invoices locally");
