@@ -1,12 +1,11 @@
 const { invoke } = window.__TAURI__.core;
 const elements = Object.fromEntries([
-  "add-gateway", "bundled-runtime", "bundled-runtime-copy", "adopt-bundled-runtime",
-  "gateway-status", "gateway-error", "retry-load", "profiles", "gateway-list", "gateway-empty", "gateway-editor", "title",
+  "add-gateway", "gateway-status", "gateway-error", "retry-load", "profiles", "gateway-list", "gateway-empty", "gateway-editor", "title",
   "editor-title", "gateway-name", "gateway-transport", "direct-fields", "gateway-url", "ssh-fields",
   "gateway-ssh", "gateway-port", "gateway-fingerprint", "gateway-advanced", "gateway-auth-method", "credential-hint",
   "token-field", "password-field", "toggle-credential",
   "gateway-token", "gateway-password", "cancel-edit", "save-gateway", "remove-dialog",
-  "remove-description", "cancel-remove", "confirm-remove",
+  "remove-description", "cancel-remove", "confirm-remove", "bundled-runtime", "use-bundled-runtime",
 ].map((id) => [id, document.getElementById(id)]));
 let profiles = [];
 let editingId;
@@ -123,18 +122,6 @@ window.addEventListener("openclaw:gateway-recovery", (event) => {
   window.__OPENCLAW_GATEWAY_RECOVERY__ = event.detail;
   refreshProfiles();
 });
-const renderBundledRuntime = (runtime) => {
-  const show = Boolean(runtime?.available);
-  elements["bundled-runtime"].hidden = !show;
-  if (!show) return;
-  const flavor = runtime.flavor ? ` ${runtime.flavor}` : "";
-  elements["bundled-runtime-copy"].textContent = runtime.staleBundled
-    ? `The local Gateway is still using an older bundled runtime. Switch to this app’s bundled${flavor} runtime to finish updating.`
-    : `The local Gateway is using another runtime. Switch to this app’s bundled${flavor} runtime.`;
-};
-const loadBundledRuntime = () =>
-  request({ action: "bundled-runtime" }).then(renderBundledRuntime, () => renderBundledRuntime(null));
-window.addEventListener("openclaw:bundled-runtime", (event) => renderBundledRuntime(event.detail));
 window.addEventListener("openclaw:gateway-profiles-changed", (event) => {
   const { previousId, id } = event.detail;
   if (previousId) {
@@ -146,7 +133,6 @@ window.addEventListener("openclaw:gateway-profiles-changed", (event) => {
     if (removingId === previousId) elements["remove-dialog"].close();
   }
   refreshProfiles();
-  void loadBundledRuntime();
 });
 const modalState = (open) => window.dispatchEvent(new CustomEvent("openclaw:native-modal-state", { detail: { open } }));
 const renderProfiles = (selectedId) => {
@@ -213,6 +199,7 @@ const load = async () => {
     profiles = result.profiles;
     renderProfiles(result.selectedId);
     elements["gateway-empty"].hidden = profiles.length > 0;
+    elements["bundled-runtime"].hidden = !result.bundledRuntime;
     elements["gateway-status"].textContent = profiles.length && elements["gateway-editor"].hidden
       ? `${profiles.length} saved ${profiles.length === 1 ? "Gateway" : "Gateways"}`
       : "";
@@ -232,12 +219,8 @@ const load = async () => {
   }
 };
 elements["add-gateway"].addEventListener("click", () => editProfile());
-elements["adopt-bundled-runtime"].addEventListener("click", () => {
-  void perform(async () => {
-    await request({ action: "adopt-bundled-runtime" });
-  });
-});
 elements["retry-load"].addEventListener("click", () => void perform(load));
+elements["use-bundled-runtime"].addEventListener("click", () => void perform(() => request({ action: "use-bundled-runtime" })));
 elements["cancel-edit"].addEventListener("click", () => {
   closeEditor();
   clearError();
@@ -295,5 +278,4 @@ elements["confirm-remove"].addEventListener("click", () => {
     await load();
   });
 });
-void loadBundledRuntime();
 void perform(load);
