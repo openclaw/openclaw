@@ -237,6 +237,7 @@ function parseApprovalRequested(
         ...source,
         command: title,
         allowedDecisions: parseAllowedDecisions(request.allowedDecisions),
+        scope: parseApprovalScope(request.scope),
       },
       pluginTitle: title,
       pluginDescription: readStringValue(request.description) ?? null,
