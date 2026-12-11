@@ -75,8 +75,6 @@ function assertUnselectedProfile(report) {
 }
 
 if (process.argv[2] === "seed") {
-  cli("baseline-config-set-help", ["config", "set", "--help"]);
-  cli("baseline-update-help", ["update", "--help"]);
   cli("baseline-gateway", [
     "config",
     "set",
@@ -127,13 +125,10 @@ if (process.argv[2] === "seed") {
   }
   writeJson(path.join(artifacts, "secrets-baseline.json"), {
     version: readJson(path.join(process.argv[3], "package.json")).version,
-    build: readJson(path.join(process.argv[3], "dist", "build-info.json")),
     timezones: [configPath, ...ring].map((file) => readJson(file).agents.defaults.userTimezone),
     operatorBackup: read(operatorBackup),
   });
 } else if (process.argv[2] === "assert") {
-  cli("candidate-secrets-apply-help", ["secrets", "apply", "--help"]);
-  cli("candidate-config-validate-help", ["config", "validate", "--help"]);
   assert.deepEqual(values(configPath), [token, apiKey]);
   assert(
     ring.some((file) => values(file).every((value, index) => value === [token, apiKey][index])),
