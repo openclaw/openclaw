@@ -13,6 +13,7 @@ import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import * as configIoModule from "../config/io.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTempHomeCore as withTempHomeBase } from "../plugin-sdk/test-helpers/temp-home.js";
 import {
@@ -168,7 +169,7 @@ function mockAcpManager(params: {
 }
 
 async function withAcpSession(
-  fn: () => Promise<void>,
+  fn: (scope: { agentId: string; sessionKey: string; storePath: string }) => Promise<void>,
   acpOverrides: AcpConfig = {},
   stale = false,
 ) {
@@ -184,7 +185,11 @@ async function withAcpSession(
         },
       });
       mockConfig(home, storePath, acpOverrides);
-      await fn();
+      await fn({
+        agentId: "codex",
+        sessionKey,
+        storePath,
+      });
     },
     {
       prefix: "openclaw-agent-acp-",
@@ -314,6 +319,63 @@ it.each([
         });
       }
     }),
+);
+
+it.each([
+  { scenario: "failure after prompt", fails: true, suppress: false, roles: ["user"] },
+  { scenario: "success", fails: false, suppress: false, roles: ["user", "assistant"] },
+  { scenario: "suppressed prompt", fails: false, suppress: true, roles: ["assistant"] },
+])("persists direct ACP input exactly once: $scenario", ({ fails, suppress, roles }) =>
+  withAcpSession(async (scope) => {
+    const message = "Retain this accepted ACP input";
+    const accepted = vi.fn();
+    mockAcpManager({
+      runTurn: async (params) => {
+        await params.onBeforePrompt?.();
+        accepted(params.text);
+        if (fails) {
+          throw new Error("synthetic ACP backend failure");
+        }
+        await params.onEvent?.({ type: "text_delta", text: "ACP reply" });
+        await params.onEvent?.({ type: "done", stopReason: "stop" });
+      },
+    });
+    if (!fails) {
+      attemptExecutionMocks.persistAcpTurnTranscript.mockImplementationOnce(
+        persistAcpTurnTranscript,
+      );
+    }
+    const result = runCommand({ message, suppressPromptPersistence: suppress });
+    if (fails) {
+      await expect(result).rejects.toThrow("synthetic ACP backend failure");
+    } else {
+      await result;
+    }
+    expect(accepted).toHaveBeenCalledExactlyOnceWith(message);
+    const entry = await readSessionEntryReadOnlyInWorker(scope);
+    if (!entry) {
+      throw new Error("Expected the prepared ACP session");
+    }
+    const events = await loadTranscriptEvents({ ...scope, sessionId: entry.sessionId });
+    const messages = events.flatMap((event) =>
+      event &&
+      typeof event === "object" &&
+      "type" in event &&
+      event.type === "message" &&
+      "message" in event
+        ? [event.message]
+        : [],
+    );
+    expect(messages.map(getTranscriptMessageRole)).toEqual(roles);
+    if (!suppress) {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "message",
+          message: expect.objectContaining({ role: "user", content: message }),
+        }),
+      );
+    }
+  }),
 );
 
 it("streams ACP visible text with the committed assistant occurrence identity", () =>
