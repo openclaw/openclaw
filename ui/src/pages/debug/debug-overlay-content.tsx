@@ -51,7 +51,7 @@ function SectionFrame(props: {
   return (
     <>
       <Show when={props.section.id === "status"}>
-        <SessionHealthSection health={props.health} />
+        <SessionHealthSection health={props.health} loading={props.loading} />
       </Show>
       <section class="debug-overlay__section" aria-busy={props.loading ? "true" : "false"}>
         <h3>{t(props.section.titleKey)}</h3>

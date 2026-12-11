@@ -91,6 +91,34 @@ it("retires the previous Gateway before expanding replacement diagnostics in the
   expect(container.querySelector(".gateway-vital--cpu")?.textContent).toContain("0.25 cores");
 });
 
+it("marks session health busy until the first system.info resolves", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const context = createDiagnosticsContext(
+    async (method) =>
+      method === "system.info"
+        ? pending.promise
+        : method === "sessions.list"
+          ? { sessions: [] }
+          : { lanes: [], dynamic: null },
+    ["operator.read"],
+  );
+  const { container } = mountSolid(() => (
+    <DebugOverlayContent context={context} minimized={false} />
+  ));
+  const section = () =>
+    [...container.querySelectorAll("section")].find(
+      (el) => el.querySelector("h3")?.textContent === "Session / Chat Health",
+    );
+  expect(section()?.getAttribute("aria-busy")).toBe("true");
+  expect(section()?.textContent).not.toContain("Unavailable");
+  pending.resolve({});
+  await vi.waitFor(() => {
+    flush();
+    expect(section()?.getAttribute("aria-busy")).toBe("false");
+    expect(section()?.textContent).toContain("Unavailable");
+  });
+});
+
 it.each([
   {
     kind: "older Gateway",

@@ -13,6 +13,11 @@ import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.
 import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import {
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+  readSessionTurnHealth,
+} from "../../../logging/session-turn-health.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
@@ -424,6 +429,36 @@ describe("terminal resolution", () => {
       expect(resolved.result.meta.agentTerminal).toBe(failed ? agentTerminal : undefined);
     },
   );
+
+  it("counts a resolved turn without a stop reason as an error but excludes an external abort", async () => {
+    startSessionTurnHealth();
+    try {
+      for (const aborted of [true, false]) {
+        const text = "Partial answer";
+        const input = makeTerminalInput({
+          assistant: textAssistant(text),
+          attemptOverrides: {
+            terminal: aborted ? { kind: "aborted", source: "external" } : { kind: "ok" },
+          },
+          finalAssistantVisibleText: text,
+          payloadsWithToolMedia: [{ text }],
+          runParams: { runId: aborted ? "aborted-health" : "missing-stop-health" },
+        });
+        input.attemptAssistant = undefined;
+        const resolved = await resolveEmbeddedRunTerminal(input);
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toBeUndefined();
+        expect(resolved.result.meta.aborted).toBe(aborted);
+        if (!aborted) expect(resolved.result.meta.stopReason).toBeUndefined();
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: aborted ? 0 : 1,
+          replyLatency: { p95Ms: null, sampleCount: 0 },
+        });
+      }
+    } finally {
+      stopSessionTurnHealth();
+    }
+  });
 
   it("acknowledges an already-delivered input without empty-response recovery", async () => {
     const resolved = await resolveTerminal({

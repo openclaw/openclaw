@@ -3,7 +3,7 @@ import { isSessionControllerSourceQueued } from "../sessions/session-controller.
 import { sessionControllers } from "../sessions/session-controller.storage.js";
 
 export function readPendingQueueHealth() {
-  const now = Math.floor(performance.now());
+  const now = performance.now();
   let oldest = now;
   let depth = 0;
   for (const { queue } of getQueueState().lanes.values()) {
@@ -27,5 +27,5 @@ export function readPendingQueueHealth() {
       }
     }
   }
-  return { depth, maxWaitMs: now - oldest };
+  return { depth, maxWaitMs: Math.max(0, Math.floor(now - oldest)) };
 }
