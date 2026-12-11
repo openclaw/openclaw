@@ -1,19 +1,18 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
+import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildInboundUserContext } from "../../../../../src/auto-reply/reply/inbound-meta.js";
 import { enqueueFollowupRun } from "../../../../../src/auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../../../../src/auto-reply/reply/queue/state.js";
 import { bindQueuedGroupHistory } from "../../../../../src/auto-reply/reply/queue/types.js";
 import { createReplyOperation } from "../../../../../src/sessions/session-controller.operation.js";
-import {
-  createWhatsAppDurableInboundQueue,
-  type WhatsAppDurableInboundQueue,
-} from "../../inbound/durable-receive.js";
+import type { WhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
@@ -35,13 +34,14 @@ beforeEach(() => {
   process.env.OPENCLAW_STATE_DIR = tempStateDir;
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (prevStateDir === undefined) {
     delete process.env.OPENCLAW_STATE_DIR;
   } else {
     process.env.OPENCLAW_STATE_DIR = prevStateDir;
   }
   if (tempStateDir) {
+    await closeOpenClawAgentDatabasesAsync(tempStateDir);
     fs.rmSync(tempStateDir, { recursive: true, force: true });
     tempStateDir = undefined;
   }
@@ -56,8 +56,304 @@ const NO_REPLY = { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } }
 type Dispatch = NonNullable<
   Parameters<typeof createWebOnMessageHandler>[0]["dispatchReplyFromConfig"]
 >;
-type Monitor = Awaited<ReturnType<typeof startInboxMonitor>>;
+type Monitor = Awaited<ReturnType<typeof startMonitor>>;
 type Recovered = { body: string; history?: string[] };
+type DurablePendingRecord = Awaited<ReturnType<WhatsAppDurableInboundQueue["listPending"]>>[number];
+type DurableClaimRecord = Awaited<ReturnType<WhatsAppDurableInboundQueue["listClaims"]>>[number];
+type DurableFailedRecord = Awaited<
+  ReturnType<NonNullable<WhatsAppDurableInboundQueue["listFailed"]>>
+>[number];
+
+type StoredRow =
+  | ({ status: "pending" } & DurablePendingRecord)
+  | ({ status: "claimed" } & DurableClaimRecord)
+  | { status: "completed"; id: string; completedAt: number; metadata?: unknown }
+  | ({ status: "failed" } & DurableFailedRecord);
+
+function createTestDurableInboundQueue(
+  accountId = DEFAULT_ACCOUNT_ID,
+): WhatsAppDurableInboundQueue {
+  const scope = {
+    channelId: "whatsapp",
+    accountId,
+    queueName: JSON.stringify(["whatsapp", accountId]),
+  };
+  const rows = new Map<string, StoredRow>();
+  const toPending = ({
+    status: _status,
+    ...row
+  }: Extract<StoredRow, { status: "pending" }>): DurablePendingRecord => structuredClone(row);
+  const toClaim = ({
+    status: _status,
+    ...row
+  }: Extract<StoredRow, { status: "claimed" }>): DurableClaimRecord => structuredClone(row);
+  const compareRows = (
+    left: { id: string; receivedAt: number },
+    right: { id: string; receivedAt: number },
+    orderBy?: "received" | "id",
+  ) =>
+    (orderBy === "id" ? 0 : left.receivedAt - right.receivedAt) || left.id.localeCompare(right.id);
+  const normalizeLimit = (limit?: number | "all") =>
+    limit === "all" ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.floor(limit ?? 100));
+  const isOwnedClaim = (
+    row: StoredRow | undefined,
+    claim: { id: string; claim: { token: string } },
+  ): row is Extract<StoredRow, { status: "claimed" }> =>
+    row?.status === "claimed" && row.claim.token === claim.claim.token;
+  const matchesTarget = (
+    row: StoredRow | undefined,
+    idOrClaim: string | { id: string; claim: { token: string } },
+  ): row is Extract<StoredRow, { status: "pending" | "claimed" }> =>
+    typeof idOrClaim === "string" ? row?.status === "pending" : isOwnedClaim(row, idOrClaim);
+
+  const queue: WhatsAppDurableInboundQueue = {
+    async enqueue(id, payload, options) {
+      const now = Date.now();
+      const existing = rows.get(id);
+      if (existing) {
+        if (existing.status === "completed") {
+          return {
+            kind: "completed",
+            duplicate: true,
+            record: structuredClone({
+              ...scope,
+              id,
+              completedAt: existing.completedAt,
+              ...(existing.metadata === undefined ? {} : { metadata: existing.metadata }),
+            }),
+          };
+        }
+        if (existing.status === "failed") {
+          return {
+            kind: "failed",
+            duplicate: true,
+            record: {
+              ...scope,
+              id,
+              failedAt: existing.failedAt,
+              reason: existing.reason,
+              ...(existing.message === undefined ? {} : { message: existing.message }),
+            },
+          };
+        }
+        return existing.status === "claimed"
+          ? { kind: "claimed", duplicate: true, record: toClaim(existing) }
+          : { kind: "pending", duplicate: true, record: toPending(existing) };
+      }
+      const record: DurablePendingRecord = structuredClone({
+        ...scope,
+        id,
+        payload,
+        ...(options?.metadata === undefined ? {} : { metadata: options.metadata }),
+        receivedAt: options?.receivedAt ?? now,
+        updatedAt: now,
+        ...(options?.laneKey === undefined ? {} : { laneKey: options.laneKey }),
+        attempts: 0,
+      });
+      rows.set(id, { status: "pending", ...record });
+      return { kind: "accepted", duplicate: false, record: structuredClone(record) };
+    },
+    async listPending(options) {
+      return [...rows.values()]
+        .filter((row): row is Extract<StoredRow, { status: "pending" }> => row.status === "pending")
+        .toSorted((left, right) => compareRows(left, right, options?.orderBy))
+        .slice(0, normalizeLimit(options?.limit))
+        .map(toPending);
+    },
+    async listClaims() {
+      return [...rows.values()]
+        .filter((row): row is Extract<StoredRow, { status: "claimed" }> => row.status === "claimed")
+        .toSorted(
+          (left, right) =>
+            left.claim.claimedAt - right.claim.claimedAt ||
+            left.receivedAt - right.receivedAt ||
+            left.id.localeCompare(right.id),
+        )
+        .map(toClaim);
+    },
+    async listFailed(options) {
+      return [...rows.values()]
+        .filter((row): row is Extract<StoredRow, { status: "failed" }> => row.status === "failed")
+        .toSorted(
+          (left, right) => left.failedAt - right.failedAt || left.id.localeCompare(right.id),
+        )
+        .slice(0, normalizeLimit(options?.limit))
+        .map(({ status: _status, ...row }) => structuredClone(row));
+    },
+    async claim(id, options) {
+      const row = rows.get(id);
+      if (row?.status !== "pending") {
+        return null;
+      }
+      const claimedAt = Date.now();
+      const { status: _status, ...base } = row;
+      const claimed: DurableClaimRecord = {
+        ...base,
+        ...(options?.laneKey ? { laneKey: options.laneKey } : {}),
+        updatedAt: claimedAt,
+        claim: {
+          token: randomUUID(),
+          ownerId: options?.ownerId?.trim() || `${process.pid}`,
+          claimedAt,
+        },
+      };
+      rows.set(id, { status: "claimed", ...claimed });
+      return structuredClone(claimed);
+    },
+    async claimNext(options) {
+      if (options?.staleMs !== undefined) {
+        await queue.recoverStaleClaims({ staleMs: options.staleMs });
+      }
+      const allowedIds = options?.candidateIds ? new Set(options.candidateIds) : undefined;
+      const blocked = new Set<string>(options?.blockedLaneKeys ?? []);
+      for (const row of rows.values()) {
+        if (row.status === "claimed" && (!allowedIds || allowedIds.has(row.id))) {
+          const lane = row.laneKey ?? options?.deriveLaneKey?.(toClaim(row));
+          if (lane) {
+            blocked.add(lane);
+          }
+        }
+      }
+      const pending = await queue.listPending({
+        limit: options?.scanLimit ?? "all",
+        orderBy: options?.orderBy,
+      });
+      for (const row of pending) {
+        if (allowedIds && !allowedIds.has(row.id)) {
+          continue;
+        }
+        const lane = row.laneKey ?? options?.deriveLaneKey?.(row);
+        if (!lane || !blocked.has(lane)) {
+          return await queue.claim(row.id, { ownerId: options?.ownerId, laneKey: lane });
+        }
+      }
+      return null;
+    },
+    async refreshClaim(claim, options) {
+      const row = rows.get(claim.id);
+      if (!isOwnedClaim(row, claim)) {
+        return false;
+      }
+      const refreshedAt = options?.refreshedAt ?? Date.now();
+      row.claim = { ...row.claim, claimedAt: refreshedAt };
+      row.updatedAt = refreshedAt;
+      return true;
+    },
+    async updateMetadata(claim, options) {
+      const row = rows.get(claim.id);
+      if (!isOwnedClaim(row, claim)) {
+        return false;
+      }
+      if (options.metadata === undefined) {
+        delete row.metadata;
+      } else {
+        row.metadata = structuredClone(options.metadata);
+      }
+      row.updatedAt = options.updatedAt ?? Date.now();
+      return true;
+    },
+    async complete(idOrClaim, options) {
+      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
+      const row = rows.get(id);
+      if (!matchesTarget(row, idOrClaim) && !(typeof idOrClaim === "string" && !row)) {
+        return false;
+      }
+      rows.set(id, {
+        status: "completed",
+        id,
+        completedAt: options?.completedAt ?? Date.now(),
+        ...(options?.metadata === undefined ? {} : { metadata: structuredClone(options.metadata) }),
+      });
+      return true;
+    },
+    async release(idOrClaim, options) {
+      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
+      const row = rows.get(id);
+      if (!matchesTarget(row, idOrClaim)) {
+        return false;
+      }
+      const releasedAt = options?.releasedAt ?? Date.now();
+      const {
+        status: _status,
+        claim: _claim,
+        ...base
+      } = row.status === "claimed" ? row : { ...row, claim: undefined };
+      rows.set(id, {
+        status: "pending",
+        ...base,
+        ...(options?.recordAttempt === false
+          ? {}
+          : { attempts: base.attempts + 1, lastAttemptAt: releasedAt }),
+        ...(options?.lastError === undefined ? {} : { lastError: options.lastError }),
+        updatedAt: releasedAt,
+      });
+      return true;
+    },
+    async fail(idOrClaim, options) {
+      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
+      const row = rows.get(id);
+      if (!matchesTarget(row, idOrClaim)) {
+        return false;
+      }
+      const failedAt = options.failedAt ?? Date.now();
+      const {
+        status: _status,
+        claim: _claim,
+        lastError: _lastError,
+        ...base
+      } = row.status === "claimed" ? row : { ...row, claim: undefined };
+      rows.set(id, {
+        status: "failed",
+        ...base,
+        failedAt,
+        reason: options.reason,
+        ...(options.message === undefined ? {} : { message: options.message }),
+        updatedAt: failedAt,
+      });
+      return true;
+    },
+    async delete(idOrClaim) {
+      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
+      const row = rows.get(id);
+      const ok =
+        typeof idOrClaim !== "string" && "claim" in idOrClaim
+          ? isOwnedClaim(row, idOrClaim)
+          : row?.status === "pending";
+      return ok ? rows.delete(id) : false;
+    },
+    async recoverStaleClaims(options) {
+      const current = options?.now ?? Date.now();
+      const cutoff = current - Math.max(0, Math.floor(options?.staleMs ?? 0));
+      const candidates = [...rows.values()].filter(
+        (row): row is Extract<StoredRow, { status: "claimed" }> =>
+          row.status === "claimed" && row.claim.claimedAt <= cutoff,
+      );
+      let recovered = 0;
+      for (const candidate of candidates) {
+        const snapshotToken = candidate.claim.token;
+        if (options?.shouldRecover && !(await options.shouldRecover(toClaim(candidate)))) {
+          continue;
+        }
+        const live = rows.get(candidate.id);
+        if (
+          live?.status !== "claimed" ||
+          live.claim.token !== snapshotToken ||
+          live.claim.claimedAt > cutoff
+        ) {
+          continue;
+        }
+        const { status: _status, claim: _claim, ...base } = live;
+        rows.set(candidate.id, { status: "pending", ...base, updatedAt: current });
+        recovered += 1;
+      }
+      return recovered;
+    },
+    async prune() {
+      return 0;
+    },
+  };
+  return queue;
+}
 
 let connectionCount = 0;
 
@@ -69,6 +365,7 @@ function makeGroupConfig(
   } = {},
 ): OpenClawConfig {
   return {
+    session: { store: path.join(tempStateDir!, "sessions.json") },
     channels: {
       whatsapp: {
         groupPolicy: "allowlist",
@@ -88,6 +385,7 @@ async function startMonitor(
   options: { groupHistoryLimit?: number; debounceMs?: number } = {},
 ) {
   mockLoadConfig.mockReturnValue(cfg);
+  const backgroundTasks = new Set<Promise<unknown>>();
   const onMessage = createWebOnMessageHandler({
     cfg,
     buildContext: buildChannelInboundEventContext,
@@ -98,15 +396,25 @@ async function startMonitor(
     groupHistoryLimit: options.groupHistoryLimit ?? 10,
     groupHistories: new Map(),
     groupMemberNames: new Map(),
-    backgroundTasks: new Set(),
+    backgroundTasks,
     replyResolver: vi.fn(async () => undefined),
     dispatchReplyFromConfig: vi.fn(dispatch),
   });
-  return await startInboxMonitor(onMessage, {
+  const inbox = await startInboxMonitor(onMessage, {
     cfg,
     debounceMs: options.debounceMs ?? 0,
     durableInboundQueue: queue,
   });
+  return {
+    sock: inbox.sock,
+    listener: {
+      ...inbox.listener,
+      close: async () => {
+        await inbox.listener.close();
+        await Promise.allSettled(backgroundTasks);
+      },
+    },
+  };
 }
 
 function deferTurns(seen: Array<string[] | undefined>): Dispatch {
@@ -203,7 +511,7 @@ async function restartAndRecover(
 describe("WhatsApp queued followup group context across restart", () => {
   it("retains admitted group context for a deferred mentioned question after monitor restart", async () => {
     const cfg = makeGroupConfig();
-    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const queue = createTestDurableInboundQueue();
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(cfg, queue, deferTurns(seen));
     try {
@@ -227,7 +535,7 @@ describe("WhatsApp queued followup group context across restart", () => {
   });
 
   it("enforces history limits and context visibility when restoring admitted group context", async () => {
-    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const queue = createTestDurableInboundQueue();
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(
       makeGroupConfig({ contextVisibility: "all" }),
@@ -265,7 +573,7 @@ describe("WhatsApp queued followup group context across restart", () => {
   });
 
   it("does not replay a dropped deferred question after restart", async () => {
-    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const queue = createTestDurableInboundQueue();
     let droppedDone = false;
     const first = await startMonitor(makeGroupConfig(), queue, async ({ replyOptions }) => {
       const lifecycle = replyOptions?.turnAdoptionLifecycle;
@@ -289,7 +597,7 @@ describe("WhatsApp queued followup group context across restart", () => {
 
   it("restores saved group history for broadcast first-round dispatch after restart", async () => {
     const cfg = makeGroupConfig();
-    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const queue = createTestDurableInboundQueue();
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(cfg, queue, deferTurns(seen));
     try {
@@ -324,7 +632,7 @@ describe("WhatsApp queued followup group context across restart", () => {
 
   it("merges saved group histories when multiple deferred questions replay into one debounce batch", async () => {
     const cfg = makeGroupConfig();
-    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const queue = createTestDurableInboundQueue();
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(cfg, queue, deferTurns(seen));
     try {
@@ -351,7 +659,7 @@ describe("WhatsApp queued followup group context across restart", () => {
 
   it("checkpoints carried history transferred from an evicted question across restart", async () => {
     const cfg = makeGroupConfig();
-    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const queue = createTestDurableInboundQueue();
     const sessionKey = `agent:main:whatsapp:group:${GROUP_JID}`;
     clearFollowupQueue(sessionKey, "reset");
     const activeOperation = createReplyOperation({
