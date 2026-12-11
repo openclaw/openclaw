@@ -56,7 +56,7 @@ async function gather(
   cfg: OpenClawConfig,
   dispatcher: ReturnType<typeof createReplyDispatcher>,
   resources: DisposableStack,
-  runId?: string,
+  replyOptions?: Parameters<typeof gatherDispatchRequest>[0]["replyOptions"],
 ) {
   const gathered = await gatherDispatchRequest(
     {
@@ -71,7 +71,7 @@ async function gather(
         CommandAuthorized: false,
       },
       dispatcher,
-      replyOptions: { runId },
+      replyOptions,
     },
     undefined,
     false,
@@ -93,10 +93,23 @@ it("preserves failed resolutions and replaces run duration with successful end-t
   const dispatcher = createReplyDispatcher({ deliver: async () => {} });
   const at = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  resources.defer(() => clock.mockRestore());
   for (const failed of [true, false]) {
     clock.mockReturnValue(at);
     const runId = failed ? "missing-stop" : "success";
-    const { state: dispatch } = await gather(cfg, dispatcher, resources, runId);
+    const onPreparedAgentRunStart = vi.fn(() => "reply-dispatch");
+    const { state: dispatch } = await gather(
+      cfg,
+      dispatcher,
+      resources,
+      failed ? { runId } : { onPreparedAgentRunStart },
+    );
+    if (!failed) {
+      expect(dispatch.params.replyOptions?.runId).toBeUndefined();
+      const start = { runId, transcriptStart: null };
+      expect(dispatch.getReplyOptions()?.onPreparedAgentRunStart?.(start)).toBe("reply-dispatch");
+      expect(onPreparedAgentRunStart).toHaveBeenCalledExactlyOnceWith(start);
+    }
     recordResolvedSessionTurn(runId, failed, failed ? undefined : 25);
     expect(readSessionTurnHealth().turnErrors).toBe(1);
     startSessionTurnHealth();
