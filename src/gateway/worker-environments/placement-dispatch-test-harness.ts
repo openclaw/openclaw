@@ -361,6 +361,7 @@ export async function createHarness(
     supportsProviderExecutionMode: vi.fn(() => true),
     fenceWorkerTurnForRecovery: vi.fn(),
     ensureRetainedRunning: vi.fn(async () => {}),
+    recoverDisconnectedNode: vi.fn(async () => undefined),
     assertPreparedIntentCurrent: vi.fn(),
     prepareProjectIntent: vi.fn(async (_profileId, request) => {
       const {

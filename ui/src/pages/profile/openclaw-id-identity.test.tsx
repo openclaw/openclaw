@@ -201,7 +201,7 @@ it("offers supported conflict recovery without merging profiles and clears the e
   expect(request).not.toHaveBeenCalledWith("openclawId.account", { action: "unlink" });
 });
 
-it("says an admin links an unlinked account, and confirms an existing link", async () => {
+it("explains when self-linking requires a Claw owner's approval", async () => {
   holdSignIn();
   const request = vi
     .fn<GatewayBrowserClient["request"]>()
@@ -218,7 +218,7 @@ it("says an admin links an unlinked account, and confirms an existing link", asy
   expect(view.container.textContent).toContain("same verified email as this sign-in");
   view.getByText("Link").click();
   await waitForSolid(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
-  expect(view.container.querySelector('[role="alert"]')?.textContent).toMatch(
-    /Link works only when OpenClaw ID has verified its email.*An owner links it by inviting/,
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+    "You can link this OpenClaw ID yourself only if its verified email matches the email you signed in with. Otherwise, ask a Claw owner to invite it to your profile and approve your request in People.",
   );
 });

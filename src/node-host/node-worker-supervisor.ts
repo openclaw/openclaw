@@ -108,6 +108,7 @@ class NodeWorkerSupervisor {
     });
     this.children = new NodeWorkerChildLifecycle({
       gatewayProxyEnv: containerEngine ? undefined : env,
+      gatewayUpstreams: this.workspace.gatewayUpstreams,
       onProcessesChanged: options.onProcessesChanged,
       bundleRoot,
       ...startup,
@@ -682,6 +683,7 @@ class NodeWorkerSupervisor {
     }
     this.closed = true;
     this.capacity.close();
+    this.workspace.gatewayUpstreams.close();
     for (const admission of this.admissions.values()) {
       admission.abort.abort(new Error("node worker supervisor is closed"));
     }

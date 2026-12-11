@@ -2,6 +2,7 @@ import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protoco
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type {
   WorkerLease,
+  WorkerLeaseStatus,
   WorkerNodeEnrollment,
   WorkerNodeRuntimeIdentity,
   WorkerNodeRuntimePreparation,
@@ -18,6 +19,7 @@ import {
   readWorkerProjectSnapshot,
   type createWorkerProjectPreparation,
 } from "./project-preparation.js";
+import { ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { createWorkerProvisionCancellation } from "./provider-provisioning-cancellation.js";
@@ -46,6 +48,12 @@ type WorkerNodeProvisioningOptions = Pick<
     store: Pick<WorkerEnvironmentStore, "get" | "hasSessionAttachment">;
     ownerSignal: AbortSignal;
     commitReady: WorkerCredentialBroker["commitReady"];
+    inspectLease: (
+      record: WorkerEnvironmentRecord,
+      provider: WorkerProvider,
+      leaseId: string,
+      signal: AbortSignal,
+    ) => Promise<WorkerLeaseStatus | undefined>;
   };
 
 export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOptions) {
@@ -323,6 +331,17 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         throw new Error("Prepared worker provisioning owner is no longer current");
       }
     };
+    const inspectionLifetime = new AbortController();
+    const inspectionSignal = AbortSignal.any([workSignal, inspectionLifetime.signal]);
+    let reconnectInspection: Promise<void> | undefined;
+    const onDisconnect = () =>
+      (reconnectInspection ??= options
+        .inspectLease(enrollmentOwner ?? record, provider, lease.leaseId, inspectionSignal)
+        .then((inspection) => {
+          if (inspection?.status === "destroyed" || inspection?.status === "unknown") {
+            throw new Error(ORPHANED_LEASE_ERROR);
+          }
+        }));
     let nodeBuild: WorkerAdmissionHandshake;
     try {
       assertCurrent();
@@ -352,6 +371,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
           artifact,
           prewarm,
           signal: workSignal,
+          onDisconnect,
           assertCurrent,
         }),
         (async () => {
@@ -380,6 +400,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
             workspace: preparedWorkspace,
             assertCurrent,
             signal: workSignal,
+            onDisconnect,
           });
         })(),
       ]);
@@ -398,6 +419,8 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         throw error;
       }
       return await options.failBootstrap(record, lease.leaseId, provider, error, nodePatch);
+    } finally {
+      inspectionLifetime.abort();
     }
     return options.commitReady(
       record,

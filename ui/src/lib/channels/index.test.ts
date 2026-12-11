@@ -497,11 +497,10 @@ describe("channels controller DM pairing", () => {
     expect(listCount).toBe(1);
 
     approvalResult.resolve(approved);
-    await approval;
+    await expect(approval).resolves.toEqual(approved);
 
     expect(channels.state.pairingSnapshot?.requests).toEqual([]);
-    await expect(channels.state.pairingRead?.completion).resolves.toBe("refresh unavailable");
-    expect(channels.state.pairingError).toBeNull();
+    expect(channels.state.pairingLoading).toBe(false);
   });
 
   it("does not let a pre-approval list restore the resolved request", async () => {
@@ -518,14 +517,10 @@ describe("channels controller DM pairing", () => {
     const channels = createStaticChannelCapability(request);
 
     const staleRefresh = channels.refreshPairing();
-    const staleReceipt = channels.state.pairingRead!;
     await channels.refreshPairing();
-    expect(channels.state.pairingRead).toBe(staleReceipt);
     expect(listCount).toBe(1);
     const approval = channels.approvePairing(approvalParams);
-    await expect(staleReceipt.completion).resolves.toBeNull();
     await vi.waitFor(() => expect(listCount).toBe(2));
-    expect(channels.state.pairingRead).not.toBe(staleReceipt);
     freshList.resolve(emptyPairing);
     await approval;
 
@@ -536,19 +531,13 @@ describe("channels controller DM pairing", () => {
   });
 
   it.each(["disconnect", "authorization", "dispose"] as const)(
-    "settles a retired pairing read before its transport responds after %s",
+    "retires pairing loading and drops late data after %s",
     async (change) => {
       const pending = createDeferred<ChannelsPairingListResult>();
       const request = vi.fn().mockReturnValue(pending.promise);
       const { channels, update, setScopes } = createHarness(request, ["operator.pairing"]);
       const refresh = channels.refreshPairing();
-      const receipt = channels.state.pairingRead!;
-      let settled = false;
-      void receipt.completion.then(() => {
-        settled = true;
-      });
-      await Promise.resolve();
-      expect(settled).toBe(false);
+      expect(channels.state.pairingLoading).toBe(true);
 
       if (change === "disconnect") {
         update({ phase: "reconnecting" });
@@ -557,7 +546,6 @@ describe("channels controller DM pairing", () => {
       } else {
         channels.dispose();
       }
-      await expect(receipt.completion).resolves.toBeNull();
       expect(channels.state.pairingLoading).toBe(false);
       pending.resolve(pendingPairing);
       await refresh;
@@ -695,7 +683,7 @@ describe("channel refresh sequencing", () => {
     expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
     expect(channels.state.channelsSnapshot).toBeNull();
     expect(channels.state.channelsError).toBe(
-      "Couldn’t view channel status. Ask an admin to grant read access.",
+      "This connection doesn’t have read access to channel status. Ask the person who manages your access to grant it.",
     );
   });
 

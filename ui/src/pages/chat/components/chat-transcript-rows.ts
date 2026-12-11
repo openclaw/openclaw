@@ -6,6 +6,7 @@ import { StreamGroup, UnplacedSubagentWait } from "./chat-message-stream-view.ts
 import { ChatNotice } from "./chat-notice-view.tsx";
 import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
+import { ChatTranscriptStatus } from "./chat-working-indicator.tsx";
 
 export const nativeRows = {
   "system-events": lazy(() => import("./chat-system-events.tsx"), { export: "ChatSystemEvents" }),
@@ -15,6 +16,7 @@ export const nativeRows = {
   work: WorkGroupSummary,
   frame: AgentRunFrame,
   wait: UnplacedSubagentWait,
+  status: ChatTranscriptStatus,
   divider: lazy(() => import("./chat-divider.tsx"), { export: "ChatDivider" }),
   notice: ChatNotice,
   realtime: RealtimeTalkConversation,

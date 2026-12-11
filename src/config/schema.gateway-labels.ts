@@ -21,6 +21,7 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.openclawId.clientId": "OpenClaw ID Web App Client ID",
   "gateway.openclawId.discoveryUrl": "OpenClaw ID Discovery URL",
   "gateway.openclawId.relayUrl": "OpenClaw ID Relay URL",
+  "gateway.openclawId.relayUrls": "OpenClaw ID Relay URLs",
   "gateway.openclawId.loaderDomain": "OpenClaw ID Loader Domain",
   "gateway.openclawId.ownerDeviceInactivityDays": "OpenClaw ID Owner Device Inactivity (Days)",
   "gateway.openclawId.memberDeviceInactivityDays": "OpenClaw ID Member Device Inactivity (Days)",

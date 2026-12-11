@@ -615,7 +615,10 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                           }
                         }}
                       >
-                        <Icon name={current().draft.submitting ? "loader" : "arrowUp"} />
+                        {/* Separate elements so the busy spin ends with its svg; see StartControl. */}
+                        <Show when={current().draft.submitting} fallback={<Icon name="arrowUp" />}>
+                          <Icon name="loader" />
+                        </Show>
                       </button>
                     </openclaw-tooltip>
                   </div>

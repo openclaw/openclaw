@@ -170,13 +170,17 @@ describe("telegram session route", () => {
     },
   );
 
-  it.each(["direct-topic", "topic"])("keeps %s group routes distinct", async (scope) => {
-    const target = `-100:${scope}:99`;
+  it.each([
+    ["direct-topic:99", "telegram:-100:direct-topic:99", 99],
+    ["topic:99", "telegram:-100:topic:99", 99],
+    ["topic:1", "telegram:-100", 1],
+  ] as const)("routes group %s to its delivery target", async (scope, to, threadId) => {
+    const target = `-100:${scope}`;
     expect(await resolveRoute(target)).toMatchObject({
       sessionKey: `agent:main:telegram:group:${target}`,
       from: `telegram:group:${target}`,
-      to: `telegram:${target}`,
-      threadId: 99,
+      to,
+      threadId,
     });
   });
 

@@ -287,6 +287,42 @@ describe("Gateway GitHub publication boundaries", () => {
     expect(await coordinator.readAsync(queued.requestId)).toMatchObject({ status: "published" });
   });
 
+  it.each(["renamed", "detached"] as const)(
+    "pushes HEAD to the session branch when the local branch is %s",
+    async (checkout) => {
+      const workspace = await createRealPublicationWorkspace();
+      const sourceHead = await workspace.git("rev-parse", "HEAD");
+      if (checkout === "renamed") {
+        await workspace.git("branch", "-m", BRANCH, "openclaw/agent-chosen-name");
+      } else {
+        await workspace.git("switch", "--detach");
+      }
+      const coordinator = createLocalCoordinator(openOpenClawStateDatabase());
+
+      const result = await publish(coordinator, `${checkout}-session-branch`);
+
+      expect(result).toMatchObject({ status: "published", branch: BRANCH });
+      const headCommit = await workspace.git("rev-parse", "HEAD");
+      expect(await workspace.git("show", "HEAD:artifact.txt")).toBe("accepted");
+      expect(
+        mocks.runCommand.mock.calls
+          .filter(([argv]) => argv.includes("push"))
+          .map(([argv]) => argv.at(-1)),
+      ).toEqual([`${headCommit}:refs/heads/${BRANCH}`]);
+      expect(workspace.effects).toEqual(["push", "pull_request"]);
+      // The local checkout keeps its own name; publication never moves or recreates the session branch.
+      expect(await workspace.git("rev-parse", "--abbrev-ref", "HEAD")).toBe(
+        checkout === "renamed" ? "openclaw/agent-chosen-name" : "HEAD",
+      );
+      const sessionRef = workspace.git("rev-parse", "--verify", `refs/heads/${BRANCH}`);
+      if (checkout === "renamed") {
+        await expect(sessionRef).rejects.toThrow();
+      } else {
+        await expect(sessionRef).resolves.toBe(sourceHead);
+      }
+    },
+  );
+
   it("finishes admitted shared publication work when authority changes after update-ref", async () => {
     const workspace = await createRealPublicationWorkspace();
     const database = openOpenClawStateDatabase();

@@ -90,7 +90,11 @@ export function DetailView(
           selectedJob={selectedJob()}
         />
         <AdminRequired {...props} />
-        <ErrorBanner error={props.error} reads={editing() ? props.reads : undefined} />
+        <ErrorBanner
+          error={props.error}
+          statusError={props.statusError}
+          reads={editing() ? props.reads : undefined}
+        />
         <NoticeBanner notice={props.notice} />
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (

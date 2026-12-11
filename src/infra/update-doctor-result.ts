@@ -224,7 +224,8 @@ export function createUpdateDoctorDatabaseWriteCapture(
   }
   let expectedGenerations: UpdateDatabaseGenerations | undefined = { ...input };
   let fromGenerations: UpdateDatabaseGenerations | undefined;
-  let legacyLedger: UpdateDoctorMigrationCapture["legacyLedger"];
+  let physical = false;
+  let sharedLedger: UpdateDoctorMigrationCapture["sharedLedger"];
   let admitted = false;
   let unchanged = true;
   let receipt: UpdateDatabaseWriteReceipt | undefined;
@@ -295,7 +296,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
     run<T>(operation: () => T): T {
       return runWithUpdateDoctorMigrationCapture(
         {
-          legacyLedger,
+          sharedLedger,
           openedSqlitePaths,
           expected: (pathname) => expectedGenerations?.[pathname],
           rebuiltIndex: (pathname) => rebuiltIndexes[pathname],
@@ -342,19 +343,22 @@ export function createUpdateDoctorDatabaseWriteCapture(
           !isDeepStrictEqual(observation.committed, expectedGenerations) &&
           isDeepStrictEqual(observation.physical, expectedGenerations)
         ) {
-          legacyLedger = {
-            path: resolveUpdateSqlitePath(resolveOpenClawStateSqlitePath(options.env)),
-            readerPinned: false,
-          };
+          physical = true;
           expectedGenerations = observation.committed;
         }
         const first = !admitted;
         admitted = true;
         const generations = observation.committed;
         historicalScans.admit(generations);
-        const incoming = legacyLedger ? observation.physical : { ...expectedGenerations };
+        const incoming = physical ? observation.physical : { ...expectedGenerations };
         acceptNoWriteTransitions(observation);
         const matches = isDeepStrictEqual(generations, expectedGenerations);
+        if (first && matches) {
+          sharedLedger = {
+            path: resolveUpdateSqlitePath(resolveOpenClawStateSqlitePath(options.env)),
+            readerPinned: false,
+          };
+        }
         fromGenerations ??= matches ? incoming : generations;
         // A changed rollback baseline stays ineligible after forward admission.
         unchanged &&= matches;
@@ -398,7 +402,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         receipt = {
           unchanged,
           fromGenerations,
-          generations: legacyLedger ? observation!.physical : generations,
+          generations: physical ? observation!.physical : generations,
           ...(cleanScans.length ? { historicalScans: cleanScans } : {}),
         };
       }

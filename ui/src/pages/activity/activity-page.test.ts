@@ -503,8 +503,10 @@ describe("ActivityPage gateway lifecycle", () => {
     const retry = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__panel button");
     await waitForSolid(() => expect(retry()?.textContent?.trim()).toBe("Retry inspection"));
-    expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Run inspection failed",
+    const alert = page.container.querySelector('[role="alert"]');
+    expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+    expect(alert?.querySelector("p")?.textContent).toBe(
+      "The Gateway didn’t return the requested identity details. The Run inspector doesn’t infer identity from Activity.",
     );
     expect(receipts()).toHaveLength(2);
     const refresh = createDeferred<AuditRunInspectResult>();
@@ -743,6 +745,59 @@ describe("ActivityPage gateway lifecycle", () => {
     }
   });
 
+  it("explains unavailable run inspection when the connected Gateway does not advertise it", async () => {
+    const request = vi.fn();
+    const source = inspectorGateway(createTestGatewayClient(request));
+    Object.assign(source.snapshot.hello!, { features: { methods: ["status"], events: [] } });
+    const page = createActivityPage(activityContext(source), {
+      pathname: "/activity",
+      search: "?view=run&run=run-1",
+      hash: "",
+    });
+    const panel = () => page.container.querySelector('.run-inspector__panel[role="status"]');
+    await waitForSolid(() => expect(panel()).not.toBeNull());
+    expect(request).not.toHaveBeenCalled();
+    expect(panel()?.querySelector("h3")?.textContent).toBe(
+      "Run inspection unavailable on this Gateway",
+    );
+    expect(panel()?.querySelector("button")).toBeNull();
+  });
+
+  it.each(["missing scope in hello", "typed read denial"] as const)(
+    "explains the required read access without a retry for %s",
+    async (scenario) => {
+      const callAllowed = scenario === "typed read denial";
+      const request = vi.fn(async () => {
+        throw new GatewayProtocolRequestError({
+          code: "FORBIDDEN",
+          message: "Synthetic permission denied",
+          details: {
+            code: "MISSING_SCOPE",
+            missingScope: "operator.read",
+            requiredScopes: ["operator.read"],
+          },
+        });
+      });
+      const source = inspectorGateway(createTestGatewayClient(request));
+      if (!callAllowed) {
+        Object.assign(source.snapshot.hello!.auth!, { scopes: ["operator.sessions.read"] });
+      }
+      const page = createActivityPage(activityContext(source), {
+        pathname: "/activity",
+        search: "?view=run&run=run-1",
+        hash: "",
+      });
+      const alert = () => page.container.querySelector('.run-inspector__panel[role="alert"]');
+      await waitForSolid(() => expect(alert()).not.toBeNull());
+      expect(alert()?.querySelector("h3")?.textContent).toBe("Read access required");
+      expect(alert()?.querySelector("p")?.textContent).toBe(
+        "You need read access to inspect this run.",
+      );
+      expect(alert()?.querySelector("button")).toBeNull();
+      expect(request).toHaveBeenCalledTimes(callAllowed ? 1 : 0);
+    },
+  );
+
   it.each([
     [
       "UI Gateway request",
@@ -799,7 +854,9 @@ describe("ActivityPage gateway lifecycle", () => {
         hash: "",
       });
       expect(request).toHaveBeenCalledOnce();
-      expect(page.container.querySelector('[role="alert"] button')?.textContent).toBe(
+      const alert = page.container.querySelector('[role="alert"]');
+      expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+      expect(alert?.querySelector("button")?.textContent).toBe(
         recovery === "restart" ? "Restart inspection" : "Retry inspection",
       );
     },

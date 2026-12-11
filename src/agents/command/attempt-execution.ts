@@ -42,7 +42,6 @@ import { prepareConversationCapabilityProfile } from "../conversation-capability
 import { resolveConversationToolPolicies } from "../conversation-tool-policy-pipeline.js";
 import { isFallbackAttempt, resolveDelegationCapability } from "../delegation-capability.js";
 import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli.js";
-import { resolveRunEntryCliRuntime } from "../embedded-agent-runner/run-entry-runtime.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent, type EmbeddedAgentRunResult } from "../embedded-agent.js";
@@ -198,20 +197,13 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
   );
   const requestedAgentHarnessId = isRawModelRun ? "openclaw" : undefined;
   const sessionRuntimeOverride = isRawModelRun ? undefined : params.agentHarnessRuntimeOverride;
-  const { cliExecutionProvider, useCliExecution: isCliExecutionProvider } = isRawModelRun
-    ? {
-        cliExecutionProvider: params.providerOverride,
-        useCliExecution: isCliProvider(params.providerOverride, params.cfg),
-      }
-    : resolveRunEntryCliRuntime({
-        config: params.cfg,
-        provider: params.providerOverride,
-        model: params.modelOverride,
-        agentId: params.sessionAgentId,
-        authProfileId: selectedAuthProfile?.id,
-        sessionRuntimeOverride,
-        pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
-      });
+  const route = isRawModelRun
+    ? isCliProvider(params.providerOverride, params.cfg)
+      ? { kind: "cli" as const, backend: params.providerOverride }
+      : { kind: "embedded" as const }
+    : (params.route ?? { kind: "embedded" as const });
+  const isCliExecutionProvider = route.kind === "cli";
+  const cliExecutionProvider = route.kind === "cli" ? route.backend : params.providerOverride;
   // Sandboxed delegated children never dispatch to host-executed CLI backends;
   // spawn admission checks once the child model is resolved, and this run-seam
   // guard owns the invariant for fallback candidates and post-spawn runtime
@@ -574,7 +566,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                     }
 
                     log.warn(
-                      `CLI session stalled, arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
+                      `CLI session failed (${retry.reason}), arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
                     );
 
                     return applyBindingUpdate(await armCliSessionForkInStore(forkStoreParams));

@@ -187,7 +187,7 @@ async function observeNodeWorkerChildOutput(
         chunk,
         stream: "stderr",
         maxPendingLineBytes: 256,
-        maxPreservedOutputLines: 32,
+        maxPreservedOutputLines: 64,
         preserveOutputLine: (line) => {
           const phase = parseWorkerStartupPhase(line);
           if (!phase) {

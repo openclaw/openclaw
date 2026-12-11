@@ -31,8 +31,9 @@ response and the side question. Further fork continuations retain their tool-den
 outcomes. If the reconstructed history no longer matches the recorded prefix,
 native history takes precedence without guaranteed prompt-cache reuse.
 These request snapshots stay in process memory after parent settlement, within
-a shared 32 MiB least-recently-used budget. An evicted or oversized snapshot,
-or a WebSocket continuation that references prior server-side context, falls
+a shared 32 MiB least-recently-used budget. OpenClaw charges the prepared request
+bytes and any declarations carried forward from earlier requests. An evicted or
+oversized snapshot, or a WebSocket continuation that references prior server-side context, falls
 back to native thread reconstruction without guaranteed prompt-cache reuse.
 When the prepared request remains in the snapshot budget, native reconstruction retains
 the parent's exact instructions and tool schemas, including the code-mode catalog. Tool choice

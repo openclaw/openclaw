@@ -185,7 +185,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         showToast({
           severity: "error",
           message: t("chat.sidePanel.defaultSaveError"),
-          detail: error,
           anchor: this.element,
         });
       }
