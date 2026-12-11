@@ -106,7 +106,12 @@ function requireCronJobIdParam(params: Record<string, unknown>): string {
 const CRON_RUN_MAX_WAIT_MS = 10 * 60_000;
 const CRON_RUN_ENQUEUE_TIMEOUT_MS = 60_000;
 
-const CRON_SELF_REMOVE_SCOPE_ERROR = "Automations tool is restricted to the current automation.";
+// Name what still works so a model inside a run can recover, e.g. re-check later with next_check
+// instead of trying to schedule a new automation.
+const CRON_SELF_REMOVE_SCOPE_ERROR =
+  "Automations tool is restricted to the current automation. Allowed here: status, list, " +
+  "next_check (check again later), scratch_get, scratch_set, record_result, and get, remove " +
+  "or runs on this automation.";
 
 function readCronSelfRemoveOnlyJobId(opts: CronToolOptions | undefined) {
   return opts?.selfRemoveOnlyJobId?.trim() || undefined;

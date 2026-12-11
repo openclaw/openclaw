@@ -101,6 +101,9 @@ describe("cron model schema regressions", () => {
     await expect(
       scheduled.execute("other-job", { action: "remove", jobId: "other" }),
     ).rejects.toThrow("Automations tool is restricted to the current automation.");
+    await expect(scheduled.execute("add", { action: "add" })).rejects.toThrow(
+      /Allowed here: .*next_check \(check again later\)/,
+    );
     expect(callGatewayMock).not.toHaveBeenCalled();
     await scheduled.execute("own-job", { action: "remove", jobId: "current" });
     expect(callGatewayMock).toHaveBeenCalledWith(
