@@ -63,6 +63,15 @@ export function settleSessionControllerSourceInjectionOrder(
   input.injectionOrder.settle(consumed);
 }
 
+export function notifySessionControllerInputSteering(input: SessionControllerInput): void {
+  emitSessionLifecycleEvent({
+    sessionKey: input.mailbox.key,
+    agentId: input.mailbox.owner.target?.agentId,
+    reason: "agent.input.steering",
+    scope: "runtime",
+  });
+}
+
 /** Retains an early source through the exact native outcome, not just its ACK. */
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
@@ -220,12 +229,7 @@ export function beginSessionControllerSourceInjection(
         pending.accepted = true;
         input.steerNow = steerNow ?? input.steerNow;
         // Accepted input changes the chat's pending rows without a transcript append.
-        emitSessionLifecycleEvent({
-          sessionKey: input.mailbox.key,
-          agentId: input.mailbox.owner.target?.agentId,
-          reason: "agent.input.steering",
-          scope: "runtime",
-        });
+        notifySessionControllerInputSteering(input);
       }
     },
     finish,

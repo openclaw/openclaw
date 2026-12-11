@@ -267,34 +267,22 @@ blocked tool list indicates an unsupported runtime. Clients offer **Send now**
 only for `available`; blocked state should explain why the input must wait.
 `sessions.changed` with reason `agent.input.steering` refreshes this projection.
 
-For **Steer** on an input in the followup queue, pass the same identity with
-`retryQueued: true`. This explicit intent retries the retained input against the
-current compatible reply, which may be a later turn. It does not resend the
-message, change its submission ID, or interrupt tools.
+For **Steer** on a queued followup, add `retryQueued: true` to the same request.
+The current reply, including a later turn, can accept the original submission
+with its attachments and its own question policy. This does not interrupt tools.
 
-This intent returns `ChatSteerResultSchema`, without a tools list:
+The result (`ChatSteerResultSchema`) has no tools list:
 
-- `{ status: "accepted" }`: the runtime acknowledged admission, not consumption.
-- `{ status: "queued", reason }`: this request did not admit the input. Reasons are
-  `no_active_run`, `target_ended`, `delivery_unavailable`, `unavailable`,
-  `incompatible`, or `busy`. Only `incompatible` denotes a settings or policy
-  mismatch; `busy` means another operation already owns the input.
-- `{ status: "settled" }`: the input is no longer available for queued retry.
+- `accepted` acknowledges admission. Confirm consumption through the input receipt.
+- `queued` includes a reason: `no_active_run`, `target_ended`, `delivery_unavailable`,
+  `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another
+  operation holds the input).
+- `settled` means the input is no longer available for retry.
 
-Admission responds immediately even if a long tool call delays delivery. If the
-runtime later proves withdrawal before consumption, the original input returns
-to its existing queue position. Its `chat.history` pending item exposes
-`steerOutcome: { status: "queued", reason }`, and `agent.input.steering`
-invalidates the projection after custody settles. Clients show that explanation
-on the queued row rather than duplicating it as a global error.
-The last proven outcome is held only for that live input, cleared when retry
-starts or the input retires, and is not persisted across a Gateway restart.
-Accepted delivery with an uncertain outcome is not a safe queued retry: reconcile
-normal input receipts rather than sending a second copy.
-
-A queued retry uses the selected reply's normal pending-question policy. It does
-not reuse a question-replacement callback from the original reply, and it does
-not bypass question, approval, or progress-refresh restrictions.
+A refused or provably withdrawn input keeps its queue position. The
+`agent.input.steering` event refreshes its `chat.history` row, where `steerOutcome`
+holds the last refusal until retry or retirement. This live state does not survive
+a Gateway restart. An uncertain delivery must not be replayed.
 
 For a send that must reach a previously resolved physical session, pass its
 `sessionKey` and `expectedSessionId` to `chat.send`. The Gateway checks the ID

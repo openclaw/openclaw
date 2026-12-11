@@ -21,6 +21,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "./session-controller.mailbox.js";
@@ -33,7 +34,6 @@ import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
-import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type SessionControllerSteerParams = {
   input: SessionControllerInput;
@@ -101,12 +101,7 @@ export function beginSessionControllerQueuedSteer(
           !input.retirementRequested &&
           !input.abortSignal.aborted
         ) {
-          emitSessionLifecycleEvent({
-            sessionKey: input.mailbox.key,
-            agentId: input.mailbox.owner.target?.agentId,
-            reason: "agent.input.steering",
-            scope: "runtime",
-          });
+          notifySessionControllerInputSteering(input);
         }
       }
     },
@@ -283,12 +278,7 @@ export async function sendSessionControllerSteer(
       input.steerOutcome?.reason !== reason
     ) {
       input.steerOutcome = result;
-      emitSessionLifecycleEvent({
-        sessionKey: input.mailbox.key,
-        agentId: input.mailbox.owner.target?.agentId,
-        reason: "agent.input.steering",
-        scope: "runtime",
-      });
+      notifySessionControllerInputSteering(input);
     }
     return result;
   };

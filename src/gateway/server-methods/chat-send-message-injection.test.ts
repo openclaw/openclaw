@@ -598,7 +598,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
     },
   );
 
-  it("falls back without queuing when session execution metadata is unreadable", async () => {
+  it("keeps ordinary and retried inputs queued when session execution metadata is unreadable", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const storePath = await state.writeText(
         "agents/main/agent/openclaw-agent.sqlite",
@@ -609,12 +609,24 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         storePath,
       });
 
-      await expect(createChatSendMessageInjectionStarter(params)()).resolves.toBeUndefined();
-      expect(beginReplyMessageInjectionTarget).not.toHaveBeenCalled();
+      const start = createChatSendMessageInjectionStarter(params);
+      await expect(start()).resolves.toBeUndefined();
       expect(params.logGateway.warn).toHaveBeenCalledWith(
         "chat steering rejected; falling back to follow-up dispatch",
         expect.objectContaining({ reason: "terminal-delivery-unavailable" }),
       );
+      bindSessionControllerSource(
+        params.sourceRef.input,
+        createQueueTestRun({ prompt: "Keep my input" }),
+      );
+      const steer = expectDefined(params.sourceRef.input.steer, "retained starter");
+      await expect(
+        steer.retry(expectDefined(params.target, "original target"), () => {}),
+      ).resolves.toMatchObject({
+        status: "rejected",
+        reason: "delivery_unavailable",
+      });
+      expect(beginReplyMessageInjectionTarget).not.toHaveBeenCalled();
     });
   });
 });
@@ -1109,34 +1121,4 @@ it("retains failed-acknowledgment steering custody until its native outcome actu
   await expect(attempt!.outcome).rejects.toBe(failure);
   await receipt;
   expect(settled).toBe(true);
-});
-
-it("preserves unavailable delivery before queued admission", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const storePath = await state.writeText(
-      "agents/main/agent/unavailable-delivery.sqlite",
-      "unreadable session database",
-    );
-    const params = makeStarterParams({
-      entry: { sessionId: "session-1", updatedAt: 1 },
-      storePath,
-    });
-    bindSessionControllerSource(
-      params.sourceRef.input,
-      createQueueTestRun({ prompt: "Keep my input" }),
-    );
-    createChatSendMessageInjectionStarter(params);
-    const result = await expectDefined(params.sourceRef.input.steer, "retained starter").retry(
-      expectDefined(params.target, "original target"),
-      () => {},
-    );
-    expect(params.logGateway.warn, "delivery preparation failure setup").toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ reason: "terminal-delivery-unavailable" }),
-    );
-    expect(result, "delivery failure is not a settings mismatch").toMatchObject({
-      status: "rejected",
-      reason: "delivery_unavailable",
-    });
-  });
 });

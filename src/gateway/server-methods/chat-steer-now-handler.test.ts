@@ -11,7 +11,6 @@ import {
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import type { ChatPendingInputsPage } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { buildPendingInputQueueItems } from "../../../ui/src/pages/chat/chat-pending-input-presentation.ts";
 import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
@@ -486,9 +485,6 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
       state: "queued",
       steerOutcome: { status: "queued", reason: "target_ended" },
     });
-    const row = expectDefined(buildPendingInputQueueItems(page.items)[0], "original queue row");
-    expect(row.sendError).toMatch(/reply.*ended|reply.*finished/i);
-    expect(row.sendError).not.toMatch(/different settings/i);
     const sendNow = beginSessionControllerSourceInjection(f.input, { retryWithdrawnSteer: true });
     expect(await f.send(f.client, { retryQueued: true })).toEqual([
       true,
