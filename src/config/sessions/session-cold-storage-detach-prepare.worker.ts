@@ -7,7 +7,6 @@ import {
   readReferencedSessionIds,
   readSessionGenerationIdsForKeys,
 } from "./session-accessor.sqlite-references.js";
-import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
 import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
@@ -94,9 +93,8 @@ export function prepareArchivedSessionDetachment(
     if (lastActivityAt > candidate.cutoff) {
       return undefined;
     }
-    const chunks = readSessionColdChunks(database.db, archive);
     plans.push({ ...plan, archive: null, archivedTranscript: null });
-    windows.push({ archive, chunks });
+    windows.push(archive);
   }
   return {
     entry,
