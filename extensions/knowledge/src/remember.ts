@@ -6,8 +6,8 @@ import {
   readClaimOccurrence,
   recordOccurrence,
 } from "./claim-occurrence.js";
+import { DiaryLines, diaryHeading, type DiaryPosition } from "./diary-passage.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
-import { DiaryLines, diaryHeading, type DiaryPosition } from "./memory-import-sources.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {

@@ -12,6 +12,7 @@ import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
+import type { DiaryPosition } from "./diary-passage.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
 import {
   RECORD_MAX_BYTES,
@@ -24,7 +25,6 @@ import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import { memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
   DiaryQuoteMismatch,
-  type DiaryPosition,
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,

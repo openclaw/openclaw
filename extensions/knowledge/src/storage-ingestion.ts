@@ -12,8 +12,8 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
+import type { DiaryPosition } from "./diary-passage.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import type { DiaryPosition } from "./memory-import-sources.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,
