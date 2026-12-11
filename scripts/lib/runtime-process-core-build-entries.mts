@@ -44,6 +44,7 @@ const privateChunkRuntimeProcessEntrypoints = [
   runtimeProcessEntrypoints.sessionDiskBudget,
   runtimeProcessEntrypoints.pluginModelCatalogRead,
   runtimeProcessEntrypoints.attachmentProcessor,
+  runtimeProcessEntrypoints.remoteModelCatalogPreparation,
   runtimeProcessEntrypoints.widgetScriptSyntax,
   runtimeProcessEntrypoints.codeModeNode,
   runtimeProcessEntrypoints.imageProcessor,

@@ -203,6 +203,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "remoteModelCatalogPreparation": {
+    "refreshPreparation": {
+      "owner": "src/model-catalog/remote-refresh-worker.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Gateway shutdown joins the shared compute pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 96 }
+    }
+  },
   "publicSessionCard": {
     "cardRenders": {
       "owner": "src/gateway/control-ui-public-session-card.ts",

@@ -9,6 +9,7 @@ import type { RemoteCatalogPublicationResult } from "../model-catalog/remote-ove
 import {
   refreshRemoteModelCatalog,
   REMOTE_MODEL_CATALOG_TTL_MS,
+  type RemoteModelCatalogRefreshTimingStage,
 } from "../model-catalog/remote-refresh.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -83,11 +84,22 @@ export function createGatewayUpdateCheck(params: {
       return 60_000;
     }
     let nextCheckInMs = REMOTE_MODEL_CATALOG_TTL_MS;
+    const startedAt = performance.now();
+    const phaseMs: Partial<Record<RemoteModelCatalogRefreshTimingStage, number>> = {};
+    let status = "failed";
+    let refreshMs: number | undefined;
+    let reconciliationMs: number | undefined;
     try {
+      const refreshStartedAt = performance.now();
       const result = await refreshRemoteModelCatalog({
         config: params.getConfig(),
         signal: lifecycle.signal,
+        onTiming: ({ stage, durationMs }) => {
+          phaseMs[stage] = (phaseMs[stage] ?? 0) + durationMs;
+        },
       });
+      refreshMs = performance.now() - refreshStartedAt;
+      status = result.status;
       if (lifecycle.signal.aborted) {
         return REMOTE_MODEL_CATALOG_TTL_MS;
       }
@@ -99,7 +111,10 @@ export function createGatewayUpdateCheck(params: {
           { error: result.error },
         );
       } else if (result.status !== "disabled") {
-        const state = await params.applyRemoteCatalogUpdate(lifecycle.signal);
+        const reconciliationStartedAt = performance.now();
+        const state = await params.applyRemoteCatalogUpdate(lifecycle.signal).finally(() => {
+          reconciliationMs = performance.now() - reconciliationStartedAt;
+        });
         if (state === "published") {
           params.log.info("remote model catalog applied");
         } else if (state === "superseded") {
@@ -109,6 +124,22 @@ export function createGatewayUpdateCheck(params: {
     } catch (error) {
       if (!lifecycle.signal.aborted) {
         params.log.info("remote model catalog check failed", { error: String(error) });
+      }
+    } finally {
+      if (status !== "disabled") {
+        params.log.info("remote model catalog refresh timing", {
+          status,
+          totalMs: Math.round(performance.now() - startedAt),
+          refreshMs: refreshMs === undefined ? undefined : Math.round(refreshMs),
+          storeReadMs: phaseMs.storeRead === undefined ? undefined : Math.round(phaseMs.storeRead),
+          fetchMs: phaseMs.fetch === undefined ? undefined : Math.round(phaseMs.fetch),
+          downloadMs: phaseMs.download === undefined ? undefined : Math.round(phaseMs.download),
+          parseMs: phaseMs.parse === undefined ? undefined : Math.round(phaseMs.parse),
+          persistenceMs:
+            phaseMs.persistence === undefined ? undefined : Math.round(phaseMs.persistence),
+          reconciliationMs:
+            reconciliationMs === undefined ? undefined : Math.round(reconciliationMs),
+        });
       }
     }
     return nextCheckInMs;
