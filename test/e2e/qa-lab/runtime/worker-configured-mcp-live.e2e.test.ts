@@ -71,7 +71,7 @@ async function filesContain(root: string, needle: string): Promise<boolean> {
           return true;
         }
       } catch {
-        // Unreadable runtime files are not evidence either way.
+        continue;
       }
     }
   }

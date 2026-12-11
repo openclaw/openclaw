@@ -9,10 +9,10 @@ import {
 } from "@modelcontextprotocol/core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
-import type { McpCatalogTool } from "../agents/agent-bundle-mcp-catalog.types.js";
+import type { McpCatalogTool, McpToolCatalog } from "../agents/agent-bundle-mcp-catalog.types.js";
 import { peekSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-cleanup.js";
-import { buildSafeToolName } from "../agents/agent-bundle-mcp-names.js";
+import { buildBundleMcpToolsFromCatalog } from "../agents/agent-bundle-mcp-materialize.js";
 import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
@@ -35,6 +35,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { restoreMcpAppView } from "./mcp-app-reconstruction.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
@@ -130,6 +131,16 @@ async function getRequestCatalog(runtime: SessionMcpRuntime) {
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
 }
 
+function projectedMcpAppTool(catalog: McpToolCatalog, serverName: string, toolName: string) {
+  return buildBundleMcpToolsFromCatalog({
+    catalog,
+    includeAppOnlyInventory: true,
+  }).find((entry) => {
+    const mcp = getPluginToolMeta(entry)?.mcp;
+    return mcp?.operation === "tool" && mcp.serverName === serverName && mcp.toolName === toolName;
+  });
+}
+
 async function assertMcpAppGatewayToolPolicy(params: {
   runtime: SessionMcpRuntime;
   serverName: string;
@@ -144,16 +155,13 @@ async function assertMcpAppGatewayToolPolicy(params: {
   const tool = catalog.tools.find(
     (entry) => entry.serverName === params.serverName && entry.toolName === params.toolName,
   );
-  if (!tool) {
+  const projected = projectedMcpAppTool(catalog, params.serverName, params.toolName);
+  if (!tool || !projected) {
     throw new Error(`MCP tool "${params.toolName}" is not app-callable`);
   }
   createGatewayToolPolicyAssertion(
     {
-      name: buildSafeToolName({
-        serverName: tool.safeServerName,
-        toolName: tool.toolName.trim(),
-        reservedNames: new Set(),
-      }),
+      name: projected.name,
       parameters: tool.inputSchema,
     },
     params.config,
@@ -289,8 +297,6 @@ export async function prepareModelCreatedAppToolCall(
 ): Promise<() => void> {
   const [
     { loadSessionMcpConfig },
-    { buildBundleMcpToolsFromCatalog },
-    { getPluginToolMeta },
     { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
     { requiresMcpCodexToolApproval, resolveProjectedMcpCodexToolApprovalMode },
     { getSessionRowProjection },
@@ -298,8 +304,6 @@ export async function prepareModelCreatedAppToolCall(
     { requestMcpAppToolApproval },
   ] = await Promise.all([
     import("../agents/agent-bundle-mcp-runtime-config.js"),
-    import("../agents/agent-bundle-mcp-materialize.js"),
-    import("../plugins/tool-metadata.js"),
     import("../agents/mcp-tool-filter.js"),
     import("../agents/mcp-codex-tool-approval.js"),
     import("./session-row-projection-access.js"),
@@ -361,16 +365,7 @@ export async function prepareModelCreatedAppToolCall(
   ) {
     throw new Error("MCP App approval origin is not known to the current server/native owner");
   }
-  const projected = buildBundleMcpToolsFromCatalog({ catalog, includeAppOnlyInventory: true }).find(
-    (entry) => {
-      const mcp = getPluginToolMeta(entry)?.mcp;
-      return (
-        mcp?.operation === "tool" &&
-        mcp.serverName === view.serverName &&
-        mcp.toolName === request.toolName
-      );
-    },
-  );
+  const projected = projectedMcpAppTool(catalog, view.serverName, request.toolName);
   if (!projected) {
     throw new Error("MCP App current tool projection is unavailable");
   }
