@@ -31,7 +31,9 @@ const loadConfigModule = createLazyRuntimeModule(() => import("../config/config.
 
 const loadAuditFsModule = createLazyRuntimeModule(() => import("./audit-fs.js"));
 
-const loadAgentScopeModule = createLazyRuntimeModule(() => import("../agents/agent-scope.js"));
+const loadAgentScopeModule = createLazyRuntimeModule(
+  () => import("../agents/agent-scope-config.js"),
+);
 
 const loadExecDockerRaw = createLazyRuntimeNamedExport(
   () => import("../agents/sandbox/docker.js"),
@@ -399,7 +401,7 @@ export async function collectStateDeepFilesystemFindings(params: {
   ]).map((id) => normalizeAgentId(id));
 
   for (const agentId of ids) {
-    const agentDir = path.join(params.stateDir, "agents", agentId, "agent");
+    const agentDir = agentScope.resolveEffectiveAgentDir(params.cfg, agentId, params);
     const authTargets = [
       { path: path.join(agentDir, "auth-profiles.json"), label: "legacy auth-profiles.json" },
       ...resolveAuthProfileDatabaseFilePaths(agentDir).map((targetPath) => ({

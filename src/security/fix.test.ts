@@ -251,6 +251,53 @@ describe("security fix", () => {
     expectPerms((await fs.stat(legacyAuthPath)).mode & 0o777, 0o600);
   });
 
+  it.runIf(!isWindows)(
+    "tightens a custom agent store without changing symlink targets",
+    async () => {
+      const stateDir = await createStateDir("custom-agent-state");
+      const agentDir = await createStateDir("custom-agent-dir");
+      const configPath = path.join(stateDir, "openclaw.json");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { work: { agentDir } } } }),
+      );
+      const db = path.join(agentDir, "openclaw-agent.sqlite");
+      const linkTarget = path.join(fixtureRoot, "custom-agent-wal-target");
+      await writePublicFile(db);
+      await writePublicFile(linkTarget);
+      await fs.chmod(agentDir, 0o755);
+      await fs.symlink(linkTarget, `${db}-wal`);
+
+      const result = await runFix(stateDir, configPath, []);
+
+      expect(result.ok).toBe(true);
+      expectPerms((await fs.stat(agentDir)).mode & 0o777, 0o700);
+      expectPerms((await fs.stat(db)).mode & 0o777, 0o600);
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({ path: `${db}-wal`, skipped: "symlink" }),
+      );
+      expectPerms((await fs.stat(linkTarget)).mode & 0o777, 0o644);
+    },
+  );
+
+  it.runIf(!isWindows)("does not repair files through a symlinked custom agent dir", async () => {
+    const stateDir = await createStateDir("linked-agent-state");
+    const linkTarget = await createStateDir("linked-agent-target");
+    const agentDir = path.join(fixtureRoot, "linked-agent-dir");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { work: { agentDir } } } }));
+    const db = path.join(linkTarget, "openclaw-agent.sqlite");
+    await writePublicFile(db);
+    await fs.symlink(linkTarget, agentDir, "dir");
+
+    const result = await runFix(stateDir, configPath, []);
+
+    expect(result.actions).toContainEqual(
+      expect.objectContaining({ path: agentDir, skipped: "symlink" }),
+    );
+    expectPerms((await fs.stat(db)).mode & 0o777, 0o644);
+  });
+
   it.runIf(process.platform !== "win32").each([
     { name: "rejects escaped includes", allowed: false },
     { name: "keeps explicitly allowed include roots", allowed: true },
