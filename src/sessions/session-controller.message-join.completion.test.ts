@@ -54,6 +54,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
   ["requester on another surface keeps a followup", "deferred", { ingress: "discord" }],
   ["requester in another topic keeps a followup", "deferred", { thread: 99 }],
   ["tool-restricted completion keeps a followup", "deferred", { toolsAllow: ["message"] }],
+  [
+    "requester in the same topic waits for a tool-restricted CLI completion",
+    "deferred",
+    { backend: "cli", sameChat: true, toolsAllow: ["message"] },
+  ],
   ["other inter-session input keeps a followup", "deferred", { sourceTool: "sessions_send" }],
   ["private completion keeps a followup", "rejected", { hidden: true }],
 ])("steers a requester completion turn: %s", async (name, outcome, c) => {
