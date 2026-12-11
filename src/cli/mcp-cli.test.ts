@@ -612,7 +612,12 @@ it("flags common secret names and URL credentials that MCP show redacts", async 
       OPENAI_KEY: "fake-key",
       DATABASE_URL: "postgres://user:fake-pass@db.example.com/app",
       REFERENCED_DATABASE_URL: "postgres://user:${MCP_DOCTOR_DB_PASSWORD}@db.example.com/app",
+      FALLBACK_DATABASE_URL:
+        "postgres://user:${MCP_DOCTOR_DB_PASSWORD:-fake-pass}@db.example.com/app",
       SERVICE_URL: "https://api.example.com/v1?access_token=fake-token&page=1",
+      REFERENCED_SERVICE_URL: "https://api.example.com/v1?access_token=${MCP_DOCTOR_DB_PASSWORD}",
+      FALLBACK_SERVICE_URL:
+        "https://api.example.com/v1?access_token=${MCP_DOCTOR_DB_PASSWORD:-fake-token}",
       NODE_ENV: "production",
       MAX_TOKENS: "4096",
     },
@@ -644,6 +649,8 @@ it("flags common secret names and URL credentials that MCP show redacts", async 
       "env.AWS_SECRET_ACCESS_KEY",
       "env.DATABASE_URL",
       "env.DB_PASS",
+      "env.FALLBACK_DATABASE_URL",
+      "env.FALLBACK_SERVICE_URL",
       "env.OPENAI_KEY",
       "env.PGPASSWORD",
       "env.SERVICE_URL",

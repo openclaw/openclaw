@@ -173,7 +173,9 @@ function hasLiteralUrlCredential(value: unknown): boolean {
   }
   const literal = scanEnvTemplateTokens(value).reduce(
     (text, token) =>
-      token.kind === "escaped" ? text : text.replaceAll(renderEnvTemplateToken(token), ""),
+      token.kind === "escaped"
+        ? text
+        : text.replaceAll(renderEnvTemplateToken(token), token.defaultValue ?? ""),
     value,
   );
   const url = URL.parse(literal.trim());
