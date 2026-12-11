@@ -597,6 +597,7 @@ describe("preparing the selected Git release", () => {
         vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue({
           root: fixture.serving,
           version: servingVersion,
+          buildId: "serving-build",
         });
       }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
@@ -640,7 +641,7 @@ describe("preparing the selected Git release", () => {
       expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fixture.serving);
       expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
         version: servingVersion,
-        sha: fixture.servingSha,
+        sha: invoker === "first conversion" ? null : fixture.servingSha,
         buildId: "serving-build",
       });
       expect(await fs.readFile(fixture.packagePath)).toEqual(ownerContents);

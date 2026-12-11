@@ -1,12 +1,14 @@
 import path from "node:path";
+import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
-import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -58,9 +60,8 @@ export function resolveGitReleaseTag({
   const input = tag.trim();
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
   if (!version) {
-    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(input);
-    const namedAlias =
-      !versionLike && parseRegistryNpmSpec(`openclaw@${input}`)?.selectorKind === "tag";
+    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(input) || isFullGitObjectId(input);
+    const namedAlias = !versionLike && /^[\w.!~*'()-]+$/u.test(input) && validRange(input) === null;
     const packageSpec =
       !canResolveRegistryVersionForPackageTarget(input) &&
       (!input.includes("#") || /^[^#]*[:/]/u.test(input));

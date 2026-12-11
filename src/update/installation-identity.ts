@@ -27,7 +27,10 @@ import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/upd
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { VERSION } from "../version.js";
 import { resolvePrefix } from "./store.js";
+
+export type ServingInstallation = { root: string; version: string | null; buildId?: string };
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
@@ -200,7 +203,7 @@ export async function checkUpdateInstallationSlot(
 export async function readServingInstallation(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<{ root: string; version: string | null } | undefined> {
+): Promise<ServingInstallation | undefined> {
   const target = await fs
     .realpath(servingGitReleaseSlot(resolvePrefix(env)))
     .catch((error: unknown) => {
@@ -210,6 +213,9 @@ export async function readServingInstallation(
       return undefined;
     });
   const installedRoots: string[] = [];
+  let livePort: number | undefined;
+  let liveVersion: string | null = null;
+  let liveBuildId: string | undefined;
   if (target) {
     installedRoots.push(target);
   } else {
@@ -231,6 +237,11 @@ export async function readServingInstallation(
       timeoutMs: 10_000,
     });
     if (owner) {
+      if (owner.pid === process.pid) {
+        liveVersion = VERSION;
+      } else {
+        livePort = owner.port;
+      }
       const argv =
         owner.pid === process.pid
           ? process.argv
@@ -257,9 +268,24 @@ export async function readServingInstallation(
       throw new Error(mismatch);
     }
   }
-  return "gitCommonDir" in checkout
-    ? { root: servingRoot, version: await readServingBuildVersion(servingRoot) }
-    : undefined;
+  if (!("gitCommonDir" in checkout)) {
+    return;
+  }
+  if (livePort) {
+    const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
+    const hello = await confirmGatewayReachable({
+      port: livePort,
+      env,
+      allowHttpVerification: false,
+    }).catch(ignoreNonCleanupCommandError);
+    liveVersion = hello?.gatewayVersion ?? null;
+    liveBuildId = hello?.gatewayBuildId ?? undefined;
+  }
+  return {
+    root: servingRoot,
+    version: liveVersion ?? (await readServingBuildVersion(servingRoot)),
+    buildId: liveBuildId,
+  };
 }
 
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */

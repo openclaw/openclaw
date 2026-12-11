@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import {
   resolveUpdateInstallationIdentity,
+  type ServingInstallation,
   updateInstallationMismatch,
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
@@ -48,7 +49,7 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
 export async function captureServingRelease(params: {
   runningRoot: string;
   runningVersion: string;
-  installation?: { root: string; version: string | null };
+  installation?: ServingInstallation;
   prefix: string;
   trial: Trial | null;
   env: NodeJS.ProcessEnv;
@@ -85,7 +86,7 @@ export async function captureServingRelease(params: {
     return {
       root,
       version: params.installation?.version ?? params.runningVersion,
-      sha: root === invokingRoot ? resolveLoadedCommitHash() : await readBuiltRuntimeCommit(root),
+      sha: root === invokingRoot ? resolveLoadedCommitHash() : null,
       schemas:
         root === invokingRoot
           ? { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION }

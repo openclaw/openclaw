@@ -11,6 +11,7 @@ import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.
 import type * as ReleaseCliModule from "../../update/cli.js";
 import { checkUpdateInstallationSlot } from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
+import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
 import type * as SharedModule from "./shared.js";
 import type * as AdmissionModule from "./update-command-admission-report.js";
 import type * as AdmittedModule from "./update-command-admitted.js";
@@ -273,6 +274,7 @@ it("does not redirect an implicit Git update because a package channel was saved
 it.each([
   ["v2026.12.7", "v2026.12.7"],
   ["latest", undefined],
+  ["_next", undefined],
   ["2026.12.7.tgz", undefined],
 ])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {
   facts.kind = "git";
@@ -289,6 +291,7 @@ it.each([
   "^2026.12.7",
   "~2026.12.7",
   "refs/tags/v2026.12.7",
+  "abcdef0123456789abcdef0123456789abcdef01",
 ])("rejects malformed Git release %s before updating the channel", async (tag) => {
   facts.kind = "git";
   await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
@@ -329,6 +332,18 @@ it("reads the live Git worktree's version before launcher conversion", async () 
     path.join(facts.liveRoot, "dist/build-info.json"),
     JSON.stringify({ version: "2026.12.10" }),
   );
+  const probe = vi.spyOn(gatewayProbe, "confirmGatewayReachable").mockResolvedValue({
+    reachable: true,
+    gatewayVersion: "2026.12.11",
+    gatewayBuildId: "live",
+    activatedPluginErrors: [],
+    unavailablePlugins: [],
+    channelProbeErrors: [],
+  });
+  await expect(checkUpdateInstallationSlot(facts.root)).resolves.toMatchObject({
+    version: "2026.12.11",
+  });
+  probe.mockRejectedValueOnce(new Error("Gateway unavailable"));
   await expect(checkUpdateInstallationSlot(facts.root)).resolves.toMatchObject({
     version: "2026.12.10",
   });

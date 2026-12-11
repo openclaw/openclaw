@@ -193,9 +193,7 @@ export async function prepareUpdate(params: {
           before: {
             version: serving.version,
             sha: serving.sha,
-            buildId:
-              serving.selection?.capture.release.build ??
-              (await readBuiltGatewayBuildId(serving.root)),
+            buildId: serving.selection?.capture.release.build ?? installation?.buildId,
           },
         });
       }
