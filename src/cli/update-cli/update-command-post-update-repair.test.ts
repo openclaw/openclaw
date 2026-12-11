@@ -112,7 +112,8 @@ vi.mock("../daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   resolveGatewayRestartProbeContext: async () => ({ config: {} }),
   confirmGatewayReachable: async () => ({ reachable: false }),
 }));
-vi.mock("../daemon-cli/restart-health-external.js", () => ({
+vi.mock("../daemon-cli/restart-health-external.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon-cli/restart-health-external.js")>()),
   waitForGatewayHealthyListener: async () => ({ healthy: mocks.listenerHealthy }),
 }));
 vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => {

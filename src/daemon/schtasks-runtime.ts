@@ -17,6 +17,7 @@ import {
   ignoreNonCleanupCommandError,
 } from "../process/exec-result.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
+import { spawnOutsideRetainedProcessJob } from "../process/supervisor/service-child-windows-job-native.js";
 import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
@@ -281,6 +282,7 @@ export async function launchFallbackTaskScript(
     assertCurrent,
     argv,
     options: { detached: true, stdio: "ignore", windowsHide: true, ...options },
+    spawnImpl: spawnOutsideRetainedProcessJob,
   });
   child.unref();
 }
