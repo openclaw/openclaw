@@ -3,10 +3,11 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createOpenClawReadTool } from "./agent-tools.read.js";
+import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 import { MemoryScribeWork } from "./knowledge-memory-scribe.js";
 import { createReadTool, wrapReadSourceCapture } from "./sessions/tools/read.js";
+import { createContainerWorkspaceSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {
   const files = [
@@ -72,32 +73,43 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("requires consecutive returned pages of the same source version through EOF", async () => {
-  const root = tempDirs.make("memory-read-");
-  const file = "MEMORY.md";
-  const contents = "Opening.\r\nMiddle.\r\nEnd.\r\n";
-  const write = (text: string) => writeFile(join(root, file), text);
-  const target = { path: file, sha256: createHash("sha256").update(contents).digest("hex") };
-  await write(contents);
-  const work = new MemoryScribeWork(["memory-md"]);
-  const read = wrapReadSourceCapture(
-    createOpenClawReadTool(createReadTool(root), { cwd: root }),
-    root,
-    (readPage) => work.observe({ completed: [], readPage }),
-  );
-  const canComplete = () => work.observe({ completed: [], requireRead: target });
-  const page = (offset: number) => read.execute("read", { path: file, offset, limit: 1 });
-  await work.observe({ files: [target], completed: [] });
-  await page(1);
-  await page(3);
-  expect(await canComplete()).toContain('"offset":2');
-  await write(contents.replace("Opening", "Changed"));
-  await page(2);
-  await write(contents);
-  await page(3);
-  expect(await canComplete()).not.toBe(true);
-  for (const offset of [1, 2, 3]) {
-    await page(offset);
-  }
-  expect(await canComplete()).toBe(true);
-});
+it.each(["host", "sandbox"] as const)(
+  "requires consecutive %s reads of the same source version through EOF",
+  async (reader) => {
+    const root = tempDirs.make("memory-read-");
+    const file = "MEMORY.md";
+    const contents = "Opening.\r\nMiddle.\r\nEnd.\r\n";
+    const write = (text: string) => writeFile(join(root, file), text);
+    const target = { path: file, sha256: createHash("sha256").update(contents).digest("hex") };
+    await write(contents);
+    const work = new MemoryScribeWork(["memory-md"]);
+    const bridge = reader === "sandbox" ? createContainerWorkspaceSandboxFsBridge(root) : undefined;
+    const read = wrapReadSourceCapture(
+      bridge
+        ? createSandboxedReadTool({ root, bridge })
+        : createOpenClawReadTool(createReadTool(root), { cwd: root }),
+      root,
+      (readPage) => work.observe({ completed: [], readPage }),
+      bridge,
+    );
+    const canComplete = () => work.observe({ completed: [], requireRead: target });
+    const page = (offset: number) => read.execute("read", { path: file, offset, limit: 1 });
+    await work.observe({ files: [target], completed: [] });
+    await page(1);
+    await work.observe({ completed: [] }, target);
+    expect(work.report()).toContain("Could not confirm the import for 1 file.");
+    await page(3);
+    expect(await canComplete()).toContain('"offset":2');
+    await write(contents.replace("Opening", "Changed"));
+    await page(2);
+    await write(contents);
+    await page(3);
+    expect(await canComplete()).not.toBe(true);
+    for (const offset of [1, 2, 3]) {
+      await page(offset);
+    }
+    expect(await canComplete()).toBe(true);
+    await write("x".repeat(1024 * 1024) + "\nEnd.\n");
+    await expect(page(2)).resolves.toMatchObject({ details: { kind: "text", content: "End.\n" } });
+  },
+);

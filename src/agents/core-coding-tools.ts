@@ -390,7 +390,12 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           cwd: options.codingRoot,
         });
     const wrapped = options.observeFileRead
-      ? wrapReadSourceCapture(workspaceRead, options.codingRoot, options.observeFileRead)
+      ? wrapReadSourceCapture(
+          workspaceRead,
+          options.codingRoot,
+          options.observeFileRead,
+          sandboxFsBridge,
+        )
       : workspaceRead;
     base.push(
       bindAgentToolReplaySafety(

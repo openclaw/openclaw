@@ -82,15 +82,22 @@ export async function captureReadFilePage(
               await readFileWindowFully(opened.handle, window, position, { signal }),
             );
       if (chunk.length === 0) {
-        decode();
         break;
       }
       digest?.update(chunk);
       position += chunk.length;
       if (!decode(chunk)) {
-        complete = false;
+        complete =
+          digest !== undefined &&
+          position >= buffer.length &&
+          (await readFileWindowFully(opened.handle, window.subarray(0, 1), position, {
+            signal,
+          })) === 0;
         break;
       }
+    }
+    if (complete) {
+      decode();
     }
     return {
       buffer,

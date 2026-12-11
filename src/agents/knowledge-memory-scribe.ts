@@ -74,7 +74,8 @@ export class MemoryScribeWork {
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
-        checked.sha256 === completedFile.sha256
+        checked.sha256 === completedFile.sha256 &&
+        progress.completed.includes(completedFile.path)
       ) {
         checked.state = progress.unchanged
           ? "skipped"

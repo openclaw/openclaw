@@ -30,6 +30,7 @@ import {
 import { loadTuiRuntime } from "../../modes/interactive/tui-runtime.js";
 import { getReadmePath } from "../../package-metadata.js";
 import type { AgentTool } from "../../runtime/index.js";
+import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { sanitizeBinaryOutput } from "../../shell-utils.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import type { ToolResultBudget } from "../../tool-result-limits.js";
@@ -820,13 +821,14 @@ export type SourceReadPage = Source & {
 };
 
 const readSourceCapture = new AsyncContext<{
-  record: (absolutePath: string, version: string, sha256?: string) => void;
+  record: (readPath: string, version: string, sha256?: string) => void;
 }>(Symbol.for("openclaw.readSourceCapture"));
 
 export function wrapReadSourceCapture(
   tool: AnyAgentTool<ReadToolDetails>,
   workspace: string,
   observe: (page: SourceReadPage) => Promise<unknown>,
+  bridge?: Pick<SandboxFsBridge, "resolvePath">,
 ): AnyAgentTool<ReadToolDetails> {
   return {
     ...tool,
@@ -835,8 +837,10 @@ export function wrapReadSourceCapture(
       let changed = false;
       const result = await readSourceCapture.run(
         {
-          record(absolutePath, version, sha256) {
-            const file = relative(workspace, absolutePath).split(sep).join("/");
+          record(readPath, version, sha256) {
+            const file = bridge
+              ? bridge.resolvePath({ filePath: readPath, cwd: workspace }).relativePath
+              : relative(workspace, readPath).split(sep).join("/");
             changed ||=
               source !== undefined && (source.path !== file || source.version !== version);
             source = { path: file, version, sha256 };
