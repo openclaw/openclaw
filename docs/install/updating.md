@@ -196,8 +196,8 @@ installation still maintains plugins and restarts only when needed and requested
 Older installed updaters still perform their first hop with their shipped update
 flow. The compatibility and recovery details below also cover those older
 updaters; they do not describe in-place replacement by the release updater.
-If a Windows login item already points to the updated package, a terminal update
-can finish with the Gateway stopped. Run `openclaw gateway start` when prompted.
+If a Windows login item already points to the updated package, the update starts
+it again. If that start fails, run `openclaw gateway start` when prompted.
 
 Failed-update recovery on Linux restarts an installed Gateway through systemd.
 If a foreground OpenClaw process owns that service's state directory, recovery
@@ -1223,6 +1223,13 @@ shadows, and record a `plugin-operator-managed` warning in the outcome and updat
 history. Verify that copy against the updated OpenClaw version, or remove its
 path from `plugins.load.paths` to use the managed installation again. This does
 not grant the local copy trusted plugin privileges.
+An official plugin whose install record still points at `extensions/<id>` in an
+OpenClaw git checkout that the running install does not bundle (for example, after
+moving from a git install to npm) is replaced once no `plugins.load.paths` entry
+selects it: `openclaw update repair`, `openclaw doctor --fix`, and post-update
+convergence install the official package beside the old copy and leave the checkout
+untouched. If that install fails, the record keeps the checkout copy and Doctor warns
+with the `openclaw plugins install <package> --force` command to retry.
 An explicit package artifact (for example, a tarball path or URL) is validated
 and installed even when its version matches; matching versions do not prove
 that two artifacts contain the same code.

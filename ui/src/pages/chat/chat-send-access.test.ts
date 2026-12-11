@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 // @vitest-environment node
-import type { GatewaySessionRow } from "../../api/types.ts";
+import type { CyberAccessProgram, GatewaySessionRow } from "../../api/types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
@@ -41,6 +41,120 @@ function attachmentHost(overrides: NonNullable<Parameters<typeof makeChatHost>[0
 }
 
 useChatSendBrowserFixture();
+
+it.each<{
+  selected?: CyberAccessProgram;
+  programs: CyberAccessProgram[];
+  expected: CyberAccessProgram;
+}>([
+  { selected: "daybreak_blue", programs: ["standard"], expected: "standard" },
+  { selected: "daybreak_red", programs: ["standard", "daybreak_blue"], expected: "daybreak_blue" },
+  { selected: "daybreak_blue", programs: ["standard", "daybreak_red"], expected: "standard" },
+  { programs: ["standard"], expected: "standard" },
+])(
+  "downgrades $selected Access before sending on $programs",
+  async ({ selected, programs, expected }) => {
+    const row = {
+      ...sessionRow(),
+      sessionId: "access-repair",
+      modelProvider: "openai",
+      model: "sample-model",
+      cyberAccessProgram: selected,
+    };
+    const host = makeChatHost({
+      chatMessage: "Complete this task",
+      currentSessionId: row.sessionId,
+      sessionsResult: sessions(row),
+      chatModelCatalog: [
+        {
+          id: row.model,
+          provider: row.modelProvider,
+          name: "Sample model",
+          available: true,
+          availableAccessPrograms: { cyber: programs },
+          cyberAccessProgramDefault: "daybreak_blue",
+        },
+      ],
+      requestHandlers: {
+        ...sendStarted,
+        "sessions.list": sessions({ ...row, cyberAccessProgram: expected }),
+        "sessions.patch": {
+          ok: true,
+          path: "",
+          key: row.key,
+          entry: { sessionId: row.sessionId, cyberAccessProgram: expected },
+        },
+      },
+    });
+    await handleSendChat(host);
+    const calls = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch" || method === "chat.send",
+    );
+    expect(calls.map(([method]) => method)).toEqual(["sessions.patch", "chat.send"]);
+    expect(calls[0]?.[1]).toMatchObject({ key: row.key, cyberAccessProgram: expected });
+    expect(findChatSendPayload(host)).toMatchObject({ message: "Complete this task" });
+  },
+);
+
+it.each(["standard", "daybreak_blue"] as const)(
+  "never escalates %s to daybreak_red before sending on a Red-only model",
+  async (selected) => {
+    const row = {
+      ...sessionRow(),
+      sessionId: "access-no-escalate",
+      modelProvider: "openai",
+      model: "sample-cyber",
+      cyberAccessProgram: selected,
+    };
+    const host = makeChatHost({
+      chatMessage: "Do not escalate",
+      currentSessionId: row.sessionId,
+      sessionsResult: sessions(row),
+      chatModelCatalog: [
+        {
+          id: row.model,
+          provider: row.modelProvider,
+          name: "Sample cyber",
+          available: true,
+          availableAccessPrograms: { cyber: ["daybreak_red"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+      requestHandlers: sendStarted,
+    });
+    await handleSendChat(host);
+    expect(requestCalls(host.request, "sessions.patch")).toHaveLength(0);
+    expect(findChatSendPayload(host)).toMatchObject({ message: "Do not escalate" });
+  },
+);
+
+it("keeps a compatible Daybreak default inherited when sending", async () => {
+  const row = {
+    ...sessionRow(),
+    modelProvider: "openai",
+    model: "sample-model",
+  };
+  const host = makeChatHost({
+    chatMessage: "Use the configured default",
+    sessionsResult: sessions(row),
+    chatModelCatalog: [
+      {
+        id: row.model,
+        provider: row.modelProvider,
+        name: "Sample model",
+        available: true,
+        availableAccessPrograms: { cyber: ["standard", "daybreak_blue"] },
+        cyberAccessProgramDefault: "daybreak_blue",
+      },
+    ],
+    requestHandlers: sendStarted,
+  });
+
+  await handleSendChat(host);
+
+  expect(requestCalls(host.request, "sessions.patch")).toHaveLength(0);
+  expect(findChatSendPayload(host)).toMatchObject({ message: "Use the configured default" });
+});
 
 it.each(["access", "recovery", "session"])("retains the composer behind %s", async (hold) => {
   const message = hold === "recovery" ? "" : "keep this draft";

@@ -315,18 +315,57 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           ? "chat.subagentsPanel.showMoreWorking"
           : "chat.subagentsPanel.showMoreFinished",
       );
-    const PageNotice = () => (
-      <Show when={data().pageError}>
-        {(error) => (
-          <div class="chat-subagents__error" role="alert">
-            <span>{error()}</span>
-            <button class="btn btn--sm" type="button" onClick={() => void data().retryPage()}>
-              {t("common.retry")}
-            </button>
-          </div>
-        )}
-      </Show>
-    );
+    const PageNotice = (notice: { scrollPort?: () => HTMLElement | undefined }) => {
+      let retryFocus: HTMLButtonElement | undefined;
+      return (
+        <Show when={data().pageError}>
+          {(error) => (
+            <div class="chat-subagents__error" role="alert">
+              <span>{error()}</span>
+              <button
+                class="btn btn--sm"
+                type="button"
+                onBlur={({ currentTarget }) => {
+                  queueMicrotask(() => {
+                    if (currentTarget.isConnected && retryFocus === currentTarget) {
+                      retryFocus = undefined;
+                    }
+                  });
+                }}
+                onClick={({ currentTarget }) => {
+                  const owner = data();
+                  const retired = owner.retired;
+                  const scrollPort = notice.scrollPort?.();
+                  const doc = currentTarget.ownerDocument;
+                  retryFocus = doc.activeElement === currentTarget ? currentTarget : undefined;
+                  void owner.retryPage().then(() => {
+                    if (scrollPort) {
+                      onSettled(() => {
+                        if (
+                          retryFocus === currentTarget &&
+                          data() === owner &&
+                          owner.retired === retired &&
+                          props.presented &&
+                          !selected() &&
+                          !currentTarget.isConnected &&
+                          doc.activeElement === doc.body &&
+                          scrollPort.isConnected
+                        ) {
+                          retryFocus = undefined;
+                          scrollPort.focus({ preventScroll: true });
+                        }
+                      });
+                    }
+                  });
+                }}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          )}
+        </Show>
+      );
+    };
     const MoreRows = (paging: { view: ChildView }) => (
       <Show when={data().nextPageViews.includes(paging.view)}>
         <button
@@ -397,7 +436,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                         </button>
                       </div>
                     )}
-                    <PageNotice />
+                    <PageNotice scrollPort={() => mobileList} />
                     <ChatSubagentsNative
                       snapshot={data().nativeSnapshot}
                       error={data().nativeError}
@@ -426,7 +465,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               nextPageViews={data().nextPageViews}
               canShowEmpty={canShowEmpty()}
               formatCount={formatCount}
-              pageNotice={<PageNotice />}
+              pageNotice={(scrollPort) => <PageNotice scrollPort={scrollPort} />}
               moreLabel={moreLabel}
               loadingMore={data().loadingMore}
               onLoadMore={(view) => data().loadMore(view)}

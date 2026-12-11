@@ -20,7 +20,7 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 
-it("returns passive health and a clean session description before SQLite work finishes", async ({
+it("returns passive health, clean session descriptions, and PR subscription acknowledgments before SQLite work finishes", async ({
   signal,
 }) => {
   vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
@@ -52,6 +52,11 @@ it("returns passive health and a clean session description before SQLite work fi
     const ws = await gateway.openWs();
     await connectOk(ws, { token, scopes: ["operator.read"] });
     const describe = () => rpcReq(ws, "sessions.describe", { key }, signal);
+    const subscribe = () =>
+      rpcReq(ws, "controlUi.sessionPullRequests.subscribe", { sessionKeys: [key] }, signal);
+    const subscription = await subscribe();
+    expect(subscription.ok, JSON.stringify(subscription.error)).toBe(true);
+    expect(subscription.payload).toEqual({ subscribed: true });
     const warm = await describe();
     expect(warm).toMatchObject({ ok: true, payload: { session: { key, label: key } } });
 
@@ -81,6 +86,8 @@ it("returns passive health and a clean session description before SQLite work fi
       const reply = await withinTest(describe(), signal);
       expect(reply.ok).toBe(true);
       expect(reply.payload).toEqual(warm.payload);
+      const ack = await withinTest(subscribe(), signal);
+      expect(ack).toMatchObject({ ok: true, payload: { subscribed: true } });
     } finally {
       post.mockRestore();
       for (const resume of stalled) {

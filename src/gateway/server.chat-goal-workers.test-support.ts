@@ -30,6 +30,7 @@ import {
   readGoalChatUserMessages,
 } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { prepareGatewayReplyRuntimeForTest } from "./test-helpers.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import { result as workerCommandResult } from "./worker-environments/bootstrap.test-support.js";
@@ -180,6 +181,7 @@ export function registerWorkerGoalChatCases(
       await patchSessionEntryCore(scope(), () => ({
         agentHarnessId: implicitRuntime ? undefined : runtime,
         modelSelectionLocked: !implicitRuntime,
+        abortedLastRun: mode === "continue",
       }));
       if (implicitRuntime) {
         expect(
@@ -358,6 +360,11 @@ export function registerWorkerGoalChatCases(
         }
       }
       async function runModel() {
+        await persistGatewaySessionLifecycleEvent({
+          agentId: "main",
+          sessionKey,
+          event: { runId: input.runId, ts: Date.now(), data: { phase: "start" } },
+        });
         const calls = runEmbeddedAgent.mock.calls.length;
         expect(loadSessionEntry(scope())?.goal?.status).toBe("active");
         modelExecuted();
@@ -371,6 +378,7 @@ export function registerWorkerGoalChatCases(
           meta: {
             durationMs: 1,
             stopReason: "end_turn",
+            toolSummary: { calls: 1, tools: ["exec"] },
             agentMeta: {
               sessionId: input.sessionId,
               provider: "test",
@@ -419,6 +427,22 @@ export function registerWorkerGoalChatCases(
         await runModel();
         const manager = await SessionManager.openAsync({
           ...scope(),
+        });
+        const toolCallId = `call-${runEmbeddedAgent.mock.calls.length}`;
+        await manager.appendMessageAsync(
+          makeAgentAssistantMessage({
+            content: [{ type: "toolCall", id: toolCallId, name: "exec", arguments: {} }],
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+        );
+        await manager.appendMessageAsync({
+          role: "toolResult",
+          toolCallId,
+          toolName: "exec",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          timestamp: Date.now(),
         });
         const leaf = await manager.appendMessageAsync(
           makeAgentAssistantMessage({

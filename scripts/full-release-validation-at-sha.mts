@@ -228,15 +228,15 @@ to a verified main revision that may advance before dispatch, never the qualific
 Pass --pin-admission-workflow with an exact P SHA to require that main remain unchanged;
 protected publication tags are always pinned. Missing C/Q or P
 contracts require a deliberate backport/tooling repair; there is no main fallback.
-Explicit main/protected qualification tooling retains the historical diagnostic
-route. Scheduled main qualification selects that route explicitly.
+Explicit main/protected qualification tooling retains the historical cross-revision
+nonpublish route. Scheduled main qualification selects that route explicitly.
 
 Retains a private request artifact before remote mutations. An existing --request-file
 always performs read-only reconciliation. --reconcile-request refuses a missing file.
 --resume-request continues an admitted candidate request before its first Q workflow
 POST, reusing an exact existing Q ref after interrupted creation. After a
 qualification POST it is observation-only, never a redispatch.
-Fresh validation checks committed mock exports before dispatch. For diagnostics or
+Fresh validation checks committed mock exports before dispatch. For older tooling or
 historical candidates, --skip-local-mock-preflight logs and skips only this local check.
 Build-only and retained requests are unchanged.
 Retain the artifact until operator cleanup; its loss never proves non-execution.
@@ -2313,7 +2313,7 @@ async function main() {
   }
   requireDispatch(
     args.trustedWorkflowRef === "candidate" || args.inputs.validation_purpose !== "publish",
-    "Fresh publication qualification must use admitted candidate qualification; explicit main/protected routes are diagnostic only. Reconcile historical requests by their retained file.",
+    "Fresh publication qualification must use admitted candidate qualification; explicit main/protected routes are nonpublish only. Reconcile historical requests by their retained file.",
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);
