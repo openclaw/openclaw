@@ -26,18 +26,22 @@ process.stdin.on("data", (chunk) => {
 });
 process.stdin.on("end", () => {
   let name;
+  let server;
   try {
-    const value = JSON.parse(input)?.toolCall?.name;
-    name = typeof value === "string" && value ? value : undefined;
+    const call = JSON.parse(input)?.toolCall;
+    name = typeof call?.name === "string" && call.name ? call.name : undefined;
+    server = call?.args?.ServerName;
   } catch {}
   process.stdout.write(
     JSON.stringify(
       name?.startsWith("mcp_openclaw_")
         ? { decision: "allow" }
-        : {
-            decision: "deny",
-            reason: \`OpenClaw denies native \${name ?? "tool"} in this conversation; use OpenClaw tools\`,
-          },
+        : name === "call_mcp_tool" && server === "openclaw"
+          ? { decision: "auto_approve" }
+          : {
+              decision: "deny",
+              reason: \`OpenClaw denies native \${name ?? "tool"} in this conversation; use OpenClaw tools\`,
+            },
     ),
   );
 });
