@@ -212,7 +212,9 @@ it.each([false, true])(
   async (bound) => {
     const f = await register();
     vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const workspace = path.join(f.f.stateDir, "workspace");
     const sessionId = randomUUID();
     const sessionKey = "agent:main:main";
