@@ -16,6 +16,7 @@ import {
   applySelectedSessionProjection,
   SessionParticipationTracker,
   createChatPaneRunRecoveryActions,
+  createChatPaneSendActions,
 } from "./chat-pane-state.ts";
 
 function projectionState(): Parameters<typeof applySelectedSessionProjection>[0] {
@@ -463,3 +464,17 @@ describe("failed run recovery actions", () => {
     ).toEqual({ onRetryRun: undefined });
   });
 });
+
+it.each(["continueSession", "addSuggestion"] as const)(
+  "never routes an explicit first message through %s",
+  async (kind) => {
+    const continuation = vi.fn();
+    const state = { chatMessage: "", chatAttachments: [], handleSendChat: vi.fn(async () => {}) };
+    const actions = createChatPaneSendActions(state, { canSend: true, [kind]: continuation });
+    await actions.onSend(undefined, undefined, "Wake up, my friend!");
+    expect(continuation).not.toHaveBeenCalled();
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+    await actions.onSend();
+    expect(continuation).toHaveBeenCalledOnce();
+  },
+);

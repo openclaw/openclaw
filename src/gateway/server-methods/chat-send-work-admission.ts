@@ -31,6 +31,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { AGENT_CHAT_ALREADY_STARTED } from "../../shared/explicit-agent-chat.js";
 import type { registerChatAbortController } from "../chat-abort.js";
 import { ExpectedProfileMismatchError } from "../expected-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -136,7 +137,7 @@ export async function withCurrentChatSendRetry(
       session: params.session,
       getRuntimeConfig: params.context.getRuntimeConfig,
       includeMembership: Boolean(params.withPreparedCurrent),
-      includeActivePath: params.request.p.queueMode !== "steer",
+      includeActivePath: params.request.p.firstTurnOnly || params.request.p.queueMode !== "steer",
       consume: (latest, membership, assertSourceCurrent) => {
         const consumeCurrent = () => read(latest);
         if (params.withPreparedCurrent) {
@@ -592,7 +593,7 @@ export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalOperation && !request.providerReviewAcknowledgment) {
+  if (!request.goalOperation && !request.providerReviewAcknowledgment && !request.p.firstTurnOnly) {
     return;
   }
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
@@ -608,9 +609,11 @@ export function assertChatSendExclusiveAdmission(
     })
   ) {
     throw new Error(
-      request.providerReviewAcknowledgment
-        ? "The session still has active work. Review its status before continuing."
-        : "goal-session-busy",
+      request.p.firstTurnOnly
+        ? AGENT_CHAT_ALREADY_STARTED
+        : request.providerReviewAcknowledgment
+          ? "The session still has active work. Review its status before continuing."
+          : "goal-session-busy",
     );
   }
 }

@@ -3,6 +3,7 @@ import { runDaemonRestart } from "../cli/daemon-cli/lifecycle.js";
 import * as configModule from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { runTui } from "../tui/tui.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
 import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
@@ -16,6 +17,8 @@ import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.j
 const plannerMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Runner admission tests must not launch an interactive terminal.
 vi.mock("./tui-backend.js", () => ({ runSystemAgentTui: vi.fn() }));
+// mock-isolation: One-shot runner requests must not acquire terminal input or start a chat.
+vi.mock("../tui/tui.js", () => ({ runTui: vi.fn() }));
 vi.mock("./assistant.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./assistant.js")>()),
   planSystemAgentCommand: plannerMock,
@@ -266,6 +269,13 @@ describe("runSystemAgent", () => {
     }
     expect(runInteractiveTui).toHaveBeenCalledTimes(isTTY ? 1 : 0);
     expect(onReady).toHaveBeenCalledTimes(isTTY ? 1 : 0);
+  });
+
+  it("keeps a one-shot Talk request noninteractive and non-sending", async () => {
+    await runMessage("talk to agent", { interactive: false });
+    expect(runTui).not.toHaveBeenCalled();
+    expect(runInteractiveTui).not.toHaveBeenCalled();
+    expect(lines.join("\n")).toContain("interactive terminal");
   });
 
   it.each([{ message: "overview" }, { interactive: false }])(

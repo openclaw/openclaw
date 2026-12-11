@@ -104,7 +104,13 @@ export type SystemAgentNavigationOperation =
       target: "guided" | "classic" | "channels" | "search" | "gateway";
       channel?: string;
     }
-  | { kind: "open-tui"; agentId?: string; workspace?: string; agentDraft?: "hatch" };
+  | {
+      kind: "open-tui";
+      agentId?: string;
+      workspace?: string;
+      agentDraft?: "hatch";
+      startFirstTurn?: true;
+    };
 
 export function isSystemAgentNavigationOperation(
   operation: SystemAgentOperation,

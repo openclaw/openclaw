@@ -89,7 +89,7 @@ it.each(["restart gateway", undefined])(
   },
 );
 
-it("connects a fresh hatch to the reachable Gateway", async () => {
+it("opens a guide-created agent without sending its first message", async () => {
   vi.mocked(runTui).mockResolvedValue({ exitReason: "exit" });
 
   const overview = createOverview(true);
@@ -102,6 +102,17 @@ it("connects a fresh hatch to the reachable Gateway", async () => {
     session: "agent:work:main",
     deliver: false,
     historyLimit: 200,
+  });
+});
+
+it("passes the explicit first-turn choice to the ordinary terminal sender", async () => {
+  await openTui(createOverview(true), { agentId: "work", startFirstTurn: true });
+  expect(runTui).toHaveBeenCalledWith({
+    local: false,
+    session: "agent:work:main",
+    deliver: false,
+    historyLimit: 200,
     message: "Wake up, my friend!",
+    initialMessageOnlyIfEmpty: true,
   });
 });

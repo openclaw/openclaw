@@ -805,3 +805,28 @@ it.each(["event", "reconnect", "variant", "operator"] as const)(
     expect(store.eventNudge).toBeNull();
   },
 );
+
+it("does not reopen chat when the operator leaves during an explicit Talk handoff", async () => {
+  const response = deferred<ChatResult>();
+  const request = vi.fn((_method: string, params: ChatParams) =>
+    params.message ? response.promise : Promise.resolve(chatReply("explicit-leave")),
+  );
+  const { store, context, setPathname } = setupStore(request);
+  setPathname("/custodian");
+  await waitForFast(() => expect(store.sending).toBe(false));
+  store.input = "talk to agent";
+  const pending = store.send();
+  await waitForFast(() =>
+    expect(request.mock.calls.some(([, params]) => params.message === "talk to agent")).toBe(true),
+  );
+  setPathname("/sessions");
+  response.resolve({
+    sessionId: "explicit-leave",
+    reply: "Opening your chat.",
+    action: "open-agent",
+  });
+  await pending;
+  expect(context.navigateAndWait).not.toHaveBeenCalled();
+  expect(context.navigate).not.toHaveBeenCalled();
+  expect(window.location.pathname).toBe("/sessions");
+});

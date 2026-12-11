@@ -32,6 +32,7 @@ export type ChatSendOptions = {
   deliver?: boolean;
   timeoutMs?: number;
   runId?: string;
+  firstTurnOnly?: true;
 };
 
 export type TuiChatSendResult = {

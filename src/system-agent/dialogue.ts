@@ -274,7 +274,7 @@ export async function finishSystemAgentPersistentOperation(params: {
     return {
       text: [
         baseText,
-        `Your agent is hatching — handing you over now. ${agentHandoffReturnHint(params.surface)}`,
+        `Opening your agent’s chat. Send a message when you’re ready. ${agentHandoffReturnHint(params.surface)}`,
       ].join("\n\n"),
       action: "open-tui",
       applied: true,

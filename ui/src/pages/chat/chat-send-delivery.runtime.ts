@@ -308,6 +308,7 @@ export async function sendPreparedChatQueueItem(
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
           ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
           ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
+          ...(sendingItem.firstTurnOnly ? { firstTurnOnly: true } : {}),
           ...(prepared.queueMode !== "steer" && deliveryLeafEntryId !== undefined
             ? { expectedLeafEntryId: deliveryLeafEntryId }
             : {}),

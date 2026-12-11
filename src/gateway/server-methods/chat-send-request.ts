@@ -402,6 +402,9 @@ export function normalizeChatSendRequest(params: {
   if (p.appContext && !ordinaryChat) {
     return reject("App context is only supported for ordinary chat messages.");
   }
+  if (p.firstTurnOnly && !ordinaryChat) {
+    return reject("Starting a first conversation requires an ordinary chat message.");
+  }
   if (p.workContext && !ordinaryChat) {
     return reject("Working context is only supported for ordinary chat messages.");
   }
@@ -429,6 +432,7 @@ export function normalizeChatSendRequest(params: {
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
     ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
     ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
+    ...(p.firstTurnOnly ? [{ firstTurnOnly: true }] : []),
   ]);
 
   const value: NormalizedChatSendRequest = {

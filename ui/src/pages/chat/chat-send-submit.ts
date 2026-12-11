@@ -628,6 +628,7 @@ export async function handleSendChat(
       ...(appContext ? { appContext } : {}),
       createdAt,
       ...(opts?.widgetPrompt ? { widgetPrompt: true } : {}),
+      ...(opts?.firstTurnOnly || resumedEdit?.source.firstTurnOnly ? { firstTurnOnly: true } : {}),
       orderKey: resumedEdit?.orderKey ?? (deliveredAttachments.length ? createdAt : undefined),
       attachments: deliveredAttachments.length ? deliveredAttachments : undefined,
       refreshSessions: Boolean(intent) || isChatResetCommand(message),

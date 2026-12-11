@@ -594,8 +594,8 @@ export async function executeSystemAgentOperation(
         session,
         deliver: false,
         historyLimit: 200,
-        ...(operation.agentDraft === "hatch"
-          ? { message: t("wizard.finalize.bootstrapHatchMessage") }
+        ...(operation.startFirstTurn
+          ? { message: t("wizard.finalize.bootstrapHatchMessage"), initialMessageOnlyIfEmpty: true }
           : {}),
       });
       if (result?.exitReason === "return-to-system-agent") {

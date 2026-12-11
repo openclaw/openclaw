@@ -15,7 +15,9 @@ import {
   isGatewayTransportError,
   type CallGatewayCliOptions,
 } from "../gateway/call.js";
+import { buildAgentMainSessionKey } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
+import { isExplicitAgentChatStart } from "../shared/explicit-agent-chat.js";
 import type {
   ActivateSetupInferenceParams,
   ActivateSetupInferenceResult,
@@ -309,7 +311,8 @@ export async function runRemoteGatewayInferenceOnboarding(
         timeoutMs: GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS,
       });
 
-      let agentDraft: SystemAgentChatResult["agentDraft"];
+      let startFirstTurn = false;
+      let agentId: string | undefined;
       try {
         for (;;) {
           await prompter.note(reply.reply, "OpenClaw");
@@ -318,7 +321,7 @@ export async function runRemoteGatewayInferenceOnboarding(
             return;
           }
           if (reply.action === "open-agent") {
-            agentDraft = reply.agentDraft;
+            agentId = reply.agentId;
             await prompter.outro("Opening your agent…");
             break;
           }
@@ -327,6 +330,8 @@ export async function runRemoteGatewayInferenceOnboarding(
             ...(reply.sensitive ? { sensitive: true } : {}),
             validate: (value) => (value.trim() ? undefined : "Required"),
           });
+          startFirstTurn =
+            !reply.sensitive && !reply.wizardInputPending && isExplicitAgentChatStart(message);
           reply = await request<SystemAgentChatResult>({
             method: "openclaw.chat",
             deviceIdentity,
@@ -348,7 +353,10 @@ export async function runRemoteGatewayInferenceOnboarding(
       await runTui({
         config: boundConfig,
         deliver: false,
-        ...(agentDraft === "hatch" ? { message: t("wizard.finalize.bootstrapHatchMessage") } : {}),
+        ...(agentId ? { session: buildAgentMainSessionKey({ agentId }) } : {}),
+        ...(startFirstTurn
+          ? { message: t("wizard.finalize.bootstrapHatchMessage"), initialMessageOnlyIfEmpty: true }
+          : {}),
         boundGateway: {
           url: target.gatewayUrl,
           ...(target.configuredRemote ? { configuredRemote: true } : {}),

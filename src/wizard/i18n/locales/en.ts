@@ -289,7 +289,7 @@ export const en = {
     onboardingWelcome: {
       nextStep: "Next step",
       firstAction: "What would you like to do first?",
-      talkToAgent: "Talk to my agent",
+      talkToAgent: "Talk to my agent — start chat",
       meetAgent: "Meet your agent right here.",
       connectWhatsApp: "Connect WhatsApp",
       connectTelegram: "Connect Telegram",

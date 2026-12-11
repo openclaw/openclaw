@@ -235,6 +235,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
     submissionAction?: Event,
+    firstMessage?: string,
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;
@@ -273,6 +274,11 @@ type ScopedComposerDraft = {
   value: string;
 };
 
+export type ChatComposerFirstMessage = {
+  readonly text: string;
+  submit: (props: ChatComposerProps, state: ChatComposerState) => boolean;
+};
+
 export type ChatComposerState = {
   skillMenu: SkillMenu;
   slashMenu: SlashMenu;
@@ -304,7 +310,7 @@ export type ChatComposerState = {
   // The mounted composer's Escape stop policy, for Escape pressed outside the composer.
   stopRunFromEscape: (() => boolean) | null;
   // The mounted composer's send, as Enter; false when it cannot send now.
-  sendDraft: (() => boolean) | null;
+  sendDraft: ((firstMessage?: ChatComposerFirstMessage) => boolean) | null;
   dictation: ComposerDictationOwner | null;
   composerDraftScope: { key: string } | null;
   dictationSelection: { start: number; end: number; value: string } | null;

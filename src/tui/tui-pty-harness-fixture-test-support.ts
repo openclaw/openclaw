@@ -686,6 +686,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
           session: process.env.OPENCLAW_TUI_PTY_SESSION,
           thinking: launchThinkingLevel,
           message: initialMessage,
+          initialMessageOnlyIfEmpty: process.env.OPENCLAW_TUI_PTY_FIRST_TURN_ONLY === "1",
           historyLimit: 5,
           title: "openclaw tui pty fixture",
           ${TUI_PTY_RESET_FIXTURE.options}

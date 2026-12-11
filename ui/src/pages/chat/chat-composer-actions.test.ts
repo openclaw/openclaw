@@ -2,9 +2,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { t } from "../../i18n/index.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createContext as createCustodianContext } from "../custodian/custodian-page.test-harness.ts";
 import {
   findComposerButton as button,
   findPrimaryButton as primaryButton,
@@ -15,6 +17,7 @@ import {
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import { placeComposerDictation } from "./composer-dictation-session.ts";
+import { requestExplicitAgentStart } from "./explicit-agent-start-action.ts";
 
 afterEach(() => resetComposerFixture());
 
@@ -567,3 +570,42 @@ describe("renderChatComposer controls", () => {
     expect(running("remove")).toBeNull();
   });
 });
+
+it.each(["empty composer", "saved draft", "uncommitted IME"] as const)(
+  "uses the native first-message gate with an %s",
+  async (kind) => {
+    const { container, props, onSend, onDraftChange } = renderComposer({
+      draft: kind === "saved draft" ? "Keep my draft" : "",
+    });
+    const input = textarea(container);
+    if (kind === "uncommitted IME") {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.value = "未確定";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    }
+    const state = getChatComposerState(props.paneId);
+    await waitForSolid(() => expect(state.sendDraft).not.toBeNull());
+    const { context } = createCustodianContext(vi.fn());
+    requestExplicitAgentStart(context, props.sessionKey);
+    const firstMessage = chatInputOwnerForContext(context).firstChat;
+    expect(firstMessage).toBeDefined();
+    if (!firstMessage) {
+      throw new Error("Expected an explicit first-message request");
+    }
+    try {
+      expect(firstMessage.isCurrent()).toBe(true);
+      const draftBefore = input.value;
+      const editsBefore = vi.mocked(onDraftChange).mock.calls.length;
+      expect(state.sendDraft?.(firstMessage)).toBe(kind === "empty composer");
+      if (kind === "empty composer") {
+        expect(onSend).toHaveBeenCalledExactlyOnceWith(undefined, undefined, "Wake up, my friend!");
+      } else {
+        expect(onSend).not.toHaveBeenCalled();
+      }
+      expect(input.value).toBe(draftBefore);
+      expect(vi.mocked(onDraftChange).mock.calls).toHaveLength(editsBefore);
+    } finally {
+      firstMessage.finish();
+    }
+  },
+);

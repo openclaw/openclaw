@@ -183,7 +183,9 @@ async function loadChatSendSessionContext(params: {
   const { cfg, agentId, storePath, entry, canonicalKey: sessionKey, legacyKey } = sessionLoadResult;
   const expectedSessionRoutingContract = normalizeOptionalString(p.expectedSessionRoutingContract);
   const expectedLeafEntryId =
-    p.expectedLeafEntryId === null ? null : normalizeOptionalString(p.expectedLeafEntryId);
+    p.firstTurnOnly || p.expectedLeafEntryId === null
+      ? null
+      : normalizeOptionalString(p.expectedLeafEntryId);
   const sessionRoutingChanged = (candidateConfig: OpenClawConfig) =>
     expectedSessionRoutingContract !== undefined &&
     expectedSessionRoutingContract.toLowerCase() !== resolveSessionRoutingContract(candidateConfig);

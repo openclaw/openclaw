@@ -41,6 +41,7 @@ export async function requestChatSend(
     sessionId?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    firstTurnOnly?: true;
     /** Text came from an agent-authored widget prompt; commands are never interpreted. */
     widgetPrompt?: true;
   },
@@ -109,6 +110,7 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
+        ...(params.firstTurnOnly ? { firstTurnOnly: true } : {}),
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),

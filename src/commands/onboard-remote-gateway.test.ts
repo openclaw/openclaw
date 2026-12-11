@@ -472,7 +472,6 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             }),
           }),
           deliver: false,
-          message: "Wake up, my friend!",
           boundGateway: {
             url: gatewayUrl,
             ...(configuredRemote ? { configuredRemote: true } : {}),

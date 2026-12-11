@@ -140,12 +140,16 @@ export function createChatPaneSendActions(
       options.canSend && !options.continueSession && !options.addSuggestion
         ? (message) => void state.handleSendChat(message)
         : undefined,
-    onSend: (followUpModeOverride, submissionAction) => {
+    onSend: (followUpModeOverride, submissionAction, firstMessage) => {
       if (
         !options.canSend ||
         (options.modelRequiredReason &&
-          (state.chatAttachments.length > 0 || !isModelIndependentChatCommand(state.chatMessage)))
+          (state.chatAttachments.length > 0 ||
+            !isModelIndependentChatCommand(firstMessage ?? state.chatMessage)))
       ) {
+        return;
+      }
+      if (firstMessage !== undefined && (options.continueSession || options.addSuggestion)) {
         return;
       }
       if (options.continueSession) {
@@ -155,8 +159,13 @@ export function createChatPaneSendActions(
         return options.addSuggestion();
       }
       return state.handleSendChat(
-        undefined,
-        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
+        firstMessage,
+        followUpModeOverride || firstMessage !== undefined
+          ? {
+              followUpMode: followUpModeOverride,
+              firstTurnOnly: firstMessage !== undefined ? true : undefined,
+            }
+          : undefined,
         submissionAction,
       );
     },

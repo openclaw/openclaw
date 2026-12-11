@@ -5,6 +5,7 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { isExplicitAgentChatStart } from "../shared/explicit-agent-chat.js";
 import {
   cleanupSystemAgentSession,
   createSystemAgentSession,
@@ -416,7 +417,7 @@ export class SystemAgentChatEngine {
     }
     const typed = parseSystemAgentOperation(text);
     if (isSystemAgentNavigationOperation(typed)) {
-      return await this.runOperation(typed);
+      return await this.runOperation(typed, false, isExplicitAgentChatStart(text));
     }
 
     const intent = this.options.operatorApprovalOnly
@@ -567,6 +568,7 @@ export class SystemAgentChatEngine {
   private async runOperation(
     operation: SystemAgentOperation,
     exactConfig = false,
+    startFirstTurn = false,
   ): Promise<SystemAgentChatReply> {
     const recordedOperation = this.recordCreateAgentRequester(operation);
     if (!exactConfig) {
@@ -583,21 +585,25 @@ export class SystemAgentChatEngine {
     if (recordedOperation.kind === "open-tui") {
       this.clearPendingProposals();
       const overview = await this.loadOverview();
-      const setupNotice = getRegularAgentSetupNotice(
+      const agentId = resolveTuiAgentId({
+        requestedAgentId: recordedOperation.agentId,
+        requestedWorkspace: recordedOperation.workspace,
         overview,
-        resolveTuiAgentId({
-          requestedAgentId: recordedOperation.agentId,
-          requestedWorkspace: recordedOperation.workspace,
-          overview,
-        }),
-      );
+      });
+      const setupNotice = getRegularAgentSetupNotice(overview, agentId);
       if (setupNotice) {
         return { text: setupNotice, action: "none" };
       }
       return {
         text: `Opening a chat with your agent. ${agentHandoffReturnHint(this.options.surface)}`,
         action: "open-tui",
-        handoff: recordedOperation,
+        handoff: {
+          kind: "open-tui",
+          ...(recordedOperation.agentId ? { agentId: recordedOperation.agentId } : {}),
+          ...(recordedOperation.workspace ? { workspace: recordedOperation.workspace } : {}),
+          ...(recordedOperation.agentDraft ? { agentDraft: recordedOperation.agentDraft } : {}),
+          ...(startFirstTurn ? { startFirstTurn: true } : {}),
+        },
       };
     }
     if (recordedOperation.kind === "model-accounts") {

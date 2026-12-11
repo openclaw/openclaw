@@ -114,7 +114,7 @@ describe("SystemAgentChatEngine operations", () => {
         return turn === 2
           ? {
               text: "Handing you over.",
-              directive: { kind: "open-tui" as const, agentId: "work" },
+              directive: { kind: "open-tui" as const, agentId: "work", startFirstTurn: true },
             }
           : { text: "Agent reply." };
       },
@@ -127,6 +127,7 @@ describe("SystemAgentChatEngine operations", () => {
 
     expect(handoff.action).toBe("open-tui");
     expect(handoff.handoff).toMatchObject({ kind: "open-tui", agentId: "work" });
+    expect(handoff.handoff).not.toHaveProperty("startFirstTurn");
     expect(handoff.text).toContain("Handing you over");
     expect(classifyApproval).toHaveBeenCalledOnce();
     expect(armed).toEqual([false, false, false]);
@@ -561,7 +562,7 @@ describe("SystemAgentChatEngine handoff", () => {
 
     expect(runAgentTurn).not.toHaveBeenCalled();
     expect(reply.action).toBe("open-tui");
-    expect(reply.handoff).toEqual({ kind: "open-tui" });
+    expect(reply.handoff).toEqual({ kind: "open-tui", startFirstTurn: true });
     expect(reply.text).toBe(
       "Opening a chat with your agent. You can return through Settings → Ask OpenClaw.",
     );

@@ -81,3 +81,14 @@ describe("outbox queue codec widget-prompt compatibility", () => {
     expect(modernSession?.queue?.[0]).toMatchObject({ id: "marked", widgetPrompt: true });
   });
 });
+
+it("keeps the first-turn precondition when reconnect restores a pending greeting", () => {
+  const session = normalizeStoredSession({
+    draft: "My own unsent question",
+    queue: [baseStoredItem({ firstTurnOnly: true, sendRunId: "first-turn" })],
+    updatedAt: 1,
+  });
+  expect(session?.draft).toBe("My own unsent question");
+  expect(session?.queue?.[0]).toMatchObject({ firstTurnOnly: true, sendRunId: "first-turn" });
+  expect(sameQueuedDeliveryVersion(item({ firstTurnOnly: true }), item())).toBe(false);
+});

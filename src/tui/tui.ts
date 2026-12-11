@@ -70,7 +70,10 @@ import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 import { createSessionActions } from "./tui-session-actions.js";
 import { matchesTuiSessionSelection } from "./tui-session-events.js";
-import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
+import {
+  getTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
+} from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import { clearPendingSubmit } from "./tui-submit-state.js";
@@ -1597,12 +1600,27 @@ async function runTuiUnlocked(
           chatLog.addSystem(
             "initial message not sent — remembered chat deleted; choose a chat and resend",
           );
-        } else if (resolveMessageAdmission(autoMessage).status === "blocked") {
-          chatLog.addSystem("initial message not sent — retry it after the session is ready");
-        } else {
-          await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
-          if (!ownsConnection()) {
-            return;
+        } else if (
+          !opts.initialMessageOnlyIfEmpty ||
+          (state.historyLoaded &&
+            state.currentSessionKey === resolveSessionSelection(initialSessionInput).key &&
+            getTuiSessionProjection(state).entries.length === 0 &&
+            !state.activeChatRunId &&
+            !state.pendingSubmit &&
+            editor.getText().length === 0)
+        ) {
+          if (resolveMessageAdmission(autoMessage).status === "blocked") {
+            chatLog.addSystem("initial message not sent — retry it after the session is ready");
+          } else {
+            await sendMessage(
+              autoMessage,
+              opts.initialMessageTimeoutMs,
+              undefined,
+              opts.initialMessageOnlyIfEmpty,
+            );
+            if (!ownsConnection()) {
+              return;
+            }
           }
         }
       }

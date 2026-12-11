@@ -90,7 +90,7 @@ const quickActions = {
   question: "What would you like me to do?",
   options: [
     { label: "Show update", reply: "status" },
-    { label: "Talk to my agent", reply: "talk to agent" },
+    { label: "Talk to my agent — start chat", reply: "talk to agent" },
     { label: "Review recent changes", reply: "audit" },
   ],
 };

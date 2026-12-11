@@ -1,9 +1,11 @@
 import { createChangeListeners } from "../../../src/shared/listeners.js";
+import type { AgentChatStart } from "../pages/chat/explicit-agent-start.ts";
 
 export type ChatInputRegion = "page" | "dock";
 
 class ChatInputOwner {
   private region: ChatInputRegion = "page";
+  declare firstChat?: AgentChatStart;
   private readonly listeners = createChangeListeners();
 
   get current(): ChatInputRegion {
@@ -19,6 +21,7 @@ class ChatInputOwner {
   }
 
   readonly subscribe = this.listeners.subscribe;
+  readonly notify = this.listeners.publish;
 }
 
 // Focus belongs to one application, not a document-global singleton or a route.
