@@ -24,6 +24,17 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "../../embedded-agent-runner/usage-accumulator.js";
+import {
+  hasBillableUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  type NormalizedUsage,
+} from "../../usage.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -91,9 +102,10 @@ export type CheckpointSource = {
  * A summary reply; warm and cold variants both resolve to the provider's final message.
  * `historyDropped` marks a cold request that left out the oldest messages to fit the window.
  */
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
-  historyDropped?: boolean;
-};
+export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> &
+  Partial<Pick<AssistantMessage, "usage" | "provider" | "model">> & {
+    historyDropped?: boolean;
+  };
 /**
  * Sends one summary request carrying `instruction` as its last user item; `onProgress` is called
  * on each streamed event.
@@ -103,6 +115,12 @@ export type CheckpointRequest = (
   signal: AbortSignal,
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
+
+export type CheckpointCompactionResult = CompactionResult & {
+  usage?: NormalizedUsage;
+  provider?: string;
+  model?: string;
+};
 
 /**
  * Citable messages of the compacted region. `entryOf` maps each prepared message to the
@@ -638,8 +656,31 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
-}): Promise<CompactionResult> {
+}): Promise<CheckpointCompactionResult> {
   const { preparation, source, signal } = params;
+  const usageTotals = createUsageAccumulator();
+  let measuredUsageCalls = 0;
+  let unpricedAttempt = false;
+  let usageProvider: string | undefined;
+  let usageModel: string | undefined;
+  const trackUsage =
+    (request: CheckpointRequest): CheckpointRequest =>
+    async (summaryInstruction, requestSignal, onProgress) => {
+      const reply = await request(summaryInstruction, requestSignal, onProgress);
+      const usage = normalizeUsage(reply.usage);
+      if (usage?.usageReport?.state === "unavailable") {
+        usageTotals.cost = "unavailable";
+        unpricedAttempt = true;
+      } else {
+        mergeUsageIntoAccumulator(usageTotals, usage);
+        if (hasBillableUsage(usage)) {
+          measuredUsageCalls += 1;
+        }
+      }
+      usageProvider = reply.provider ?? usageProvider;
+      usageModel = reply.model ?? usageModel;
+      return reply;
+    };
   const previous =
     source.previousSummary === undefined
       ? undefined
@@ -689,8 +730,12 @@ export async function runCheckpointCompaction(params: {
     additional: params.additionalInstructions,
     budgetTokens,
   });
-  const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
+  const finish = (checkpoint: string, qualityDegraded: boolean): CheckpointCompactionResult => {
     const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+    const usage = toNormalizedUsage(usageTotals);
+    if (usage && !hasRecordedUsageCost(usage.cost) && (measuredUsageCalls > 1 || unpricedAttempt)) {
+      usage.cost = { total: 0, status: "unavailable" };
+    }
     return {
       summary: renderCheckpointSummary({
         checkpoint,
@@ -709,17 +754,26 @@ export async function runCheckpointCompaction(params: {
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
       },
+      ...(hasBillableUsage(usage)
+        ? {
+            usage,
+            ...(usageProvider ? { provider: usageProvider } : {}),
+            ...(usageModel ? { model: usageModel } : {}),
+          }
+        : {}),
     };
   };
   const failures: string[] = [];
-  const attempts = params.warm
+  const cold = params.cold ? trackUsage(params.cold) : undefined;
+  const warm = params.warm ? trackUsage(params.warm) : undefined;
+  const attempts = warm
     ? ([
-        ["warm", params.warm],
-        ["cold", params.cold],
+        ["warm", warm],
+        ["cold", cold],
       ] as const)
     : ([
-        ["cold", params.cold],
-        ["second cold", params.cold],
+        ["cold", cold],
+        ["second cold", cold],
       ] as const);
   for (const [variant, request] of attempts) {
     if (!request) {
