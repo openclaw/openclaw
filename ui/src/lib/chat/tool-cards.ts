@@ -58,24 +58,6 @@ function readToolStreamResult(message: Record<string, unknown>) {
   );
 }
 
-/** Only running invocations replace output; reconciliation owns terminal results. */
-export function readLiveToolStreamOutput(
-  message: Record<string, unknown>,
-): ToolCardOutput | undefined {
-  if (
-    message["__openclawToolStreamLive"] !== true ||
-    message["__openclawToolStreamResultReceived"] === true ||
-    message["__openclawToolStreamItemEnded"] === true
-  ) {
-    return undefined;
-  }
-  const result = readToolStreamResult(message);
-  return {
-    outputText: result ? extractToolText(result) : undefined,
-    liveOutput: readLiveToolOutput(message["__openclawToolStreamLiveOutput"]),
-  };
-}
-
 /** Canonical stream messages have one invocation and at most one captured result. */
 export function readToolStreamCanvasPreview(
   message: Record<string, unknown> | undefined,

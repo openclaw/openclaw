@@ -1,6 +1,6 @@
 import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { Errored, For, Loading, Show, createEffect, createMemo, lazy, useContext } from "solid-js";
+import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -10,7 +10,6 @@ import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
   isRoutineWidgetReceipt,
-  readLiveToolStreamOutput,
   resolveToolCardDisplay,
   resolveToolCardOutcome,
   type ToolCardOutput,
@@ -22,6 +21,7 @@ import { createParkedProjection } from "../../../lib/reactive/parked-projection.
 import { projectSource } from "../../../lib/reactive/projection.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
+import { liveToolDisplay } from "../chat-run-presentation.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
@@ -283,37 +283,31 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
 
 export function ChatToolCard(props: ToolCardProps) {
   const presented = useContext(ContentPresentation);
-  const retain = createMemo(() =>
-    props.options.expanded &&
-    presented() &&
-    props.options.presented !== false &&
-    props.card.live &&
-    !props.card.completed &&
-    resolveToolCardOutcome(props.card, props.options.runActive) === "running"
-      ? props.options.retainGroupedToolOutput
-      : undefined,
-  );
-  createEffect(retain, (acquire) => acquire?.());
   const outputProjection = createMemo(() => {
     const source = props.options.toolMessageSource;
     const { runId, callId, live, completed } = props.card;
     if (!source || !runId || !callId || !live || completed) {
       return undefined;
     }
-    const invocation = projectSource(
-      { source, runId, callId },
-      {
-        read: (scope) => scope.source.readToolMessage(scope.runId, scope.callId),
-        subscribe: (scope, notify) =>
-          scope.source.subscribeToolMessage(scope.runId, scope.callId, notify),
-        equality: Object.is,
+    const retain =
+      props.options.expanded &&
+      resolveToolCardOutcome(props.card, props.options.runActive) === "running"
+        ? props.options.retainGroupedToolOutput
+        : undefined;
+    const invocation = projectSource(source, {
+      read: (messages) => messages.readToolMessage(runId, callId)?.[liveToolDisplay],
+      subscribe: (messages, notify) => {
+        const stop = messages.subscribeToolMessage(runId, callId, notify);
+        const release = retain?.();
+        return () => {
+          stop();
+          release?.();
+        };
       },
-    );
+      equality: Object.is,
+    });
     return createParkedProjection(
-      () => {
-        const message = invocation.read();
-        return message ? readLiveToolStreamOutput(message) : undefined;
-      },
+      invocation.read,
       () => presented() && (props.options.presented ?? true),
     );
   });

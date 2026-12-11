@@ -13,6 +13,7 @@ import type {
 import type { DiffStat } from "../../lib/chat/tool-call-diff.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import type { UiSessionDefaultsHost } from "../../lib/sessions/session-key.ts";
+import type { PublishedToolMessage } from "./chat-run-presentation.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
 
 export type ChatReasoning = {
@@ -60,7 +61,7 @@ export type ToolStreamEntry = {
   receivedAt: number;
   /** Live-only placement; durable invocation positions supersede this boundary. */
   afterUserSendId?: string;
-  message: Record<string, unknown>;
+  message: PublishedToolMessage;
   /** Accepted output changed since the existing immutable publication snapshot. */
   messageDirty?: boolean;
 };

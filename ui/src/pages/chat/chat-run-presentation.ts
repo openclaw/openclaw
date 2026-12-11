@@ -1,4 +1,5 @@
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
+import type { ToolCardOutput } from "../../lib/chat/tool-cards.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
@@ -28,8 +29,11 @@ type RunField = (typeof RUN_FIELDS)[number];
 type ChatRunFields<T> = Partial<Pick<T, Extract<RunField, keyof T>>>;
 type ChatRunPublication = "immediate" | "animation-frame";
 
+export const liveToolDisplay = Symbol("liveToolDisplay");
+export type PublishedToolMessage = Record<string, unknown> & { [liveToolDisplay]?: ToolCardOutput };
+
 export type ChatToolMessageSource = {
-  readToolMessage(runId: string, toolCallId: string): Record<string, unknown> | undefined;
+  readToolMessage(runId: string, toolCallId: string): PublishedToolMessage | undefined;
   subscribeToolMessage(runId: string, toolCallId: string, notify: () => void): () => void;
 };
 
@@ -64,7 +68,7 @@ function sameStartupPresentation(
 class ChatRunPresentation<T extends object> {
   readonly values: ChatRunFields<T> & {
     chatRunStartup?: ChatRunStartupState | null;
-    chatToolMessages?: Record<string, unknown>[];
+    chatToolMessages?: PublishedToolMessage[];
   } = {};
   readonly fields = RUN_FIELDS;
   frame: number | null = null;
