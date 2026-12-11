@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Minimatch } from "minimatch";
 import type { ChatType } from "../channels/chat-type.js";
-import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { retainMutationAuthority } from "../infra/mutation-authority.js";
@@ -485,12 +484,12 @@ export async function ensureAgentWorkspace(
 export async function ensureSandboxWorkspace(
   workspaceDir: string,
   seedFrom?: string,
-  skipBootstrap?: boolean,
-  skipOptionalBootstrapFiles?: OptionalBootstrapFileName[],
+  config?: OpenClawConfig,
   guard?: WorkspaceStateGuard,
 ): Promise<void> {
   const dir = resolveUserPath(workspaceDir);
   const seed = seedFrom ? resolveUserPath(seedFrom) : undefined;
+  const { skipBootstrap, skipOptionalBootstrapFiles } = config?.agents?.defaults ?? {};
   const skipOptional = skipOptionalBootstrapFiles && [...skipOptionalBootstrapFiles];
   const capturedGuard = captureWorkspacePreparationGuard(guard);
   const beforeMutation = createWorkspaceFileMutationGuard({
@@ -510,6 +509,7 @@ export async function ensureSandboxWorkspace(
     );
     await ensureAgentWorkspaceOwned({
       dir,
+      config,
       ensureBootstrapFiles: !skipBootstrap,
       skipOptionalBootstrapFiles: skipOptional,
       guard: preparationGuard,
