@@ -87,7 +87,7 @@ do not yield expecting one.
   succeeds but startup fails, `runError` reports the failure and the session remains
   available. Inspect that session before retrying creation.
 
-`sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
+By default, `sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
 Any turn that can start a visible spawn can create a session, including a channel
 turn from a sender without a linked operator profile. The new session records the
 requesting session as its parent. It inherits that turn's sandbox requirement, tool
@@ -120,6 +120,31 @@ Use `sessions_spawn` for actual delegated helpers. Hidden children are the defau
 needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-up
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
+
+### Let one agent start sessions as you
+
+**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
+Give this permission only to an agent you trust to act as you.
+
+Start the Gateway with the ID of one existing agent you trust, such as `research`.
+OpenClaw rejects agents whose creation record names another agent or a template
+as the creator. If the record is missing, OpenClaw accepts your explicit choice
+at startup. This includes agents installed with Template Add that have no such record.
+
+```sh
+openclaw gateway run --dangerously-allow-sessions-as-user research
+```
+
+As an administrator, open a new chat with that agent and ask it to start work.
+On your direct requests in a chat you created, `sessions_create` starts a top-level
+session as you by default. The worker uses its own tools, permissions, and model
+defaults. The agent can include a `message` or use the returned `sessionKey`
+with `sessions_send` to send the brief later.
+
+Use `asUser: true` to require this permission and receive an error when it is
+unavailable. Omit `user` when acting as the owner. Use `asUser: false` to inherit
+the requesting chat's limits. Messages from other sessions cannot grant this
+permission. Leave out the flag when starting the Gateway to turn it off.
 
 ## Listing and reading sessions
 

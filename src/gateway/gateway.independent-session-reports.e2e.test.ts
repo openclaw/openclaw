@@ -3,12 +3,110 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { recordAgentProvenance } from "../state/agent-provenance.js";
 import {
+  enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
   registerProofModelScript,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
+
+enableProofSessionOrchestrator("research");
+
+async function start(sessionKey: string, message: string) {
+  const run = await gateway.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message,
+    idempotencyKey: randomUUID(),
+  });
+  const outcome = await waitForProofRun(run.runId);
+  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  await expectProofIdle();
+}
+
+it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async () => {
+  const marker = "PROVENANCE_SOURCE_orchestrator";
+  const orchestrator = "agent:research:dashboard:orchestrator";
+  const restricted = "agent:deployment:dashboard:restricted";
+  const issued = new Set<string>();
+  const results = new Map<string, Record<string, unknown> | undefined>();
+  const tools = new Map<string, string[]>();
+  registerProofModelScript(
+    marker,
+    ({ prompt, result, output, tools: available, sessionCreateParameters }) => {
+      if (!available.length) {
+        return { text: "Worker session" };
+      }
+      const step = prompt.split(`${marker}_`)[1]?.split(/\W/)[0] ?? "";
+      tools.set(step, available);
+      if (step === "CREATE" || step === "PEER") {
+        expect(sessionCreateParameters).toHaveProperty("properties.asUser");
+      } else if (step === "RESTRICTED") {
+        expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+      }
+      if (step === "OPEN") {
+        return { text: "Worker started" };
+      }
+      if (step === "CHECK") {
+        return { text: "Worker ready" };
+      }
+      if (issued.has(step)) {
+        results.set(step, result ?? { error: output });
+        return { text: "Done" };
+      }
+      issued.add(step);
+      if (step === "SEND" || step === "RELAY") {
+        const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;
+        const message = step === "SEND" ? `${marker}_CHECK` : `${marker}_PEER`;
+        return {
+          tool: { name: "sessions_send", args: { sessionKey, message, timeoutSeconds: 30 } },
+        };
+      }
+      return {
+        tool: {
+          name: "sessions_create",
+          args: {
+            ...(step === "CREATE" ? {} : { asUser: true }),
+            agentId: step === "RESTRICTED" ? "research" : "main",
+            message: `${marker}_OPEN`,
+          },
+        },
+      };
+    },
+  );
+  await gateway.client.request("sessions.create", { key: restricted, agentId: "deployment" });
+  await start(orchestrator, `${marker}_CREATE`);
+  const created = results.get("CREATE");
+  expect(created).toMatchObject({ runStarted: true, runId: expect.any(String) });
+  const sessionKey = created?.sessionKey;
+  if (typeof sessionKey !== "string") {
+    throw new Error(`Missing worker: ${JSON.stringify(created)}`);
+  }
+  expect(await waitForProofRun(created?.runId)).toMatchObject({ status: "ok" });
+  const worker = loadSessionEntry({ sessionKey, agentId: "main" });
+  const owner = loadSessionEntry({ sessionKey: orchestrator, agentId: "research" })?.createdActor;
+  expect(owner).toMatchObject({ type: "human", source: "profile", id: expect.any(String) });
+  expect(worker).toMatchObject({ createdVia: "operator", createdActor: owner, spawnDepth: 0 });
+  expect(worker?.createdActor?.delegatedBy).toBeDefined();
+  expect(worker?.spawnedBy).toBeUndefined();
+  expect(worker?.parentSessionKey).toBeUndefined();
+  expect(tools.get("CREATE")).not.toContain("message");
+  expect(tools.get("OPEN")).toContain("message");
+  await start(orchestrator, `${marker}_SEND`);
+  expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
+  await start(restricted, `${marker}_RESTRICTED`);
+  await start(restricted, `${marker}_RELAY`);
+  await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
+  await start(orchestrator, `${marker}_REPLACED`);
+  for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {
+    const refusal = results.get(step);
+    expect(refusal, step).toMatchObject({
+      error: expect.stringContaining("Only a trusted agent responding directly to its owner"),
+    });
+    expect(refusal).not.toHaveProperty("sessionKey");
+  }
+}, 60_000);
 
 // The HTTP provider scripts tool choices only; creation, sends, turns and history are real.
 it("shows independent session reports while keeping supervised coordination private", async () => {
@@ -74,16 +172,6 @@ it("shows independent session reports while keeping supervised coordination priv
       return { text: `${marker}_CREATED` };
     });
     await gateway.client.request("sessions.create", { key: parentKey, agentId: "main" });
-    const start = async (sessionKey: string, message: string) => {
-      const run = await gateway.client.request<{ runId: string }>("chat.send", {
-        sessionKey,
-        message,
-        idempotencyKey: randomUUID(),
-      });
-      const outcome = await waitForProofRun(run.runId);
-      expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
-      await expectProofIdle();
-    };
     await start(parentKey, `${marker}_CREATE`);
     expect(childKey, JSON.stringify(requests)).toBeDefined();
     if (!childKey) {
@@ -187,17 +275,7 @@ it("keeps an independent opening's result obligation while accepting its peer si
     throw new Error(`Unexpected independent obligation prompt ${prompt.slice(0, 300)}`);
   });
   await gateway.client.request("sessions.create", { key: parentKey, agentId: "main" });
-  const start = async (message: string) => {
-    const run = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey: parentKey,
-      message,
-      idempotencyKey: randomUUID(),
-    });
-    expect(await waitForProofRun(run.runId)).toMatchObject({ status: "ok" });
-    await expectProofIdle();
-  };
-
-  await start(`${marker}_CREATE`);
+  await start(parentKey, `${marker}_CREATE`);
   expect(created).toMatchObject({ runStarted: true });
   const childKey = created?.sessionKey;
   if (typeof childKey !== "string" || typeof created?.runId !== "string") {
@@ -211,7 +289,7 @@ it("keeps an independent opening's result obligation while accepting its peer si
     spawnDepth: 1,
   });
 
-  await start(`${marker}_SEND`);
+  await start(parentKey, `${marker}_SEND`);
   expect({
     // The opening's NO_REPLY is refused, so the run asks the model again for its result.
     opening: { status: openingOutcome.status, modelCalls: openingPrompts.length },

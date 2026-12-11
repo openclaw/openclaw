@@ -6,18 +6,20 @@ import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-retu
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { lookupSessionGoalOperation } from "../../config/sessions/goals-operations-read.js";
 import type { SessionGoalOperationResult } from "../../config/sessions/goals-operations.js";
+import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   emitDiagnosticsTimelineEvent,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -64,6 +66,7 @@ import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
 import { createGatewayChatUserTurnController } from "./chat-user-turn-recorder.js";
+import { isDirectGatewayChatUserTurn } from "./cron-creator-authority-admission.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
@@ -280,6 +283,7 @@ export async function handleChatSendWithStorage(
       replyContextFieldsPromise,
     } = userTurn;
     let needsSessionCreationBinding = !entry;
+    let ownerSession: SessionEntry | undefined = admission.admittedSessionEntry;
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
       admission.withInputCommitPublication(run, (source, committedEntry) => {
         committedInput = {
@@ -296,6 +300,7 @@ export async function handleChatSendWithStorage(
             readSource: source,
             entry: committedEntry,
           });
+          ownerSession = committedEntry;
           needsSessionCreationBinding = false;
         }
         assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
@@ -628,6 +633,44 @@ export async function handleChatSendWithStorage(
       clientRunId,
       ...(chatSendTiming ? { chatSendTiming } : {}),
     });
+    const owner = admission.operatorAuthority;
+    let bindOwnerSession: ((source: SessionEntry) => void) | undefined;
+    if (
+      context.isSessionOrchestrator?.(session.agentId) &&
+      externalAuthorityAdmission &&
+      owner?.grant.owner &&
+      !owner.participationCeiling &&
+      !isIncognitoSessionKey(sessionKey) &&
+      isDirectGatewayChatUserTurn({
+        ...externalAdmissionParams,
+        resolvedSessionKey: sessionKey,
+        isDirectExternalUser: true,
+        isIncognito: false,
+      })
+    ) {
+      bindOwnerSession = (source) => {
+        if (
+          source.createdVia === "operator" &&
+          !source.createdActor?.delegatedBy &&
+          sessionIsolationProfileId(source.createdActor) === owner.profileId &&
+          !source.spawnedBy &&
+          !source.parentSessionKey &&
+          !source.sandbox &&
+          !source.incognito
+        ) {
+          admission.sourceRef.adapter.createSessionsAsUser = {
+            profileId: owner.profileId,
+            assertCurrent: composeSessionSourceAssertion([
+              admission.assertWorkAdmissionCurrent,
+              assertInputAdmissionCurrent,
+            ]),
+          };
+        }
+      };
+      if (ownerSession) {
+        bindOwnerSession(ownerSession);
+      }
+    }
     // Only the recorder can attest transcript placement; custody and a started ACK cannot.
     const receipt = userTurnRecorder.getAdmissionReceipt?.();
     const ackPayload = {
@@ -688,6 +731,7 @@ export async function handleChatSendWithStorage(
         agentId: session.agentId,
         authorization: sessionMutationAuthorization,
         needsCreationBinding: needsSessionCreationBinding,
+        bindOwnerSession,
         getSessionInitializationOptions: userTurn.getSessionInitializationOptions,
       }),
       externalAuthorityAdmission,

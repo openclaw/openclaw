@@ -1,32 +1,123 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
-import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+  isRpcSourceRegistered,
+} from "../../sessions/session-controller.rpc-sources.js";
+import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
+import {
+  jsonResult,
+  readToolStringParam,
+  ToolAuthorizationError,
+  ToolInputError,
+  type AnyAgentTool,
+} from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
-import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
+import {
+  callInProcessGatewayToolWithCreation,
+  getInProcessGatewayToolContext,
+} from "./in-process-gateway.js";
+import {
+  OrchestratorSessionsCreateToolSchema,
+  SessionsCreateToolSchema,
+} from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
+import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
 
-/**
- * Independent sessions are created by the visible-spawn owner, so the caller
- * attribution, admission, and containment inheritance match
- * sessions_spawn(visible: true). Only supervision differs: no run registration,
- * completion event, or yield expectation.
- */
+const asUserRefusal =
+  "Only a trusted agent responding directly to its owner can start sessions as that user.";
+
+function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
+  return jsonResult({
+    sessionKey,
+    sessionId: created.sessionId,
+    runStarted: created.runStarted,
+    ...(created.runId ? { runId: created.runId } : {}),
+    ...(created.runError ? { runError: summarizeVisibleSessionSpawnError(created.runError) } : {}),
+  });
+}
+
+function captureSessionCreationGrant(
+  opts: SessionsSpawnToolOptions,
+  gateway: GatewayRequestContext,
+) {
+  const agentId = opts.requesterAgentIdOverride;
+  if (
+    !agentId ||
+    !opts.requesterTurnRunId ||
+    !opts.expectedParentSessionId ||
+    opts.sandboxed ||
+    opts.requesterIsSubagent
+  ) {
+    return undefined;
+  }
+  const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
+  const grant = source?.adapter.createSessionsAsUser;
+  const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
+  if (!source || !grant || !operatorSource) {
+    return undefined;
+  }
+  return {
+    agentId,
+    profileId: grant.profileId,
+    operatorSource,
+    commitGuard: (signal?: AbortSignal) =>
+      composeSessionSourceAssertion([grant.assertCurrent, opts.assertActive], (check) => {
+        signal?.throwIfAborted();
+        opts.signal?.throwIfAborted();
+        check();
+        const identity = getRpcSourceIdentity(source);
+        const claim = source.input.claim;
+        if (
+          gateway.resolveGatewayContext?.() !== gateway ||
+          !gateway.isSessionOrchestrator?.(agentId) ||
+          !isRpcSourceRegistered(source) ||
+          claim?.inputs.length !== 1 ||
+          !claim.operation ||
+          hasSteeredReplyInput(claim.operation) ||
+          identity.agentId !== agentId ||
+          identity.sessionKey !== opts.agentSessionKey ||
+          identity.sessionId !== opts.expectedParentSessionId
+        ) {
+          throw new ToolAuthorizationError(asUserRefusal);
+        }
+      }),
+  };
+}
+
 export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
   const spawn = createSessionsSpawnTool({ ...opts, independent: true });
+  const agentId = opts?.requesterAgentIdOverride;
+  const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
+  const orchestrator = agentId && gateway?.isSessionOrchestrator?.(agentId);
+  const grant =
+    orchestrator && gateway && opts ? captureSessionCreationGrant(opts, gateway) : undefined;
   return {
     label: "New session",
     name: "sessions_create",
-    description:
-      "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
-    parameters: SessionsCreateToolSchema,
+    description: orchestrator
+      ? "On a direct request from the owner in their own chat, start a top-level session as that owner by default. The worker uses its own permissions. Otherwise this chat's limits apply. Supply message to start work or omit it for an idle session. Use the returned sessionKey for follow-ups."
+      : "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
+    parameters: orchestrator ? OrchestratorSessionsCreateToolSchema : SessionsCreateToolSchema,
+    prepareArguments(args) {
+      if (!grant && asOptionalRecord(args)?.asUser === true) {
+        throw new ToolAuthorizationError(asUserRefusal);
+      }
+      return args;
+    },
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
       if (!params) {
         throw new ToolInputError("sessions_create requires an object");
       }
       const unknown = Object.keys(params).filter(
-        (key) => !Object.hasOwn(SessionsCreateToolSchema.properties, key),
+        (key) => !Object.hasOwn(OrchestratorSessionsCreateToolSchema.properties, key),
       );
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
@@ -37,10 +128,61 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
           readToolStringParam(params, key, { required: true });
         }
       }
-      const { message: _message, ...destination } = params;
+      const { message: _message, asUser, ...destination } = params;
+      if (asUser !== undefined && typeof asUser !== "boolean") {
+        throw new ToolInputError("asUser must be a boolean");
+      }
+      const message =
+        params.message === undefined
+          ? undefined
+          : readToolStringParam(params, "message", { required: true, trim: false });
+      if (message !== undefined && !message.trim()) {
+        throw new ToolInputError("message must not be blank");
+      }
+      const caller = getGatewayToolCallerIdentity();
+      if (asUser ?? (grant !== undefined && params.user === undefined)) {
+        const run = caller?.operationalRunInstance;
+        if (
+          !grant ||
+          !opts ||
+          !run ||
+          run.runId !== opts.requesterTurnRunId ||
+          caller?.agentId !== grant.agentId ||
+          caller.sessionKey !== opts.agentSessionKey ||
+          !caller.operatorAuthority?.grant.owner ||
+          caller.operatorAuthority.source !== grant.operatorSource ||
+          caller.operatorAuthority.profileId !== grant.profileId ||
+          caller.operatorAuthority.participationCeiling ||
+          caller.personalToolUser !== undefined ||
+          params.user !== undefined
+        ) {
+          return jsonResult({ status: "forbidden", error: asUserRefusal });
+        }
+        const assertActive = grant.commitGuard(signal);
+        const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
+          callInProcessGatewayToolWithCreation(
+            "sessions.create",
+            {
+              idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
+              agentId: params.agentId ?? caller.agentId,
+              ...(params.label ? { label: params.label } : {}),
+              ...(params.group ? { category: params.group } : {}),
+              ...(params.model ? { model: params.model } : {}),
+              ...(params.cwd ? { cwd: params.cwd } : {}),
+              ...(message ? { message } : {}),
+            },
+            {
+              via: "operator",
+              actor: { type: "human", source: "profile", id: grant.profileId },
+              requesterSessionKey: caller.sessionKey,
+            },
+            { requesterCommitGuard: assertActive },
+          ),
+        );
+        return sessionCreated(created.key, created);
+      }
       // An unlinked source has no person to select. Ignore only this stray model selector,
       // never a linked participant refusal or a missing/revoked requester context.
-      const caller = getGatewayToolCallerIdentity();
       const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
         caller?.operationalRunInstance,
       );
@@ -52,13 +194,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         unlinkedRequester();
         delete destination.user;
       }
-      const message =
-        params.message === undefined
-          ? undefined
-          : readToolStringParam(params, "message", { required: true, trim: false });
-      if (message !== undefined && !message.trim()) {
-        throw new ToolInputError("message must not be blank");
-      }
       const result = await spawn.execute(
         toolCallId,
         { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
@@ -68,13 +203,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (created?.status !== "created") {
         return result;
       }
-      return jsonResult({
-        sessionKey: created.childSessionKey,
-        sessionId: created.sessionId,
-        runStarted: created.runStarted,
-        ...(created.runId ? { runId: created.runId } : {}),
-        ...(created.runError ? { runError: created.runError } : {}),
-      });
+      return sessionCreated(created.childSessionKey, created);
     },
   };
 }
