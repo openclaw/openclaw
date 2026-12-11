@@ -148,7 +148,6 @@ export class RealVault {
     ) {
       throw unavailable();
     }
-    access.assertCurrent();
     return result;
   }
 }
