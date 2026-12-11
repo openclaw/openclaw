@@ -99,6 +99,9 @@ export async function prepareAttemptAccessPrograms(
         })
       : undefined;
   const read = () => {
+    if (runtime && !runtime.isCurrent()) {
+      return undefined;
+    }
     const snapshot = runtime?.readFullModelCatalog?.() ?? runtime?.modelCatalog;
     // Direct discovery belongs to the current prepared runtime generation.
     // A cold private catalog can reuse shared discovery only for the same account.
