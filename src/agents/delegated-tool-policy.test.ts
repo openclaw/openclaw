@@ -26,12 +26,12 @@ const child = "agent:worker:dashboard:task";
 const fullDeny = ["exec", "write", "edit", "apply_patch"];
 const parent = "agent:front:subagent:parent";
 
-function capture(profile: ReturnType<typeof resolveProfile>, names: string[]) {
+function capture(capabilityProfile: ReturnType<typeof resolveProfile>, names: string[]) {
   const inheritedToolAllowlist: string[] = [];
   const requesterToolAllowlist: string[] = [];
   captureChildToolAllowlist({
-    capabilityProfile: profile,
-    tools: project(profile, names).map((name) => ({
+    capabilityProfile,
+    tools: project(capabilityProfile, names).map((name) => ({
       name,
       label: name,
       description: name,
@@ -172,7 +172,7 @@ it("waives only the opted-in local allowlist and restores its persisted ceiling 
   const stored = {
     ...entry(),
     inheritedToolAllow: originalAllow,
-    delegatedToolPolicy: readDelegatedToolPolicy(JSON.parse(JSON.stringify(delegation))),
+    delegatedToolPolicy: readDelegatedToolPolicy(structuredClone(delegation)),
   };
   const current = () =>
     profile(cfg, {
