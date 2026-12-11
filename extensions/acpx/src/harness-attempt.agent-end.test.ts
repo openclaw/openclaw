@@ -1149,7 +1149,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
                 },
                 "source-bound",
               )
-              .catch((error: Error) => error.message);
+              .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
           }
           return { sawOutput: true, terminalStatus: "completed" };
         },
