@@ -6,7 +6,6 @@ import type { CronRuntimeAuthority } from "../../../cron/runtime-authority.js";
 import type { CronScheduledToolCallerOrigin } from "../../../cron/scheduled-tool-policy.js";
 import type { CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
-import type { ToolGrant } from "../../../shared/tool-grant.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type { MemoryFlushToolRunContext } from "../../agent-tools.memory-flush.types.js";
 import type { AssistantErrorTranscript } from "../../assistant-error-transcript.js";
@@ -161,7 +160,7 @@ export type RunEmbeddedAgentParams = Pick<
   /** Bootstrap context mode for workspace file injection. */
   bootstrapContextMode?: "full" | "lightweight";
   /** Optional tool allow-list; when set, only these tools are sent to the model. */
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   /** Preserve the visible tool schemas while allowing execution only for these names. */
   toolExecutionAllow?: readonly string[];
   /** Set only by `runSessionFork`: each request replays the source session's request first. */

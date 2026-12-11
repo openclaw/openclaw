@@ -42,6 +42,7 @@ import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { ordinaryToolPolicyNames } from "../../shared/runtime-tool-allowlist.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
@@ -232,7 +233,9 @@ export async function prepareWorkerTurnPrompt(params: {
     runAbortSignal: turn.abortSignal,
     hasBaselineTools: () => projection.tools.length > 0,
     applyPromptBuildToolsAllow: (toolsAllow) => {
-      const names = params.toolRuntime.applyPromptToolsAllow(toolsAllow);
+      const names = params.toolRuntime.applyPromptToolsAllow(
+        toolsAllow && ordinaryToolPolicyNames(toolsAllow),
+      );
       capabilityToolNames.clear();
       for (const name of names) {
         capabilityToolNames.add(name);

@@ -1,4 +1,3 @@
-import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -11,12 +10,11 @@ export function normalizeCliToolName(toolName: string): string {
 }
 
 /** Keeps only explicit runtime caps for backend-owned exact translation. */
-export function resolveCliRuntimeToolsAllow(toolsAllow?: ToolGrant): ToolGrant | undefined {
+export function resolveCliRuntimeToolsAllow(toolsAllow?: string[]): string[] | undefined {
   if (toolsAllow === undefined) {
     return undefined;
   }
-  return !isExactToolGrant(toolsAllow) &&
-    toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
+  return toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
     ? undefined
     : toolsAllow;
 }

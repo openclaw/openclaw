@@ -35,6 +35,7 @@ import { toolPolicyNames } from "../../agents/tool-operation-identity.js";
 import { buildRunGrantedToolDirectory } from "../../agents/tool-search.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { ordinaryRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type {
   WorkerGatewayToolRuntime,
@@ -82,7 +83,8 @@ export function createWorkerGatewayToolRuntime(params: {
   >();
   let sequential: Promise<unknown> = Promise.resolve();
   return {
-    applyPromptToolsAllow(toolsAllow) {
+    applyPromptToolsAllow(ordinaryTools) {
+      const toolsAllow = ordinaryRuntimeToolList(ordinaryTools);
       assertCurrent();
       const handles = issuedTools;
       if (!handles || !preparedSurface) {

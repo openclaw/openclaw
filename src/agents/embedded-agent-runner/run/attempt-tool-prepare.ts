@@ -17,7 +17,6 @@ import { extractModelCompat } from "../../../plugins/provider-model-compat.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
-import { toolGrantPolicy, toolGrantNames } from "../../../shared/tool-grant.js";
 import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -218,7 +217,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       allowlist:
         attempt.toolsAllow === undefined
           ? "unset"
-          : toolGrantNames(attempt.toolsAllow).length === 0
+          : attempt.toolsAllow.length === 0
             ? "empty"
             : "nonempty",
     });
@@ -240,7 +239,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
-  const codeModeSkills = toolPolicyRestrictsTools(toolGrantPolicy(attempt.toolsAllow))
+  const codeModeSkills = toolPolicyRestrictsTools({ allow: attempt.toolsAllow })
     ? []
     : params.codeModeSkills;
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];

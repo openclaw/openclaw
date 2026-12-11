@@ -20,6 +20,11 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
+import {
+  isExactToolAllowlist,
+  exactToolAllowlist,
+  ordinaryRuntimeToolList,
+} from "../shared/runtime-tool-allowlist.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
@@ -78,9 +83,13 @@ import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-pa
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
-import { isRuntimeToolAllowed } from "./tool-policy-match.js";
+import { createRuntimeToolMatcher } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
-import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
+import {
+  DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+  expandToolGroups,
+  normalizeToolPolicyName,
+} from "./tool-policy.js";
 import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
@@ -146,9 +155,12 @@ export function* assembleOpenClawCodingTools(
     !isMemoryFlushRun && listsFixedToolSet(options?.sessionKey)
       ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
       : undefined;
-  const runtimeToolAllowlistIncludesMessage =
-    options?.runtimeToolAllowlist !== undefined &&
-    isRuntimeToolAllowed("message", options.runtimeToolAllowlist);
+  const runtimeToolAllowlistIncludesMessage = isExactToolAllowlist(options?.runtimeToolAllowlist)
+    ? createRuntimeToolMatcher(options?.runtimeToolAllowlist)("message")
+    : expandToolGroups(options?.runtimeToolAllowlist ?? []).some((toolName) => {
+        const normalized = normalizeToolPolicyName(toolName);
+        return normalized === "*" || normalized === "message";
+      });
   // The verified requester profile owns completion authority; its delivery grant
   // stays source-bound even when parent tools remain available to the turn.
   const sourceReplyOnly =
@@ -738,6 +750,20 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
+  const sourceTools = () => [
+    ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
+    ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
+    isConversationToolAllowed(capabilityProfile, "web_search")
+      ? ["web_search"]
+      : []),
+  ];
+  const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
+    toolsAllow: isExactToolAllowlist(options?.runtimeToolAllowlist)
+      ? exactToolAllowlist(
+          sourceTools().filter(createRuntimeToolMatcher(options?.runtimeToolAllowlist)),
+        )
+      : ordinaryRuntimeToolList(sourceTools()),
+  };
   return finalizedTools.map(
     createCodingToolsGatewayCaller({
       options,
@@ -746,16 +772,7 @@ export function* assembleOpenClawCodingTools(
       accountId: gatewayCaller.accountId,
       capabilityProfile,
       tools: finalizedTools,
-      sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
-        toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-          // Provider-hosted search has no function tool; keep this turn's decision for it.
-          ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
-          isConversationToolAllowed(capabilityProfile, "web_search")
-            ? ["web_search"]
-            : []),
-        ],
-      },
+      sessionEventSourcePolicy,
     }),
   );
 }

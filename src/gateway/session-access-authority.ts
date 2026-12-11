@@ -7,6 +7,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { parseAgentSessionKey, isIncognitoSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { ordinaryRuntimeToolList } from "../shared/runtime-tool-allowlist.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
@@ -188,7 +189,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       }
       if (
         inheritedPolicy &&
-        (!isRuntimeToolAllowed(requiredTool, inheritedPolicy.allow) ||
+        (!isRuntimeToolAllowed(requiredTool, ordinaryRuntimeToolList(inheritedPolicy.allow)) ||
           !isToolAllowedByPolicyName(requiredTool, { deny: inheritedPolicy.deny }))
       ) {
         denied();

@@ -2,7 +2,7 @@ import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js
 import { ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
-import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
+import { copyRuntimeToolAllowlist } from "../../shared/runtime-tool-allowlist.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
@@ -28,7 +28,7 @@ export async function resolveCliNativeMcpPolicy(
     modelId: string;
     workspaceDir: string;
     cwd: string;
-    runtimeToolsAllowPolicy?: ToolGrant;
+    runtimeToolsAllowPolicy?: string[];
   },
 ) {
   const requesterSessionKey = run.sessionKey ?? options.policySessionKey;
@@ -67,7 +67,7 @@ export async function prepareCliMcpToolProjection(
   options: {
     agentId: string;
     context: McpScope["context"];
-    runtimeToolsAllowPolicy?: ToolGrant;
+    runtimeToolsAllowPolicy?: string[];
     defaultMediatedToolNames?: readonly string[];
     scope: Pick<
       McpScope,
@@ -87,11 +87,10 @@ export async function prepareCliMcpToolProjection(
     options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw;
   const context =
     requestedToolsAllow !== undefined
-      ? { ...options.context, toolsAllow: [...toolGrantNames(requestedToolsAllow)] }
+      ? { ...options.context, toolsAllow: copyRuntimeToolAllowlist(requestedToolsAllow) }
       : options.context;
   const resolveTools =
-    options.runtimeToolsAllowPolicy !== undefined &&
-    !isExactToolGrant(options.runtimeToolsAllowPolicy)
+    options.runtimeToolsAllowPolicy !== undefined
       ? options.resolvePolicyTools
       : options.resolveScopedTools;
   const admittedParams = await admitCliRunParams(params, options.agentId);

@@ -1,6 +1,6 @@
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
-import { toolGrantNames } from "../../../shared/tool-grant.js";
+import { exactToolAllowlistNames } from "../../../shared/runtime-tool-allowlist.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import {
@@ -644,7 +644,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           reasoningLevel: attempt.reasoningLevel,
           toolResultFormat: attempt.toolResultFormat,
           disableTools: attempt.disableTools,
-          toolsAllow: toolGrantNames(attempt.toolsAllow),
+          toolsAllow: attempt.toolsAllow && exactToolAllowlistNames(attempt.toolsAllow),
           skillsSnapshot: attempt.skillsSnapshot,
           systemPromptReport,
         }),

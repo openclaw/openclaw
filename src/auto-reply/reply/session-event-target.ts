@@ -11,7 +11,7 @@ import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
 } from "../../agents/requester-origin.js";
-import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
+import { intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 import {
   getGatewayToolCallerIdentity,
   prepareGatewayToolCallerAssertion,
@@ -49,7 +49,10 @@ import {
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
+import {
+  exactToolAllowlistNames,
+  isExactToolAllowlist,
+} from "../../shared/runtime-tool-allowlist.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import {
@@ -210,20 +213,23 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
-    let toolsAllow: ToolGrant | undefined;
+    let toolsAllow: string[] | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
       // A session-scoped surface is this session's own policy, so its follow-ups need no ceiling.
       const sessionScopedSurface =
         caller.sessionEventToolsAllowSessionScoped === true &&
+        !isExactToolAllowlist(caller.sessionEventToolsAllow) &&
         resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
         // A host-prepared capture keeps its full ceiling even for large catalogs, mirroring the
         // producer-policy channel; the bound only guards adapter-supplied surfaces.
         if (
           !caller.sessionEventToolsAllowHostPrepared &&
-          (toolGrantNames(caller.sessionEventToolsAllow).length > 512 ||
-            toolGrantNames(caller.sessionEventToolsAllow).some((name) => name.length > 256))
+          (caller.sessionEventToolsAllow.length > 512 ||
+            exactToolAllowlistNames(caller.sessionEventToolsAllow).some(
+              (name) => name.length > 256,
+            ))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -668,7 +674,8 @@ export function combineSessionEventTargetsForHost(
   return combined;
 }
 
-export { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
+/** Retain each canonical cap independently; overlapping globs cannot be flattened safely. */
+export { intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 
 /** Frozen tools may continue only while the current session still covers their admitted policy. */
 export function assertSessionEventSettingsCurrent(

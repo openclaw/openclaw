@@ -20,6 +20,11 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import {
+  copyRuntimeToolAllowlist,
+  isExactToolAllowlist,
+  harnessToolSurfaceInput,
+} from "../../shared/runtime-tool-allowlist.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -39,7 +44,8 @@ import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
-import { isToolExecutionAllowed, copyToolGrant } from "../tool-policy-shared.js";
+import { intersectSessionEventToolsAllow } from "../tool-policy-match.js";
+import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -111,7 +117,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
   const loopbackAttempt = Object.freeze({
     ...attempt,
-    toolsAllow: copyToolGrant(attempt.toolsAllow),
+    toolsAllow: attempt.toolsAllow && copyRuntimeToolAllowlist(attempt.toolsAllow),
   });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
@@ -418,11 +424,20 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     readDelegationConfig = readToolPolicyConfig(options),
   ) => {
     assertCurrent();
-    const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
+    const effectiveOptions = {
+      ...harnessToolSurfaceInput(options),
+      ...requiredWorkspace?.apply(options),
+    };
     const resourceSnapshot = skillResourceSnapshot(options);
     return {
       options: {
         ...effectiveOptions,
+        ...(isExactToolAllowlist(loopbackAttempt.toolsAllow) && {
+          runtimeToolAllowlist: intersectSessionEventToolsAllow(
+            loopbackAttempt.toolsAllow,
+            effectiveOptions.runtimeToolAllowlist,
+          ),
+        }),
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
         ...toolConstructionFacts,

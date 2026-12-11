@@ -10,10 +10,8 @@ export function resolveCronCommandPromptPreflight(
 ): RunCronAgentTurnResult | undefined {
   if (
     job.payload.kind !== "agentTurn" ||
-    classifyCronAgentTurnShellPrompt({
-      ...job.payload,
-      toolsAllow: resolveCronRunToolsAllow(job),
-    }) !== "commandPromptWithoutShellAccess"
+    classifyCronAgentTurnShellPrompt(job.payload, resolveCronRunToolsAllow(job)) !==
+      "commandPromptWithoutShellAccess"
   ) {
     return undefined;
   }

@@ -233,7 +233,8 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     cfg: params.config,
     toolsEnabled: usesSupervisionConnection || supportsModelTools(params.model),
     disableTools: params.disableTools || params.requireWorkspaceOnly === true,
-    toolsAllow: params.exactToolGrant ?? params.toolsAllow,
+    toolsAllow: params.toolsAllow,
+    exactToolGrant: params.exactToolGrant,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: codexMcpToolOverrides,
   });

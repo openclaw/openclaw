@@ -1,4 +1,5 @@
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { harnessToolSurfaceInput } from "../shared/runtime-tool-allowlist.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
 import type { PluginCodingToolsOptions } from "./agent-tools.options.js";
 import { prepareCodingToolAssembly } from "./agent-tools.preparation-sync.js";
@@ -33,7 +34,7 @@ export function createOpenClawCodingTools(options?: PluginCodingToolsOptions): A
     replacement: "await createOpenClawCodingToolsAsync()",
   });
   return createOpenClawCodingToolsInternal({
-    ...options,
+    ...harnessToolSurfaceInput(options ?? {}),
     unverifiedExecutionPolicy: true,
     readDelegationConfig: undefined,
   });

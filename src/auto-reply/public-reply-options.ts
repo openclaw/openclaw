@@ -1,3 +1,4 @@
+import { ordinaryRuntimeToolList } from "../shared/runtime-tool-allowlist.js";
 import type { GetReplyOptions } from "./get-reply-options.types.js";
 
 type PublicReplyOptions<T> = T extends undefined
@@ -41,6 +42,9 @@ export function publicReplyOptions(
     return undefined;
   }
   const publicOptions = { ...options };
+  if (publicOptions.toolsAllow) {
+    publicOptions.toolsAllow = ordinaryRuntimeToolList(publicOptions.toolsAllow);
+  }
   Reflect.deleteProperty(publicOptions, "replyExpectation");
   Reflect.deleteProperty(publicOptions, "internalEventExecution");
   Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");

@@ -41,7 +41,6 @@ import {
 } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
-import { copyToolGrant } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
@@ -153,7 +152,7 @@ export async function openHarnessToolLoopback(params: {
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,
       context,
-      runtimeToolsAllowPolicy: copyToolGrant(attempt.toolsAllow),
+      runtimeToolsAllowPolicy: attempt.toolsAllow,
       defaultMediatedToolNames: hostOwnedTools,
       scope: {
         cfg: params.config,

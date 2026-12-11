@@ -5,7 +5,6 @@ import {
   type CronScheduledToolCallerOrigin,
   type CronScheduledToolPolicy,
 } from "../cron/scheduled-tool-policy.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 
 /** Trusted runtime context for a scheduled run with a server-stamped tool cap. */
 export type ScheduledToolPolicyContext = (
@@ -44,7 +43,7 @@ export function resolveScheduledToolCallerContext(params: {
 
 /** Builds scheduled policy context only when both the cap and trusted owner exist. */
 export function resolveScheduledToolPolicyContext(params: {
-  toolsAllow?: ToolGrant<readonly string[]>;
+  toolsAllow?: readonly string[];
   scheduledToolPolicy?: unknown;
   callerOrigin?: unknown;
   execTarget?: unknown;

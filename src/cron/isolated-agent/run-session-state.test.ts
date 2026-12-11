@@ -4,6 +4,7 @@ import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { exactToolAllowlist } from "../../agents/tool-policy-shared.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   appendTranscriptMessage,
@@ -21,7 +22,6 @@ import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/s
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
-import { exactToolGrant } from "../../shared/tool-grant.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -401,13 +401,13 @@ describe("createPersistCronSessionEntry", () => {
       ),
       lifecycleRevision,
     } as MutableCronSession;
-    const toolsAllow = ["image_generate", "exec", "write"];
+    const toolsAllow = exactToolAllowlist(["image_generate", "exec", "write"]);
     const continuation = createCronRunContinuationSession({
       cronSession,
       runSessionKey,
       createdActor: { type: "human", source: "profile", id: "profile-ada" },
       thinkingLevel: "high",
-      toolsAllow: exactToolGrant(toolsAllow),
+      toolsAllow,
       toolsAllowIsDefault: true,
       scheduledToolPolicy: {
         version: 1,
@@ -466,7 +466,7 @@ describe("createPersistCronSessionEntry", () => {
       cronRunContinuation: {
         lifecycleRevision,
         phase: "running",
-        toolsAllow: exactToolGrant(["image_generate", "write"]),
+        toolsAllow: exactToolAllowlist(["image_generate", "write"]),
         toolsAllowIsDefault: true,
       },
     });
@@ -510,7 +510,7 @@ describe("createPersistCronSessionEntry", () => {
     expect(persisted?.cronRunContinuation).toMatchObject({
       phase: "ready",
       basePersisted: true,
-      toolsAllow: exactToolGrant(["image_generate", "write"]),
+      toolsAllow: exactToolAllowlist(["image_generate", "write"]),
     });
     const target = resolveSqliteTargetFromSessionStorePath(storePath);
     using db = openNodeSqliteDatabase(target.path, { readOnly: true });

@@ -1230,6 +1230,21 @@ it.each(["error", "cancelled"] as const)(
   },
 );
 
+it("rejects a placement read when the worker wire grant contains only =read", async () => {
+  const { gateway, launch } = await setup();
+  const surface = gateway.toolSurface();
+  const read = surface.tools.find(
+    (entry) => entry.definition.name === "read" && entry.execution === "placement",
+  );
+  expect(read).toBeDefined();
+  gateway.toolSurface = () => ({ ...surface, tools: [read!] });
+  launch.assignment.toolAuthority.allowedToolNames = ["=read"];
+  await expect(runWorkerDescriptor(launch)).rejects.toThrow(
+    "Worker tool surface exceeds launch authority: read",
+  );
+  expect(gateway.inferenceRequests).toHaveLength(0);
+});
+
 it.each([
   { authority: ["browser"] as const, browser: undefined },
   {
