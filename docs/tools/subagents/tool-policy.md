@@ -96,9 +96,12 @@ argument. It names exact configured target agents; it does not replace
 `allowAgents` or permit arbitrary targets. Without this grant, the existing
 caller tool ceiling is unchanged. The intake agent remains locally restricted.
 
-The grant applies to native cross-agent handoffs and relaxes only the requesting
-agent's own `tools.deny` layer by default. To also omit that agent's explicit
-local `tools.allow` for these exact targets, set
+The grant covers both `sessions_spawn` and `sessions_create` when they target
+another configured agent. Use `sessions_create` with the target's `agentId`
+to open a standalone session. The target uses its own tool policy.
+
+By default the grant relaxes only the requesting agent's own `tools.deny`
+layer. To also omit its explicit `tools.allow` for these targets, set
 `agents.entries.<agent>.subagents.delegateToolsWithoutOwnAllowlist: true`.
 This setting is false when omitted. It does not omit the requesting agent's
 tool profile. Global, provider, sender, conversation, sandbox,

@@ -1,7 +1,5 @@
 export const SESSION_FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.subagents.delegateToolsTo": "Delegated Tool Targets",
-  "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist":
-    "Delegate Without Local Tool Allowlist",
   "agents.entries.*.tools.agentToAgent": "Agent Outbound Messaging",
   "agents.entries.*.tools.agentToAgent.send": "Agent Send Destination Allowlist",
   "tools.agentToAgent": "Agent-to-Agent Tool Access",
