@@ -628,16 +628,25 @@ latest memory sample
 openclaw gateway call diagnostics.heapSnapshot --params '{"threadId":7,"reason":"catalog worker growth"}' --timeout 180000 --json
 ```
 
-The worker's isolate pauses while it serializes its heap; the Gateway main thread
-keeps serving requests and only writes the received chunks to disk. The file goes
-to the same `<state>/diagnostics/heap-<timestamp>.heapsnapshot` path with the
-same permissions, `operator.admin` scope, 6 GiB heap guard (checked against the
+**Take worker snapshots in a quiet window too.** The worker's isolate pauses while
+it builds its snapshot. On Node, the Gateway main thread then serializes the
+returned stream, so it can also stall for seconds on a large worker heap (about
+1.6 seconds for a 500 MB snapshot in one measurement).
+
+The file goes to the same `<state>/diagnostics/heap-<timestamp>.heapsnapshot`
+path with the same permissions, `operator.admin` scope, 6 GiB heap guard (checked against the
 worker's heap), overlap refusal, and 60-second cooldown, which main and worker
 snapshots share. The result adds `threadId` and the worker's `script` label, and
 `heapUsedBefore` and `heapUsedAfter` describe the worker's heap. Unlike a
 main-isolate snapshot, a worker capture stops when the request is cancelled or
 the connection closes, and stops with `capture-failed` if the worker exits
 mid-capture; partial files are removed.
+
+On Node, a snapshot leaves V8 object-move tracking on in the captured isolate. After
+each worker capture the RPC turns it off in that worker, also when the capture
+fails or is cancelled. If it cannot (for example when the worker does not answer
+within 60 seconds), the RPC removes the file and reports `cleanup-failed` with
+`cleanupFailed: true`.
 
 Only live direct workers in the Gateway's worker registry can be captured. The
 RPC refuses other IDs with an `UNAVAILABLE` reason:
