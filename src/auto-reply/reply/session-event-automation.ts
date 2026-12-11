@@ -124,15 +124,13 @@ export async function prepareScheduledAutomationStart(params: {
   signal: AbortSignal;
   prepareCurrent: () => Promise<void>;
   admission: ScheduledAutomationAdmission;
-  /** Start synchronously with the successful gate, before yielding back to the receipt owner. */
-  onReady?: () => void;
+  onReady?: () => void | Promise<void>;
 }): Promise<void> {
   const { automation, admission } = params;
   for (;;) {
     const decision = automation?.beforeStart?.(params.operation());
     if (decision === undefined || decision === true) {
-      params.onReady?.();
-      return;
+      return params.onReady?.();
     }
     admission.admissionDeferredReason = typeof decision === "string" ? decision : undefined;
     if (admission.admissionDeferredReason === "busy" && automation?.waitForIdle) {

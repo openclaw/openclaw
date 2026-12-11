@@ -10,8 +10,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 /** Scheduled shared-session turns use the ordinary reply admission and delivery owners. */
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { prepareAutomationSystemEvents } from "../infra/system-events.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
@@ -84,6 +87,7 @@ export async function runCronSessionTurn(
     (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs));
   let noticesStarted = false;
   let exposure: Promise<void> | undefined;
+  let noticePreflightFailure: CronRunErrorClassification | undefined;
   let operator: Awaited<
     ReturnType<typeof import("../gateway/cron-operator-source.js").restoreCronOperatorSource>
   >;
@@ -249,7 +253,18 @@ export async function runCronSessionTurn(
       scheduledAutomation: {
         beforeNoticeExposure:
           job.schedule.kind === "at" && notices.events.length
-            ? (assertInputCurrent) => (exposure ??= notices.markExposure(assertInputCurrent))
+            ? (assertInputCurrent) =>
+                (exposure ??= notices.markExposure(assertInputCurrent).catch((error: unknown) => {
+                  if (
+                    error instanceof PluginStateStoreError &&
+                    error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+                    isSqliteLockError(error.cause) &&
+                    !hasSqliteWorkerOutcomeUnknown(error)
+                  ) {
+                    noticePreflightFailure = { kind: "transient-preflight" };
+                  }
+                  throw error;
+                }))
             : undefined,
         job,
         occurrence: params.occurrence,
@@ -360,6 +375,10 @@ export async function runCronSessionTurn(
     });
     // Source, notice, and Cron custody remain live until the controller settles.
     const result = await receipt.settled;
+    const failureClassification =
+      result.status === "failed" && !result.executionStarted && noticePreflightFailure
+        ? noticePreflightFailure
+        : result.automationResult?.errorClassification;
     const conversationDelivered =
       conversationDelivery && result.conversationResultCommitted === true;
     const delivered = result.deliveryAmbiguous
@@ -377,9 +396,9 @@ export async function runCronSessionTurn(
           ? resolveCronAgentErrorClassification(
               result.terminalOutcome,
               result.errorReason,
-              result.automationResult?.errorClassification,
+              failureClassification,
             )
-          : result.automationResult?.errorClassification),
+          : failureClassification),
       error:
         result.error ??
         (result.status === "cancelled" ? "Automation session turn was cancelled" : undefined),

@@ -29,7 +29,7 @@ import type { EmbeddedAgentRunResult } from "./types.js";
 
 export type RunEntryModelResolve = {
   prompt: string;
-  onDispatch?: () => void;
+  onDispatch?: () => void | Promise<void>;
   awaitSessionDiffBaseline?: () => Promise<void>;
   images?: readonly { mimeType?: string }[];
   cwd?: string;

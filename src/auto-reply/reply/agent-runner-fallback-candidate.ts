@@ -120,6 +120,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
@@ -127,7 +128,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
-        onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),
+        onDispatch:
+          eventExecution &&
+          (async () => {
+            if (queuedRun.scheduledAutomation?.beforeNoticeExposure) {
+              await eventExecution.beforeScheduledStart?.(params.runId);
+            }
+            eventExecution.onStarted(params.runId);
+          }),
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,

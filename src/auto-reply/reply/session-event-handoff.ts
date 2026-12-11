@@ -263,15 +263,16 @@ export function enqueueSessionEventForHost(
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
+    const handoff = runId ? options.scheduledAutomation?.beforeNoticeExposure : undefined;
+    const bootstrapStart =
+      runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined;
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      // Registered bootstrap hooks can perform arbitrary work before native preparation
-      // reports activity. Conservatively consume custody even if bootstrap is later skipped.
-      onReady: runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined,
+      onReady: handoff ? () => handoff(assertCurrent).then(bootstrapStart) : bootstrapStart,
     });
   };
   const finish = () => {
@@ -640,10 +641,7 @@ export function enqueueSessionEventForHost(
               failure ??= "Session event execution was aborted";
             }
           },
-          beforeStart: async () => {
-            await prepareStart();
-            await options.scheduledAutomation?.beforeNoticeExposure?.(assertCurrent);
-          },
+          beforeStart: () => prepareStart(),
           ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
           onStarted: start,
           onTerminalEvent: (event) => {

@@ -63,6 +63,8 @@ import {
   peekSystemEventEntries,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import { PluginStateStoreError } from "../../plugin-state/plugin-state-error.js";
+import * as pluginState from "../../plugin-state/plugin-state-operation.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -228,6 +230,67 @@ it.for(["closed window", "cancelled mailbox"] as const)(
       }
     }),
 );
+
+it("keeps a one-shot eligible when its notice write hits a lock after runner admission", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("scheduled-notice-busy", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+    const scope = { agentId: "main", sessionKey: "agent:main:notice-lock" };
+    const due = Date.now();
+    await replaceSessionEntry(scope, { sessionId: "notice-lock", updatedAt: due });
+    const job = makeCronJob({
+      agentId: scope.agentId,
+      sessionTarget: `session:${scope.sessionKey}`,
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      state: { runningAtMs: due, nextRunAtMs: due },
+      delivery: { mode: "none" },
+    });
+    const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
+    await adapter.deferSessionEvent("Import finished", job, undefined, () => {}, due);
+    using write = vi.spyOn(pluginState, "patchCorePluginStateEntries").mockRejectedValue(
+      new PluginStateStoreError("Failed to write the inbox", {
+        code: "PLUGIN_STATE_WRITE_FAILED",
+        operation: "register",
+        cause: Object.assign(new Error("database is locked"), { errcode: 5 }),
+      }),
+    );
+    let writesAtRunnerEntry: number | undefined;
+    model.mockReset().mockImplementation(async (params) => {
+      writesAtRunnerEntry = write.mock.calls.length;
+      await params.onExecutionStarted?.();
+      throw new Error("The refused handoff reached execution");
+    });
+    try {
+      const outcome = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        cfg,
+        job,
+        text: "Check the import",
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      });
+      const cron = createCronRegressionState({
+        storePath: state.statePath("cron", "jobs.json"),
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+      });
+      applyJobResult(
+        cron,
+        job,
+        { ...outcome, startedAt: due, endedAt: Date.now() },
+        { deferredNotifications: [] },
+      );
+      expect.soft(writesAtRunnerEntry).toBe(0);
+      expect(outcome).toMatchObject({ status: "error", executionStarted: false });
+      expect(job.enabled).toBe(true);
+      expect(job.state.nextRunAtMs).toBeGreaterThan(due);
+    } finally {
+      await drainGlobalSingletonLifecycleState("restart");
+      resetSystemEventsForTest();
+    }
+  }));
 
 it("keeps a stopped event input in preparation through committed staging", ({
   signal,
