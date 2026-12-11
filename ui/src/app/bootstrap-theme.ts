@@ -18,6 +18,7 @@ import {
   type UiPreferences,
   type UiSettings,
 } from "./settings.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 import type { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
@@ -59,7 +60,7 @@ function applyThemePresentation(
     syncArtwork(root, branding, resolvedMode, visibility);
   } else if (branding.artwork?.backgrounds?.[resolvedMode]?.url) {
     // The built-in and native palettes do not need the plugin artwork loader.
-    void import("./theme-background-artwork.ts")
+    void retryControlUiImport(() => import("./theme-background-artwork.ts"))
       .then(({ syncThemeBackgroundArtwork }) => {
         syncArtwork = syncThemeBackgroundArtwork;
         if (isCurrent()) {
