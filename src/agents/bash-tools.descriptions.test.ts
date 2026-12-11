@@ -15,7 +15,9 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
   it("describes workdir as the command's working directory", () => {
-    expect(execTool.parameters.properties.workdir.description).toMatch(/working directory/i);
+    expect(execTool.parameters.properties.workdir).toMatchObject({
+      description: expect.stringMatching(/working directory/i),
+    });
   });
 
   it.each(["auto", "ask"] as const)(
