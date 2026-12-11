@@ -311,8 +311,7 @@ try {
             if (-not $script:GitOwner -and $output -notmatch 'Keeping the previous npm install') { throw 'Installer hid npm retention' }
         }
         if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
-        $expectedExit = if ($script:NpmOwner -and -not $script:GitOwner) { 1 } else { 0 }
-        if ($script:InstallExitCode -ne $expectedExit) { throw 'Incorrect cutover status after service refresh' }
+        if ($script:InstallExitCode -ne 0) { throw 'Best-effort service refresh failed the installation' }
         if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
@@ -435,7 +434,8 @@ try {
         }
         $script:PublicationFails = $true
         $null = Main
-        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw 'First fault did not retain a failed cutover after mandatory Doctor' }
+        $expectedExit = if ($layout -eq 'shared') { 1 } else { 0 }
+        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne $expectedExit) { throw 'First fault changed the mandatory Doctor outcome' }
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
         $script:PublicationFails = $false
         $script:InstallExitCode = 0

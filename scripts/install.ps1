@@ -2679,11 +2679,6 @@ function Main {
             }
         }
 
-        if ($previousNpmRoot -and -not $retirementVerified) {
-            Fail-Install
-            return
-        }
-
         $installedVersion = $null
         try {
             $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
