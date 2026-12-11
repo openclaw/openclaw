@@ -118,6 +118,23 @@ row as lost through the same completion path, then deletes it. The Gateway boot 
 tells it whether the previous Gateway shut down or crashed while the command ran. An older binary reads such a row as a durable process with a missing unit
 and reports it as lost, which remains accurate.
 
+### Session inbox
+
+`session_inbox` in the shared state database holds work owed to a session: a
+subagent completion, a final reply, a scheduled-run notice or a cross-session
+message. Each row names the target agent and session key, its kind, a
+producer-derived `idempotency_key` (unique), the payload as JSON, and its state:
+`pending` (nothing delivered yet), `appended` (the content is in the target's
+history) or `delivered`. `send_started_at` marks a channel send that may have
+reached the platform; `attempts`, `next_attempt_at` and `last_error` record retries.
+Delivered rows stay as idempotency tombstones for seven days, then are pruned.
+
+The owner installs the STRICT table and its open-row index on first write; reads of
+absent storage create nothing. This additive table leaves state schema version 42
+unchanged, and PostgreSQL receives the equivalent first-use fragment. Older binaries
+on the same version ignore the table. Producers insert in their own write
+transaction through the shared state worker; no Gateway main-thread SQL is added.
+
 ### Linux database page cache
 
 After readiness, the Gateway samples Linux file-cache residency and checks it again
