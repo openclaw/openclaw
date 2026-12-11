@@ -35,6 +35,7 @@ import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
 import {
   createSecretsConfigBackupTransform,
+  isSecretsConfigBackupSourceSelected,
   listSecretsConfigBackupSources,
   scrubSecretsConfigBackups,
 } from "./config-backups.js";
@@ -650,9 +651,7 @@ export async function runSecretsApply(params: {
   for (const source of projected.configBackupSources) {
     if (
       source.writable &&
-      projected.configBackupTargetPaths.some((segments) =>
-        source.prefix.every((segment, index) => segments[index] === segment),
-      )
+      isSecretsConfigBackupSourceSelected(source, projected.configBackupTargetPaths)
     ) {
       capture(source.path);
     }

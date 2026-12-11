@@ -4,7 +4,7 @@ import {
   materializeLegacyDefaultAgentRoles,
   resolveLegacyFirstAgentWorkspacePin,
 } from "../../../config/legacy.default-agent-roles.js";
-import { projectLegacyAgentRosterEntries } from "../../../config/legacy.roster.js";
+import { projectLegacyAgentRosterMigration } from "../../../config/legacy.roster.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
@@ -34,7 +34,7 @@ function migrateAgentEntries(
     }
     return;
   }
-  const projected = projectLegacyAgentRosterEntries(agents.list);
+  const projected = projectLegacyAgentRosterMigration(agents)!;
   changes.push(...projected.diagnostics);
   const orderedEntries = projected.entries.map(({ config }) => config);
   const workspace = resolveLegacyFirstAgentWorkspacePin(agents, orderedEntries, context);

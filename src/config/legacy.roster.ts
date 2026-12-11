@@ -83,6 +83,17 @@ export function projectLegacyAgentRosterEntries(list: unknown[]) {
   return { entries, diagnostics };
 }
 
+export function projectLegacyAgentRosterMigration(agents: Record<string, unknown>) {
+  if (
+    !Object.prototype.propertyIsEnumerable.call(agents, "list") ||
+    !Array.isArray(agents.list) ||
+    Object.hasOwn(agents, "entries")
+  ) {
+    return undefined;
+  }
+  return projectLegacyAgentRosterEntries(agents.list);
+}
+
 /** Converts a valid legacy roster without applying ownership or runtime migrations. */
 export function parseLegacyAgentRoster(
   value: unknown,

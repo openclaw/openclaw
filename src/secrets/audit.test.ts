@@ -203,17 +203,31 @@ describe("secrets audit", () => {
     const backupPath = `${fixture.configPath}.bak`;
     const olderBackupPath = `${fixture.configPath}.bak.4`;
     const manualBackupPath = `${fixture.configPath}.bak.manual`;
+    const releasedBackupPath = `${fixture.configPath}.bak.2026-7-1`;
+    const shadowedBackupPath = `${fixture.configPath}.bak.shadowed`;
     await fs.writeFile(
       backupPath,
       "{ models: { providers: { openai: { apiKey: 'backup-plaintext' } } } }",
     );
     await writeJsonFile(olderBackupPath, modelsConfig(modelProvider("older-backup-plaintext")));
     await writeJsonFile(manualBackupPath, modelsConfig(modelProvider(execRef("historic-key"))));
+    await fs.copyFile(
+      new URL("./test-fixtures/config-backup-2026.7.1.json", import.meta.url),
+      releasedBackupPath,
+    );
+    const shadowed = JSON.parse(
+      await fs.readFile(
+        new URL("./test-fixtures/config-defaults-2026.7.1.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    shadowed.memory = { search: { remote: { apiKey: ENV_REF } } };
+    await writeJsonFile(shadowedBackupPath, shadowed);
 
     const report = await audit(true);
 
     expect(report.status).toBe("findings");
-    expect(report.summary.plaintextCount).toBe(2);
+    expect(report.summary.plaintextCount).toBe(4);
     expect(report.summary.unresolvedRefCount).toBe(0);
     expect(report.resolution.refsChecked).toBe(1);
     expect(report.filesScanned).toEqual(
@@ -227,6 +241,16 @@ describe("secrets audit", () => {
       });
     }
     expect(JSON.stringify(report)).not.toContain("backup-plaintext");
+    expectFinding(report, {
+      code: "PLAINTEXT_FOUND",
+      file: releasedBackupPath,
+      jsonPath: "agents.entries.main.memory.search.remote.apiKey",
+    });
+    expectFinding(report, {
+      code: "PLAINTEXT_FOUND",
+      file: shadowedBackupPath,
+      jsonPath: "memory.search.remote.apiKey",
+    });
   });
 
   it("reports unreadable backups without exposing their contents", async () => {

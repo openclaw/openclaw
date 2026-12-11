@@ -19,13 +19,13 @@ export function someAgentEntry(
 /** Visit mutable agent entries before or after read-time roster normalization. */
 export function visitAgentEntries(
   raw: JsonRecord,
-  visitor: (entry: JsonRecord, path: string) => void,
+  visitor: (entry: JsonRecord, path: string, pathSegments: string[]) => void,
 ): void {
   const agents = isRecord(raw.agents) ? raw.agents : undefined;
   if (isRecord(agents?.entries)) {
     for (const [agentId, entry] of Object.entries(agents.entries)) {
       if (!isBlockedObjectKey(agentId) && isRecord(entry)) {
-        visitor(entry, `agents.entries.${agentId}`);
+        visitor(entry, `agents.entries.${agentId}`, ["agents", "entries", agentId]);
       }
     }
     // Roster conversion discards a residual list; its settings must not affect other owners.
@@ -34,7 +34,7 @@ export function visitAgentEntries(
   if (Array.isArray(agents?.list)) {
     agents.list.forEach((entry, index) => {
       if (isRecord(entry) && !(typeof entry.id === "string" && isBlockedObjectKey(entry.id))) {
-        visitor(entry, `agents.list[${index}]`);
+        visitor(entry, `agents.list[${index}]`, ["agents", "list", String(index)]);
       }
     });
   }
