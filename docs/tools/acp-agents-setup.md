@@ -305,7 +305,8 @@ Agents that do not advertise HTTP MCP servers get no `openclaw` server. Your
 configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
 a configured server named `openclaw` makes the turn fail until you rename it.
 When a tool policy makes OpenClaw run Antigravity with its native tools
-blocked, that turn gets only the `openclaw` server.
+blocked, that turn gets none of your configured servers, only the `openclaw`
+server when OpenClaw offers one.
 
 ## Required config
 
