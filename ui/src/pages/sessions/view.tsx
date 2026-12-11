@@ -327,7 +327,7 @@ function SessionsControls(
           />
         )}
       </Show>
-      <Show when={props.commandPending}>
+      <Show when={props.commandPending && !props.preparingArchivedDelete}>
         <span class="sessions-controls__status" role="status">
           <SettingsStatus kind="muted" label={t("common.working")} />
         </span>
