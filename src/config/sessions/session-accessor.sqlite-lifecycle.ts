@@ -335,6 +335,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
     execution &&
     !params.archiveTranscript &&
     !params.deleteTranscriptWithoutArchive &&
+    !params.reclaimColdWithoutArchive &&
     !allowLockedEntryRemoval &&
     !expectedPluginOwnerId &&
     params.expectedEntry &&
@@ -413,6 +414,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             preparedTargetSnapshot: prepared.targetSnapshot,
           };
           const historicalArchivedTranscripts: SessionLifecycleArchivedTranscript[] = [];
+          let historicalColdFilesPending = false;
           for (const generation of prepareHistoricalGenerationDeletions({
             ...validation,
             sessionIds: prepared.historicalGenerationIds,
@@ -497,6 +499,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             if (archivedGeneration.deleted) {
               markCommitted();
             }
+            historicalColdFilesPending ||= archivedGeneration.coldFilesPending === true;
             // Publish each committed generation immediately: a later archive or
             // transaction failure aborts the deletion, and observers must still see
             // the removals that already happened (retry completes the remainder).
@@ -575,6 +578,9 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           // Historical generations were emitted per commit above; merge them into
           // the result after the final emit so callers still see every archive.
           result.archivedTranscripts.push(...historicalArchivedTranscripts);
+          if (historicalColdFilesPending) {
+            result.coldFilesPending = true;
+          }
           return result;
         },
         {
