@@ -2,8 +2,10 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { markOpenClawExecEnv } from "../infra/openclaw-exec-env.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -360,6 +362,7 @@ export function createCronExitWatchers(
             throw failed.settlementFailure.error;
           }
         }
+        let admissionFailures = 0;
         while (owns() && !slot.cancelled) {
           const owner = handlers;
           const admission = new AbortController();
@@ -398,6 +401,33 @@ export function createCronExitWatchers(
               return;
             }
             if (owner !== handlers && !slot.fired) {
+              continue;
+            }
+            if (!slot.fired && isSqliteLockError(err)) {
+              slot.terminalPersisting = false;
+              const retryScope = retries;
+              const delayMs =
+                ON_EXIT_WATCH_RETRY_BACKOFF_MS[
+                  Math.min(admissionFailures++, ON_EXIT_WATCH_RETRY_BACKOFF_MS.length - 1)
+                ]!;
+              const ready = createDeferredCore();
+              const retry = retryScope.schedule({
+                id: `${scopeKey(job.id)}:retry`,
+                delayMs,
+                run: ready.resolve,
+              });
+              owner.logger.warn(
+                { err: String(err), jobId: job.id, retryInMs: delayMs },
+                "cron-exit: watcher admission failed; retry scheduled",
+              );
+              await waitForAbortSignal(
+                AbortSignal.any([admission.signal, retryScope.signal]),
+                ready.promise,
+              );
+              retry.cancel();
+              if (retryScope.signal.aborted) {
+                return;
+              }
               continue;
             }
             active.delete(job.id);
