@@ -128,6 +128,7 @@ export async function createGatewayHttpTransport(params: {
   prepareManagedTailscaleIngress?: (
     endpoint: GatewayTailscaleIngressEndpoint,
     sandbox?: () => Promise<{ targetPort: number; httpsPort: number }>,
+    sandboxWanted?: boolean,
   ) => Promise<void>;
 }): Promise<{
   httpServer: HttpServer;
@@ -534,7 +535,7 @@ export async function createGatewayHttpTransport(params: {
         tailscaleIngressEndpoint = { host: "127.0.0.1", port: address.port };
         let sandboxTargetPort: number | undefined;
         const sandbox =
-          managedTailscaleMode === "serve" && !params.cfg.mcp?.apps?.sandboxOrigin
+          managedTailscaleMode === "serve"
             ? async () => {
                 const httpsPort = resolveSandboxHostPort(
                   params.port,
@@ -563,7 +564,11 @@ export async function createGatewayHttpTransport(params: {
                 return { targetPort: sandboxTargetPort, httpsPort };
               }
             : undefined;
-        await params.prepareManagedTailscaleIngress?.(tailscaleIngressEndpoint, sandbox);
+        await params.prepareManagedTailscaleIngress?.(
+          tailscaleIngressEndpoint,
+          sandbox,
+          !params.cfg.mcp?.apps?.sandboxOrigin,
+        );
       }
       const requiredAlias =
         params.bindHost !== "127.0.0.1" && bindHosts.includes("127.0.0.1")

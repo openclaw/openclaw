@@ -48,11 +48,15 @@ the claim when the Gateway stops.
 
 If the sandbox HTTPS port is already in use, OpenClaw leaves the existing route
 alone. The main UI remains available, but widgets that need the isolated host
-cannot load over managed Serve. Choose a free sandbox port or configure a
-dedicated sandbox origin manually, then restart. An explicit
-`mcp.apps.sandboxOrigin` takes precedence and disables the automatic sandbox
-claim at startup. Local access, externally managed proxies, and Funnel retain
-their existing behavior.
+show an error with a Retry button instead of loading over managed Serve. Choose
+a free sandbox port or configure a dedicated sandbox origin manually, then
+restart. If you added a manual Serve route for the sandbox port before this
+feature, remove it or keep your explicit `mcp.apps.sandboxOrigin`.
+
+An explicit `mcp.apps.sandboxOrigin` takes precedence over the automatic
+sandbox route. Setting or removing it while the Gateway runs releases or claims
+the automatic route without a restart. Local access, externally managed proxies,
+and Funnel retain their existing behavior.
 
 ### Tailnet-only (bind to Tailnet IP)
 
