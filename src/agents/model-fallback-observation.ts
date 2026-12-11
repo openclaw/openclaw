@@ -193,7 +193,9 @@ export function logModelFallbackDecision(
     params.decision === "candidate_succeeded"
       ? params.previousAttempts?.find(
           (attempt) =>
-            attempt.reason === "context_overflow" || attempt.reason === "model_not_found",
+            (attempt.reason === "context_overflow" || attempt.reason === "model_not_found") &&
+            (attempt.provider !== params.candidate.provider ||
+              attempt.model !== params.candidate.model),
         )
       : undefined;
   if (explainedAttempt) {

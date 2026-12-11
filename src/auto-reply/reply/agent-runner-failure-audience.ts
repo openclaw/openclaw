@@ -12,7 +12,10 @@ import {
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
-import type { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
+import {
+  findRequestedFallbackAttempt,
+  type resolveReplyFailoverFacts,
+} from "../../agents/failover/request-error-facts.js";
 import type { ReplyFallbackAttempt } from "../../agents/failover/user-copy.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
@@ -88,8 +91,12 @@ export function resolveSharedProviderFailureText(params: {
   // a later transient outage, but must not mask a specific terminal reason.
   const summary = isFailoverError(error) ? error : undefined;
   const requested = summary?.requested;
+  const selected = findRequestedFallbackAttempt(summary);
   const ownCause =
-    !requested || (summary?.provider === facts.provider && summary?.model === facts.model);
+    !requested ||
+    (selected
+      ? selected === summary?.attempts?.at(-1)
+      : summary?.provider === facts.provider && summary?.model === facts.model);
   const transient =
     facts.reason === "timeout" ||
     facts.reason === "server_error" ||
@@ -107,9 +114,6 @@ export function resolveSharedProviderFailureText(params: {
     facts.code === API_KEY_EXPIRED_ERROR_CODE
       ? "expired_key"
       : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
-  const selected = requested
-    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
-    : undefined;
   // Attempt records have no observation timestamp. Rendering an earlier relative hint now
   // would extend the provider’s deadline by the time spent trying fallbacks.
   const resetAt =

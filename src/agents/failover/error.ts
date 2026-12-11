@@ -1,4 +1,5 @@
 // Error identity and timeout recognition must not load logging or provider runtime.
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { readErrorName } from "@openclaw/normalization-core/error-coercion";
 import {
   asOptionalObjectRecord,
@@ -46,9 +47,8 @@ export type CliTimeoutContext = {
   compactionActive?: boolean;
 };
 
-export type FallbackAttemptRecord = {
-  provider: string;
-  model: string;
+export type FallbackAttemptRecord = ProviderModelRef & {
+  plannedModel?: ProviderModelRef;
   reason: FailoverReason;
   status?: number;
   code?: string;
