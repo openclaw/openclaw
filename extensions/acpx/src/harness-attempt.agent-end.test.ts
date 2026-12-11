@@ -1391,18 +1391,6 @@ it("shows native tool calls live and records each call and result before the rep
       isError: false,
       content: [{ type: "text", text: "1: TOOLMARK" }],
     }),
-    expect.objectContaining({
-      role: "assistant",
-      content: [{ type: "toolCall", id: "call-2", name: "execute", arguments: {} }],
-    }),
-    expect.objectContaining({
-      role: "toolResult",
-      toolCallId: "call-2",
-      isError: true,
-      __openclaw: expect.objectContaining({
-        toolOutput: expect.objectContaining({ outcome: "unknown" }),
-      }),
-    }),
     expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
   ]);
 });

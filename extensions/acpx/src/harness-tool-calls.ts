@@ -141,14 +141,10 @@ export function createAcpToolCallProjection(params: {
     ): Array<{ message: AgentMessage; idempotencyKey: string }> {
       return [...calls.values()].flatMap((call) => {
         const result = call.result;
-        if (!result) {
+        if (!result || result.unknown) {
           return [];
         }
         const key = `${requestId}:acp:tool:${call.id}`;
-        const toolResult = createAgentHarnessToolResultMessage(
-          { id: call.id, name: call.name, text: result.text, isError: result.isError },
-          result.endedAt,
-        );
         return [
           {
             message: createAgentHarnessToolCallMessage(
@@ -159,18 +155,10 @@ export function createAcpToolCallProjection(params: {
             idempotencyKey: `${key}:call`,
           },
           {
-            message: result.unknown
-              ? {
-                  ...toolResult,
-                  __openclaw: {
-                    toolOutput: {
-                      source: "execution" as const,
-                      modelInput: "unverified" as const,
-                      outcome: "unknown" as const,
-                    },
-                  },
-                }
-              : toolResult,
+            message: createAgentHarnessToolResultMessage(
+              { id: call.id, name: call.name, text: result.text, isError: result.isError },
+              result.endedAt,
+            ),
             idempotencyKey: `${key}:result`,
           },
         ];
