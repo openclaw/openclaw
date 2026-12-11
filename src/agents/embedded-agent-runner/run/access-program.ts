@@ -282,12 +282,22 @@ export async function prepareEmbeddedAccessProgramGuard(
   const assertRole = () =>
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
   assertRole();
-  if (program === undefined || program === "standard") {
+  const initialPrograms = readPrograms();
+  if (
+    program === undefined ||
+    (program === "standard" &&
+      (initialPrograms === undefined ||
+        initialPrograms.length === 0 ||
+        initialPrograms.includes("standard")))
+  ) {
     return assertRole;
   }
   const check = () => {
     assertRole();
     const programs = readPrograms();
+    if (program === "standard" && (programs === undefined || programs.length === 0)) {
+      return;
+    }
     if (!programs?.includes(program)) {
       const supported = programs?.map((value) => accessProgramLabels[value]);
       const daybreak = programs?.find((value) => value !== "standard");
