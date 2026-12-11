@@ -67,7 +67,7 @@ function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   return { target, ...createCatalogCodeModeHarness([target], { codeMode: { executor } }) };
 }
 
-it("logs a rejected inner tool at warn and a session-store replay failure at error", async () => {
+it("warns on tool rejections but logs projection and session-store replay failures at error", async () => {
   const file = path.join(tempDirs.make("code-mode-severity-"), "gateway.log");
   const { catalogRef, ctx, run, target } = phaseHarness("node", true);
   const raw = fakeTool("raw_failure", "Client failure fixture");
@@ -88,6 +88,12 @@ it("logs a rejected inner tool at warn and a session-store replay failure at err
     expect(target.execute).toHaveBeenCalledOnce();
     expectFailure(await run("await raw_failure({});", "client"), "bridge");
     expect(raw.execute).toHaveBeenCalledOnce();
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    vi.mocked(raw.execute).mockResolvedValueOnce({ content: [], details: cycle });
+    const projection = await run("await raw_failure({});", "projection");
+    expectFailure(projection, "bridge");
+    expect(projection.error).toContain("transcript projection");
     const replay = await run('await load("key");', "replay");
     expectFailure(replay, "bridge");
     expect(replay.error).toContain("session store replay failed");
@@ -106,6 +112,7 @@ it("logs a rejected inner tool at warn and a session-store replay failure at err
     ).toEqual([
       ["tool", "tool_error", "WARN"],
       ["client", "tool_error", "WARN"],
+      ["projection", "bridge_error", "ERROR"],
       ["replay", "bridge_error", "ERROR"],
     ]);
   } finally {

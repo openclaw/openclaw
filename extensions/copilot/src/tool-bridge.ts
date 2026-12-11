@@ -567,12 +567,18 @@ async function executeCatalogTool(
       ? sourceTool.prepareArguments(params.input)
       : params.input;
     executionStarted = true;
-    const result = await sourceTool.execute(
-      params.toolCallId,
-      preparedArgs,
-      params.signal ?? input.attemptParams.abortSignal,
-      params.onUpdate,
-    );
+    let result;
+    try {
+      result = await sourceTool.execute(
+        params.toolCallId,
+        preparedArgs,
+        params.signal ?? input.attemptParams.abortSignal,
+        params.onUpdate,
+      );
+    } catch (error) {
+      params.onToolError?.(error);
+      throw error;
+    }
     const sanitizedResult = sanitizeToolResult(result);
     const isError = isToolResultError(sanitizedResult);
     const error = isError

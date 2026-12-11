@@ -5,6 +5,7 @@ import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
+  getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -560,13 +561,19 @@ export class ToolSearchRuntime {
     const executeTool =
       this.ctx.executeTool ??
       (async (params: Parameters<ToolSearchCatalogToolExecutor>[0]) => {
-        const result = await params.tool.execute(
-          params.toolCallId,
-          params.input,
-          params.signal,
-          params.onUpdate,
-          undefined as never,
-        );
+        let result;
+        try {
+          result = await params.tool.execute(
+            params.toolCallId,
+            params.input,
+            params.signal,
+            params.onUpdate,
+            undefined as never,
+          );
+        } catch (error) {
+          params.onToolError?.(error);
+          throw error;
+        }
         return await params.acceptResultBeforeProjection(result);
       });
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
@@ -670,6 +677,9 @@ export class ToolSearchRuntime {
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,
+      onToolError: getInternalToolExecutionPreparer(executionTool)
+        ? undefined
+        : options.onToolError,
       acceptResultBeforeProjection,
     });
     const runExecution = async () => {
@@ -719,6 +729,7 @@ export class ToolSearchRuntime {
               }
             },
             runExecution,
+            options.onToolError,
           )
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);

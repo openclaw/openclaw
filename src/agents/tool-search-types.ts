@@ -20,6 +20,7 @@ export type ToolSearchCallOptions = CatalogVisibilityOptions &
     parentToolCallId?: string;
     signal?: AbortSignal;
     onUpdate?: AgentToolUpdateCallback;
+    onToolError?: (error: unknown) => void;
     /**
      * Code Mode's MCP namespace guest expects a thrown denial for resource and
      * prompt operations. Ordinary `dispatch_action` keeps the blocked result envelope.
@@ -29,7 +30,12 @@ export type ToolSearchCallOptions = CatalogVisibilityOptions &
 
 export type ToolSearchExactCallOptions = Pick<
   ToolSearchCallOptions,
-  "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
+  | "parentToolCallId"
+  | "signal"
+  | "onUpdate"
+  | "onToolError"
+  | "recoverySurface"
+  | "mcpNamespaceGuest"
 >;
 
 export type ToolSearchCatalogToolExecutor = (params: {
@@ -46,6 +52,7 @@ export type ToolSearchCatalogToolExecutor = (params: {
   input: unknown;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
+  onToolError?: ToolSearchCallOptions["onToolError"];
   acceptResultBeforeProjection: (
     result: AgentToolResult<unknown>,
   ) => Promise<AgentToolResult<unknown>>;
