@@ -11,6 +11,10 @@ const botThreadMentionHint = {
   label: "Telegram Bot Topic Mention Requirement",
   help: "Override mention gating in forum topics created by this bot. False allows unmentioned messages; true requires a mention even for replies to the bot. Topic settings override group settings. Omit to preserve existing behavior. Unknown or evicted topic ownership keeps the normal policy. Telegram privacy mode must allow ordinary group messages; sender and visible-reply policies still apply.",
 };
+const mediaWarningsUiHint = {
+  label: "Telegram Media Download Warnings",
+  help: 'Use "chat" (default) to warn addressed chats when inbound media cannot be downloaded, or "agent" to keep the failure details in the agent context without posting a fixed warning.',
+};
 
 export const telegramChannelConfigUiHints = {
   historyLimit: observedGroupHistoryHint,
@@ -23,6 +27,16 @@ export const telegramChannelConfigUiHints = {
   "groups.*.topics.*.requireMentionInBotThreads": botThreadMentionHint,
   "accounts.*.groups.*.requireMentionInBotThreads": botThreadMentionHint,
   "accounts.*.groups.*.topics.*.requireMentionInBotThreads": botThreadMentionHint,
+  mediaWarnings: mediaWarningsUiHint,
+  "accounts.*.mediaWarnings": mediaWarningsUiHint,
+  "groups.*.mediaWarnings": mediaWarningsUiHint,
+  "groups.*.topics.*.mediaWarnings": mediaWarningsUiHint,
+  "accounts.*.groups.*.mediaWarnings": mediaWarningsUiHint,
+  "accounts.*.groups.*.topics.*.mediaWarnings": mediaWarningsUiHint,
+  "direct.*.mediaWarnings": mediaWarningsUiHint,
+  "direct.*.topics.*.mediaWarnings": mediaWarningsUiHint,
+  "accounts.*.direct.*.mediaWarnings": mediaWarningsUiHint,
+  "accounts.*.direct.*.topics.*.mediaWarnings": mediaWarningsUiHint,
   "": {
     label: "Telegram",
     help: "Telegram channel provider configuration including auth tokens, retry behavior, and message rendering controls. Use this section to tune bot behavior for Telegram-specific API semantics.",
@@ -85,10 +99,6 @@ export const telegramChannelConfigUiHints = {
   "network.dangerouslyAllowPrivateNetwork": {
     label: "Telegram Dangerously Allow Private Network",
     help: "Dangerous opt-in for trusted fake-IP or transparent-proxy environments where Telegram media downloads resolve api.telegram.org to private/internal/special-use addresses.",
-  },
-  mediaWarnings: {
-    label: "Telegram Media Download Warnings",
-    help: 'Use "chat" (default) to warn addressed chats when inbound media cannot be downloaded, or "agent" to keep the failure details in the agent context without posting a fixed warning.',
   },
   silentErrorReplies: {
     label: "Telegram Silent Error Replies",
