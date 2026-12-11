@@ -220,26 +220,24 @@ impl ChatSendResult {
         if run.status != "ok" {
             return None;
         }
-        let payload = run
-            .result
-            .as_ref()?
-            .get("payloads")?
-            .as_array()?
-            .iter()
-            .find(|payload| {
-                payload["btw"]["question"]
-                    .as_str()
-                    .is_some_and(|question| !question.trim().is_empty())
-            })?;
-        let text = payload["text"]
-            .as_str()
-            .filter(|text| !text.trim().is_empty())?;
-        Some(if payload["isError"].as_bool() == Some(true) {
-            json!({"role": "assistant", "content": [], "openclawRunError": {"summary": text}})
-        } else {
-            json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
-        })
+        side_reply(run.result.as_ref()?.get("payloads")?)
     }
+}
+
+pub(crate) fn side_reply(payloads: &Value) -> Option<Value> {
+    let payload = payloads.as_array()?.iter().find(|payload| {
+        payload["btw"]["question"]
+            .as_str()
+            .is_some_and(|question| !question.trim().is_empty())
+    })?;
+    let text = payload["text"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())?;
+    Some(if payload["isError"].as_bool() == Some(true) {
+        json!({"role": "assistant", "content": [], "openclawRunError": {"summary": text}})
+    } else {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+    })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -317,6 +315,7 @@ enum GatewayRequest {
     AgentWait {
         run_id: String,
         generation: GatewayGeneration,
+        timeout_ms: u64,
     },
     RefreshCanvasSurface {
         observed_url: String,
@@ -961,28 +960,44 @@ impl GatewayClient {
         })
     }
 
+    pub(crate) async fn chat_run_result(
+        &self,
+        run_id: String,
+        generation: GatewayGeneration,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let receipt: Value = self
+            .request(GatewayRequest::AgentWait {
+                run_id: run_id.clone(),
+                generation,
+                timeout_ms,
+            })
+            .await?;
+        self.with_generation(generation, || {
+            if receipt["runId"] != run_id {
+                return Err("Gateway returned a different Quick Chat run.".to_string());
+            }
+            Ok(receipt)
+        })
+    }
+
     pub(crate) async fn confirm_terminal_reply(
         &self,
         run_id: String,
         generation: GatewayGeneration,
     ) -> Result<Option<ConfirmedTerminalReply>, String> {
-        let receipt: Value = self
-            .request(GatewayRequest::AgentWait {
-                run_id: run_id.clone(),
-                generation,
-            })
-            .await?;
-        Ok(if receipt["runId"] != run_id {
-            None
-        } else if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
-            Some(ConfirmedTerminalReply::Silent)
-        } else if receipt["status"] == "error"
-            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
-        {
-            Some(ConfirmedTerminalReply::Stopped)
-        } else {
-            None
-        })
+        let receipt = self.chat_run_result(run_id, generation, 5000).await?;
+        Ok(
+            if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+                Some(ConfirmedTerminalReply::Silent)
+            } else if receipt["status"] == "error"
+                && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+            {
+                Some(ConfirmedTerminalReply::Stopped)
+            } else {
+                None
+            },
+        )
     }
 
     pub(crate) async fn chat_history(
@@ -2009,8 +2024,9 @@ async fn perform_session_request(
             }
             params
         }
-        // The final can precede the chat settlement receipt. Wait briefly, within the RPC deadline.
-        GatewayRequest::AgentWait { run_id, .. } => json!({ "runId": run_id, "timeoutMs": 5000 }),
+        GatewayRequest::AgentWait {
+            run_id, timeout_ms, ..
+        } => json!({ "runId": run_id, "timeoutMs": timeout_ms }),
         GatewayRequest::ChatHistory { target, offset, .. } => {
             let mut params = json!({
                 "sessionKey": target.session_key,
@@ -2547,12 +2563,18 @@ pub(crate) mod tests {
             &mut self,
             method: &str,
         ) -> (Value, oneshot::Sender<Result<Value, Value>>) {
-            let request = tokio::time::timeout(Duration::from_secs(2), self.requests.recv())
-                .await
-                .expect("RPC fixture deadline")
-                .expect("RPC fixture closed");
+            let request = self.next_request().await;
             assert_eq!(request.0["method"], method);
             request
+        }
+
+        pub(crate) async fn next_request(
+            &mut self,
+        ) -> (Value, oneshot::Sender<Result<Value, Value>>) {
+            tokio::time::timeout(Duration::from_secs(2), self.requests.recv())
+                .await
+                .expect("RPC fixture deadline")
+                .expect("RPC fixture closed")
         }
 
         pub(crate) async fn no_request(&mut self) {

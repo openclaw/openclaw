@@ -117,6 +117,7 @@ export type OpenClawSharedToolsOptions = {
   /** Mutable model-context generation used to expire screenshot coordinate frames. */
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;
+  boundComputerClose?: true;
   /** Registers run-owned cleanup for tools that hold node resources. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
   inboundEventKind?: InboundEventKind;
