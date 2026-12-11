@@ -72,6 +72,8 @@ export type McpLoopbackScopedTools = {
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
   sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
+  /** Built from no session-row or live node facts, so one grant row may keep it. */
+  reusable: boolean;
 };
 
 type McpLoopbackScopeParams = {
@@ -430,6 +432,8 @@ async function constructMcpLoopbackTools(
     tools: tools.filter((tool) => presentedNames.has(tool.name)),
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
+    reusable:
+      !sessionFacts && !params.nodeExecAvailability && !params.pairedComputerUseAvailability,
   };
 }
 

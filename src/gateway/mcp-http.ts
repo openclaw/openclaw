@@ -6,6 +6,7 @@ import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/int
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
@@ -161,12 +162,14 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
   const ownerToken = crypto.randomBytes(32).toString("hex");
   // A grant lists one tool set, built at its first request. Every bind, capture change, and
   // transfer replaces a run-bound grant's row, so the set lives exactly as long as its authority.
-  // A config or plugin reload rebuilds it, as an embedded run's next step does.
+  // A config or plugin reload, or a steer that mixes CLI input, rebuilds it. Catalogs built from
+  // session-row or live node facts are never kept.
   const grantTools = new WeakMap<
     object,
     {
       cfg: object;
       registry: ReturnType<typeof getActivePluginRegistry>;
+      mixedInput: boolean;
       tools: McpLoopbackScopedTools;
     }
   >();
@@ -343,6 +346,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           // Tools capture their creator at construction, not the later HTTP execution scope.
           const toolCfg = boundClientGrant?.toolPolicyConfig ?? cfg;
           const registry = getActivePluginRegistry();
+          const mixedInput = hasMixedCliInput(
+            boundClientGrant?.admittedRunContext.operationalRunInstance,
+          );
           const frozen = grantRow && grantTools.get(grantRow);
           let scopedTools: McpLoopbackScopedTools;
           try {
@@ -378,7 +384,11 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 }),
               );
             const withManagementScope = boundClientGrant?.withCronManagementToolConstruction;
-            if (frozen?.cfg === toolCfg && frozen.registry === registry) {
+            if (
+              frozen?.cfg === toolCfg &&
+              frozen.registry === registry &&
+              frozen.mixedInput === mixedInput
+            ) {
               scopedTools = frozen.tools;
             } else if (boundClientGrant && withManagementScope) {
               const agentId = resolveSessionAgentIds({
@@ -415,9 +425,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
             return;
           }
-          // A portal-eligible catalog follows its session row, so only it rebuilds per request.
-          if (grantRow && !scopedTools.sessionFacts) {
-            grantTools.set(grantRow, { cfg: toolCfg, registry, tools: scopedTools });
+          if (grantRow && scopedTools.reusable) {
+            grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
           }
 
           logMcpLoopbackTraffic("request", {
