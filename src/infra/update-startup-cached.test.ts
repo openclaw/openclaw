@@ -75,10 +75,10 @@ function mockPackageInstall() {
   });
 }
 
-function runPackageCheck(cfg: OpenClawConfig = { update: { channel: "stable" } }) {
+function runPackageCheck(cfg: OpenClawConfig = { update: { channel: "stable" } }, info = vi.fn()) {
   return runGatewayUpdateCheck({
     getConfig: () => cfg,
-    log: { info: vi.fn() },
+    log: { info },
     isNixMode: false,
     allowInTests: true,
   });
@@ -354,4 +354,68 @@ it("drops a cached package offer when a newly initialized agent exceeds its targ
   expect(resolveNpmChannelTag).toHaveBeenCalledTimes(1);
   expect(getUpdateAvailable()).toBeNull();
   expect(getGatewayUpdateSchedule(beta, "beta").target).toBeUndefined();
+});
+
+it("keeps a schema-refused release retired when passive stable telemetry repeats its version", async () => {
+  mockPackageInstall();
+  const version = "2.0.0";
+  const schemas = { ...supported, state: supported.state - 1 };
+  writeConfigMachineState("update.checkState", {
+    lastCheckedChannel: "stable",
+    lastCheckedAt: new Date(0).toISOString(),
+    lastAvailableTag: "latest",
+    lastAvailableVersion: version,
+    lastAvailableSchemaVersions: schemas,
+  });
+  checkTelemetryUpdateMock.mockResolvedValue({ version });
+  const info = vi.fn();
+
+  await runPackageCheck(undefined, info);
+
+  expect(getUpdateAvailable()).toBeNull();
+  expect(getGatewayUpdateSchedule({}, "stable").target).toBeUndefined();
+  expect(info).toHaveBeenCalledWith("skipping package update: database-schema-preflight", {
+    version,
+    incompatible: 1,
+    indeterminate: 0,
+  });
+  expect(readConfigMachineState("update.checkState")).toMatchObject({
+    lastAvailableVersion: version,
+    lastAvailableSchemaVersions: schemas,
+  });
+  checkTelemetryUpdateMock.mockResolvedValue({ version: "2.1.0" });
+  await runPackageCheck();
+  expect(getUpdateAvailable()?.latestVersion).toBe("2.1.0");
+  expect(resolveNpmChannelTag).not.toHaveBeenCalled();
+});
+
+it("throttles registry checks after a thrown schema preflight without offering the release", async () => {
+  mockPackageInstall();
+  const version = "2.0.0";
+  vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+    tag: "beta",
+    version,
+    metadata: { version, nodeEngine: null, schemaVersions: supported },
+  });
+  const error = new Error("EACCES: cannot inspect agent database");
+  vi.spyOn(
+    await import("../cli/update-cli/schema-preflight.js"),
+    "checkTargetDatabaseSchemasForContexts",
+  ).mockRejectedValueOnce(error);
+  const info = vi.fn();
+
+  await runPackageCheck(beta, info);
+
+  expect(getUpdateAvailable()).toBeNull();
+  expect(getGatewayUpdateSchedule(beta, "beta").target).toBeUndefined();
+  expect(info).toHaveBeenCalledWith("skipping package update: database-schema-preflight", {
+    version,
+    error: String(error),
+  });
+  expect(readConfigMachineState("update.checkState")).toMatchObject({
+    lastCheckedChannel: "beta",
+    lastCheckedAt: expect.any(String),
+  });
+  await runPackageCheck(beta);
+  expect(resolveNpmChannelTag).toHaveBeenCalledTimes(1);
 });

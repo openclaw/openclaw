@@ -516,9 +516,9 @@ async function runGatewayUpdateCheckOwned(
   const cacheMatchesChannel = state.lastCheckedChannel === configuredChannel;
   // Stable discovery without auto-update reads the shared telemetry cache; a release
   // newer than the one already published must not wait out the daily throttle.
+  const passiveStable = !shouldRunAutoUpdate && configuredChannel === "stable";
   const hasNewTelemetryRelease =
-    !shouldRunAutoUpdate &&
-    configuredChannel === "stable" &&
+    passiveStable &&
     (compareSemverStrings(
       persistedAvailable?.latestVersion ?? VERSION,
       telemetryUpdate?.version ?? null,
@@ -532,15 +532,24 @@ async function runGatewayUpdateCheckOwned(
       scheduledWindow !== undefined &&
       (!lastCheckedAt || lastCheckedAt < scheduledWindow));
   const canOfferPackage = async (version: string, schemas: OpenClawSchemaVersions) => {
-    const { checkTargetDatabaseSchemasForContexts, hasSchemaRefusal } =
-      await import("../cli/update-cli/schema-preflight.js");
-    const result = await checkTargetDatabaseSchemasForContexts(schemas, [
-      { config: cfg, env: process.env },
-    ]);
-    if (!hasSchemaRefusal(result)) {
-      return true;
+    const message = "skipping package update: database-schema-preflight";
+    try {
+      const { checkTargetDatabaseSchemasForContexts, hasSchemaRefusal } =
+        await import("../cli/update-cli/schema-preflight.js");
+      const result = await checkTargetDatabaseSchemasForContexts(schemas, [
+        { config: cfg, env: process.env },
+      ]);
+      if (!hasSchemaRefusal(result)) {
+        return true;
+      }
+      params.log.info(message, {
+        version,
+        incompatible: result.incompatible.length,
+        indeterminate: result.indeterminate.length,
+      });
+    } catch (err) {
+      params.log.info(message, { version, error: String(err) });
     }
-    params.log.info("skipping package update: database-schema-preflight", { version });
     return false;
   };
   const cachedRefused =
@@ -554,12 +563,12 @@ async function runGatewayUpdateCheckOwned(
     retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
   } else {
     setAvailable(persistedAvailable);
-  }
-  if (persistedAvailable && !cachedRefused) {
-    setSchedule({
-      ...(getUpdateSchedule() ?? initialSchedule),
-      target: { kind: "package", version: persistedAvailable.latestVersion },
-    });
+    if (persistedAvailable) {
+      setSchedule({
+        ...(getUpdateSchedule() ?? initialSchedule),
+        target: { kind: "package", version: persistedAvailable.latestVersion },
+      });
+    }
   }
   const checkIntervalMs = shouldRunAutoUpdate
     ? resolveCheckIntervalMs(cfg, installStatus?.status.installKind)
@@ -631,13 +640,18 @@ async function runGatewayUpdateCheckOwned(
   }
 
   const channel = configuredChannel;
-  const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> =
-    shouldRunAutoUpdate || channel !== "stable"
-      ? await resolveNpmChannelTag({ channel, signal: params.signal })
-      : {
-          tag: "latest",
-          version: telemetryUpdate?.version ?? null,
-        };
+  if (
+    passiveStable &&
+    persistedAvailable &&
+    state.lastAvailableSchemaVersions &&
+    telemetryUpdate?.version === persistedAvailable.latestVersion
+  ) {
+    await writeState(nextState);
+    return;
+  }
+  const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> = passiveStable
+    ? { tag: "latest", version: telemetryUpdate?.version ?? null }
+    : await resolveNpmChannelTag({ channel, signal: params.signal });
   params.signal?.throwIfAborted();
   if (!isCurrent()) {
     return;
