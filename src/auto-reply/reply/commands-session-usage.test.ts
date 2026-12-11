@@ -129,15 +129,16 @@ describe("handleUsageCommand", () => {
     });
   });
 
-  it("adopts the cost lookup before waiting and sends one final reply on a shared deadline", async () => {
+  it("leaves the input with the channel until delivery and reads costs through the same cutoff", async () => {
     const onAdopted = vi.fn(async () => {});
     const onBlockReply = vi.fn();
     const opts = { onBlockReply, turnAdoptionLifecycle: { onAdopted } };
     const result = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
 
-    expect(onAdopted).toHaveBeenCalledBefore(loadCostUsageSummaryMock);
+    expect(onAdopted).not.toHaveBeenCalled();
     expect(onBlockReply).not.toHaveBeenCalled();
-    const deadline = loadCostUsageSummaryMock.mock.calls[0]?.[0].publicationDeadline;
+    const aggregate = loadCostUsageSummaryMock.mock.calls[0]?.[0];
+    const deadline = aggregate?.publicationDeadline;
     expect(deadline).toEqual(expect.any(Number));
     expect(loadSessionCostSummaryMock.mock.calls[0]?.[0].publicationDeadline).toBe(deadline);
 
@@ -145,6 +146,8 @@ describe("handleUsageCommand", () => {
     expectArgs(loadSessionCostSummaryMock, {
       agentId: "target",
       sessionId: "session-1",
+      endMs: aggregate?.endMs,
+      includeUntimestamped: true,
     });
     expect(loadCostUsageSummaryMock).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "target" }),

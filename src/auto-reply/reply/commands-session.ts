@@ -211,19 +211,14 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
   },
   async (params, rawArgs) => {
     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
-    const mode = normalizeLowercaseStringOrEmpty(rawArgs);
-    if (mode.startsWith("cost")) {
-      const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
-      if (mode === "cost") {
-        await params.opts?.turnAdoptionLifecycle?.onAdopted();
-      }
+    if (normalizeLowercaseStringOrEmpty(rawArgs).startsWith("cost")) {
       const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
       return sessionCommandReply(
         await formatSessionUsageCostSummary({
           cfg: params.cfg,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
-          sessionEntry,
+          sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
           storePath: params.storePath,
         }),
       );

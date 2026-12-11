@@ -32,11 +32,12 @@ function resolveSessionCostAgentId(params: SessionCostTarget): string {
 /** Lifetime usage of the current session instance, shared by `/usage cost` and `/context`. */
 export async function loadCurrentSessionCostSummary(
   params: SessionCostTarget,
-  publicationDeadline?: number,
+  reportWindow?: { publicationDeadline: number; endMs: number },
 ) {
   const agentId = resolveSessionCostAgentId(params);
   return await loadSessionCostSummary({
-    publicationDeadline,
+    ...reportWindow,
+    includeUntimestamped: true,
     sessionId: params.sessionEntry?.sessionId,
     ...(params.sessionEntry?.sessionId && params.sessionKey
       ? {
@@ -69,7 +70,10 @@ export async function formatSessionUsageCostSummary(params: SessionCostTarget): 
     endMs,
     publicationDeadline,
   });
-  const sessionSummary = await loadCurrentSessionCostSummary(params, publicationDeadline);
+  const sessionSummary = await loadCurrentSessionCostSummary(params, {
+    publicationDeadline,
+    endMs,
+  });
 
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens
