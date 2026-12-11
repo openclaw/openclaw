@@ -17,7 +17,10 @@ import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { hasInboundAudio } from "../../auto-reply/reply/inbound-media.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
-import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/message-injection-authority.js";
+import {
+  MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
+} from "../../auto-reply/reply/message-injection-authority.js";
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
@@ -168,11 +171,12 @@ export function createChatSendMessageInjectionStarter(params: {
           delivery.assertCurrent();
           return true;
         } catch (error) {
-          if (!(error instanceof MessageInjectionTargetUnavailableError)) {
+          const policyMismatch = error instanceof MessageInjectionPolicyMismatchError;
+          if (!policyMismatch && !(error instanceof MessageInjectionTargetUnavailableError)) {
             throw error;
           }
           params.logGateway.warn(rejectionMessage, {
-            reason: "terminal-delivery-unavailable",
+            reason: policyMismatch ? error.reason : "terminal-delivery-unavailable",
             runId: clientRunId,
             activeRunId: target.runId,
             sessionKey,
@@ -275,7 +279,10 @@ export function createChatSendMessageInjectionStarter(params: {
       } catch (error) {
         assertCurrent();
         params.logGateway.warn(rejectionMessage, {
-          reason: "terminal-delivery-unavailable",
+          reason:
+            error instanceof MessageInjectionPolicyMismatchError
+              ? error.reason
+              : "terminal-delivery-unavailable",
           runId: clientRunId,
           activeRunId: target.runId,
           sessionKey,
