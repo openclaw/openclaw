@@ -1,6 +1,7 @@
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
+import { sleepWithAbort } from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createAbortError } from "../infra/abort-signal.js";
@@ -30,7 +31,7 @@ it.each([
     ["default"],
   ],
   ["mixed-cleanup", cleanupFailure, false, ["default"]],
-  ["two-agent-join", (signal: AbortSignal) => signal.reason, true, ["default", "second"]],
+  ["two-agent-join", null, true, ["default", "second"]],
 ] as const)(
   "handles %s database cancellation during startup replacement",
   async (failureSource, makeFailure, recovers, configuredAgentIds) => {
@@ -40,14 +41,21 @@ it.each([
     let failure!: Error;
     using preparation = vi
       .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
-      .mockImplementationOnce(async (_options, _assertCurrent, signal) => {
-        expect(signal).toBeDefined();
-        entered.resolve(signal!);
+      .mockImplementationOnce(async (options, _assertCurrent, signal) => {
+        if (!signal) {
+          throw new Error("Startup database preparation needs an abort signal");
+        }
+        expect(options.agentId).toBe("default");
+        entered.resolve(signal);
+        if (makeFailure === null) {
+          await sleepWithAbort(60_000, signal, { ref: false });
+          throw new Error("Startup database preparation completed without supersession");
+        }
         await new Promise<never>((_resolve, reject) => {
-          signal!.addEventListener(
+          signal.addEventListener(
             "abort",
             () => {
-              failure = makeFailure(signal!);
+              failure = makeFailure(signal);
               reject(failure);
             },
             { once: true },
@@ -69,7 +77,7 @@ it.each([
         "Startup settled before database preparation",
       );
       replacement = refreshPreparedModelRuntimeSnapshots(cfg, {
-        agentIds: new Set(["default"]),
+        agentIds: new Set([failureSource === "two-agent-join" ? "second" : "default"]),
         catalogMode: "static",
       });
       expect(retired.aborted).toBe(true);
