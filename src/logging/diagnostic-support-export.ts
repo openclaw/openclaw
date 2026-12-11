@@ -241,7 +241,12 @@ function readConfigExport(configPath: string, options: SupportRedactionContext):
     return {
       shape,
       sanitized: sanitizeSupportConfigValue(
-        redactConfigObject(parsed.parsed, buildConfigSchemaCore().uiHints),
+        redactConfigObject(parsed.parsed, {
+          ...buildConfigSchemaCore().uiHints,
+          "messages.responsePrefix": { sensitive: true },
+          "messages.usageTemplate": { sensitive: true },
+          "secrets.providers.*.env": { sensitive: true },
+        }),
         options,
       ),
     };
