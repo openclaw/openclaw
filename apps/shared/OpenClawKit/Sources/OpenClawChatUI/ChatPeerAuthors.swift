@@ -110,7 +110,13 @@ struct ChatRowSpacing {
     }
 
     func top(_ cell: ChatAssistantListCell) -> CGFloat {
-        cell.joinsAbove ? 0 : self.tops[cell.id] ?? Self.half
+        if cell.joinsAbove { return 0 }
+        if cell.group.runID == nil, case let .row(.message(message))? = cell.part,
+           message.role == "assistant", message.isForwardedTurnBoundary
+        {
+            return 0
+        }
+        return self.tops[cell.id] ?? Self.half
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
