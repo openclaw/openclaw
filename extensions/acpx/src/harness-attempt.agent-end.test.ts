@@ -721,7 +721,18 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
         content: [{ type: "text", text: "Completed reply" }],
         usage: { totalTokens: usage === "recorded" ? 12 : 0 },
       });
-      expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
+      expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
+        expect.objectContaining({
+          role: "assistant",
+          content: [expect.objectContaining({ type: "toolCall", id: "completed-tool" })],
+        }),
+        expect.objectContaining({
+          role: "toolResult",
+          toolCallId: "completed-tool",
+          isError: false,
+        }),
+        result.currentAttemptAssistant,
+      ]);
       expect(streamMock.consume).toHaveBeenCalledTimes(1);
       expect(agentEnd).toHaveBeenCalledTimes(1);
       const [event, ctx] = agentEnd.mock.calls[0] as [
