@@ -279,7 +279,16 @@ it("keeps a one-shot eligible when its notice write hits a lock after runner adm
       applyJobResult(
         cron,
         job,
-        { ...outcome, startedAt: due, endedAt: Date.now() },
+        {
+          ...outcome,
+          startedAt: due,
+          endedAt: Date.now(),
+          errorReason: resolveCronRunErrorReason(
+            outcome.error,
+            outcome.provider,
+            outcome.errorClassification,
+          ),
+        },
         { deferredNotifications: [] },
       );
       expect.soft(writesAtRunnerEntry).toBe(0);
