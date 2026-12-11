@@ -144,9 +144,8 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
       expect
         .soft(providerRequests.some((body) => body.includes("Respond to the invited participant.")))
         .toBe(true);
-      expect
-        .soft(providerToolNames(providerRequests.at(-1)!))
-        .toEqual(["exec", "ls", "process", "read", "sessions_spawn", "skills_read"]);
+      // The participant lists the creator's tools; its ceiling gates calls.
+      expect.soft(providerToolNames(providerRequests.at(-1)!)).toEqual(creatorTools);
       await expect
         .soft(
           invited.request(
@@ -293,9 +292,7 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
         );
         await expect(terminal).resolves.toMatchObject({ status: "ok" });
         expect(toolOutputs).toEqual([expect.stringMatching(/(?:^|\n)participant-exec-proof$/u)]);
-        expect
-          .soft(providerToolNames(providerRequests.at(-1)!))
-          .toEqual(["exec", "ls", "process", "read", "sessions_spawn", "skills_read"]);
+        expect.soft(providerToolNames(providerRequests.at(-1)!)).toEqual(creatorTools);
         console.info(
           "native-direct-approval-proof",
           JSON.stringify({
@@ -422,8 +419,9 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
         }
       };
       const narrowed = await turn(invited, shared.key, "narrow-participant");
+      // The participant lists the creator's tools; its ceiling refuses the call at execution.
       for (const body of narrowed) {
-        expect.soft(providerToolNames(body)).toEqual(["ls", "read", "skills_read"]);
+        expect.soft(providerToolNames(body)).toEqual(originalTools);
       }
       const outputs = (
         JSON.parse(narrowed.at(-1)!) as { input: { type?: string; output?: string }[] }
@@ -431,8 +429,8 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
         .filter((item) => item.type === "function_call_output")
         .map((item) => item.output);
       expect(outputs).toHaveLength(1);
-      expect(outputs[0]).toMatch(/not found|not available|outside the tools/i);
-      expect(outputs[0]).not.toBe("forbidden-exec-ran");
+      expect(outputs[0]).toMatch(/^exec is outside this participant's access/);
+      expect(outputs[0]).not.toContain("forbidden-exec-ran");
       providerReplies.reply = undefined;
       expect(providerToolNames((await turn(sender, sibling.key, "narrow-sibling"))[0]!)).toEqual(
         originalTools,
@@ -442,7 +440,7 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
       ).toEqual(originalTools);
       expect(
         providerToolNames((await turn(invited, shared.key, "narrow-participant-again"))[0]!),
-      ).toEqual(["ls", "read", "skills_read"]);
+      ).toEqual(originalTools);
     },
     {
       invitedScopes: ["operator.sessions.read"],
