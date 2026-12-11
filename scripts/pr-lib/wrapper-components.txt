@@ -694,6 +694,7 @@ src/config/implicit-agent-roster.ts
 src/config/implicit-primary-era.ts
 src/config/include-write-boundary.ts
 src/config/includes.ts
+src/config/initial-memory-enrollment.ts
 src/config/io.audit.ts
 src/config/io.clobber-snapshot.ts
 src/config/io.context.ts
@@ -2211,6 +2212,7 @@ src/state/config-machine-state-write.ts
 src/state/config-machine-state.ts
 src/state/creator-namespace-migration.ts
 src/state/json-predicate-fields.ts
+src/state/local-onboarding-state-shared.ts
 src/state/openclaw-agent-board-schema.ts
 src/state/openclaw-agent-canonical-validation-migration.ts
 src/state/openclaw-agent-canonical-validation-receipt.ts

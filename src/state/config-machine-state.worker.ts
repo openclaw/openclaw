@@ -25,14 +25,13 @@ export const machineStateOperations = {
     context: WorkerWriteOperationContext,
   ) =>
     context.write(
-      ({ db }) => {
-        const key = firstMemoryAgentReceiptKey(input.configPath);
-        if (input.hashes) {
-          writeConfigMachineStateInDatabase(db, key, input.hashes);
-        } else {
-          updateConfigMachineStateInDatabase(db, key, () => undefined, Date.now());
-        }
-      },
+      ({ db }) =>
+        updateConfigMachineStateInDatabase<string[]>(
+          db,
+          firstMemoryAgentReceiptKey(input.configPath),
+          () => input.hashes ?? undefined,
+          Date.now(),
+        ),
       { operationLabel: "onboarding.firstMemoryAgentReceipt" },
     ),
   "machineState.write": (
