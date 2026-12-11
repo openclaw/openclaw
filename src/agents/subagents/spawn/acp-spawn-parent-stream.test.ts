@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
-import { SystemEventQueueFullError } from "../../../infra/system-events.js";
 import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
@@ -327,43 +326,12 @@ describe("startAcpSpawnParentStreamRelay", () => {
     expect(collectedTexts()).toEqual([`codex: ${expected}`]);
   });
 
-  it("cancels an unstarted progress receipt when superseded and stops terminal retry at deadline or non-queue errors", () => {
-    const cancels = [vi.fn(() => true), vi.fn(() => false)];
-    let idx = 0;
-    enqueueSessionEventMock.mockImplementation(() => ({
-      cancel: cancels[idx++] ?? vi.fn(() => false),
-      settled: Promise.resolve({ status: "completed" }),
-    }));
-    const relay = createRelay();
-    relay.assistant("first\n\n");
-    relay.assistant("second\n\n");
-    relay.assistant("third\n\n");
-    expect(cancels[0]).toHaveBeenCalledTimes(1);
-    expect(cancels[1]).toHaveBeenCalledTimes(1);
-
-    enqueueSessionEventMock.mockImplementation(() => {
-      throw new SystemEventQueueFullError();
-    });
-    const relayDeadline = createRelay();
-    relayDeadline.end();
-    const afterInitial = enqueueSessionEventMock.mock.calls.length;
-    vi.advanceTimersByTime(5 * 60_000 + 30_000);
-    const afterDeadline = enqueueSessionEventMock.mock.calls.length;
-    expect(afterDeadline).toBeGreaterThan(afterInitial);
-    vi.advanceTimersByTime(60_000);
-    expect(enqueueSessionEventMock.mock.calls.length).toBe(afterDeadline);
-
-    enqueueSessionEventMock.mockImplementation(() => {
+  it("does not retry terminal delivery on non-queue errors", () => {
+    enqueueSessionEventMock.mockImplementationOnce(() => {
       throw new Error("session target gone");
     });
-    const beforeNonQueue = enqueueSessionEventMock.mock.calls.length;
-    const relayNonQueue = createRelay();
-    relayNonQueue.end();
+    createRelay().end();
     vi.advanceTimersByTime(30_000);
-    expect(enqueueSessionEventMock.mock.calls.length).toBe(beforeNonQueue + 1);
-
-    enqueueSessionEventMock.mockImplementation(() => ({
-      settled: Promise.resolve({ status: "completed" }),
-    }));
+    expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
   });
 });

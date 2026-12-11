@@ -7,10 +7,7 @@ import {
   isAcpTagVisible,
   resolveAcpProjectionSettings,
 } from "../../../auto-reply/reply/acp-stream-settings.js";
-import type {
-  SessionEventReceipt,
-  SessionEventTarget,
-} from "../../../auto-reply/reply/session-event-contract.js";
+import type { SessionEventTarget } from "../../../auto-reply/reply/session-event-contract.js";
 import { enqueueSessionEventForHost as enqueueSessionEvent } from "../../../auto-reply/reply/session-event-handoff.js";
 import {
   resolveChannelStreamingProgressCommentary,
@@ -117,9 +114,10 @@ export function startAcpSpawnParentStreamRelay(params: {
   const contextPrefix = `acp-spawn:${runId}`;
   const closingSignal = getBoundLegacyPluginSdkResourceHost()?.scheduler.signal;
   let disposed = false;
+  type Receipt = ReturnType<typeof enqueueSessionEvent>;
   let trackingStopped = false;
-  let pendingProgressReceipt: SessionEventReceipt | undefined;
-  const supersededReceipts = new WeakSet<SessionEventReceipt>();
+  let pendingProgressReceipt: Receipt | undefined;
+  const supersededReceipts = new WeakSet<Receipt>();
   let terminalRetryTimer: NodeJS.Timeout | undefined;
   const shouldRelayProgressCommentary = resolveChannelStreamingProgressCommentary(
     resolveParentProgressStreamingEntry({
@@ -131,65 +129,47 @@ export function startAcpSpawnParentStreamRelay(params: {
   const acpProjectionSettings = resolveAcpProjectionSettings(params.cfg ?? {});
   const eventSessionKey = resolveEventSessionKeyForPolicy(parentSessionKey, eventRouting);
   const deliveryContext = structuredClone(params.deliveryContext);
-  const clearTerminalRetryTimer = () => {
-    clearTimeout(terminalRetryTimer);
-    terminalRetryTimer = undefined;
-  };
   const cancelPendingProgress = (): boolean => {
     const pending = pendingProgressReceipt;
-    if (!pending) {
-      return false;
-    }
     pendingProgressReceipt = undefined;
-    if (typeof pending.cancel !== "function") {
+    if (typeof pending?.cancel !== "function" || !pending.cancel()) {
       return false;
     }
-    const cancelled = pending.cancel();
-    if (cancelled) {
-      supersededReceipts.add(pending);
-    }
-    return cancelled;
+    supersededReceipts.add(pending);
+    return true;
   };
-  const enqueueFollowUp = (
-    text: string,
-    contextKey: string,
-    options?: { progress?: boolean },
-  ): SessionEventReceipt | undefined => {
+  const emit = (text: string, contextKey: string, progress = false, rethrow = false) => {
     const cleaned = truncate(text.trim(), STREAM_BUFFER_MAX_CHARS);
     if (disposed) {
-      return undefined;
+      return;
     }
-    if (options?.progress) {
+    if (progress) {
       cancelPendingProgress();
     }
-    const receipt = enqueueSessionEvent(cleaned, {
-      agentId: params.requesterAgentId,
-      sessionKey: eventSessionKey,
-      source: "task",
-      contextKey,
-      deliveryContext,
-      expectedTarget: params.expectedTarget,
-    });
-    if (options?.progress) {
-      pendingProgressReceipt = receipt;
-    }
-    void receipt.settled.then((outcome) => {
-      if (pendingProgressReceipt === receipt) {
-        pendingProgressReceipt = undefined;
-      }
-      if (supersededReceipts.has(receipt)) {
-        return;
-      }
-      if (outcome.status !== "completed") {
-        log.warn("ACP parent relay follow-up failed", { runId, contextKey, ...outcome });
-      }
-    });
-    return receipt;
-  };
-  const emit = (text: string, contextKey: string, options?: { progress?: boolean }) => {
     try {
-      enqueueFollowUp(text, contextKey, options);
+      const receipt = enqueueSessionEvent(cleaned, {
+        agentId: params.requesterAgentId,
+        sessionKey: eventSessionKey,
+        source: "task",
+        contextKey,
+        deliveryContext,
+        expectedTarget: params.expectedTarget,
+      });
+      if (progress) {
+        pendingProgressReceipt = receipt;
+      }
+      void receipt.settled.then((outcome) => {
+        if (pendingProgressReceipt === receipt) {
+          pendingProgressReceipt = undefined;
+        }
+        if (!supersededReceipts.has(receipt) && outcome.status !== "completed") {
+          log.warn("ACP parent relay follow-up failed", { runId, contextKey, ...outcome });
+        }
+      });
     } catch (error) {
+      if (rethrow) {
+        throw error;
+      }
       log.warn("ACP parent relay follow-up rejected", { runId, contextKey, error: String(error) });
     }
   };
@@ -198,56 +178,44 @@ export function startAcpSpawnParentStreamRelay(params: {
     contextKey: string,
     deadline = Date.now() + TERMINAL_RETRY_DEADLINE_MS,
     delayMs = TERMINAL_RETRY_INITIAL_MS,
-    deferredOnce = false,
   ) => {
     if (disposed) {
       return;
     }
-    try {
-      enqueueFollowUp(text, contextKey);
-      void dispose();
-    } catch (error) {
-      let terminalError: unknown = error;
-      if (terminalError instanceof SystemEventQueueFullError) {
-        if (cancelPendingProgress()) {
-          try {
-            enqueueFollowUp(text, contextKey);
-            void dispose();
-            return;
-          } catch (retryError) {
-            terminalError = retryError;
-          }
+    for (let retried = false; ; retried = true) {
+      try {
+        emit(text, contextKey, false, true);
+        break;
+      } catch (error) {
+        if (error instanceof SystemEventQueueFullError && !retried && cancelPendingProgress()) {
+          continue;
         }
-        if (terminalError instanceof SystemEventQueueFullError && Date.now() < deadline) {
-          if (!deferredOnce) {
+        if (error instanceof SystemEventQueueFullError && Date.now() < deadline) {
+          if (delayMs === TERMINAL_RETRY_INITIAL_MS) {
             log.warn("ACP parent relay terminal follow-up deferred; queue full", {
               runId,
               contextKey,
             });
           }
-          clearTerminalRetryTimer();
+          clearTimeout(terminalRetryTimer);
           const waitMs = Math.min(delayMs, Math.max(1, deadline - Date.now()));
+          const nextDelay = Math.min(delayMs * 2, TERMINAL_RETRY_MAX_MS);
           terminalRetryTimer = setTimeout(() => {
             terminalRetryTimer = undefined;
-            emitTerminal(
-              text,
-              contextKey,
-              deadline,
-              Math.min(delayMs * 2, TERMINAL_RETRY_MAX_MS),
-              true,
-            );
+            emitTerminal(text, contextKey, deadline, nextDelay);
           }, waitMs);
           terminalRetryTimer.unref();
           return;
         }
+        log.warn("ACP parent relay follow-up rejected", {
+          runId,
+          contextKey,
+          error: String(error),
+        });
+        break;
       }
-      log.warn("ACP parent relay follow-up rejected", {
-        runId,
-        contextKey,
-        error: String(terminalError),
-      });
-      void dispose();
     }
+    void dispose();
   };
   const emitStartNotice = () => {
     emit(
@@ -284,7 +252,7 @@ export function startAcpSpawnParentStreamRelay(params: {
     if (!snippet) {
       return;
     }
-    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress`, { progress: true });
+    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress`, true);
   };
 
   const appendVisibleProgress = (delta: string, kind: string) => {
@@ -493,7 +461,8 @@ export function startAcpSpawnParentStreamRelay(params: {
     }
     disposed = true;
     stopTracking();
-    clearTerminalRetryTimer();
+    clearTimeout(terminalRetryTimer);
+    terminalRetryTimer = undefined;
     closingSignal?.removeEventListener("abort", onClose);
   };
   const onClose = () => {
