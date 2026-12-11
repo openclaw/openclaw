@@ -75,7 +75,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}chat`);
         await gateway.waitForRequest("sessions.messages.subscribe");
         if (asset === "frame") {
-          // The renderer arms its deadline before requesting this script.
           await expect.poll(() => blocked).toBeGreaterThan(0);
           await page.clock.runFor(15_001);
         }

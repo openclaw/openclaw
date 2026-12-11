@@ -38,8 +38,7 @@ const SANDBOX_SCRIPT_HASHES_RE = /<meta name="openclaw-sandbox-script-hashes" co
 const SCRIPT_HASH_RE = /^sha256-[A-Za-z0-9+/]{43}=$/;
 
 /**
- * Compute SHA-256 CSP hashes for inline `<script>` blocks in an HTML string,
- * plus the build-declared scripts the document inlines into sandboxed frames.
+ * Compute SHA-256 CSP hashes for inline `<script>` blocks in an HTML string.
  * Only scripts without a `src` attribute are considered inline.
  */
 export function computeInlineScriptHashes(html: string): string[] {
