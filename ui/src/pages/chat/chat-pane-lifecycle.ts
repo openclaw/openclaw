@@ -83,7 +83,7 @@ import {
   resetThreadPresentation,
 } from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
-import type { ExplicitAgentStartReaders } from "./explicit-agent-start-action.ts";
+import type { ExplicitAgentStartReaders } from "./explicit-agent-start.ts";
 import {
   admitInitialChatTurn,
   admitInitialTurnHandoff,

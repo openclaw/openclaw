@@ -3,27 +3,11 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { t } from "../../i18n/index.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
-import type { formatUiError } from "../../lib/format-error.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import type { getChatHistoryLoadState, setChatError } from "./chat-history-state.ts";
-import type { getChatPendingInputs } from "./chat-pending-inputs.ts";
-import type { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import type { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { AgentChatStart, ExplicitAgentStartPane } from "./explicit-agent-start.ts";
-import type { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerPluginManagementEnglish();
-
-export type ExplicitAgentStartReaders = {
-  history: typeof getChatHistoryLoadState;
-  pending: typeof getChatPendingInputs;
-  leaf: typeof resolveDisplayedLeafEntryId;
-  directRun: typeof hasDirectSessionRun;
-  composer: typeof getChatComposerState;
-  setError: typeof setChatError;
-  formatError: typeof formatUiError;
-};
 
 export function requestExplicitAgentStart(context: ApplicationContext, sessionKey: string): void {
   const owner = chatInputOwnerForContext(context);
