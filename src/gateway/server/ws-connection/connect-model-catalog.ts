@@ -102,6 +102,7 @@ export async function publishConnectModelCatalog(
         return handler.send(frame);
       }
       // The authenticated dispatcher owns both the projection and delivery authorization.
+      // SAFETY: A successful models.list dispatch returns the catalog projection.
       const catalog = frame.payload as ModelsListResult;
       const { connect, recoveryScope } = client;
       const identity = client.preparedRecipientProfileId ?? client.authenticatedUserId;

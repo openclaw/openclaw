@@ -183,7 +183,11 @@ export function createGatewayMetadataObserver(
       }
       // SAFETY: The negotiated authenticated snapshot carries ModelsSnapshotEvent.
       const publication = event.payload as ModelsSnapshotEvent;
-      if (!target || targetKey(target) !== targetKey(publication.target)) {
+      if (
+        !("catalog" in publication) ||
+        !target ||
+        targetKey(target) !== targetKey(publication.target)
+      ) {
         return undefined;
       }
       read = undefined;
