@@ -192,7 +192,6 @@ async function archiveSessionColdBatch(
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
-        // Report each acknowledgement as it commits; a later failure must not hide it.
         options.onCommitted?.({
           archivedTranscripts: committed.archivedTranscripts,
           externalizedTranscripts: committed.externalizedTranscripts,
