@@ -4,7 +4,6 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { readCodeModeSkill, type CodeModeSkill } from "./code-mode-skills.js";
-import { rankInstalledSkillMetadata } from "./installed-skill-semantic-ranking.js";
 import type { SkillInstructionResult } from "./skill-instruction-result.js";
 import { getTextLexicalIndex, prepareTextLexicalDocument } from "./tool-search-index.js";
 import { scoreLexical, tokenizeDocument } from "./tool-search-ranking.js";
@@ -329,12 +328,9 @@ export async function searchInstalledSkills(
       b.score - a.score ||
       (a.value.name < b.value.name ? -1 : a.value.name > b.value.name ? 1 : 0),
   );
-  const matches = ranked.length
-    ? ranked.map(({ value }) => value)
-    : await rankInstalledSkillMetadata(skills, needle, signal);
   const results: Array<{ name: string; description: string; location: string }> = [];
   let chars = 0;
-  for (const value of matches.slice(0, limit)) {
+  for (const { value } of ranked.slice(0, limit)) {
     const result = {
       name: value.name,
       description: truncateUtf16Safe(value.description, MAX_DESCRIPTION_CHARS),
@@ -356,7 +352,7 @@ export async function searchInstalledSkills(
       : { bodyIndexed: 0, metadataOnly: skills.length, truncatedBodies: 0 };
   return {
     skills: results,
-    hasMore: matches.length > results.length,
+    hasMore: ranked.length > results.length,
     ...(coverage.metadataOnly || coverage.truncatedBodies ? { coverage } : {}),
   };
 }

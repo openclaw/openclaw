@@ -935,20 +935,6 @@ ineligible, and model-hidden skills are not added by search. Existing explicit
 user references remain separate. Search does not query ClawHub, install a
 skill, or grant permission to execute its commands.
 
-To try semantic matching, set `OPENCLAW_SEMANTIC_SKILLS_SOCKET` on the Gateway
-to the absolute Unix socket path of a local ranker you operate. When lexical
-search finds no results, `skills_search` can ask this service for a shortlist.
-The request contains the tool's search query and eligible skill names and
-descriptions, with temporary IDs. OpenClaw does not include skill paths or
-instruction bodies in the request. Allow this only for a service you trust
-with the search text and catalog metadata.
-
-The service should accept `POST /v1/rank` with
-`{ "version": 1, "query": "...", "catalog": [{ "id": "0", "name": "...", "description": "..." }] }`
-and return `{ "version": 1, "ids": ["0"] }` with up to 20 unique IDs in
-ranked order. OpenClaw keeps the lexical result if the service fails, returns
-invalid data, or takes longer than 250 ms. The ranker is a separate service.
-
 When Tool Search defers these tools in its default `tools` mode, call
 `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}` or
 `{"id":"skills_search","args":{"query":"<query>"}}`. The Skills prompt selects
@@ -1038,6 +1024,26 @@ reuse that delivery.
 Dedicated remote workers retain their existing tool protocol; the new search
 tools are not added to that protocol. Use a Gateway run to search its full
 eligible catalog.
+
+## Opt-in semantic ranking for Codex
+
+Set `OPENCLAW_SEMANTIC_SKILLS_SOCKET` on the Gateway to the absolute Unix socket
+path of a trusted local ranking service. On eligible Codex turns, OpenClaw asks
+the ranker to select skills for the current request before assembling the skill
+prompt. The shortlist stays within the normal prompt size and skill count limits.
+Sandboxed and supervised turns, explicit skill references, and requests that
+cannot be ranked use the standard prompt. The selected skills can change between
+turns, which can affect prompt-cache reuse.
+
+OpenClaw sends the turn text and model-visible skill names and descriptions with
+temporary IDs. The payload has no separate fields for skill paths or instruction
+bodies. Use a service you trust with that text and metadata.
+
+The service accepts `POST /v1/rank` with
+`{ "version": 1, "query": "...", "catalog": [{ "id": "0", "name": "...", "description": "..." }] }`
+and returns `{ "version": 1, "ids": ["0"] }` with up to 20 unique IDs in ranked
+order. OpenClaw uses the standard prompt if the service fails, returns invalid
+data, or takes longer than 250 ms. Operators supply the ranker separately.
 
 ## Token impact
 
