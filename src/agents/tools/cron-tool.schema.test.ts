@@ -85,6 +85,10 @@ describe("cron model schema regressions", () => {
     });
     expect(scheduled.description).toBe(user.description);
     expect(scheduled.parameters).toEqual(user.parameters);
+    const inactiveScopeError = [
+      "Automations tool is restricted to the current automation. Allowed here: status, list;",
+      "get, remove, and runs only work on this automation.",
+    ].join(" ");
     for (const action of ["scratch_get", "scratch_set", "record_result", "next_check"]) {
       expect(Value.Check(user.parameters, { action })).toBe(true);
       await expect(user.execute(action, { action })).rejects.toThrow(
@@ -94,13 +98,11 @@ describe("cron model schema regressions", () => {
     for (const action of ["add", "update", "run", "wake"]) {
       const args = { action, jobId: "current" };
       expect(Value.Check(scheduled.parameters, args)).toBe(true);
-      await expect(scheduled.execute(action, args)).rejects.toThrow(
-        "Automations tool is restricted to the current automation.",
-      );
+      await expect(scheduled.execute(action, args)).rejects.toThrow(inactiveScopeError);
     }
     await expect(
       scheduled.execute("other-job", { action: "remove", jobId: "other" }),
-    ).rejects.toThrow("Automations tool is restricted to the current automation.");
+    ).rejects.toThrow(inactiveScopeError);
     expect(callGatewayMock).not.toHaveBeenCalled();
     await scheduled.execute("own-job", { action: "remove", jobId: "current" });
     expect(callGatewayMock).toHaveBeenCalledWith(

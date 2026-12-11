@@ -105,6 +105,25 @@ describe("automation invocation tools", () => {
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
+  it("suggests and accepts next_check after a self-scope refusal", async () => {
+    const { invocation, tool } = createInvocation(true);
+    const guidance = [
+      "Automations tool is restricted to the current automation. Allowed here: status, list,",
+      "scratch_get, scratch_set, record_result, next_check (check again later, e.g. in 8m);",
+      "get, remove, and runs only work on this automation.",
+    ].join(" ");
+
+    await expect(
+      tool.execute("blocked-plan", { action: "plan", names: ["recheck-later"] }),
+    ).rejects.toThrow(guidance);
+    await expect(tool.execute("retry", { action: "next_check", in: "8m" })).resolves.toMatchObject({
+      details: { ok: true, delayMs: 480_000 },
+    });
+    expect(invocation.nextCheckMs).toBe(480_000);
+    await expect(tool.execute("blocked-add", { action: "add" })).rejects.toThrow(guidance);
+    expect(callGatewayMock).not.toHaveBeenCalled();
+  });
+
   it("accepts one concise structured result without dispatching another turn", async () => {
     const { invocation, tool } = createInvocation();
     await expect(
