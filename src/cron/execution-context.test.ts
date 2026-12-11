@@ -164,7 +164,8 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(buildScheduledExecutionContext(stored, facts())).toEqual({
       status: "fail",
-      error: "stored operator source is invalid",
+      error:
+        "stored operator source is invalid. Recreate the automation from a chat that still has access.",
     });
   });
 
@@ -175,7 +176,10 @@ describe("buildScheduledExecutionContext principals", () => {
       createdActor: PROFILE_ACTOR,
     });
     const context = ready(stored, facts({ parentRow: undefined, requesterCheck: undefined }));
-    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.principal).toEqual({
+      kind: "unbound-parent",
+      parent: { agentId: "main", sessionKey: PARENT_KEY },
+    });
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
       owner: true,
@@ -208,7 +212,10 @@ describe("buildScheduledExecutionContext principals", () => {
       job({ owner: KEY_OWNER }),
       facts({ parentRow: LIVE_ROW, requesterCheck: undefined }),
     );
-    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.principal).toEqual({
+      kind: "unbound-parent",
+      parent: { agentId: "main", sessionKey: PARENT_KEY },
+    });
     expect(context.authority).toMatchObject({ owner: true, basis: "legacy" });
     expect(context.resources).toMatchObject({
       memory: {
@@ -284,7 +291,10 @@ describe("buildScheduledExecutionContext principals", () => {
   it("links a legacy top-level session key without changing the run's other decisions", () => {
     const stored = job({ sessionKey: PARENT_KEY });
     const context = ready(stored, facts({ parentRow: undefined, requesterCheck: undefined }));
-    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.principal).toEqual({
+      kind: "unbound-parent",
+      parent: { agentId: "main", sessionKey: PARENT_KEY },
+    });
     expect(context.placement).toBe("detached");
     expect(context.authority).toMatchObject({ owner: true, basis: "legacy" });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });

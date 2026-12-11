@@ -125,12 +125,10 @@ describe("normalizeMessagesForLlmBoundary", () => {
 
   it("removes the synthetic current user without discarding operator context", () => {
     const update = buildSystemUpdateMessage("Preserve this update", "prompt-update", false);
-    const runtime = buildRuntimeContextCustomMessage("Current facts", undefined, true)!;
+    const runtime = buildRuntimeContextCustomMessage("Current facts")!;
     const projected = normalizeMessagesForCurrentPromptBoundary({
       messages: [user("Earlier question"), update, runtime],
       prompt: "Synthetic current question",
-      appendOnlyRuntimeContext: true,
-      inHistorySystemUpdates: true,
     });
     expect(projected).toEqual([
       user("Earlier question"),
@@ -140,12 +138,7 @@ describe("normalizeMessagesForLlmBoundary", () => {
         timestamp: update.timestamp,
         operatorMessage: { turnScoped: false },
       },
-      {
-        role: "user",
-        content: "Current facts",
-        timestamp: runtime.timestamp,
-        operatorMessage: { turnScoped: true },
-      },
+      runtime,
     ]);
   });
 
@@ -179,8 +172,8 @@ describe("normalizeMessagesForLlmBoundary", () => {
     "keeps prior-turn runtime context before the next user after a %s assistant",
     (stopReason) => {
       const firstUser = user("First question");
-      const firstRuntime = buildRuntimeContextCustomMessage("First turn facts", undefined, true)!;
-      const boundaryOptions = { sessionVersion: 4, inHistorySystemUpdates: true };
+      const firstRuntime = buildRuntimeContextCustomMessage("First turn facts")!;
+      const boundaryOptions = { sessionVersion: 4 };
       const first = normalizeMessagesForLlmBoundary([firstUser, firstRuntime], boundaryOptions);
       const interrupted = [
         makeAgentAssistantMessage({
@@ -195,7 +188,7 @@ describe("normalizeMessagesForLlmBoundary", () => {
           firstRuntime,
           ...interrupted,
           user("Second question", timestamp + 1),
-          buildRuntimeContextCustomMessage("Second turn facts", undefined, true)!,
+          buildRuntimeContextCustomMessage("Second turn facts")!,
         ],
         boundaryOptions,
       );
@@ -210,7 +203,7 @@ describe("normalizeMessagesForLlmBoundary", () => {
       expect(nextUserIndex).toBeGreaterThan(oldContextIndex);
       expect(second.at(-1)).toMatchObject({
         content: "Second turn facts",
-        operatorMessage: { turnScoped: true },
+        customType: "openclaw.runtime-context",
       });
     },
   );
@@ -221,7 +214,6 @@ describe("normalizeMessagesForLlmBoundary", () => {
     const unrelatedRuntimeUser = user(content, 2);
     const boundaryOptions = {
       sessionVersion: 4,
-      inHistorySystemUpdates: true,
       timezone: "UTC",
       userTranscriptContexts: [
         {
@@ -400,40 +392,6 @@ describe("normalizeMessagesForLlmBoundary", () => {
     expect(output[0]).not.toHaveProperty("details");
     expect(output[0]).toMatchObject({ content: [{ type: "text", text: "visible output" }] });
     expect(input).toHaveProperty("details");
-  });
-
-  it("keeps pre-user runtime context and other custom messages while dropping stale post-user context", () => {
-    const carrier = (content: string): AgentMessage => ({
-      role: "custom",
-      customType: "openclaw.runtime-context",
-      content,
-      display: false,
-      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-      timestamp: 2,
-    });
-    const active = carrier("current context");
-    const other: AgentMessage = {
-      role: "custom",
-      customType: "other-extension-context",
-      content: "normal context",
-      display: false,
-      timestamp: 5,
-    };
-    const output = normalizeMessagesForLlmBoundary([
-      user("old ask", 0),
-      timestampedTextAssistant("old answer", 1),
-      active,
-      user([{ type: "text", text: "visible ask" }], 3),
-      carrier("post-user stale context"),
-      other,
-    ]);
-    expect(output).toEqual([
-      user("old ask", 0),
-      timestampedTextAssistant("old answer", 1),
-      active,
-      user("visible ask", 3),
-      other,
-    ]);
   });
 
   it("keeps only safe blocked metadata at the LLM boundary", () => {

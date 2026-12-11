@@ -303,19 +303,24 @@ export function captureGatewaySessionControllerWork(resolveGatewayContext: Gatew
     },
   };
 }
+export function listSessionControllerWorkHolders(): string[] {
+  return [...sessionControllers.values()]
+    .filter(
+      (entry) =>
+        entry.active ||
+        entry.mailbox?.claim ||
+        entry.mailbox?.preparing ||
+        // Idle dedupe-expiry timers do not own runnable work.
+        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
+        entry.lifecycle?.operations.size ||
+        [...(entry.lifecycle?.effects ?? [])].some(
+          (effect) => effect.phase === "acquired" || effect.phase === "writer",
+        ),
+    )
+    .map((entry) => entry.target?.sessionKey ?? entry.key);
+}
 export function getSessionControllerWorkCount(): number {
-  return [...sessionControllers.values()].filter(
-    (entry) =>
-      entry.active ||
-      entry.mailbox?.claim ||
-      entry.mailbox?.preparing ||
-      // Idle dedupe-expiry timers do not own runnable work.
-      (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
-      entry.lifecycle?.operations.size ||
-      [...(entry.lifecycle?.effects ?? [])].some(
-        (effect) => effect.phase === "acquired" || effect.phase === "writer",
-      ),
-  ).length;
+  return listSessionControllerWorkHolders().length;
 }
 export function getSessionMutationCount(): number {
   return [...allMutations()].filter((mutation) => mutation.phase === "active").length;

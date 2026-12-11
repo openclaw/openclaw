@@ -53,6 +53,10 @@ const refusalCauses = {
     why: "Your role requires a sandboxed session.",
     nextStep: "Create a new sandboxed session, then start the task there.",
   },
+  "automation-host-sandbox-required": {
+    why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
+    nextStep: "Create an agent-turn automation in a sandboxed session.",
+  },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",
@@ -107,6 +111,11 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
+  "automation-create-agent-scope": {
+    why: "This chat can only create automations for the agent you’re talking to.",
+    nextStep:
+      "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:
@@ -134,6 +143,10 @@ const refusalCauses = {
   "workspace-not-owned": {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",
     nextStep: "Ask an administrator to restore this workspace, or start a new conversation.",
+  },
+  "creator-read-shared-audience": {
+    why: "Other people can read this conversation, and your other sessions may be private to you.",
+    nextStep: "Ask me again in a Draft session, which only you can read.",
   },
 } as const satisfies Record<string, { why: string; nextStep: string }>;
 

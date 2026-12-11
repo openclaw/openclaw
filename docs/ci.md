@@ -193,7 +193,7 @@ Browser suites that only exercise the rendered UI borrow the invocation's
 production bundle. Private source servers are reserved for source-module
 interception, custom build identities, or development-server contracts.
 
-The mocked Control UI sharder keeps four measured source fixtures that need
+The mocked Control UI sharder keeps measured source and plugin fixtures that need
 compiled subprocesses together in one existing shard. Their combined timing
 weight participates in normal packing, so preparation is shared without adding
 jobs or changing test selection, isolation, or worker limits. The group is an

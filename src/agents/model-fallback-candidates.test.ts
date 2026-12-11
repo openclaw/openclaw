@@ -90,6 +90,25 @@ it("preserves literal requested model namespaces while deduplicating fallback ro
     candidate("custom", "model", "configured-fallback"),
   ]);
 });
+it("keeps same-model fallbacks for distinct saved accounts", () => {
+  const ref = "anthropic/claude-sonnet-4-6";
+  const cfg = createModelFallbackConfig(ref, [
+    ref,
+    `${ref}@anthropic:backup`,
+    `${ref}@anthropic:backup`,
+    `${ref}@anthropic:second`,
+  ]);
+
+  expect(
+    resolveModelCandidateChain({
+      cfg,
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      manifestPlugins: [],
+    }).map(({ configuredFallbackProfileId }) => configuredFallbackProfileId),
+  ).toEqual([undefined, "anthropic:backup", "anthropic:second"]);
+});
+
 describe("resolveImageFallbackCandidates", () => {
   it.each([
     { kind: "override", api: undefined },

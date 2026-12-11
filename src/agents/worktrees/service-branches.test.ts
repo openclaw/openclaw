@@ -79,10 +79,12 @@ describe("ManagedWorktreeService branch discovery", () => {
       await git(repo, "remote", "set-head", "origin", "-a");
       await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
 
+      // Explicit refs other than origin's default branch resolve locally without fetching.
+      await git(repo, "branch", "local-topic");
       const explicit = await service.create({
         repoRoot: repo,
         name: "local-base",
-        baseRef: "main",
+        baseRef: "local-topic",
       });
       expect(await git(explicit.path, "rev-parse", "HEAD")).toBe(localHead);
       expect(await git(repo, "rev-parse", "origin/main")).toBe(localHead);

@@ -20,10 +20,13 @@ export function buildCommandAttemptToolContext(
     requesterOrigin: params.opts.requesterOrigin,
     operatorProfileId: params.opts.operatorAuthority?.profileId,
     conversationId: params.opts.requesterOrigin?.conversationId ?? params.runContext.chatId,
+    messageThreadId:
+      params.opts.requesterOrigin?.messageThreadId ?? params.opts.threadId ?? undefined,
     chatType: params.opts.requesterOrigin?.chatType,
     messageChannel: params.messageChannel,
     messageProvider: params.opts.messageProvider ?? params.messageChannel,
     agentAccountId: params.runContext.accountId,
+    messageActionTurnCapability: params.opts.messageActionTurnCapability,
     groupId: params.runContext.groupId,
     groupChannel: params.runContext.groupChannel,
     groupSpace: params.runContext.groupSpace,

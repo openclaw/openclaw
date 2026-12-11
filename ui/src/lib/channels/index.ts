@@ -21,10 +21,22 @@ import {
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
 import { listen } from "../reactive/listener.ts";
+import { showToast } from "../toast.ts";
+import type {
+  ChannelConfigBase,
+  ChannelConfigEdit,
+  ChannelGatewayClient,
+  ChannelsState,
+} from "./state.ts";
+import { createWhatsAppLogin } from "./whatsapp-login.ts";
 
-type ChannelGatewayClient = {
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
-};
+export type {
+  ChannelConfigBase,
+  ChannelConfigEdit,
+  ChannelGatewayClient,
+  ChannelsState,
+  ChannelRead,
+} from "./state.ts";
 
 type ChannelGatewaySnapshot = {
   client: ChannelGatewayClient | null;
@@ -32,47 +44,6 @@ type ChannelGatewaySnapshot = {
   hello?: {
     auth?: { role?: string; scopes?: readonly string[] } | null;
   } | null;
-};
-
-/** One admitted read; retirement settles even when the transport never responds. */
-export type ChannelRead = {
-  readonly completion: Promise<string | null>;
-};
-
-export type ChannelConfigEdit = { path: Array<string | number>; value: unknown };
-/** The saved value at an edited path when the edit was made; Save compares it with the file. */
-export type ChannelConfigBase = { path: Array<string | number>; value: unknown };
-
-export type ChannelsState = {
-  /** Unsaved form edits per channel. They stay out of the shared config draft, so
-      nothing can autosave them and another page's write cannot carry them along. */
-  configEdits: SettingsDrafts<readonly ChannelConfigEdit[]>["edits"];
-  /** What each edited path held when first edited, per channel. */
-  configEditBases: SettingsDrafts<readonly ChannelConfigBase[]>["bases"];
-  /** The Gateway those edits were made against. */
-  configEditsScope: number | null;
-  client: ChannelGatewayClient | null;
-  connected: boolean;
-  channelsLoading: boolean;
-  channelsLoadingProbe?: boolean | null;
-  channelsRefreshSeq?: number;
-  channelsSnapshot: ChannelsStatusSnapshot | null;
-  channelsRead: ChannelRead | null;
-  channelsError: string | null;
-  channelsLastSuccess: number | null;
-  pairingLoading: boolean;
-  pairingRefreshSeq: number;
-  pairingSnapshot: ChannelsPairingListResult | null;
-  pairingRead: ChannelRead | null;
-  /** Admitted mutation failure; read failures belong to their completion receipt. */
-  pairingError: string | null;
-  pairingLastSuccess: number | null;
-  pairingBusy: { requestId: string; action: "approve" | "dismiss" } | null;
-  whatsappLoginMessage: string | null;
-  whatsappLoginQrDataUrl: string | null;
-  whatsappLoginSessionKey: string | null;
-  whatsappLoginConnected: boolean | null;
-  whatsappBusy: boolean;
 };
 
 export type ChannelCapability = ReturnType<typeof createChannelCapability>;
@@ -209,29 +180,28 @@ export function createChannelCapability(gateway: {
     pairingLoading: false,
     pairingRefreshSeq: 0,
     pairingSnapshot: null,
-    pairingRead: null,
     pairingError: null,
     pairingLastSuccess: null,
     pairingBusy: null,
     whatsappLoginMessage: null,
+    whatsappLoginExpired: false,
     whatsappLoginQrDataUrl: null,
     whatsappLoginSessionKey: null,
     whatsappLoginConnected: null,
     whatsappBusy: false,
   };
-  const lifecycle = { whatsappEpoch: 0, pairingEpoch: 0 };
-  let settlePairingRead: ((error: string | null) => void) | undefined;
+  let pairingGeneration = 0;
 
   function invalidatePairingRefresh(): void {
-    settlePairingRead?.(null);
-    settlePairingRead = undefined;
     // A mutation must supersede any list that started before it; otherwise that
     // stale list can put the resolved request back until the next poll.
     state.pairingRefreshSeq += 1;
     state.pairingLoading = false;
   }
 
-  async function loadChannelPairing(options: { duringMutation?: boolean } = {}): Promise<void> {
+  async function loadChannelPairing(
+    options: { duringMutation?: boolean; background?: boolean } = {},
+  ): Promise<void> {
     const client = state.client;
     if (
       !client ||
@@ -246,11 +216,6 @@ export function createChannelCapability(gateway: {
       state.connected && state.client === client && state.pairingRefreshSeq === refreshSeq;
     state.pairingRefreshSeq = refreshSeq;
     state.pairingLoading = true;
-    state.pairingError = null;
-    const { promise, resolve } = Promise.withResolvers<string | null>();
-    settlePairingRead = resolve;
-    state.pairingRead = { completion: promise };
-    let failure: string | null = null;
     try {
       const snapshot = await client.request<ChannelsPairingListResult>("channels.pairing.list", {});
       if (!isCurrent()) {
@@ -258,12 +223,24 @@ export function createChannelCapability(gateway: {
       }
       state.pairingSnapshot = snapshot;
       state.pairingLastSuccess = Date.now();
-    } catch (error) {
-      failure = formatUiError(error);
+    } catch {
+      if (isCurrent() && !options.background) {
+        showToast({
+          severity: "error",
+          message: t(
+            state.pairingSnapshot
+              ? "channels.pairing.refreshFailed"
+              : "channels.pairing.loadFailed",
+          ),
+          description: t(
+            options.duringMutation
+              ? "channels.pairing.refreshAfterChangeFailed"
+              : "channels.pairing.refreshNextStep",
+          ),
+        });
+      }
     } finally {
       if (isCurrent()) {
-        resolve(failure);
-        settlePairingRead = undefined;
         state.pairingLoading = false;
       }
     }
@@ -278,15 +255,14 @@ export function createChannelCapability(gateway: {
     if (!client || !state.connected || state.pairingBusy) {
       return null;
     }
-    const pairingEpoch = lifecycle.pairingEpoch;
+    const pairingEpoch = pairingGeneration;
     const isCurrent = () =>
       state.connected &&
       state.client === client &&
-      lifecycle.pairingEpoch === pairingEpoch &&
+      pairingGeneration === pairingEpoch &&
       state.pairingBusy?.requestId === requestId;
     invalidatePairingRefresh();
     state.pairingBusy = { requestId, action };
-    state.pairingRead = null;
     state.pairingError = null;
     try {
       const result = await request(client);
@@ -307,127 +283,14 @@ export function createChannelCapability(gateway: {
       if (isCurrent()) {
         state.pairingError = formatUiError(error);
       }
-      return null;
+      // The caller owns the prompt lifetime. A connection loss retires state writes,
+      // not the result needed to tell the current prompt that the action is unconfirmed.
+      throw error;
     } finally {
       if (isCurrent()) {
         state.pairingBusy = null;
       }
     }
-  }
-
-  async function runWhatsAppRequest<T>(
-    request: (client: ChannelGatewayClient) => Promise<T>,
-    onResult: (result: T) => void,
-    onError?: () => void,
-  ): Promise<boolean> {
-    const client = state.client;
-    if (!client || !state.connected || state.whatsappBusy) {
-      return false;
-    }
-    state.whatsappBusy = true;
-    const whatsappEpoch = lifecycle.whatsappEpoch;
-    const isCurrent = () =>
-      state.connected && state.client === client && lifecycle.whatsappEpoch === whatsappEpoch;
-    try {
-      const result = await request(client);
-      if (!isCurrent()) {
-        return false;
-      }
-      onResult(result);
-    } catch (err) {
-      if (isCurrent()) {
-        state.whatsappLoginMessage = formatUiError(err);
-        onError?.();
-      }
-      return false;
-    } finally {
-      if (isCurrent()) {
-        state.whatsappBusy = false;
-      }
-    }
-    return true;
-  }
-
-  function startWhatsAppLogin(force: boolean, accountId?: string) {
-    return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          message?: string;
-          qrDataUrl?: string;
-          sessionKey?: string;
-          connected?: boolean;
-        }>("web.login.start", {
-          channel: "whatsapp",
-          force,
-          timeoutMs: 30000,
-          ...(accountId ? { accountId } : {}),
-        }),
-      (res) => {
-        state.whatsappLoginSessionKey = res.connected ? null : (res.sessionKey ?? null);
-        state.whatsappLoginMessage = res.message ? formatUiError(res.message) : null;
-        state.whatsappLoginQrDataUrl = res.qrDataUrl ?? null;
-        state.whatsappLoginConnected = typeof res.connected === "boolean" ? res.connected : null;
-      },
-      () => {
-        state.whatsappLoginQrDataUrl = null;
-        state.whatsappLoginSessionKey = null;
-        state.whatsappLoginConnected = null;
-      },
-    );
-  }
-
-  function waitWhatsAppLogin(accountId?: string) {
-    return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          message?: string;
-          connected?: boolean;
-          qrDataUrl?: string;
-        }>("web.login.wait", {
-          channel: "whatsapp",
-          timeoutMs: 120000,
-          currentQrDataUrl: state.whatsappLoginQrDataUrl ?? undefined,
-          ...(state.whatsappLoginSessionKey ? { sessionKey: state.whatsappLoginSessionKey } : {}),
-          ...(accountId ? { accountId } : {}),
-        }),
-      (res) => {
-        state.whatsappLoginMessage = res.message ? formatUiError(res.message) : null;
-        state.whatsappLoginConnected = res.connected ?? null;
-        if (res.connected) {
-          state.whatsappLoginSessionKey = null;
-        }
-        if (res.qrDataUrl) {
-          state.whatsappLoginQrDataUrl = res.qrDataUrl;
-        } else if (res.connected) {
-          state.whatsappLoginQrDataUrl = null;
-        }
-      },
-      () => {
-        state.whatsappLoginConnected = null;
-      },
-    );
-  }
-
-  function logoutWhatsApp(accountId?: string) {
-    return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          cleared: boolean;
-        }>("channels.logout", {
-          channel: "whatsapp",
-          ...(accountId ? { accountId } : {}),
-        }),
-      (result) => {
-        if (result.cleared) {
-          state.whatsappLoginMessage = t("channels.whatsapp.loggedOut");
-          state.whatsappLoginQrDataUrl = null;
-          state.whatsappLoginSessionKey = null;
-          state.whatsappLoginConnected = null;
-        } else {
-          state.whatsappLoginMessage = t("channels.whatsapp.logoutNotCleared");
-        }
-      },
-    );
   }
 
   const listeners = new Set<(state: ChannelsState) => void>();
@@ -536,12 +399,12 @@ export function createChannelCapability(gateway: {
     }
   }
   const refreshChannels = (probe = false): Promise<void> => run(() => loadChannels(probe));
-  const runWhatsApp = (task: () => Promise<boolean>): Promise<void> =>
-    run(async () => {
-      if (await task()) {
-        await refreshChannels(true);
-      }
-    });
+  const { retireWhatsAppRequests, ...whatsappLogin } = createWhatsAppLogin({
+    state,
+    run,
+    refreshChannels,
+    publish,
+  });
   // Gateway changes retire pairing and WhatsApp epochs independently, so pairing scope changes cannot cancel logins.
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
@@ -577,20 +440,24 @@ export function createChannelCapability(gateway: {
       }
     }
     if (clientChanged || connectionChanged || whatsappAdminAccessChanged) {
-      lifecycle.whatsappEpoch += 1;
+      retireWhatsAppRequests();
       state.whatsappBusy = false;
-      if (clientChanged || !nextWhatsAppAdminAccess) {
+      if (
+        clientChanged ||
+        !nextWhatsAppAdminAccess ||
+        (!connected && state.whatsappLoginQrDataUrl)
+      ) {
         state.whatsappLoginSessionKey = null;
         state.whatsappLoginMessage = null;
+        state.whatsappLoginExpired = false;
         state.whatsappLoginQrDataUrl = null;
         state.whatsappLoginConnected = null;
       }
     }
     if (clientChanged || connectionChanged || pairingAuthChanged) {
-      lifecycle.pairingEpoch += 1;
+      pairingGeneration += 1;
       if (clientChanged || pairingAuthChanged) {
         state.pairingSnapshot = null;
-        state.pairingRead = null;
         state.pairingError = null;
         state.pairingLastSuccess = null;
       }
@@ -680,7 +547,8 @@ export function createChannelCapability(gateway: {
     discardConfigEdits(channelId: string) {
       drafts.replace(channelId);
     },
-    refreshPairing: (): Promise<void> => run(() => loadChannelPairing()),
+    refreshPairing: (options?: { background: boolean }): Promise<void> =>
+      run(() => loadChannelPairing(options)),
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
       run(() =>
         mutateChannelPairing(params.requestId, "approve", (client) =>
@@ -695,10 +563,7 @@ export function createChannelCapability(gateway: {
           ),
         ),
       ),
-    startWhatsApp: (force: boolean, accountId?: string) =>
-      runWhatsApp(() => startWhatsAppLogin(force, accountId)),
-    waitWhatsApp: (accountId?: string) => runWhatsApp(() => waitWhatsAppLogin(accountId)),
-    logoutWhatsApp: (accountId?: string) => runWhatsApp(() => logoutWhatsApp(accountId)),
+    ...whatsappLogin,
     subscribe: (listener: (state: ChannelsState) => void) => registerListener(listeners, listener),
     dispose() {
       if (disposed) {
@@ -708,8 +573,8 @@ export function createChannelCapability(gateway: {
       retireChannelRead();
       channelsInvalidated = false;
       state.channelsRefreshSeq = (state.channelsRefreshSeq ?? 0) + 1;
-      lifecycle.whatsappEpoch += 1;
-      lifecycle.pairingEpoch += 1;
+      retireWhatsAppRequests();
+      pairingGeneration += 1;
       invalidatePairingRefresh();
       state.pairingBusy = null;
       state.whatsappBusy = false;

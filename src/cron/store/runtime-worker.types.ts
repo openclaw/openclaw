@@ -248,6 +248,7 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
+      hostExecutionDisabled?: boolean;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {

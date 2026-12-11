@@ -412,6 +412,47 @@ describe("paired node worker lifecycle wire", () => {
   });
 
   it(
+    "resumes startup when the device reconnects during bundle installation",
+    async (context) => {
+      let host: PairedNodeWorkerHost | undefined;
+      let published: PublishedWireWorkspace | undefined;
+      let interrupted = false;
+      await runQaGatewayTestFixture(
+        context,
+        async ({ createTempDir }) => {
+          const root = createTempDir("paired-node-provisioning-reconnect-");
+          published = await createPublishedWireWorkspace(root);
+          host = await createPairedNodeWorkerHost({
+            gateway,
+            operator,
+            root,
+            beforeInvoke: async (frame, device) => {
+              if (frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND && !interrupted) {
+                interrupted = true;
+                await device.disconnect();
+                await device.connect();
+              }
+            },
+          });
+          const key = await createSession(operator, published, "provisioning-reconnect");
+          await dispatchNodeSession(gateway, key, host.identity.deviceId);
+          expect(interrupted).toBe(true);
+          expect(bundleInstallFrames(host)).toHaveLength(2);
+        },
+        async () => {
+          await host?.stop();
+        },
+        async () => {
+          if (published) {
+            await closeWireServer(published.server);
+          }
+        },
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     "negotiates legacy capability and reconnects the same device before worker execution",
     { timeout: TEST_TIMEOUT_MS },
     async (context) => {

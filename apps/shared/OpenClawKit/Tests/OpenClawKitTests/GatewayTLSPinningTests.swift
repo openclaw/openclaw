@@ -147,6 +147,23 @@ struct GatewayTLSPinningTests {
             params: mismatch) == .reject)
     }
 
+    @Test func `dedicated proxy login requires system trust in addition to its pin`() throws {
+        let fingerprint = SHA256.hash(data: gatewayTLSTestCertificateDER)
+            .map { String(format: "%02x", $0) }.joined()
+        let params = GatewayTLSParams(
+            required: true, expectedFingerprint: fingerprint, allowTOFU: false, storeKey: nil,
+            requiresSystemTrust: true)
+        #expect(try GatewayTLSServerTrust.evaluate(
+            trust: gatewayTLSTestTrust(systemTrusted: false), host: "gateway.example", port: 443,
+            params: params) == .reject)
+        #expect(try GatewayTLSServerTrust.evaluate(
+            trust: gatewayTLSTestTrust(systemTrusted: true), host: "gateway.example", port: 443,
+            params: params) == .accept)
+        #expect(try GatewayTLSServerTrust.evaluate(
+            trust: gatewayTLSTestTrust(systemTrusted: true), host: "other.example", port: 443,
+            params: params) == .reject)
+    }
+
     @Test func `server trust evaluator rejects a different system-trusted certificate after pinning`() throws {
         let trust = try gatewayTLSTestTrust(systemTrusted: true)
         let pinnedFingerprint = SHA256.hash(data: Data("previous certificate".utf8))
@@ -300,6 +317,53 @@ struct GatewayTLSPinningTests {
 
         #expect(state.enforcedFingerprint == "winner")
         #expect(state.acceptedFingerprint == nil)
+    }
+
+    @Test func `canonical pin reads do not mutate storage`() {
+        let stableID = "test-canonical-read"
+        GatewayTLSStore.saveFingerprint("current", stableID: stableID)
+        let storage = GatewayTLSStore.keychainOperations
+        var copies = 0
+        var deletes = 0
+        let counting = GatewayTLSKeychainOperations(
+            copyMatching: { query, result in
+                copies += 1
+                return storage.copyMatching(query, result)
+            },
+            add: storage.add,
+            update: storage.update,
+            delete: { query in
+                deletes += 1
+                return storage.delete(query)
+            })
+        GatewayTLSStore.$keychainOperations.withValue(counting) {
+            #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == "current")
+        }
+        #expect(copies == 1)
+        #expect(deletes == 0)
+    }
+
+    @Test func `forget keeps the canonical pin until legacy cleanup succeeds`() throws {
+        let stableID = "test-interrupted-forget"
+        GatewayTLSStore.saveFingerprint("current", stableID: stableID)
+        try #require(GatewayTLSStoreFixture.current).seed(account: stableID, data: Data("previous".utf8))
+        let storage = GatewayTLSStore.keychainOperations
+        let interrupted = GatewayTLSKeychainOperations(
+            copyMatching: storage.copyMatching,
+            add: storage.add,
+            update: storage.update,
+            delete: { query in
+                if (query as NSDictionary)[kSecAttrAccount] as? String == stableID {
+                    return errSecInteractionNotAllowed
+                }
+                return storage.delete(query)
+            })
+        GatewayTLSStore.$keychainOperations.withValue(interrupted) {
+            #expect(!GatewayTLSStore.clearFingerprint(stableID: stableID))
+            #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == "current")
+        }
+        #expect(GatewayTLSStore.clearFingerprint(stableID: stableID))
+        #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == nil)
     }
 
     @Test func `pin replacement compares the stored value atomically`() {

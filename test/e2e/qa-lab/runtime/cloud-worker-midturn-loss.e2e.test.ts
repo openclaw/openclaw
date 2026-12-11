@@ -22,6 +22,7 @@ import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../../../
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
+import { pollHistory } from "./gateway-recovery.test-support.js";
 import {
   createNativeProvider,
   nativeModel,
@@ -371,9 +372,19 @@ try {
         advance("waiting for automatic continuation completion");
         await withinTest(completed.promise, signal);
         advance("verifying completed transcript and execution count");
-        const history = await operator.request<{
-          messages: Array<{ role?: string; toolCallId?: string }>;
-        }>("chat.history", { sessionKey: SESSION_KEY, limit: 100 });
+        const client = operator;
+        const history = await pollHistory(
+          () =>
+            client.request<{ messages: Array<{ role?: string; toolCallId?: string }> }>(
+              "chat.history",
+              { sessionKey: SESSION_KEY, limit: 100 },
+            ),
+          // A terminal event can precede a readable snapshot. Assert the first successful read.
+          () => true,
+          10_000,
+          0,
+          () => "chat.history stayed unavailable after the continuation ended",
+        );
         const unknown = history.messages.filter(
           (message) =>
             message.role === "toolResult" &&

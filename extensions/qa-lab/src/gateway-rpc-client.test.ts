@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const rpc = vi.hoisted(() => {
-  const hello = { protocol: 3, server: { version: "fixture-version", bootId: "first" } };
+  const hello = {
+    protocol: 3,
+    server: { version: "fixture-version", buildId: "fixture-build", bootId: "first" },
+  };
   const request = vi.fn(async () => ({ ok: true }));
   const stop = vi.fn(async () => {});
   const Client = vi.fn(
@@ -71,6 +74,7 @@ it("retains only observed hello identity and clears it across disconnect and sto
   expect(client.evidenceIdentity).toEqual({
     protocol: 3,
     version: "fixture-version",
+    buildId: "fixture-build",
     bootSequence: 0,
   });
   client.evidenceIdentity!.version = "caller-mutation";
