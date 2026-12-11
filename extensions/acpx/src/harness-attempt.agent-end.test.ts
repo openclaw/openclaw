@@ -1489,6 +1489,113 @@ it.each([
   },
 );
 
+describe("runAcpHarnessAttempt context budget", () => {
+  const earlier: AgentMessage = { role: "user", content: "Earlier", timestamp: 1 };
+  const continuing = (
+    used: number,
+    lastRequestId = "previous-user:acp:done",
+    availableCommands = [{ name: "compact" }],
+  ) => {
+    const answer = {
+      role: "assistant",
+      idempotencyKey: `${lastRequestId.split(":acp-compact:")[0]}:acp:assistant`,
+      content: [],
+      usage: { contextUsage: { state: "available", promptTokens: used, totalTokens: used } },
+    } as unknown as AgentMessage;
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => [
+        { type: "message", id: "previous-user", message: earlier },
+        { type: "message", id: "previous-answer", message: answer },
+      ],
+      buildSessionContext: () => ({ messages: [earlier, answer] }),
+    });
+    return Object.assign(makeRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model" },
+        lastRequestId,
+        availableCommands,
+      })),
+    });
+  };
+  const sentTexts = () =>
+    streamMock.consume.mock.calls.map((call) => (call[0] as { turn: { text: string } }).turn.text);
+
+  it.each([
+    ["at 85% of a large budget", 1_000_000, 860_000, "hello"],
+    ["when the new prompt carries it over", 100_000, 70_000, "x".repeat(60_000)],
+  ])("sends the agent's own /compact before the prompt %s", async (_case, budget, used, prompt) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(
+      makeInput({ contextTokenBudget: budget, prompt, timeoutMs: 5_001 }),
+      continuing(used),
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(sentTexts()[0]).toBe("/compact");
+    expect(sentTexts()[1]).toContain(prompt);
+  });
+
+  it.each([
+    ["under the budget", 70_000, "previous-user:acp:done", [{ name: "compact" }]],
+    ["right after a compaction", 90_000, "previous-user:acp-compact:x", [{ name: "compact" }]],
+    ["for an agent without a compact command", 90_000, "previous-user:acp:done", []],
+  ])("does not compact %s", async (_case, used, lastId, commands) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    await runAttempt(
+      makeInput({ contextTokenBudget: 100_000 }),
+      continuing(used, lastId, commands),
+    );
+    expect(sentTexts()).toHaveLength(1);
+    expect(sentTexts()[0]).not.toBe("/compact");
+  });
+
+  it("owns liveness through a long silent compaction before the prompt", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const owned: Array<[string, boolean, boolean]> = [];
+    let handle: { ownsLiveness?: () => boolean; isCompacting?: () => boolean } | undefined;
+    const record = (label: string) =>
+      owned.push([label, handle?.ownsLiveness?.() === true, handle?.isCompacting?.() === true]);
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      return undefined as never;
+    });
+    streamMock.consume
+      .mockImplementationOnce(async () => {
+        record("compacting");
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        record("compaction silent for 10 minutes");
+        return { sawOutput: false, terminalStatus: "completed" };
+      })
+      .mockImplementationOnce(
+        async (params: { onPromptStarted: (params: { authoritative: boolean }) => void }) => {
+          record("before the prompt");
+          params.onPromptStarted({ authoritative: true });
+          record("prompt started");
+          return { sawOutput: false, terminalStatus: "completed" };
+        },
+      );
+    const result = await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(90_000));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(owned).toEqual([
+      ["compacting", true, true],
+      ["compaction silent for 10 minutes", true, true],
+      ["before the prompt", false, false],
+      ["prompt started", true, false],
+    ]);
+  });
+
+  it("still answers the prompt when the compaction fails", async () => {
+    streamMock.consume
+      .mockRejectedValueOnce(new Error("compact exploded"))
+      .mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(90_000));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(sentTexts()).toHaveLength(2);
+  });
+});
+
 it("reports live context occupancy from usage_update without fabricating billing counts", async () => {
   streamMock.consume.mockImplementation(
     async (params: { onEvent?: (event: AcpRuntimeEvent) => void }) => {
