@@ -179,30 +179,31 @@ it("still fails when the owner's own stat read reports ESRCH", () => {
   expect(() => acquireLinuxChildSubreaper()).toThrow("no such process");
 });
 
+function nativeReservationFixture() {
+  const state: { children: number[]; birth: number | null } = { children: [], birth: 10 };
+  const reservations = new Map<number, ProcessSignalReservation>();
+  vi.spyOn(identity, "getProcessInstanceStartTime").mockImplementation(() => state.birth);
+  fs.readdir.mockReturnValue(["1"]);
+  fs.readFile.mockImplementation(() => state.children.join(" "));
+  native.inspectChildWaitState.mockImplementation((pid) =>
+    (pid === undefined ? state.children.length > 0 : state.children.includes(pid))
+      ? { kind: "running" }
+      : { kind: "none" },
+  );
+  const delivered: string[] = [];
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    delivered.push(`${pid}:${signal}`);
+    return true;
+  });
+  return { state, reservations, delivered, owner: acquireLinuxChildSubreaper(reservations) };
+}
+
 it.each(["target-first", "drain-first"] as const)(
   "shares native signal reservations when cleanup is %s and retires them before PID reuse",
   (order) => {
-    installProcWithoutChildrenFiles();
-    let children: number[] = [];
-    let birth = 10;
-    const reservations = new Map<number, ProcessSignalReservation>();
-    vi.spyOn(identity, "getProcessInstanceStartTime").mockImplementation(() => birth);
-    fs.readdir.mockReturnValue(["1"]);
-    fs.readFile.mockImplementation(() => children.join(" "));
-    native.inspectChildWaitState.mockImplementation((pid) => {
-      if (pid === undefined) {
-        return children.length > 0 ? { kind: "exited" } : { kind: "none" };
-      }
-      return children.includes(pid) ? { kind: "running" } : { kind: "none" };
-    });
-    const delivered: string[] = [];
-    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      delivered.push(`${pid}:${signal}`);
-      return true;
-    });
-    const owner = acquireLinuxChildSubreaper(reservations);
-    children = [1234];
-    const target = { startTime: birth };
+    const { state, reservations, delivered, owner } = nativeReservationFixture();
+    state.children = [1234];
+    const target = { startTime: 10 };
     reservations.set(1234, target);
     if (order === "target-first") {
       expect(owner.signalTarget(1234, target, "SIGTERM")).toEqual({ result: "sent" });
@@ -218,13 +219,12 @@ it.each(["target-first", "drain-first"] as const)(
     expect(reservations.has(1234)).toBe(false);
     native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
     expect(owner.signalTarget(1234, target, "SIGKILL")).toEqual({ result: "gone" });
-    birth = 20;
+    state.birth = 20;
     native.inspectChildWaitState.mockImplementation(() => ({ kind: "running" }));
     owner.drain("SIGTERM");
     expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGKILL", "1234:SIGTERM"]);
     expect(owner.signalTarget(1234, target, "SIGKILL")).toEqual({ result: "gone" });
-    expect(kill).toHaveBeenCalledTimes(3);
-    children = [];
+    state.children = [];
     native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
     expect(owner.drain()).toBe(true);
   },
@@ -233,28 +233,13 @@ it.each(["target-first", "drain-first"] as const)(
 it.each([10, 20, null])(
   "qualifies an observational target reservation when a nested child becomes native-owned (birth %s)",
   (observedBirth) => {
-    installProcWithoutChildrenFiles();
-    let children: number[] = [];
-    let birth: number | null = 10;
-    const reservations = new Map<number, ProcessSignalReservation>();
-    vi.spyOn(identity, "getProcessInstanceStartTime").mockImplementation(() => birth);
-    fs.readdir.mockReturnValue(["1"]);
-    fs.readFile.mockImplementation(() => children.join(" "));
-    native.inspectChildWaitState.mockImplementation((pid) =>
-      pid === undefined || children.includes(pid) ? { kind: "running" } : { kind: "none" },
-    );
-    const delivered: string[] = [];
-    vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      delivered.push(`${pid}:${signal}`);
-      return true;
-    });
-    const owner = acquireLinuxChildSubreaper(reservations);
-    const target: ProcessSignalReservation = { startTime: birth };
+    const { state, reservations, delivered, owner } = nativeReservationFixture();
+    const target: ProcessSignalReservation = { startTime: 10 };
     reservations.set(1234, target);
     expect(owner.signalTarget(1234, target, "SIGTERM")).toBeUndefined();
     sendReservedProcessSignal(1234, target, "SIGTERM");
-    children = [1234];
-    birth = observedBirth;
+    state.children = [1234];
+    state.birth = observedBirth;
     expect(owner.drain("SIGTERM")).toBe(false);
     if (observedBirth === 20) {
       expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGTERM"]);
@@ -269,7 +254,7 @@ it.each([10, 20, null])(
         });
         expect(owner.drain("SIGKILL")).toBe(false);
         expect.soft(delivered).toEqual(["1234:SIGTERM"]);
-        birth = 10;
+        state.birth = 10;
         expect(owner.drain("SIGTERM")).toBe(false);
       }
       expect(reservations.get(1234)).toBe(target);

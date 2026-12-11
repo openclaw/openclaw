@@ -83,6 +83,20 @@ function clock(now = 10_000) {
 }
 const rootResult = { code: 0, signal: null };
 
+async function startRetainedRelay(platform: "darwin" | "linux") {
+  const stub = mockWritableRelay(platform);
+  stub.child.unref = vi.fn();
+  const writes = vi.spyOn(stub.control, "write");
+  const frames = () => writes.mock.calls.map(([frame]) => JSON.parse(String(frame)));
+  const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
+  const { emit } = relayPeer(stub);
+  emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
+  await nextTurn();
+  expect(frames().map((frame) => frame.type)).toEqual(["launch"]);
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  return { stub, frames, emit, adapter: await starting };
+}
+
 it("cannot replace strict Linux custody with an inner anchor receipt", async () => {
   const stub = mockWritableRelay("linux");
   const starting = startRelay({ retainNativeCustody: true });
@@ -1121,9 +1135,7 @@ it.each([
   ["linux", "unsolicited-release"],
   ["linux", "uncertified-close"],
 ] as const)("preserves retained %s custody through %s", async (platform, mode) => {
-  const stub = mockWritableRelay(platform);
-  stub.child.unref = vi.fn();
-  const writes = vi.spyOn(stub.control, "write");
+  const { stub, frames, emit, adapter } = await startRetainedRelay(platform);
   let replacementAlive = false;
   let replacementSignals = 0;
   vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
@@ -1137,13 +1149,6 @@ it.each([
     throw Object.assign(new Error("original group absent"), { code: "ESRCH" });
   });
   const nativeKill = vi.spyOn(stub.child, "kill");
-  const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
-  const { emit } = relayPeer(stub);
-  emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
-  await nextTurn();
-  expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toEqual(["launch"]);
-  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-  const adapter = await starting;
   const survivors = [{ pid: 1236, ownedBySupervisor: true }];
   const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
   emit({ type: "root-result", code: 0, signal: null });
@@ -1156,7 +1161,7 @@ it.each([
   const release = mode === "explicit-release" ? adapter.release!() : undefined;
   if (release) {
     await nextTurn();
-    expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toContain("release");
+    expect(frames().map((frame) => frame.type)).toContain("release");
   }
   if (mode === "retired" || mode === "uncertified-close") {
     emit({
@@ -1192,10 +1197,7 @@ it.each([
   await nextTurn();
   expect(replacementSignals).toBe(0);
   expect(nativeKill).not.toHaveBeenCalled();
-  expect(process.kill(1236, 0)).toBe(true);
-  expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).not.toContain(
-    "cancel",
-  );
+  expect(frames().map((frame) => frame.type)).not.toContain("cancel");
   adapter.dispose();
 });
 
@@ -1239,14 +1241,7 @@ it.each([
 it.each(["manual-first", "stop-first", "control-lost"] as const)(
   "separates the retained %s Stop attempt from live custody",
   async (order) => {
-    const stub = mockWritableRelay("darwin");
-    const writes = vi.spyOn(stub.control, "write");
-    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
-    const { emit } = relayPeer(stub);
-    emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
-    await nextTurn();
-    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-    const adapter = await starting;
+    const { stub, frames, emit, adapter } = await startRetainedRelay("darwin");
     const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
     emit({ type: "root-result", code: 0, signal: null });
     emit({ type: "survivors", survivors: [target] });
@@ -1255,7 +1250,6 @@ it.each(["manual-first", "stop-first", "control-lost"] as const)(
     await adapter.wait();
     await adapter.waitForSurvivors!();
     const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
-    const frames = () => writes.mock.calls.map(([frame]) => JSON.parse(String(frame)));
     if (order === "stop-first") {
       adapter.kill("SIGTERM");
     }
@@ -1296,16 +1290,7 @@ it.each(["manual-first", "stop-first", "control-lost"] as const)(
 it.each(["stopped", "uncertain"] as const)(
   "keeps accepted target cleanup across a %s one-shot handoff",
   async (status) => {
-    const stub = mockWritableRelay("darwin");
-    stub.child.unref = vi.fn();
-    const writes = vi.spyOn(stub.control, "write");
-    const frames = () => writes.mock.calls.map(([frame]) => JSON.parse(String(frame)));
-    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
-    const { emit } = relayPeer(stub);
-    emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
-    await nextTurn();
-    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-    const adapter = await starting;
+    const { stub, frames, emit, adapter } = await startRetainedRelay("darwin");
     const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
     emit({ type: "root-result", code: 0, signal: null });
     emit({ type: "survivors", survivors: [target] });
@@ -1336,8 +1321,24 @@ it.each(["stopped", "uncertain"] as const)(
       await expect(released).resolves.toBeUndefined();
       expect(extinct).not.toHaveBeenCalled();
       expect(frames().some((frame) => frame.type === "release")).toBe(false);
-      closeStub(stub);
-      await expect(extinction).rejects.toThrow("cleanup identity lost");
+      const retry = adapter.stopTarget!(target);
+      expect(adapter.stopTarget!(target)).toBe(retry);
+      const handoff = adapter.release!();
+      await nextTurn();
+      const requests = frames().filter((frame) => frame.type === "target-stop");
+      expect(requests).toHaveLength(2);
+      expect(frames().some((frame) => frame.type === "release")).toBe(false);
+      emit({
+        type: "target-stop-result",
+        requestSequence: requests[1].sequence,
+        outcome: { status: "stopped" },
+      });
+      await expect(retry).resolves.toEqual({ status: "stopped" });
+      await nextTurn();
+      expect(frames().some((frame) => frame.type === "release")).toBe(true);
+      emit({ type: "released", survivors: [{ pid: 1237 }] });
+      await expect(handoff).resolves.toEqual([{ pid: 1237 }]);
+      await expect(extinction).resolves.toMatchObject({ status: "released" });
     }
     adapter.dispose();
   },

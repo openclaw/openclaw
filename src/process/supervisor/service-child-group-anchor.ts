@@ -247,12 +247,19 @@ export function runServiceChildGroupAnchor(): void {
         reason: "Original process owner or identity unavailable",
       });
     }
+    if (reservation.stopUncertain) {
+      reservation.stopping = undefined;
+      reservation.stopUncertain = false;
+    }
     return (reservation.stopping ??= terminateProcessTarget(
       target,
       (signal) =>
         subreaper?.signalTarget(target.pid, reservation, signal) ??
         sendReservedProcessSignal(target.pid, reservation, signal),
-    ));
+    ).then((outcome) => {
+      reservation.stopUncertain = outcome.status === "uncertain";
+      return outcome;
+    }));
   };
 
   const reportUnconfirmedStop = async (reason: string) => {

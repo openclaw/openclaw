@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -256,28 +256,10 @@ describe("supervisor anchored shell real process ownership", () => {
         expect(identity!.daemonPgid).not.toBe(identity!.anchorPid);
         activePids.add(identity!.daemonPid);
         const retirement = AbortSignal.any([signal, AbortSignal.timeout(7_500)]);
-        try {
-          await Promise.all([
-            waitForDead(identity!.anchorPid, retirement),
-            waitForDead(identity!.relayPid, retirement),
-          ]);
-        } finally {
-          const processes = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], {
-            encoding: "utf8",
-          });
-          console.log(
-            "escaped-lineage-retirement",
-            JSON.stringify({
-              ...identity,
-              anchorAlive: isProcessAlive(identity!.anchorPid),
-              relayAlive: isProcessAlive(identity!.relayPid),
-              daemonAlive: isProcessAlive(identity!.daemonPid),
-              originalGroup: processes
-                .split("\n")
-                .filter((line) => Number(line.trim().split(/\s+/)[2]) === identity!.anchorPid),
-            }),
-          );
-        }
+        await Promise.all([
+          waitForDead(identity!.anchorPid, retirement),
+          waitForDead(identity!.relayPid, retirement),
+        ]);
         expect(isProcessAlive(identity!.daemonPid)).toBe(true);
         await expect(withinTest(run.waitForExtinction!(), signal)).rejects.toThrow(/lineage/i);
         await expect(run.wait()).resolves.toMatchObject({ reason: "exit", exitCode: 0 });
@@ -298,7 +280,6 @@ describe("supervisor anchored shell real process ownership", () => {
               waitForDead(pid, AbortSignal.timeout(5_000)),
             ),
           );
-          console.log("escaped-lineage-fixture-cleanup", JSON.stringify(identity));
         }
       }
     },

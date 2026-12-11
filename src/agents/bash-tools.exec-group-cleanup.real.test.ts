@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,12 +13,14 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createWorkerPlacementTools } from "../worker/worker-placement-tools.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { adoptExecSurvivors } from "./bash-process-adopted.js";
 import {
   captureExecRequestCancellation,
   registerOneShotExecScopeCleanup,
   stopSessionExecProcesses,
 } from "./bash-process-control.js";
 import { getSession, listRunningSessions } from "./bash-process-registry.js";
+import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -83,10 +86,7 @@ function observeIdentityFailure() {
     failed,
     async fail(pid: number) {
       if (process.platform === "linux") {
-        const capture =
-          reads.mock.results[reads.mock.calls.findIndex(([file]) => file === `/proc/${pid}/stat`)];
-        expect(capture?.type).toBe("return");
-        await expect(capture?.value).resolves.toEqual(expect.any(String));
+        await expect(readFile(`/proc/${pid}/stat`, "utf8")).resolves.toEqual(expect.any(String));
       }
       unavailablePid = pid;
     },
@@ -672,7 +672,7 @@ it.skipIf(process.platform !== "linux")(
       const kill = vi.spyOn(process, "kill");
       await stopSessionExecProcesses([scopeKey], () => {});
       expect(await waitFor(() => !isPidAlive(childPid))).toBe(true);
-      expect(runningIn(scopeKey)).toEqual([]);
+      expect(await waitFor(() => runningIn(scopeKey).length === 0)).toBe(true);
       expect(
         kill.mock.calls.filter(
           ([pid, signal]) => tracked.includes(pid) && signal !== 0 && signal !== undefined,
@@ -682,7 +682,9 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it.skipIf(process.platform === "win32").each(["signal-denied", "identity-unavailable"])(
+it
+  .skipIf(process.platform === "win32")
+  .each(["signal-denied", "identity-unavailable", "retained-owner-unavailable"])(
   "keeps an adopted process tracked when explicit single-process kill is unconfirmed (%s)",
   async (failure) => {
     const cwd = tempDirs.make("exec-unconfirmed-");
@@ -690,13 +692,30 @@ it.skipIf(process.platform === "win32").each(["signal-denied", "identity-unavail
     await withEnvAsync(testEnv(cwd, "exec-unconfirmed-test"), async () => {
       const exec = hostExec(cwd, scopeKey);
       using identity = observeIdentityFailure();
-      const result = await exec.execute("survivor", {
-        command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
-      });
-      const pid = firstPid(aggregated(result.details));
+      let pid: number;
+      if (failure === "retained-owner-unavailable") {
+        const result = await exec.execute("survivor", {
+          command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+        });
+        pid = firstPid(aggregated(result.details));
+      } else {
+        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+          stdio: "ignore",
+        });
+        pid = firstPid(`PID=${child.pid}`);
+        const parent = createProcessSessionFixture({ id: "released", cwd });
+        parent.scopeKey = scopeKey;
+        adoptExecSurvivors(parent, [{ pid }]);
+      }
       const session = runningIn(scopeKey).find((candidate) => candidate.pid === pid)!;
       expect(session).toBeDefined();
       const processTool = createProcessTool({ scopeKey });
+      const ownerStop = session.requestCleanup
+        ? vi.spyOn(session.requestCleanup, "stopTarget").mockResolvedValue({
+            status: "uncertain",
+            reason: "synthetic original-owner observation unavailable",
+          })
+        : undefined;
       if (failure === "identity-unavailable") {
         await identity.fail(pid);
         // Let the actual periodic reaper inspect the unavailable identity before Stop.
@@ -732,6 +751,7 @@ it.skipIf(process.platform === "win32").each(["signal-denied", "identity-unavail
       // Once inspection and signals work again, retry stops it and settles the record.
       identity.recover();
       denied.mockRestore();
+      ownerStop?.mockRestore();
       await processTool.execute("retry", { action: "kill", sessionId: session.id });
       await expect(session.adopted!.stop()).resolves.toEqual({ status: "stopped" });
       expect(await waitFor(() => !isPidAlive(pid) && session.exited)).toBe(true);

@@ -13,6 +13,8 @@ const io = vi.hoisted(() => ({
   spawn: vi.fn(),
   live: new Set<number>(),
   denyKill: false,
+  denyTerm: false,
+  identityUnavailable: false,
   finish: vi.fn(),
 }));
 
@@ -66,8 +68,12 @@ vi.mock("../../shared/pid-alive.js", async (original) => ({
 vi.mock("@openclaw/proc-safe/identity", async (original) => ({
   ...(await original<typeof import("@openclaw/proc-safe/identity")>()),
   isSupported: () => true,
-  readProcessIdentity: (pid: number) =>
-    io.live.has(pid) ? { pid, startTimeMicros: 100, exited: false } : null,
+  readProcessIdentity: (pid: number) => {
+    if (io.identityUnavailable && pid === 1236) {
+      throw new Error("synthetic identity observation unavailable");
+    }
+    return io.live.has(pid) ? { pid, startTimeMicros: 100, exited: false } : null;
+  },
 }));
 vi.mock("./service-child-group-anchor-io.js", async (original) => ({
   ...(await original<typeof import("./service-child-group-anchor-io.js")>()),
@@ -101,6 +107,8 @@ beforeEach(() => {
   io.frames = [];
   io.live = new Set([1236, 1237]);
   io.denyKill = false;
+  io.denyTerm = false;
+  io.identityUnavailable = false;
   io.finish.mockReset();
 });
 afterEach(() => {
@@ -130,6 +138,9 @@ async function fixture() {
   const delivered: Array<{ pid: number; signal: unknown; at: number }> = [];
   vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
     delivered.push({ pid, signal, at: Date.now() });
+    if (pid === 1236 && signal === "SIGTERM" && io.denyTerm) {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    }
     if (pid === 1236 && signal === "SIGKILL") {
       if (io.denyKill) {
         throw Object.assign(new Error("denied"), { code: "EPERM" });
@@ -222,3 +233,50 @@ it("joins a whole Stop that already reserved group TERM", async () => {
   await send({ type: "target-stop", target: { pid: 1236, startTime: 100 } });
   expect(delivered.map(({ pid, signal }) => [pid, signal])).toEqual([[0, "SIGTERM"]]);
 });
+
+it.each(["unreadable identity", "denied signals", "denied KILL"] as const)(
+  "retries after %s without resending delivered TERM",
+  async (failure) => {
+    const { send, delivered } = await fixture();
+    io.denyKill = failure !== "unreadable identity";
+    io.denyTerm = failure === "denied signals";
+    await send({ type: "target-stop", target: { pid: 1236, startTime: 100 } });
+    io.identityUnavailable = failure === "unreadable identity";
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(io.frames).toContainEqual(
+      expect.objectContaining({
+        type: "target-stop-result",
+        requestSequence: 1,
+        outcome: expect.objectContaining({ status: "uncertain" }),
+      }),
+    );
+    await send({ type: "release" });
+    expect(io.frames.some((frame) => frame.type === "released")).toBe(false);
+    io.identityUnavailable = false;
+    io.denyKill = false;
+    io.denyTerm = false;
+    await send({ type: "target-stop", target: { pid: 1236, startTime: 100 } });
+    await send({ type: "target-stop", target: { pid: 1236, startTime: 100 } });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(io.frames).toContainEqual(
+      expect.objectContaining({
+        type: "target-stop-result",
+        requestSequence: 3,
+        outcome: { status: "stopped" },
+      }),
+    );
+    const attempts = [
+      [1236, "SIGTERM"],
+      [1236, "SIGKILL"],
+    ];
+    if (failure === "denied signals") {
+      attempts.unshift([1236, "SIGTERM"], [1236, "SIGKILL"]);
+    }
+    if (failure === "denied KILL") {
+      attempts.splice(1, 0, [1236, "SIGKILL"]);
+    }
+    expect(delivered.map(({ pid, signal }) => [pid, signal])).toEqual(attempts);
+    expect(io.live.has(1236)).toBe(false);
+    expect(io.live.has(1237)).toBe(true);
+  },
+);

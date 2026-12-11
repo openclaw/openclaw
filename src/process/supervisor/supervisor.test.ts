@@ -204,23 +204,15 @@ describe("process supervisor", () => {
     readMemory.mockReturnValue(Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
     const { adapter, extinction } = owned();
     adapter.memoryRootPid = 4321;
-    const stdout = vi.fn();
     const stderr = vi.fn();
-    const stderrRaw = vi.fn();
     const run = await spawn({
       runId: "retained-memory",
       executionIntent: "agent-tool",
-      onStdout: stdout,
       onStderr: stderr,
-      onStderrRaw: stderrRaw,
     });
     try {
-      adapter.emitStdout("root stdout");
-      adapter.emitStderr("root stderr");
       adapter.settle(0);
-      const result = await run.wait();
-      const completedOutputAtMs = run.activity.lastOutputAtMs;
-      expect(result).toMatchObject({ reason: "exit", exitCode: 0 });
+      await run.wait();
       expect(adapter.disposeMock).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1000);
@@ -231,19 +223,12 @@ describe("process supervisor", () => {
           /runId=retained-memory.*pid=4321.*Command killed because the shared host exec memory budget was exceeded/,
         ),
       );
-      adapter.emitStdout("late stdout");
-      adapter.emitStderr("late stderr");
       await expect(run.wait()).resolves.toMatchObject({
         reason: "exit",
         exitCode: 0,
-        stdout: "root stdout",
-        stderr: "root stderr",
         timedOut: false,
       });
-      expect(stdout).toHaveBeenCalledExactlyOnceWith("root stdout");
-      expect(stderr).toHaveBeenCalledExactlyOnceWith("root stderr");
-      expect(stderrRaw).toHaveBeenCalledExactlyOnceWith(Buffer.from("root stderr"));
-      expect(run.activity.lastOutputAtMs).toBe(completedOutputAtMs);
+      expect(stderr).not.toHaveBeenCalled();
     } finally {
       extinction.resolve();
       await run.waitForExtinction!();

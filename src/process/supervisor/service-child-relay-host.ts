@@ -157,6 +157,7 @@ export async function createServiceChildRelayAdapter(
     {
       target: ReleasedProcess;
       completion: ReturnType<typeof createDeferredCore<StopOutcome>>;
+      uncertain: boolean;
     }
   >();
   void cleanup.promise.then(
@@ -894,17 +895,25 @@ export async function createServiceChildRelayAdapter(
                 reason: "Original process owner or identity unavailable",
               });
             }
-            for (const pending of targetStops.values()) {
+            for (const [sequence, pending] of targetStops) {
               if (
                 pending.target.pid === target.pid &&
                 pending.target.startTime === target.startTime
               ) {
-                return pending.completion.promise;
+                if (!pending.uncertain) {
+                  return pending.completion.promise;
+                }
+                targetStops.delete(sequence);
+                break;
               }
             }
             const completion = createDeferredCore<StopOutcome>();
             const requestSequence = outboundSequence + 1;
-            targetStops.set(requestSequence, { target, completion });
+            const pending = { target, completion, uncertain: false };
+            targetStops.set(requestSequence, pending);
+            void completion.promise.then((outcome) => {
+              pending.uncertain = outcome.status === "uncertain";
+            });
             void sendControlMessage({ type: "target-stop", target }).catch((error: unknown) => {
               recordAuthorityError(error, "target cancellation failed");
               completion.resolve({ status: "uncertain", reason: String(error) });

@@ -7,6 +7,7 @@ export type ProcessSignalReservation = {
   signal?: "SIGTERM" | "SIGKILL";
   result?: ProcessSignalResult;
   stopping?: Promise<StopOutcome>;
+  stopUncertain?: boolean;
 };
 
 export function sendProcessSignal(pid: number, name: "SIGTERM" | "SIGKILL"): ProcessSignalResult {
@@ -27,6 +28,10 @@ export function sendReservedProcessSignal(
   if (reservation.signal === signal || reservation.signal === "SIGKILL") {
     return reservation.result!;
   }
-  reservation.signal = signal;
-  return (reservation.result = sendProcessSignal(pid, signal));
+  const result = sendProcessSignal(pid, signal);
+  if ("result" in result) {
+    reservation.signal = signal;
+    reservation.result = result;
+  }
+  return result;
 }
