@@ -9,8 +9,8 @@ import {
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
+import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
-import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
@@ -59,14 +59,6 @@ async function waitForRegisteredRun(sessionId: string) {
 type SteeringHarness = ReturnType<typeof createStartedThreadHarness>;
 const steeringRequests = (harness: SteeringHarness) =>
   harness.requests.filter(({ method }) => method === "turn/steer");
-const serializedSteeringRequests = (harness: SteeringHarness) => {
-  if (!("writes" in harness)) {
-    throw new Error("Serialized steering proof requires the native client transport");
-  }
-  return harness.writes
-    .map((line) => JSON.parse(line))
-    .filter((frame) => frame.method === "turn/steer");
-};
 const complete = (harness: SteeringHarness) =>
   harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
 
@@ -648,265 +640,40 @@ it.each(["cancellation fails", "keep pending question"] as const)(
   },
 );
 
-it.each(["attachments", "source", "transcript"] as const)(
-  "reads steering context after asynchronous %s preparation",
-  async (boundary) => {
-    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
-    const params = createSteeringParams();
-    const context = { text: "The delivery is Thursday." };
-    const preparing = createDeferred<void>();
-    const release = createDeferred<void>();
-    const prepareAttachments = params.hostCapabilities.prepareInputAttachments;
-    params.hostCapabilities = {
-      ...params.hostCapabilities,
-      prepareInputAttachments: async (request) => {
-        if (request.turn && boundary === "attachments") {
-          preparing.resolve();
-          await release.promise;
-        }
-        return await prepareAttachments?.(request);
-      },
-    };
-    const run = runCodexAppServerAttempt(params);
-    let delivery: Promise<unknown> | undefined;
-    try {
-      await run.waitForTurnAccepted();
-      delivery = registeredRun(params.sessionId)!.queueMessage("Which day is the delivery?", {
-        debounceMs: 0,
-        isInboundUserMessage: true,
-        currentInboundContext: context,
-        ...(boundary !== "attachments"
-          ? {
-              userTurnTranscriptRecorder: {
-                ...createSteeringRecorder(
-                  { role: "user", content: "Which day is the delivery?", timestamp: 1 },
-                  async () => {
-                    if (boundary === "transcript") {
-                      preparing.resolve();
-                      await release.promise;
-                    }
-                    return undefined;
-                  },
-                  () => true,
-                ),
-                resolveMessage: async () => {
-                  if (boundary === "source") {
-                    preparing.resolve();
-                    await release.promise;
-                  }
-                  return { role: "user", content: "Which day is the delivery?", timestamp: 1 };
-                },
-              },
-            }
-          : {}),
-      });
-      await preparing.promise;
-      context.text = "The delivery is Friday.";
-      release.resolve();
-      await harness.waitForMethod("turn/steer");
-      const request = serializedSteeringRequests(harness)[0]!;
-      const sent = JSON.stringify(request.params);
-      context.text = "The delivery is Saturday.";
-      await harness.notify(consumedUser(steerClientId(request)));
-      await delivery;
-      await complete(harness);
-      await run;
-      expect(sent).toContain("Which day is the delivery?");
-      expect(sent).toContain("The delivery is Friday.");
-      expect(sent).not.toContain("Thursday");
-    } finally {
-      release.resolve();
-      harness.close();
-      await Promise.allSettled([delivery, run]);
-    }
-  },
-);
-
-it("preserves attachment notes in a batched Unicode steering request", async () => {
-  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
-  const params = createSteeringParams();
-  const note = "Attachment file: /fixture/managed/delivery.csv";
-  params.hostCapabilities = {
-    ...params.hostCapabilities,
-    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
-  };
-  const text = "🦞".repeat(262_145);
-  const run = runCodexAppServerAttempt(params);
-  const deliveries: Promise<unknown>[] = [];
-  try {
-    await run.waitForTurnAccepted();
-    const handle = registeredRun(params.sessionId)!;
-    for (const prompt of [text, text]) {
-      deliveries.push(handle.queueMessage(prompt, { debounceMs: 5, isInboundUserMessage: true }));
-    }
-    await harness.waitForMethod("turn/steer");
-    const request = serializedSteeringRequests(harness)[0]!;
-    const input = (request.params as { input: Array<{ type: string; text?: string }> }).input;
-    expect(input).toHaveLength(2);
-    expect(input.every((item) => item.type === "text" && item.text === `${text}\n\n${note}`)).toBe(
-      true,
-    );
-    await harness.notify(consumedUser(steerClientId(request)));
-    await Promise.all(deliveries);
-    await complete(harness);
-    await run;
-  } finally {
-    harness.close();
-    await Promise.allSettled([...deliveries, run]);
-  }
-});
-
-it.each([
-  { character: "x", keepNote: false },
-  { character: "🦞", keepNote: true },
-])(
-  "fits optional steering notes after late context growth: $character",
-  async ({ character, keepNote }) => {
-    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
-    const params = createSteeringParams();
-    const note = "Attachment file: /fixture/managed/delivery.csv";
-    const context = { text: "The delivery is Thursday." };
-    const correctedContext =
-      "The delivery is Friday. Please use the corrected schedule for the pending request.";
-    const prompt = character.repeat(
-      Math.floor(
-        (CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - correctedContext.length - 2) / character.length,
-      ),
-    );
-    const preparing = createDeferred<void>();
-    const release = createDeferred<void>();
-    params.hostCapabilities = {
-      ...params.hostCapabilities,
-      prepareInputAttachments: async (request) => {
-        if (!request.turn) {
-          return undefined;
-        }
-        expect(request.maxChars).toBeGreaterThanOrEqual(note.length);
-        preparing.resolve();
-        await release.promise;
-        return note;
-      },
-    };
-    const run = runCodexAppServerAttempt(params);
-    let delivery: Promise<unknown> | undefined;
-    try {
-      await run.waitForTurnAccepted();
-      delivery = registeredRun(params.sessionId)!.queueMessage(prompt, {
-        debounceMs: 0,
-        isInboundUserMessage: true,
-        currentInboundContext: context,
-      });
-      await preparing.promise;
-      context.text = correctedContext;
-      release.resolve();
-      await harness.waitForMethod("turn/steer");
-      const request = serializedSteeringRequests(harness)[0]!;
-      const input = (request.params as { input: Array<{ type: string; text: string }> }).input;
-      const requiredText = `${correctedContext}\n\n${prompt}`;
-      expect(input).toHaveLength(1);
-      expect(input[0]?.type).toBe("text");
-      expect(input[0]!.text.startsWith(requiredText)).toBe(true);
-      expect(input[0]!.text.slice(requiredText.length)).toBe(keepNote ? `\n\n${note}` : "");
-      await harness.notify(consumedUser(steerClientId(request)));
-      await delivery;
-      await complete(harness);
-      await run;
-    } finally {
-      release.resolve();
-      harness.close();
-      await Promise.allSettled([delivery, run]);
-    }
-  },
-);
-
-it("fits whole optional notes across a late-grown steering batch", async () => {
-  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
-  const params = createSteeringParams();
-  const note = "Attachment file: /fixture/managed/delivery.csv";
-  const context = { text: "Thursday" };
-  const correctedContext = "Friday, confirmed for the delivery date.";
-  const spareAfterFirstNote = 32;
-  const promptChars =
-    (CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
-      correctedContext.length -
-      2 -
-      note.length -
-      2 -
-      spareAfterFirstNote) /
-    2;
-  const firstPrefix = "first ";
-  const secondPrefix = "second ";
-  const astralChars = 64;
-  const firstPrompt =
-    firstPrefix +
-    "🦞".repeat(astralChars) +
-    "a".repeat(promptChars - firstPrefix.length - astralChars);
-  const secondPrompt = secondPrefix + "b".repeat(promptChars - secondPrefix.length);
-  const preparing = createDeferred<void>();
-  const release = createDeferred<void>();
-  let holdFirstPreparation = true;
-  params.hostCapabilities = {
-    ...params.hostCapabilities,
-    prepareInputAttachments: async (request) => {
-      if (!request.turn) {
-        return undefined;
+it("sends the context edited during the final steering authority wait", async () => {
+  const received = createDeferred<string>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        const { input } = params as { input: Array<{ text: string }> };
+        received.resolve(input[0]!.text);
       }
-      expect(request.maxChars).toBeGreaterThanOrEqual(note.length);
-      if (holdFirstPreparation) {
-        holdFirstPreparation = false;
-        preparing.resolve();
-        await release.promise;
-      }
-      return note;
     },
-  };
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const context = { text: "Thursday" };
+  const gate = createAsyncGate();
   const run = runCodexAppServerAttempt(params);
-  const deliveries: Promise<unknown>[] = [];
   try {
     await run.waitForTurnAccepted();
-    const handle = registeredRun(params.sessionId)!;
-    deliveries.push(
-      handle.queueMessage(firstPrompt, {
-        debounceMs: 5,
-        isInboundUserMessage: true,
-        currentInboundContext: context,
-      }),
-      handle.queueMessage(secondPrompt, { debounceMs: 5, isInboundUserMessage: true }),
+    const delivery = registeredRun(params.sessionId)!.messageInjectionV2!.queueMessageAsync!(
+      "Which day?",
+      { debounceMs: 0, currentInboundContext: context, waitForTranscriptCommit: false },
+      { assertCurrent() {}, prepareCurrent: gate.wait, compatAssertCurrent() {} },
+      "source-bound",
     );
-    await preparing.promise;
-    context.text = correctedContext;
-    release.resolve();
-    await harness.waitForMethod("turn/steer");
-    const requests = serializedSteeringRequests(harness);
-    expect(requests).toHaveLength(1);
-    const request = requests[0]!;
-    const input = (request.params as { input: Array<{ type: string; text: string }> }).input;
-    const required = [`${correctedContext}\n\n${firstPrompt}`, secondPrompt];
-    expect(input).toHaveLength(2);
-    let scalarChars = 0;
-    for (const [index, item] of input.entries()) {
-      expect(item.type).toBe("text");
-      expect(item.text.startsWith(required[index]!)).toBe(true);
-      const characters = item.text[Symbol.iterator]();
-      while (!characters.next().done) {
-        scalarChars += 1;
-      }
-    }
-    const observed = {
-      scalarChars,
-      suffixes: input.map((item, index) => item.text.slice(required[index]!.length)),
-    };
-    await harness.notify(consumedUser(steerClientId(request)));
-    await Promise.all(deliveries);
+    await gate.entered;
+    context.text = "Friday";
+    gate.release();
+    await delivery;
+    const requests = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(requests[0])));
+    expect(await received.promise).toBe("Friday\n\nWhich day?");
+  } finally {
+    gate.release();
     await complete(harness);
     await run;
-    expect(observed).toEqual({
-      scalarChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - spareAfterFirstNote,
-      suffixes: [`\n\n${note}`, ""],
-    });
-  } finally {
-    release.resolve();
     harness.close();
-    await Promise.allSettled([...deliveries, run]);
   }
 });

@@ -632,7 +632,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
           });
           assertPreparationCurrent();
           if (remoteNote) {
-            return { text: remoteNote, required: true };
+            return remoteNote;
           }
         }
         if (
@@ -653,7 +653,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
           assertCurrent: assertPreparationCurrent,
         });
         assertPreparationCurrent();
-        return note ? { text: note, required: false } : undefined;
+        return note;
       },
       assertCurrent,
       authority,

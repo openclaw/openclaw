@@ -7,7 +7,6 @@ import {
   runAgentHarnessGatewayQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
-  createWorkspaceAttachmentPreparer,
   registerAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
@@ -21,10 +20,8 @@ import {
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import type { CodexUserInput } from "./protocol.js";
-import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   createParams,
   createStartedThreadHarness,
@@ -553,141 +550,6 @@ describe("Codex active-run steering media", () => {
       }
     },
   );
-
-  it("retains required remote paths when native steering exceeds the text limit", async () => {
-    const fixture = await createMediaFixture("resolved", true);
-    const prompt = "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - 16);
-    fixture.message.content = prompt;
-    fixture.recorder.message = fixture.message;
-    const staged = new Map<string, Buffer>();
-    const prepare = createWorkspaceAttachmentPreparer({
-      remoteRoot: "/remote/workspace",
-      createBridge: () => ({
-        readFile: async ({ filePath }) => {
-          const bytes = staged.get(filePath);
-          if (!bytes) {
-            throw new Error("Remote fixture file is missing");
-          }
-          return bytes;
-        },
-        stat: async ({ filePath }) => {
-          const bytes = staged.get(filePath);
-          return bytes ? { type: "file", size: bytes.length, mtimeMs: 1 } : null;
-        },
-        createFileExclusive: async ({ filePath, data }) => {
-          if (staged.has(filePath)) {
-            return "exists";
-          }
-          staged.set(filePath, Buffer.from(data));
-          return "created";
-        },
-      }),
-    });
-    let remoteNote: string | undefined;
-    const release = registerSteeringWorkspace(fixture, async (turn, assertCurrent) => {
-      remoteNote = await prepare(turn, assertCurrent);
-      return remoteNote;
-    });
-    let serializedScalars = 0;
-    const harness = createStartedThreadHarness(
-      async (method, params) => {
-        if (method !== "turn/steer") {
-          return undefined;
-        }
-        const input = (params as SteerRequest).input;
-        for (const item of input) {
-          if (item.type === "text") {
-            const characters = item.text[Symbol.iterator]();
-            while (!characters.next().done) {
-              serializedScalars += 1;
-            }
-          }
-        }
-        if (serializedScalars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
-          throw new CodexAppServerRpcError(
-            {
-              code: -32602,
-              message: `Input exceeds the maximum length of ${CODEX_TURN_START_TEXT_INPUT_MAX_CHARS} characters.`,
-              data: {
-                input_error_code: "input_too_large",
-                max_chars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
-                actual_chars: serializedScalars,
-              },
-            },
-            method,
-          );
-        }
-        return {};
-      },
-      { persistedThreads: [] },
-    );
-    const run = runCodexAppServerAttempt(fixture.params);
-    try {
-      await run.waitForTurnAccepted();
-      const options = { ...fixture.options, userTurnTranscriptRecorder: fixture.recorder };
-      const fallback = vi.fn((text: string, input: QueueOptions) => ({ text, input }));
-      const accepted = vi.fn((value: boolean) => {
-        if (!value) {
-          fallback(prompt, options);
-        }
-      });
-      expect(
-        queueAgentHarnessMessage(fixture.params.sessionId, prompt, {
-          ...options,
-          onQueueAccepted: accepted,
-        }),
-      ).toBe(true);
-      await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce(), fastWait);
-      expect(remoteNote).toBeDefined();
-      const files = [...staged.keys()].filter((file) => !file.endsWith("/.gitignore"));
-      expect(files).toHaveLength(4);
-      for (const file of files) {
-        const original = fixture.canonicalMedia.find(
-          (fact) => fact.path && file.endsWith(`/input-${path.basename(fact.path)}`),
-        );
-        expect(staged.get(file)).toEqual(await fs.readFile(original!.path!));
-        expect(remoteNote).toContain(`/remote/workspace/${file}`);
-      }
-      if (!("writes" in harness)) {
-        throw new Error("Remote-path proof requires native client serialization");
-      }
-      const requests = harness.writes
-        .map((line) => JSON.parse(line))
-        .filter((frame) => frame.method === "turn/steer");
-      expect(requests).toHaveLength(1);
-      const steer = requests[0]!.params as SteerRequest;
-      expect(steer.input.slice(1)).toEqual(fixture.expectedImages);
-      const text = steer.input[0]?.type === "text" ? steer.input[0].text : "";
-      let consumed = false;
-      if (accepted.mock.calls[0]?.[0]) {
-        await notifyConsumed(harness, steer.clientUserMessageId);
-        consumed = true;
-      }
-      const fallbackPayload = fallback.mock.results[0]?.value;
-      expect({
-        stagedPathsSent: files.every((file) => text.includes(`/remote/workspace/${file}`)),
-        requiredPromptIntact: text.startsWith(prompt),
-        serializedScalars,
-        accepted: accepted.mock.calls[0]?.[0],
-        consumed,
-        fallbackSelected: fallbackPayload?.text === prompt && fallbackPayload.input === options,
-      }).toEqual({
-        stagedPathsSent: true,
-        requiredPromptIntact: true,
-        serializedScalars: prompt.length + 2 + remoteNote!.length,
-        accepted: false,
-        consumed: false,
-        fallbackSelected: true,
-      });
-      expect(await fixture.readSteeredMessages()).toEqual([fixture.message]);
-      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      await run;
-    } finally {
-      release();
-      harness.close();
-      await Promise.allSettled([run]);
-    }
-  });
 
   it.each(["replaced", "host-closed"] as const)(
     "rejects %s workspace attachment preparation before native steering",

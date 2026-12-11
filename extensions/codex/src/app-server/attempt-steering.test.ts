@@ -51,7 +51,8 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
   return { accepted, pending: queue.queue(text, { debounceMs, onQueueAccepted: accepted }) };
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
-  buildRequiredInput: () => buildCodexUserInput(text, options.images),
+  buildInput: () =>
+    buildCodexUserInput(options.currentInboundContext?.text ?? text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
@@ -88,6 +89,12 @@ function createQueue(
 describe("Codex app-server steering queue", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  const steerRequestOptions = {
+    timeoutMs: 60_000,
+    signal: expect.any(AbortSignal),
+    assertCurrent: expect.any(Function),
+    onIngressRejected: expect.any(Function),
+  };
 
   it.each(["owner", "compat"] as const)(
     "handles %s refusal at the native wire boundary",
@@ -299,11 +306,13 @@ describe("Codex app-server steering queue", () => {
     "rechecks authority before physical overload retry: mixed=%s",
     async (mixed) => {
       let sourceCurrent = true;
+      const context = { text: "independent" };
       let count = 0;
       const harness = createClientHarness({
         onWrite: (line, send) => {
           const request = JSON.parse(line);
           if (++count === 1) {
+            context.text = "edited after the first write";
             sourceCurrent = false;
             send({ id: request.id, error: { code: -32001, message: "overloaded" } });
           } else {
@@ -319,7 +328,9 @@ describe("Codex app-server steering queue", () => {
           }
         }),
       );
-      const sibling = mixed ? queue.queue("independent", { debounceMs: 5 }, () => {}) : undefined;
+      const sibling = mixed
+        ? queue.queue("follow-up", { debounceMs: 5, currentInboundContext: context })
+        : undefined;
       let later: ReturnType<typeof queue.queue> | undefined;
       try {
         await vi.advanceTimersByTimeAsync(1_000);
@@ -340,45 +351,6 @@ describe("Codex app-server steering queue", () => {
       }
     },
   );
-
-  it("keeps the first submitted input unchanged across overload retry", async () => {
-    let context = "The delivery is Friday.";
-    const attachmentNote = "Attachment file: /fixture/managed/delivery.csv";
-    const harness = createClientHarness({
-      onWrite: (line, send) => {
-        const request = JSON.parse(line);
-        if (harness.writes.length === 1) {
-          context = "The delivery is Saturday.";
-          send({ id: request.id, error: { code: -32001, message: "overloaded" } });
-        } else {
-          send({ id: request.id, result: turn });
-        }
-      },
-    });
-    const queue = createQueue(harness.client, {
-      prepareMessage: async (text, options, assertCurrent) => ({
-        ...(await prepareMessage(text, options, assertCurrent)),
-        buildRequiredInput: () => buildCodexUserInput(context),
-        attachmentNote,
-      }),
-    });
-    const delivery = queue.queue("Which day?", { debounceMs: 0 });
-    try {
-      await tick(1_000);
-      expect(harness.writes).toHaveLength(2);
-      for (const line of harness.writes) {
-        expect(JSON.parse(line).params.input).toEqual(
-          textInput(`The delivery is Friday.\n\n${attachmentNote}`),
-        );
-      }
-      confirm(queue, harness.writes[1]!);
-      await delivery;
-    } finally {
-      queue.cancel();
-      harness.client.close();
-      await Promise.allSettled([delivery]);
-    }
-  });
 
   it("does not accept a rejected steering batch when cancelled before overload retry", async () => {
     const rejected = createDeferred<void>();
@@ -453,8 +425,13 @@ describe("Codex app-server steering queue", () => {
   registerCodexSteeringConfirmationCases({ createQueue, createReplyHarness });
 
   it("batches ordered text and images under one correlated user-message id", async () => {
-    const harness = createReplyHarness();
-    const queue = createQueue(harness.client);
+    const request = vi.fn(
+      async (_method: string, _params: unknown, options: { assertCurrent(): void }) => {
+        options.assertCurrent();
+        return turn;
+      },
+    );
+    const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };
     const first = queue.queue("first", options);
@@ -467,18 +444,21 @@ describe("Codex app-server steering queue", () => {
     expect(queue.confirmConsumed("unrelated-user-message")).toBe(false);
     expect(queue.confirmConsumed("openclaw:turn-1:steer:1")).toBe(true);
     await delivery;
-    expect(JSON.parse(harness.writes[0]!).params).toEqual({
-      threadId: "thread-1",
-      expectedTurnId: "turn-1",
-      input: [
-        { type: "text", text: "first", text_elements: [] },
-        { type: "image", url: `data:image/png;base64,${image.data}` },
-        { type: "text", text: "second", text_elements: [] },
-        { type: "image", url: `data:image/png;base64,${image.data}` },
-      ],
-      clientUserMessageId: "openclaw:turn-1:steer:1",
-    });
-    harness.client.close();
+    expect(request).toHaveBeenCalledWith(
+      "turn/steer",
+      {
+        threadId: "thread-1",
+        expectedTurnId: "turn-1",
+        input: [
+          { type: "text", text: "first", text_elements: [] },
+          { type: "image", url: `data:image/png;base64,${image.data}` },
+          { type: "text", text: "second", text_elements: [] },
+          { type: "image", url: `data:image/png;base64,${image.data}` },
+        ],
+        clientUserMessageId: "openclaw:turn-1:steer:1",
+      },
+      steerRequestOptions,
+    );
   });
 
   it("rejects later steering behind a failed batch", async () => {
