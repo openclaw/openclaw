@@ -23,7 +23,7 @@ export async function repairAppGatewayInstall(json?: boolean): Promise<boolean> 
     await import("../../daemon/service.js");
   const { stdout, warnings, emit, fail } = createDaemonInstallActionContext(json);
   try {
-    if (!(await restoreAppGatewayLauncher(process.env))) {
+    if (!(await restoreAppGatewayLauncher(process.env, "install"))) {
       return false;
     }
   } catch (error) {

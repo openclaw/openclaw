@@ -363,8 +363,12 @@ function guardGatewayServiceMutation<
   };
 }
 
-export async function restoreAppGatewayLauncher(env: GatewayServiceEnv): Promise<boolean> {
-  const repair = process.platform === "darwin" && (await prepareAppLauncherRepair(env));
+export async function restoreAppGatewayLauncher(
+  env: GatewayServiceEnv,
+  action: "install" | "publish",
+): Promise<boolean> {
+  const repair =
+    process.platform === "darwin" && (await prepareAppLauncherRepair(env, action === "install"));
   if (!repair) {
     return false;
   }

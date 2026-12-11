@@ -653,40 +653,62 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
   };
 }
 
-export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
+export async function prepareAppLauncherRepair(env: GatewayServiceEnv, retryActivation: boolean) {
   const { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } =
     await import("../infra/git-release-paths.js");
-  const launcher = path.join(resolveGitReleasePrefix(env), GIT_RELEASE_LAUNCHER);
+  const prefix = resolveGitReleasePrefix(env);
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   if (!(await isManagedReleaseLauncher(launcher, env))) {
     return;
   }
   const agent = await captureManagedGatewayLaunchAgent(env, false);
-  if (!agent || !agent.packagedRoot) {
+  if (!agent || (agent.resident && !retryActivation)) {
     return;
   }
+  const root = agent.packagedRoot || path.join(prefix, "openclaw");
   const { readInstallOwner } = await import("../infra/install-owner.js");
-  if ((await readInstallOwner(agent.packagedRoot))?.owner !== "macos-app") {
+  if ((await readInstallOwner(root))?.owner !== "macos-app") {
     return;
   }
-  const { resolveStateDir } = await import("../config/paths.js");
+  const { resolveConfigPath, resolveStateDir } = await import("../config/paths.js");
   const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
   const { isPathInside } = await import("../infra/path-guards.js");
+  const serviceEnv: GatewayServiceEnv = {
+    ...mergeGatewayServiceEnv(env, agent.command),
+    OPENCLAW_LAUNCHD_LABEL: agent.label,
+  };
   const state = await fs.realpath(resolveStateDir(env));
-  const serviceState = await fs.realpath(
-    resolveStateDir(mergeGatewayServiceEnv(env, agent.command)),
-  );
-  if (serviceState !== state || !isPathInside(state, await fs.realpath(agent.oldEntry))) {
+  const serviceState = await fs.realpath(resolveStateDir(serviceEnv));
+  if (
+    serviceState !== state ||
+    !isPathInside(state, await fs.realpath(agent.resident ? root : agent.oldEntry))
+  ) {
     throw new Error(
       "The Gateway service belongs to another installation. Run openclaw gateway status --deep to find its location.",
     );
+  }
+  const differentConfig = resolveConfigPath(serviceEnv) !== resolveConfigPath(env);
+  if (agent.resident && !differentConfig) {
+    const { launchAgentNeedsReloadSync } = await import("./launchd-runtime.js");
+    if (!launchAgentNeedsReloadSync(env)) {
+      return;
+    }
   }
   const programArguments = agent.argv.with(agent.gateway - 1, launcher);
   const repaired = { ...agent.command, programArguments };
   return async () => {
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
-    const scope = { kind: "gateway", env } as const;
-    const expected = readDaemonRuntimePin(scope, repaired, agent.command);
+    let scope = { kind: "gateway" as const, env: serviceEnv };
+    let expected = readDaemonRuntimePin(scope, repaired, agent.command);
+    if (differentConfig && !expected.stored) {
+      scope = { kind: "gateway", env };
+      expected = readDaemonRuntimePin(scope, repaired, agent.command);
+    }
+    if (agent.resident) {
+      await agent.publication.assertCurrent();
+      return;
+    }
     await withGatewayServiceInstallationRecovery(
       () => agent.publish(programArguments),
       agent.publication.restore,

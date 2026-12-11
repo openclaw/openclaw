@@ -10,6 +10,11 @@ import {
 } from "../daemon/launchd-plist.js";
 import { resolveLaunchAgentPlistPath } from "../daemon/launchd-service-files.js";
 import * as launchdSystem from "../daemon/launchd-system.js";
+import {
+  commitDaemonRuntimePin,
+  readDaemonRuntimePin,
+  withDaemonRuntimePinMigration,
+} from "../daemon/runtime-pin-state.js";
 import * as supervision from "../infra/gateway-supervision.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
@@ -190,12 +195,22 @@ it.runIf(process.platform === "darwin")(
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_CONFIG_PATH: path.join(stateDir, "custom.json"),
     };
+    const pin = { runtime: "node", path: "/usr/bin/node" } as const;
+    const programArguments = [pin.path, direct, "gateway"];
+    const scope = { kind: "gateway", env: { ...env, ...environment } } as const;
+    await withDaemonRuntimePinMigration(scope.env, () => {
+      commitDaemonRuntimePin(
+        scope,
+        { expected: readDaemonRuntimePin(scope, null), pin },
+        { programArguments },
+      );
+    });
     await fs.mkdir(path.dirname(plistPath), { recursive: true });
     await fs.writeFile(
       plistPath,
       buildLaunchAgentPlist({
         label: env.OPENCLAW_LAUNCHD_LABEL!,
-        programArguments: ["/usr/bin/node", direct, "gateway"],
+        programArguments,
         environment,
         stdoutPath: "/dev/null",
         stderrPath: "/dev/null",
@@ -203,10 +218,16 @@ it.runIf(process.platform === "darwin")(
     );
     await expect(publishAppRelease(env)).resolves.toEqual(trial);
     expect(await readTrial(prefix)).toEqual(trial);
-    await expect(readLaunchAgentProgramArgumentsFromFile(plistPath)).resolves.toMatchObject({
+    const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
+    expect(saved).toMatchObject({
       programArguments: ["/usr/bin/node", launcher, "gateway"],
       environment,
     });
+    expect(readDaemonRuntimePin(scope, saved).pin).toEqual(pin);
+    const staged = await fs.readFile(plistPath);
+    const { restoreAppGatewayLauncher } = await import("../daemon/service.js");
+    await expect(restoreAppGatewayLauncher(env, "install")).resolves.toBe(true);
+    expect(await fs.readFile(plistPath)).toEqual(staged);
   },
 );
 
