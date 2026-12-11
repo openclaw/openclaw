@@ -114,7 +114,7 @@ describe("chat composer sizing", () => {
       draftHeight = 180;
       inputDraft(container, "A long draft\n".repeat(10));
       expect(textarea.style.height).toBe("150px");
-      expect(observed.mock.calls).toEqual([["before-resize"], ["composer-layout"]]);
+      expect(observed.mock.calls).toEqual([["before-resize"], ["composer-resized"]]);
       expect(thread.scrollTop).toBe(scrollTop);
     },
   );

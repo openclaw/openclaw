@@ -575,7 +575,7 @@ export class TranscriptReadingPosition {
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    this.host.viewport.write(element, target, "maintenance");
+    this.host.viewport.write(element, target, "maintenance", "instant");
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.syncNativeOffset?.();
   }

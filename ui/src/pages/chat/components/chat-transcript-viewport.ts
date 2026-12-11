@@ -54,17 +54,22 @@ export class TranscriptViewport {
 
   constructor(private readonly afterCommit: (effect: () => void) => void) {}
 
-  /** The only writer of the transcript's scrollTop. Unsourced writes are published by their caller. */
+  /**
+   * The only writer of the transcript's scrollTop. Sourced writes are recorded here;
+   * unsourced corrections publish their own resize receipt.
+   */
   write(
     element: HTMLElement,
     top: number,
     source?: TranscriptWriteSource,
-    behavior: ScrollBehavior = "instant",
+    behavior?: ScrollBehavior,
   ): void {
     const before = element.scrollTop;
-    element.scrollTo({ top, behavior });
     if (source) {
+      element.scrollTo({ top, behavior });
       this.recordWrite?.(before, element.scrollTop, source);
+    } else {
+      element.scrollTop = top;
     }
   }
 

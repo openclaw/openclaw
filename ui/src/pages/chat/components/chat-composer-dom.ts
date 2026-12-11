@@ -419,7 +419,7 @@ export function adjustTextareaHeight(
   // Once capped, the textarea can perturb the sibling transcript without
   // resizing its viewport; the transcript owner keeps its end synchronously.
   if (thread) {
-    publishTranscriptScroll(thread, { type: "composer-layout", changed: true });
+    publishTranscriptScroll(thread, { type: "composer-resized" });
   }
 }
 

@@ -5,8 +5,11 @@ import type { ChatScrollToEndOptions } from "../scroll.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
+  captureChatSessionScrollPosition,
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
+  readTranscriptViewport,
+  type TranscriptViewportMeasurement,
   subscribeTranscriptScroll,
   type TranscriptScrollObservation,
 } from "./chat-transcript-scroll-events.ts";
@@ -307,6 +310,7 @@ export function observeTranscriptOffset(
     }
   };
   owner.endAnchor.recordWrite = recordWrite;
+  let composerResize: TranscriptViewportMeasurement | null = null;
   const stopCorrections = element
     ? subscribeTranscriptScroll(element, (observation) => {
         if (observation.type === "composer-input") {
@@ -315,9 +319,29 @@ export function observeTranscriptOffset(
           owner.onComposerLayout(observation.changed);
         } else if (observation.type === "before-resize") {
           owner.onComposerLayout(true);
-          // A measured composer resize keeps an end reader at the end regardless of follow policy.
-          owner.endAnchor.recordViewport(element);
-          owner.endAnchor.invalidateComposerResize(true);
+          composerResize = readTranscriptViewport(element);
+        } else if (observation.type === "composer-resized" && composerResize) {
+          // A capped composer can perturb the transcript without resizing its viewport.
+          // Keep an end reader at the end synchronously, before the browser paints.
+          const previous = composerResize;
+          composerResize = null;
+          const atEnd = captureChatSessionScrollPosition(previous).anchorToEnd;
+          if (atEnd) {
+            owner.endAnchor.write(element, element.scrollHeight);
+          }
+          const viewport = readTranscriptViewport(element);
+          if (
+            viewport.clientHeight !== previous.clientHeight ||
+            viewport.scrollTop !== previous.scrollTop
+          ) {
+            publish({
+              type: "resize",
+              viewport,
+              ...(atEnd && previous.scrollTop !== viewport.scrollTop
+                ? { scrollCorrection: { before: previous.scrollTop, after: viewport.scrollTop } }
+                : {}),
+            });
+          }
         } else if (observation.type === "resize" && observation.scrollCorrection) {
           const { before, after } = observation.scrollCorrection;
           recordProgrammaticScroll(before, after);

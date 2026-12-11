@@ -31,6 +31,7 @@ export type TranscriptScrollObservation =
   | { type: "composer-input" }
   | { type: "composer-layout"; changed: boolean }
   | { type: "before-resize" }
+  | { type: "composer-resized" }
   | {
       type: "resize";
       viewport: TranscriptViewportMeasurement;
