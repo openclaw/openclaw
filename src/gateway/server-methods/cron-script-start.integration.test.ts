@@ -313,6 +313,17 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               },
             },
           });
+          await rpc(reduced, "cron.update", {
+            id: condition.id,
+            patch: {
+              payload: {
+                kind: "agentTurn",
+                toolsAllow: ["Sessions_History"],
+                toolsAllowExact: true,
+              },
+              trigger: { script: "return {fire:false}" },
+            },
+          });
           await cron.run(ordinary.id, "force");
           expect((await cron.readJob(ordinary.id))?.state.lastRunStatus).toBe("ok");
           expect(effects.mock.calls).toEqual([["probe"], ["sessions_history"]]);

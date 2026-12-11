@@ -11,6 +11,7 @@ import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime
 import {
   createTrustedCronScheduledToolPolicy,
   normalizeCronScheduledToolCallerOrigin,
+  findCronPinnedExecGrantIndex,
   resolveCronScheduledToolPolicy,
   type CronScheduledToolPolicy,
 } from "../scheduled-tool-policy.js";
@@ -465,9 +466,10 @@ function reconcileToolsAllowExecTarget(params: {
     return;
   }
   const toolsAllow = job.payload.toolsAllow;
-  const execIndex = toolsAllow.indexOf("exec");
-  // A wildcard cap carries the creator's exec pin like an explicit exec grant.
-  const grantIndex = execIndex === -1 && toolsAllow.includes("*") ? 0 : execIndex;
+  const grantIndex = findCronPinnedExecGrantIndex(
+    toolsAllow,
+    job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true,
+  );
   if (params.toolsAllowExecTarget && grantIndex !== -1) {
     job.toolsAllowExecTarget = structuredClone(params.toolsAllowExecTarget);
     job.toolsAllowExecTargetRequirement = {
