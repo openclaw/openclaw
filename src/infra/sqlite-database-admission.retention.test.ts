@@ -16,6 +16,7 @@ import { runPostgresTransactionSync } from "./postgres-sync/transaction.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import type { PostgresSqlConnection } from "./sql-connection.js";
 import { readSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
+import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import {
   admitSqliteDatabaseFactValue,
@@ -140,6 +141,20 @@ function recordsFor(location: string) {
   return captureAdmissions().filter((record) => record.location === location);
 }
 
+it("reuses a live generation when the descriptor owner retains it again", () => {
+  using fixture = databaseFixture("sqlite-retain-same-descriptor-");
+  const [before] = recordsFor(fixture.location);
+  const opened = fstatSync(before!.descriptor, { bigint: true });
+  const vector = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+  const retained = sqliteDatabaseAdmissionState.registry.retainDescriptor(
+    fixture.location,
+    before!.descriptor,
+    opened,
+  );
+  expect(retained.generation).toBe(before!.generation);
+  expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)).toBe(vector);
+});
+
 it("worker release leaves unrelated receipt scopes unvisited", () => {
   using affected = databaseFixture("sqlite-release-affected-");
   using unrelated = databaseFixture("sqlite-release-unrelated-");
@@ -152,7 +167,7 @@ it("worker release leaves unrelated receipt scopes unvisited", () => {
   const owner = 123456;
   const references = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(owner, references);
+  record.references = new Map(record.references).set(owner, references);
   Atomics.store(record.writerDiagnostic, 1, owner + 1);
   registry.publish(record);
   const stale = structuredClone(registry.capture());
@@ -282,8 +297,9 @@ it("retires the final closed handle's facts while preserving open siblings and d
     using open = vi.spyOn(fs, "openSync");
     using read = vi.spyOn(fs, "readFileSync");
     using lstat = vi.spyOn(fs, "lstatSync");
+    expect(retainPreparedLocation(location)).toBe(false);
     expect(retainPreparedLocation(location, original.physicalIdentity)).toBe(true);
-    expect(retainPreparedLocation(location, original.physicalIdentity)).toBe(true);
+    expect(retainPreparedLocation(location, "recorded")).toBe(true);
     expect(recordsFor(location)[0]?.generationId).toBe(original.generationId);
     expect(recordsFor(location)[0]?.descriptor).toBe(original.descriptor);
     for (const probe of [stat, fstat, realpath, open, read, lstat]) {
@@ -804,9 +820,18 @@ it("prepared facts follow a worker whose snapshot predates the host seed", () =>
     "worker-publication",
   );
   worker.publish(workerRecord);
-  installAdmissions(worker.capture());
+  const [before] = recordsFor(location);
+  const incoming = structuredClone(worker.capture());
+  installAdmissions(incoming);
   expect(getFact(database, schemaKey)).toBe("worker replacement");
   expect(read()).toBe("worker replacement");
+  const [after] = recordsFor(location);
+  expect(before!.facts.get(schemaKey.name)?.value).toBe("host seed");
+  expect(after!.references).toBe(before!.references);
+  expect(after!.writeScopes).toBe(before!.writeScopes);
+  const vector = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+  installAdmissions(incoming);
+  expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)).toBe(vector);
 });
 
 it.each([

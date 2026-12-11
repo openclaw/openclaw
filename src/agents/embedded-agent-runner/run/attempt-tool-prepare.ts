@@ -154,7 +154,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       trigger: attempt.trigger,
       // Only restore discovery for a pinned plugin plan. Its catalog is built after the
       // ordinary flush policy projection, from that plan's writers and lookup tools alone.
-      memoryFlushToolSearch: attempt.memoryFlushPin?.needsDispatcher,
+      memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
@@ -596,6 +596,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
+          fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: attempt.config,
           agentId: params.setup.sessionAgentId,

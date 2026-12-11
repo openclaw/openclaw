@@ -7,6 +7,7 @@ import {
   PreparedModelRuntimeOwnerNotPublishedError,
 } from "../agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { requireKnownModelProvider } from "../commands/models/shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -15,6 +16,8 @@ import {
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
 import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
+import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -331,6 +334,59 @@ describe("config model validation with provider runtime", () => {
       expect(result).toEqual({ refsChecked: 4, refsTotal: 4, errors: [] });
     });
   });
+
+  it.each([
+    ["on", true],
+    ["off by default", false],
+  ] as const)(
+    "leaves a harness-owned model id to its harness plugin only when it is on (%s), and refuses provider typos",
+    async (_state, enabled) => {
+      await withProviderFixtures(async ({ config, state, imported }) => {
+        const bundled = state.path("bundled");
+        const harness = writePlugin({
+          id: "harness-fixture",
+          dir: path.join(bundled, "harness-fixture"),
+          filename: "index.cjs",
+          body: `require("node:fs").writeFileSync(${JSON.stringify(state.path("acp-fixture.imported"))}, "loaded");
+module.exports = { id: "harness-fixture", register() {} };`,
+        });
+        writeFixtureJsonSync(path.join(harness.dir, "openclaw.plugin.json"), {
+          id: "harness-fixture",
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+          activation: { onAgentHarnesses: ["acp-fixture"] },
+        });
+        config.plugins!.allow = [];
+        if (enabled) {
+          config.plugins!.entries!["harness-fixture"] = { enabled: true };
+        }
+        const check = (model: string) =>
+          checkTouchedTextModelRefs({
+            config: {
+              ...structuredClone(config),
+              agents: { ...config.agents, defaults: { ...config.agents!.defaults, model } },
+            },
+            touchedPaths: [["agents", "defaults", "model"]],
+          });
+
+        await withEnvAsync(
+          { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
+          async () => {
+            clearPluginMetadataLifecycleCaches();
+            expect((await check("acp-fixture/any-model")).errors).toHaveLength(enabled ? 0 : 1);
+            const models = () =>
+              requireKnownModelProvider(config, { provider: "acp-fixture", model: "any-model" });
+            if (enabled) {
+              expect(models().status).toBe("uncatalogued-provider");
+            } else {
+              expect(models).toThrow('Unknown model provider "acp-fixture"');
+            }
+            expect(imported("acp-fixture")).toBe(false);
+            expect((await check("pin-alpha/typo-model")).errors).toHaveLength(1);
+          },
+        );
+      });
+    },
+  );
 
   it("publishes the candidate config before provider plugins register", async () => {
     await withProviderFixtures(async ({ config, state }) => {

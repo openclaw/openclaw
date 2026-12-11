@@ -22,8 +22,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
-  /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
-  memoryFlushToolSearch?: boolean;
+  /** Restore only the restricted catalog of a memory flush on its source's dispatcher pin. */
+  memoryFlushDispatcher?: "tool-search" | "code-mode";
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
@@ -54,7 +54,7 @@ export function selectAgentToolSurfaceRuntimeConfig(
   return { runtimeConfig, selectedToolConfig };
 }
 
-const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 8_000;
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
 const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
@@ -137,7 +137,9 @@ export function applyAgentToolSurfaceCatalog({
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  const directToolNames = ["message", "progress_card"];
+  // Code Mode updates the card from the same exec cell that does the work; a separate
+  // top-level progress_card call costs a whole model request.
+  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
   if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
     // A fixed session inventory can include a refused executor. Do not promote its schema.
     if (

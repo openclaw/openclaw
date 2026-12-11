@@ -8,6 +8,7 @@ import {
 } from "../render-github-release-notes.mts";
 import { getChangedPathFacts } from "./changed-path-facts.mjs";
 import { canonicalMainCommitMatches, cherryPickOrigins } from "./release-changelog-baseline.mts";
+import { assertCompleteReleaseRange, fetchCompleteReleaseRange } from "./release-git-history.mjs";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
@@ -60,7 +61,10 @@ export function validateStableCarry({
   targetSha,
   previous,
   record,
-}: Record<"rootDir" | "tag" | "targetSha" | "previous" | "record", string>): string[] {
+  fetchHistory,
+}: Record<"rootDir" | "tag" | "targetSha" | "previous" | "record", string> & {
+  fetchHistory?: boolean;
+}): string[] {
   const git = (args: string[], env?: NodeJS.ProcessEnv) =>
     execFileSync("git", args, {
       cwd: rootDir,
@@ -68,8 +72,22 @@ export function validateStableCarry({
       env,
       maxBuffer: 128 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: args[0] === "fetch" ? 120_000 : undefined,
     });
-  const baseline = "refs/tags/" + previous;
+  const baseline = git(["rev-parse", "--verify", "refs/tags/" + previous + "^{commit}"]).trim();
+  if (fetchHistory) {
+    // Pin both ends before fetching; an npm selector tag must not be re-read
+    // between the initial evidence check and the patch comparison.
+    const candidate = git([
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      targetSha + "^{commit}",
+    ]).trim();
+    fetchCompleteReleaseRange((...args) => git(args), baseline, candidate);
+  } else {
+    assertCompleteReleaseRange((...args) => git(args), baseline + "..." + targetSha);
+  }
   const history = (range: string) => {
     const entries = git([
       "log",

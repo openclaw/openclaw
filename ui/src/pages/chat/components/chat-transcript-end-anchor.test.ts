@@ -111,3 +111,13 @@ it("retires pending maintenance when the reader takes over", () => {
   expect(readContent).not.toHaveBeenCalled();
   expect(element.scrollTop).toBe(200);
 });
+
+it("holds the end it captured until reconciliation follows the grown range", () => {
+  const { element, anchor, resize } = fixture();
+  anchor.capture(element);
+  resize(300);
+  expect(anchor.holdsEnd(element)).toBe(true);
+  const follow = vi.fn();
+  anchor.reconcile(element, true, false, follow);
+  expect(follow).toHaveBeenCalledOnce();
+});

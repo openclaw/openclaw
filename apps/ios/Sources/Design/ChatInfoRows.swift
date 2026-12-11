@@ -45,15 +45,9 @@ struct ChatInfoSection<Trailing: View, Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // The link rides on the title's baseline without changing the header's height.
-            Text(self.title).font(OpenClawType.footnoteSemiBold).foregroundStyle(OpenClawBrand.textSecondary)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) { self.trailing() }
-                .padding(.horizontal, 16)
+        ChatSection(self.title, trailing: self.trailing) {
             self.content().frame(maxWidth: .infinity, alignment: .leading)
-                .background(OpenClawBrand.surfaceRaised, in: .rect(cornerRadius: 24))
+                .chatSectionSurface(OpenClawBrand.surfaceRaised)
         }
     }
 }

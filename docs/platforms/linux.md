@@ -132,9 +132,20 @@ Global shortcuts are available on X11. On Wayland, use the tray's **Quick Chat**
 entry when your desktop provides a tray host; global shortcuts are unavailable.
 Tray access is a shortcut fallback, not a native Wayland compatibility guarantee.
 
-The shell does not grant microphone capture to its embedded WebKitGTK WebView,
-so `getUserMedia` is expected to fail there. Open the Gateway's Control UI in a
-regular browser for [Talk mode](/nodes/talk).
+The Linux companion asks before allowing microphone capture in a Gateway
+dashboard. Choose **Allow** in the native **Microphone access** dialog to use
+voice input, or **Deny** to keep capture blocked.
+The dialog identifies the requesting Gateway origin. Pending requests are
+cancelled when the dashboard navigates or closes. Camera and screen capture
+are not granted by this microphone prompt; embedded reading tabs and widgets
+do not receive it. Browser secure-context requirements still apply: use HTTPS
+or a loopback Gateway address.
+
+[Talk mode](/nodes/talk) over the WebRTC transport requires WebRTC support in the
+system WebKitGTK runtime. Gateway relay and provider WebSocket use Web Audio
+for microphone input and require a compatible provider. To use the WebRTC
+transport on a runtime without `RTCPeerConnection`, open the Gateway dashboard
+in a WebRTC-capable browser.
 
 The desktop connects as a Gateway operator and uses the local CLI to share this
 computer's desktop with its Primary Gateway. Its app-owned node exposes desktop
@@ -503,6 +514,8 @@ and its reply.
 If the connection drops before Quick Chat confirms your send, it keeps your
 draft. If the queued message was canceled in another window, press Send after
 reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+If the message had already started and was then stopped, pressing Send recovers
+the stopped reply and clears the draft without starting another turn.
 
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
@@ -510,6 +523,10 @@ nothing to stop. It does not start a new reply. If the acknowledgment is lost
 while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
 targets only that reply, not a newer turn. This also applies if the reply already
 shows **Interrupted** when you first type `/stop` after reconnecting.
+In a fresh Quick Chat window with no known reply, an unchanged stop retry reuses
+the original receipt while the same Gateway retains it, rather than stopping a
+newer dashboard reply. This recovery does not survive a Gateway restart or
+receipt-cache expiry.
 If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
@@ -533,7 +550,9 @@ reports that the reply failed, Quick Chat shows the error and keeps your next dr
 The CLI remains the simplest option for a headless server or VPS. Use a manual
 SSH tunnel when connecting without the Linux desktop companion:
 
-1. Install Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+.
+1. Install [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
+   WAL-reset-safe linked SQLite library. Node 26 is recommended. For security,
+   Node 24.22.1+ on 24.x or Node 26.12.1+ is strongly recommended.
 2. On npm 12 or npm 11.16+, run `npm i -g openclaw@latest --allow-scripts=openclaw`. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 3. `openclaw onboard --install-daemon`
 4. From your laptop: `ssh -N -L 18789:127.0.0.1:18789 <user>@<host>`

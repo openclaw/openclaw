@@ -4,6 +4,12 @@ import OpenClawProtocol
 /// Pure grouping/filtering shared by the Apple sessions sidebars. Kept UI-free
 /// so pin/search/ordering rules stay unit-testable across macOS and iOS.
 public enum ChatSessionSidebarModel {
+    static func isSidebarRun(_ key: String) -> Bool {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = key.split(separator: ":")
+        return key.hasPrefix("subagent:") || (parts.count >= 4 && parts[0] == "agent" && parts[2] == "subagent")
+    }
+
     enum ActivityKind: Equatable, Sendable {
         case attention, running, queued, failed, finished, idle, unknown
     }
@@ -477,10 +483,11 @@ public enum ChatSessionSidebarModel {
         }
         var session = scopedSessions[index]
         let candidate = OpenClawChatSessionObserverDigest(digest)
-        let activeRunIds = self.normalizedActiveRunIds(session.activeRunIds)
         guard self.isRunning(session),
               let runId = ChatPayloadDecoding.trimmedNonEmptyString(candidate.runId),
-              activeRunIds.contains(runId)
+              session.activeRunIds?.contains(where: {
+                  ChatPayloadDecoding.trimmedNonEmptyString($0) == runId
+              }) == true
         else { return scopedSessions }
 
         if let previous = session.observerDigest,

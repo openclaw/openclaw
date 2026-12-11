@@ -89,6 +89,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "node_modules/katex/src/symbols.ts":
+      return "markdown-math-symbols";
     case "ui/src/components/markdown-math.runtime.ts":
     case "ui/src/components/markdown-math-sanitizer.ts":
       return MARKDOWN_MATH_CHUNK;

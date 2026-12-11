@@ -160,6 +160,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                           agentId: targetAgentId,
                           sessionKey: params.sessionKey,
                           operatorAuthority,
+                          permissionSelectionSessionId: sessionTarget.sessionId,
                           gatewayContextResolver: resolveGatewayContext,
                         },
                         () =>
