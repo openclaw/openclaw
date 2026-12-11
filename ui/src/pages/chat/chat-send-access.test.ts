@@ -48,10 +48,11 @@ it.each<{
   expected: CyberAccessProgram;
 }>([
   { selected: "daybreak_blue", programs: ["standard"], expected: "standard" },
-  { selected: "standard", programs: ["daybreak_red"], expected: "daybreak_red" },
+  { selected: "daybreak_red", programs: ["standard", "daybreak_blue"], expected: "daybreak_blue" },
+  { selected: "daybreak_blue", programs: ["standard", "daybreak_red"], expected: "standard" },
   { programs: ["standard"], expected: "standard" },
 ])(
-  "repairs $selected Access before sending on $programs",
+  "downgrades $selected Access before sending on $programs",
   async ({ selected, programs, expected }) => {
     const row = {
       ...sessionRow(),
@@ -92,6 +93,38 @@ it.each<{
     expect(calls.map(([method]) => method)).toEqual(["sessions.patch", "chat.send"]);
     expect(calls[0]?.[1]).toMatchObject({ key: row.key, cyberAccessProgram: expected });
     expect(findChatSendPayload(host)).toMatchObject({ message: "Complete this task" });
+  },
+);
+
+it.each(["standard", "daybreak_blue"] as const)(
+  "never escalates %s to daybreak_red before sending on a Red-only model",
+  async (selected) => {
+    const row = {
+      ...sessionRow(),
+      sessionId: "access-no-escalate",
+      modelProvider: "openai",
+      model: "sample-cyber",
+      cyberAccessProgram: selected,
+    };
+    const host = makeChatHost({
+      chatMessage: "Do not escalate",
+      currentSessionId: row.sessionId,
+      sessionsResult: sessions(row),
+      chatModelCatalog: [
+        {
+          id: row.model,
+          provider: row.modelProvider,
+          name: "Sample cyber",
+          available: true,
+          availableAccessPrograms: { cyber: ["daybreak_red"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+      requestHandlers: sendStarted,
+    });
+    await handleSendChat(host);
+    expect(requestCalls(host.request, "sessions.patch")).toHaveLength(0);
+    expect(findChatSendPayload(host)).toMatchObject({ message: "Do not escalate" });
   },
 );
 

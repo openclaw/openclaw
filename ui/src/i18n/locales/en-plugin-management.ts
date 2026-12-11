@@ -278,7 +278,6 @@ const enPluginManagement = {
           description: "OpenClaw couldn’t read the reference for this credential.",
         },
       },
-      unresolvedTitle: "Secret reference unresolved",
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
       invalidStored:
@@ -429,8 +428,6 @@ const enPluginManagement = {
     featuredTitle: "Featured",
     exploreTitle: "Explore plugins",
     loadingDiscovery: "Loading plugins…",
-    loadMore: "Load more",
-    loadingMore: "Loading more…",
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
