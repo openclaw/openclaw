@@ -484,6 +484,13 @@ it("copies whole saved rows on the first import and leaves published rows alone 
 
 it.each([
   ["The Orchard committee met on the second of March, 2022.", "2022-03-02", "2022-03-02"],
+  [
+    "The Orchard committee met on the second of March, 2022.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+  ],
+  ["The Orchard committee met after the second of March, 2022.", "2022-03-02", undefined],
   ["Le comité Orchard s’est réuni le 2 mars 2022.", "2022-03-02", "2022-03-02"],
   ["The Orchard committee met on the last Friday of March 2022.", "2022-03-25", undefined],
   ["The Orchard committee meets at noon.", "2022-03-02", undefined],
@@ -492,7 +499,7 @@ it.each([
   ["The Orchard committee met on the last Friday of March 2022.", undefined, undefined],
 ] as const)(
   "retains the cited words and reports an unresolved date when needed: %s / %s",
-  async (quote, proposed, expected) => {
+  async (quote, proposed, expected, body = quote) => {
     const { f, work, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
     const excerpt = `A separate event took place on March 2, 2022.\n${quote}`;
     await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
@@ -505,7 +512,7 @@ it.each([
         items: [
           {
             kind: "event",
-            text: quote,
+            text: body,
             date_clause: quote,
             ...(proposed && { occurred_at: proposed }),
           },
@@ -519,6 +526,7 @@ it.each([
       metadataView: "full",
       includeEvidence: true,
     });
+    expect(view.record.body.trim()).toBe(body);
     expect(view.record.metadata.occurred_at).toBe(expected);
     expect(view.evidence[0]).toMatchObject({ verified: true, excerpt: quote });
     expect(work.report().includes("date was unresolved")).toBe(expected === undefined);

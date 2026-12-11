@@ -116,9 +116,11 @@ const monthWords = [
 const monthName = monthWords
   .map((word) => (word.length === 3 ? word : word.slice(0, 3) + "(?:" + word.slice(3) + ")?"))
   .join("|");
-const datePattern =
+const datePattern = (worded?: string) =>
   String.raw`(?<![\p{L}\p{N}_-])(?:(?<qualifier>in the year|the year|year|as of|on|in|at|during|since|before|after|until|from|by)\s+)?` +
-  String.raw`(?:(?<iso>\d{4}-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)|` +
+  "(?:" +
+  (worded ? String.raw`(?:the\s+)?(?<worded>${worded})|` : "") +
+  String.raw`(?<iso>\d{4}-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)|` +
   String.raw`(?:(?<dayFirst>\d{1,2})(?:st|nd|rd|th)?\s+(?<monthLast>${monthName})\.?|(?<monthFirst>${monthName})\.?(?:\s+(?<dayLast>\d{1,2})(?:st|nd|rd|th)?,?)?)\s+(?<calendarYear>\d{4})|(?<year>\d{4}))(?![\p{L}\p{N}_-])`;
 
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
@@ -144,7 +146,7 @@ type DateMention = {
   end: number;
 };
 
-type CalendarWords = { day: string; pattern: string };
+type CalendarWords = { day: string; alternatives: string };
 
 async function readWordedCalendarDays(quote: string): Promise<CalendarWords | undefined> {
   const { ar, de, en, es, fi, fr, id, it, ja, nl, pt, ru, sv, uk, vi, zh } =
@@ -187,10 +189,7 @@ async function readWordedCalendarDays(quote: string): Promise<CalendarWords | un
     .toSorted((a, b) => b.length - a.length)
     .map(escapeRegExp)
     .join("|");
-  return {
-    day,
-    pattern: String.raw`(?<![\p{L}\p{N}_-])(?<worded>${names})(?![\p{L}\p{N}_-])|${datePattern}`,
-  };
+  return { day, alternatives: names };
 }
 
 export async function workspaceImportClaimDates(claims: MemoryImportClaim[], excerpt: string) {
@@ -223,8 +222,12 @@ export async function workspaceImportClaimDates(claims: MemoryImportClaim[], exc
 
 function dateMentions(text: string, calendar?: CalendarWords): DateMention[] {
   const dates: DateMention[] = [];
-  for (const match of text.matchAll(new RegExp(calendar?.pattern ?? datePattern, "giu"))) {
+  for (const match of text.matchAll(new RegExp(datePattern(calendar?.alternatives), "giu"))) {
     const g = match.groups!;
+    const qualifier = g.qualifier?.toLowerCase();
+    if (qualifier === "after" || qualifier === "before") {
+      continue;
+    }
     const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
     const role = (["due_at", "valid_from", "expires_at"] as const).find((key) =>
       dateRoles[key].test(prefix),
@@ -239,7 +242,7 @@ function dateMentions(text: string, calendar?: CalendarWords): DateMention[] {
         "-" +
         String(month).padStart(2, "0") +
         (day ? "-" + day.padStart(2, "0") : "");
-    } else if (!value && g.qualifier && !["on", "at"].includes(g.qualifier.toLowerCase())) {
+    } else if (!value && g.qualifier && qualifier !== "on" && qualifier !== "at") {
       value = g.year;
     }
     if (value && (isOccurrencePeriod(value) || validSourceDate(value))) {
