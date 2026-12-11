@@ -11,6 +11,7 @@ import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credentia
 import { getRuntimeAuthProfileStoreCredentialMutationToken } from "../agents/auth-profiles/mutation-lineage.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { failNextRuntimeAuthSnapshotPublication } from "../agents/auth-profiles/profile-mutations.test-support.js";
+import { upsertAuthProfileAsync } from "../agents/auth-profiles/profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   replaceRuntimeAuthProfileStoreSnapshots,
@@ -434,6 +435,74 @@ describe("secrets apply", () => {
     },
   );
 
+  it.each(["config", "shorthand", "agent", "shared"])(
+    "preserves an untouched %s env ref when providers share a credential",
+    async (surface) => {
+      const credential = "fake-shared-proxy-key";
+      const ref = { ...OPENAI_API_KEY_ENV_REF, id: "ANTHROPIC_API_KEY" };
+      const profile = { type: "api_key" as const, provider: "anthropic", keyRef: ref };
+      const otherDir = path.join(fixture.rootDir, "other-agent");
+      const config = {
+        agents: {
+          ownership: "explicit" as const,
+          entries: { main: {}, other: { agentDir: otherDir } },
+        },
+        models: {
+          providers: {
+            openai: createOpenAiProviderConfig(credential),
+            ...(surface === "config" || surface === "shorthand"
+              ? {
+                  anthropic: createOpenAiProviderConfig(
+                    surface === "config" ? ref : "${ANTHROPIC_API_KEY}",
+                  ),
+                }
+              : {}),
+          },
+        },
+      };
+      await writeConfig(config);
+      await writeProfiles({});
+      if (surface === "agent") {
+        await writeAgentStore(otherDir, { "anthropic:other": profile });
+      }
+      if (surface === "shared") {
+        saveAuthProfileStore(
+          createAuthProfileStoreFixture({ "anthropic:shared": profile }),
+          undefined,
+          { sharedStoreWrite: true, syncExternalCli: false },
+        );
+      }
+      fixture.env.ANTHROPIC_API_KEY = credential;
+      const source = `ANTHROPIC_API_KEY=${credential}\nUNRELATED=preserve-me\n`;
+      await fs.writeFile(fixture.envPath, `${source}GH_TOKEN=${credential}\n`);
+      const plan = createPlan({
+        targets: [
+          createOpenAiProviderTarget({
+            ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+          }),
+        ],
+      });
+      await apply(plan);
+      expect(await readText(fixture.envPath)).toBe(source);
+      await expect(
+        resolveSecretRefValue(ref, {
+          config: await readJsonFile(fixture.configPath),
+          env: parseDotEnv(await readText(fixture.envPath)),
+        }),
+      ).resolves.toBe(credential);
+      if (surface === "agent") {
+        expect((await readAuthStore({ ...fixture, agentDir: otherDir })).profiles).toEqual({
+          "anthropic:other": profile,
+        });
+      }
+      if (surface === "shared") {
+        expect(readPersistedSharedAuthProfileStoreRaw(fixture.env)).toMatchObject({
+          profiles: { "anthropic:shared": profile },
+        });
+      }
+    },
+  );
+
   it("scrubs an env ref overwritten at the same destination", async () => {
     const replacement = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };
     const plan = createPlan({
@@ -626,6 +695,24 @@ describe("secrets apply", () => {
     const runtime = getRuntimeAuthProfileStoreSnapshot(agentDir);
     expect(runtime?.profiles["openai:inherited"]).toEqual(shared.profiles["openai:inherited"]);
     expect(runtime?.profiles["openai:default"]).toBeUndefined();
+  });
+
+  it("preserves a profile saved during preflight and rejects the stale apply", async () => {
+    const agentDir = path.join(fixture.stateDir, "agents", "worker", "agent");
+    const profiles = { "openai:default": apiKey("original") };
+    await writeAgentStore(agentDir, profiles);
+    const credential = apiKey("concurrent");
+    prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(async () => {
+      await upsertAuthProfileAsync({ agentDir, profileId: "openai:second", credential });
+    });
+
+    await expect
+      .soft(apply(targetPlan(createAuthTarget("worker"))))
+      .rejects.toThrow("Saved account data changed");
+    expect((await readAuthStore({ ...fixture, agentDir })).profiles).toEqual({
+      ...profiles,
+      "openai:second": credential,
+    });
   });
 
   it("rolls back committed auth rows when runtime publication fails", async () => {
@@ -896,6 +983,7 @@ describe("secrets apply", () => {
   it.each(["valid", "config", "config-env", "state-env"])(
     "safely rewrites config and external env files (%s bytes)",
     async (encoding) => {
+      await writeProfiles({});
       const configDir = path.join(fixture.rootDir, "config");
       const configPath = path.join(configDir, "openclaw.json");
       const configEnvPath = path.join(configDir, ".env");

@@ -76,7 +76,7 @@ const enLogin = {
     failure: {
       rawError: "Show details",
       busy: {
-        title: "Gateway busy, retrying…",
+        title: "Gateway is busy",
         summary:
           "Couldn’t connect because the Gateway is busy. This page will retry automatically.",
         countdown: "Retrying in {seconds}s…",
@@ -203,6 +203,11 @@ const enLogin = {
           "Use HTTPS/Tailscale Serve, or open http://127.0.0.1:18789 on the computer running OpenClaw.",
         stepAvoidDisable:
           "Don’t use a remote HTTP URL. A token or password can’t replace browser device identity.",
+      },
+      remotePluginFrame: {
+        title: "Not available over remote access",
+        summary:
+          "This plugin page opens in an isolated frame that OpenClaw ID remote access can’t carry. Open it from the Gateway’s own address instead.",
       },
       origin: {
         title: "Browser origin not allowed",
