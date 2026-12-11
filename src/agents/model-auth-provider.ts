@@ -1,6 +1,7 @@
 /**
  * Ordered credential resolution for one provider request.
  */
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -39,6 +40,7 @@ import * as authConfig from "./model-auth-provider-config.js";
 import { resolveModelProviderAuthConfig } from "./model-auth-provider-route.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
 import {
+  OAUTH_ACCESS_HASH,
   assertProviderAuthSupportsHttp,
   ProviderAuthError,
   resolveDirectProviderCredentialMode,
@@ -290,7 +292,7 @@ export async function resolveApiKeyForProviderCore(input: {
     store: AuthProfileStore,
   ) => {
     const mode = resolved.profileType ?? credential?.type;
-    return authConfig.projectResolvedProfileAuth({
+    const auth = authConfig.projectResolvedProfileAuth({
       apiKey: resolved.apiKey,
       enabled: params.secretSentinels,
       profileId: resolvedProfileId,
@@ -299,6 +301,10 @@ export async function resolveApiKeyForProviderCore(input: {
       mode: mode ? authConfig.profileTypeToAuthMode(mode) : "api-key",
       authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
     });
+    if (resolved.credential?.type === "oauth" && resolved.credential.access) {
+      auth[OAUTH_ACCESS_HASH] = sha256Hex(resolved.credential.access);
+    }
+    return auth;
   };
 
   if (profileId) {
