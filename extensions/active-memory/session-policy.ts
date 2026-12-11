@@ -227,6 +227,20 @@ export function isEligibleInteractiveSession(ctx: {
   return Boolean(ctx.channelId && ctx.channelId.trim());
 }
 
+function accountScopedTelegramChatType(parts: string[]): ActiveMemoryChatType | undefined {
+  if (parts[0] !== "telegram" || parts.length < 4) {
+    return undefined;
+  }
+  const kind = parts[2];
+  if (kind === "direct" || kind === "dm") {
+    return "direct";
+  }
+  if ((kind === "group" || kind === "channel") && /^-\d+$/.test(parts[3] ?? "")) {
+    return kind;
+  }
+  return undefined;
+}
+
 export function resolveChatType(ctx: {
   sessionKey?: string;
   messageProvider?: string;
@@ -237,8 +251,15 @@ export function resolveChatType(ctx: {
   const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
   const sessionKey = (baseSessionKey ?? rawSessionKey)?.trim().toLowerCase();
   if (sessionKey) {
-    if (sessionKey.startsWith("agent:") && sessionKey.split(":")[2] === "explicit") {
-      return "explicit";
+    const agentSessionParts = sessionKey.split(":");
+    if (agentSessionParts[0] === "agent") {
+      if (agentSessionParts[2] === "explicit") {
+        return "explicit";
+      }
+      const scopedType = accountScopedTelegramChatType(agentSessionParts.slice(2));
+      if (scopedType) {
+        return scopedType;
+      }
     }
     if (sessionKey.includes(":group:")) {
       return "group";
@@ -250,7 +271,6 @@ export function resolveChatType(ctx: {
       return "direct";
     }
     const mainKey = ctx.mainKey?.trim().toLowerCase() || "main";
-    const agentSessionParts = sessionKey.split(":");
     if (
       agentSessionParts.length === 3 &&
       agentSessionParts[0] === "agent" &&
@@ -270,62 +290,71 @@ export function resolveChatType(ctx: {
   return undefined;
 }
 
-// Canonical peer keys end with <chatType>:<peerId...>, after optional channel
-// and account prefixes. Main sessions have no embedded peer; legacy dm is accepted.
-function resolveConversationId(ctx: {
+type ChatFilterContext = {
   sessionKey?: string;
+  channelId?: string;
   messageProvider?: string;
-}): string | undefined {
-  const rawSessionKey = ctx.sessionKey?.trim();
-  if (!rawSessionKey) {
-    return undefined;
-  }
-  // Strip generic threads while retaining provider-specific topics inside the peer id.
-  const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
-  const baseKey = (baseSessionKey ?? rawSessionKey).trim();
-  if (!baseKey) {
-    return undefined;
-  }
-  const parsed = parseAgentSessionKey(baseKey);
-  if (!parsed) {
-    return undefined;
-  }
-  const restParts = parsed.rest.split(":").filter(Boolean);
-  for (let index = 0; index < restParts.length - 1; index += 1) {
-    const token = restParts[index];
-    if (token === "direct" || token === "dm" || token === "group" || token === "channel") {
-      const tail = restParts
-        .slice(index + 1)
-        .join(":")
-        .trim();
-      return tail || undefined;
+};
+
+function resolveChatFilterIds(ctx: ChatFilterContext) {
+  const rawSessionKey = ctx.sessionKey?.trim().toLowerCase();
+  const { baseSessionKey, threadId: rawThreadId } = parseThreadSessionSuffix(rawSessionKey);
+  const baseKey = (baseSessionKey ?? rawSessionKey)?.trim();
+  const threadId = rawThreadId?.trim();
+  const parts = parseAgentSessionKey(baseKey)?.rest.split(":").filter(Boolean) ?? [];
+  const kindIndex = accountScopedTelegramChatType(parts)
+    ? 2
+    : parts.findIndex(
+        (part) => part === "direct" || part === "dm" || part === "group" || part === "channel",
+      );
+  const embeddedId =
+    kindIndex < 0
+      ? undefined
+      : parts
+          .slice(kindIndex + 1)
+          .join(":")
+          .trim();
+  const id = embeddedId || ctx.channelId?.trim().toLowerCase() || undefined;
+  const kind = embeddedId ? parts[kindIndex] : undefined;
+  const provider =
+    embeddedId && kindIndex > 0 ? parts[0] : ctx.messageProvider?.trim().toLowerCase();
+  const telegramDm = provider === "telegram" && (!kind || kind === "direct" || kind === "dm");
+  const dmUserId = telegramDm && id ? /^(\d+):topic:\d+$/.exec(id)?.[1] : undefined;
+  if (telegramDm && !dmUserId && threadId) {
+    const thread = /^(?:(\d+):)?(\d+)$/.exec(threadId);
+    const userId = thread?.[1] ?? id;
+    if (thread && userId && /^\d+$/.test(userId)) {
+      return {
+        id: `${userId}:topic:${thread[2]}`,
+        dmUserId: userId,
+        dmPeerId: embeddedId || undefined,
+      };
     }
   }
-  return undefined;
+  const forumGroupId =
+    id && provider === "telegram" && (!kind || kind === "group" || kind === "channel")
+      ? /^(-\d+):topic:\d+$/.exec(id)?.[1]
+      : undefined;
+  return { id, forumGroupId, dmUserId };
 }
 
 export function isAllowedChatId(
   config: ResolvedActiveRecallPluginConfig,
-  ctx: {
-    sessionKey?: string;
-    messageProvider?: string;
-    channelId?: string;
-  },
+  ctx: ChatFilterContext,
 ): boolean {
-  const hasAllowlist = config.allowedChatIds.length > 0;
-  const hasDenylist = config.deniedChatIds.length > 0;
-  if (!hasAllowlist && !hasDenylist) {
+  const { allowedChatIds, deniedChatIds } = config;
+  if (!allowedChatIds.length && !deniedChatIds.length) {
     return true;
   }
-  // dmScope=main direct sessions omit the peer id from the key. Fall back to
-  // the trusted hook chat id so allow/deny lists still apply.
-  const conversationId =
-    (resolveConversationId(ctx) ?? ctx.channelId?.trim())?.toLowerCase() || undefined;
-  if (hasAllowlist && (!conversationId || !config.allowedChatIds.includes(conversationId))) {
-    return false;
+  const { id, forumGroupId, dmUserId, dmPeerId } = resolveChatFilterIds(ctx);
+  if (!id) {
+    return allowedChatIds.length === 0;
   }
-  if (hasDenylist && conversationId && config.deniedChatIds.includes(conversationId)) {
-    return false;
-  }
-  return true;
+  return (
+    !deniedChatIds.some(
+      (entry) => entry === id || entry === forumGroupId || entry === dmUserId || entry === dmPeerId,
+    ) &&
+    (!allowedChatIds.length ||
+      allowedChatIds.some((entry) => entry === id || entry === forumGroupId))
+  );
 }

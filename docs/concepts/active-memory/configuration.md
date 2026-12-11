@@ -33,6 +33,12 @@ All active memory configuration lives under `plugins.entries.active-memory`.
 | `config.transcriptDir`       | `string`                                                                                             | Relative artifact directory under the plugin-owned per-agent transcript directory (default `"active-memory"`)                                                                                                         |
 | `config.modelFallback`       | `string`                                                                                             | Optional model used only as the last step in the [model fallback chain](/concepts/active-memory/tuning#model-fallback-policy)                                                                                         |
 
+Use bare Telegram IDs in either list, without `telegram:` or `telegram:group:`.
+Use `-1001234567890` for a forum group and all its topics, or
+`-1001234567890:topic:42` for one topic. In DMs, denying a user ID also
+denies their topics; an allowlist must name the DM topic itself. A matching
+denial always wins.
+
 Useful tuning fields:
 
 | Key                                | Type     | Meaning                                                                                                                                                                      |

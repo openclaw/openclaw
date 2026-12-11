@@ -186,11 +186,11 @@
     },
     "allowedChatIds": {
       "label": "Allowed Chat IDs",
-      "help": "Optional allowlist of resolved conversation IDs. A non-empty list narrows every targeted conversation, including direct messages and Remember across conversations. For advanced Active Memory with direct messages and selected groups, enable both types in allowedChatTypes and list both direct peer IDs and group IDs. With a non-empty list, sessions without a resolved conversation ID are skipped. Leave empty for no additional ID restriction."
+      "help": "Optional allowlist of resolved conversation IDs. A non-empty list narrows every targeted conversation, including direct messages and Remember across conversations. For advanced Active Memory with direct messages and selected groups, enable both types in allowedChatTypes and list both direct peer IDs and group IDs. With a non-empty list, sessions without a resolved conversation ID are skipped. Leave empty for no additional ID restriction. Use bare Telegram IDs (no telegram: prefix). A forum group ID allows all its topics; use <chatId>:topic:<topicId> for one forum or DM topic."
     },
     "deniedChatIds": {
       "label": "Denied Chat IDs",
-      "help": "Optional explicit denylist of chat/user IDs. Sessions whose resolved conversation id matches the list are skipped even when the chat type is allowed. Applied after allowedChatIds."
+      "help": "Optional explicit denylist of chat/user IDs. Sessions whose resolved conversation id matches the list are skipped even when the chat type is allowed. Use bare Telegram IDs (no telegram: prefix). Deny a forum group or DM user ID for all its topics, or <chatId>:topic:<topicId> for just one. A denial overrides any allowance."
     },
     "timeoutMs": {
       "label": "Timeout (ms)",
