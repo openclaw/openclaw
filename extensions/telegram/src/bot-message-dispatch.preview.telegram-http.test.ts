@@ -8,6 +8,7 @@ import {
   createTelegramDispatchHttpFixture,
   installTelegramDispatchHook as installHook,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
+import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 
 describe("Telegram preview, presentation, and progress delivery through HTTP", () => {
   const http = createTelegramDispatchHttpFixture();
@@ -155,20 +156,35 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       async (options) => {
         await options?.onPartialReply?.({ text: firstText });
         await http.waitForMethod("sendMessage");
+        expect(http.callsFor("sendMessage")[0]?.fields.text).toBe(previewText);
+        await waitForBotApiCall(
+          (call) => call.method === "sendMessage" && http.texts()[0] === previewText,
+        );
         expect(http.texts()).toEqual([previewText]);
         previewId = visibleMessages.keys().next().value;
 
         await options?.onPartialReply?.({ text: finalText });
         await waitForBotApiCall(
-          (call) => call.method === "editMessageText" && call.fields.text === previewText,
+          (call) =>
+            call.method === "editMessageText" &&
+            call.fields.text === previewText &&
+            rejections.includes("message is not modified"),
         );
         expect(http.texts()).toEqual([previewText]);
         expect(rejections).toContain("message is not modified");
       },
-      { telegramCfg: { richMessages: true }, finalReply: { text: finalText } },
+      {
+        telegramCfg: { richMessages: true },
+        textLimit: TELEGRAM_RICH_TEXT_LIMIT,
+        finalReply: { text: finalText },
+      },
     );
+    expect(previewId).toBeDefined();
     await waitForBotApiCall(
-      (call) => call.method === "deleteMessage" && Number(call.fields.message_id) === previewId,
+      (call) =>
+        call.method === "deleteMessage" &&
+        Number(call.fields.message_id) === previewId &&
+        !visibleMessages.has(Number(call.fields.message_id)),
     );
     expect(rejections).toContain("message is too long");
     expect(http.texts()).toEqual([previewText, finalText.slice(previewText.length)]);
