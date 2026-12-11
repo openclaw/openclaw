@@ -14,9 +14,9 @@ import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
 import {
   bootstrapLaunchAgentOrThrow,
+  compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
-  launchAgentNeedsReloadSync,
   probeLaunchAgentState,
   resolveLaunchAgentGuiDomain,
 } from "./launchd-runtime.js";
@@ -170,9 +170,9 @@ export async function installLaunchAgent(
           );
         }
         const wasLoaded = probe.state !== "not-loaded";
-        if (launcherRepair && wasLoaded && launchAgentNeedsReloadSync(args.env)) {
+        if (launcherRepair && wasLoaded && compareLaunchAgentDefinitionSync(args.env) !== "match") {
           throw new Error(
-            "The running Gateway and its saved service settings differ. Inspect them with openclaw gateway status --deep. To use the saved settings, run openclaw gateway stop and retry the install.",
+            "Could not verify that the running Gateway matches its saved service settings. Inspect them with openclaw gateway status --deep. To use the saved settings, run openclaw gateway stop and retry the install.",
           );
         }
         const wasRestorable = wasLoaded && previous !== null;

@@ -533,6 +533,27 @@ describe("launchd install", () => {
     expect(state.serviceRunning).toBe(true);
   });
 
+  it("requires a confirmed service match before staging a launcher repair", async () => {
+    setGatewayPlist(PREVIOUS_ARGS);
+    const files = await captureLaunchAgentInstallFiles(ENV);
+    launchctlSpawnSync.mockReturnValueOnce({
+      status: 1,
+      stdout: "",
+      stderr: "fixture inspection unavailable",
+    });
+    const stage = vi.fn(async () => {
+      throw new Error("fixture stopped before any write");
+    });
+    await expect(
+      installNativeLaunchAgent(defaultLaunchAgentFixture(ENV), {
+        files,
+        stage,
+        commitPin: vi.fn(),
+      }),
+    ).rejects.toThrow(/saved service/);
+    expect(stage).not.toHaveBeenCalled();
+  });
+
   it("keeps loaded reinstall deactivation failures fatal", async () => {
     setGatewayPlist();
     state.bootoutError = "Boot-out failed: 5: Input/output error";

@@ -143,11 +143,10 @@ const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
 // Job lookup and plist conversion each had one command timeout before sharing a deadline.
 const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
 
-/** kickstart reuses the registered job, including its command and startup policy. */
-export function launchAgentNeedsReloadSync(
+export function compareLaunchAgentDefinitionSync(
   env: GatewayServiceEnv,
   timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
-): boolean {
+): "match" | "different" | "unknown" {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
   const deadline = performance.now() + Math.min(timeoutMs, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
@@ -167,43 +166,39 @@ export function launchAgentNeedsReloadSync(
   };
   const loaded = inspect("launchctl", ["print", target]);
   if (loaded === undefined) {
-    return false;
+    return "unknown";
   }
   try {
     const job = parseLaunchctlJob(loaded, target);
     const plistPath = resolveLaunchAgentPlistPath(env);
     // A global and a per-user LaunchAgent can share a GUI-domain label.
     if (!matchesLaunchAgentPlistPath(job.fields.get("path"), plistPath, inspect)) {
-      return false;
+      return "unknown";
     }
     const definition = readLaunchdPlistMetadataSync(plistPath, inspect);
     if (definition?.Label !== label) {
-      return false;
+      return "unknown";
     }
     const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(definition);
-    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
     if (
       !args.length ||
       !job.arguments?.length ||
       (definition.Program !== undefined && typeof definition.Program !== "string")
     ) {
-      return false;
+      return "unknown";
     }
     const program = definition?.Program ?? args[0];
     const loadedProgram = job.fields.get("program") ?? "";
-    if (
-      typeof program === "string" &&
-      path.isAbsolute(program) &&
-      path.isAbsolute(loadedProgram) &&
-      program !== loadedProgram
-    ) {
-      return true;
+    const knownProgram =
+      typeof program === "string" && path.isAbsolute(program) && path.isAbsolute(loadedProgram);
+    if (knownProgram && program !== loadedProgram) {
+      return "different";
     }
     if (
       !isDeepStrictEqual(args, job.arguments) ||
       (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
     ) {
-      return true;
+      return "different";
     }
     // launchctl exposes only unconditional KeepAlive in the job properties.
     for (const [property, staged] of [
@@ -212,16 +207,26 @@ export function launchAgentNeedsReloadSync(
     ] as const) {
       const registered = job.propertyTokens?.includes(property);
       if (registered !== undefined && typeof staged === "boolean" && staged !== registered) {
-        return true;
+        return "different";
       }
     }
-    return (
+    if (
       job.environment !== undefined &&
       !launchAgentPrintMatchesEnvironment(job.environment, inlineEnvironment ?? {}, label)
-    );
+    ) {
+      return "different";
+    }
+    const knownEnvironment =
+      job.environment !== undefined || Object.keys(inlineEnvironment ?? {}).length === 0;
+    return knownProgram && knownEnvironment ? "match" : "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
+}
+
+/** kickstart reuses the registered job, including its command and startup policy. */
+export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs?: number): boolean {
+  return compareLaunchAgentDefinitionSync(env, timeoutMs) === "different";
 }
 
 /** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
