@@ -352,16 +352,22 @@ describe("capability factory registration", () => {
         const provider = "factory-provider";
         const profileId = provider + ":manual";
         const route = "factory-provider-region";
-        expect(
-          await describeAuthProfileOrderExclusions({
+        const describeOrder = (order: Record<string, string[]>) =>
+          describeAuthProfileOrderExclusions({
             cfg: options.config ?? {},
             agentDir,
-            store: { version: 1, profiles: {}, order: { [route]: [provider + ":external"] } },
+            store: { version: 1, profiles: {}, order },
             profiles: [
               { profileId, credential: { type: "api_key", provider, key: "fixture-key" } },
             ],
-          }),
-        ).toContain(profileId + " is outside your " + route + " profile order");
+          });
+        const external = [provider + ":external"];
+        expect(await describeOrder({ [route]: external })).toContain(
+          profileId + " is outside your " + route + " profile order",
+        );
+        const sharedOrder = await describeOrder({ [provider]: external, [route]: [profileId] });
+        expect(sharedOrder).toContain("outside your " + provider + " profile order");
+        expect(sharedOrder).not.toContain(route);
         expect(resolveRuntime).not.toHaveBeenCalled();
       },
       {

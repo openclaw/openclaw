@@ -24,6 +24,7 @@ import {
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { AUTH_ORDER_EXCLUDED_PROBE_MESSAGE } from "../../shared/provider-auth-result.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -59,8 +60,7 @@ function safeProbeError(status: AuthProbeStatus): string | undefined {
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
-  excluded_by_auth_order:
-    "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.",
+  excluded_by_auth_order: AUTH_ORDER_EXCLUDED_PROBE_MESSAGE,
   missing_credential:
     "This credential is missing. Add it or remove the stale configuration, then retry.",
   expired: "This credential has expired. Sign in again or replace it, then retry.",

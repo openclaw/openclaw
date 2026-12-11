@@ -1,4 +1,4 @@
-import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import type { AuthProfileStore } from "./types.js";
 
 /** Shares stored-over-config order precedence with CLI runtime selection. */
@@ -10,16 +10,21 @@ export function resolveExplicitAuthOrderSelection(params: {
 }): {
   order: string[] | undefined;
   fromStore: boolean;
+  orderKey: string | undefined;
 } {
   const { storeOrder, configuredOrder, providerKey, providerAuthKey } = params;
-  const stored =
-    findNormalizedProviderValue(storeOrder, providerAuthKey) ??
-    findNormalizedProviderValue(storeOrder, providerKey);
-  return {
-    order:
-      stored ??
-      findNormalizedProviderValue(configuredOrder, providerAuthKey) ??
-      findNormalizedProviderValue(configuredOrder, providerKey),
-    fromStore: stored !== undefined,
-  };
+  for (const source of [storeOrder, configuredOrder]) {
+    if (!source) {
+      continue;
+    }
+    const orderKey =
+      findNormalizedProviderKey(source, providerAuthKey) ??
+      (providerAuthKey === providerKey
+        ? undefined
+        : findNormalizedProviderKey(source, providerKey));
+    if (orderKey !== undefined) {
+      return { order: source[orderKey], fromStore: source === storeOrder, orderKey };
+    }
+  }
+  return { order: undefined, fromStore: false, orderKey: undefined };
 }

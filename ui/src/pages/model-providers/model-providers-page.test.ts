@@ -594,7 +594,7 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.querySelector(".model-providers__provider-list .provider-usage-error")).toBeNull();
   });
 
-  it("shows saved-key notices with the account name and a help link", async () => {
+  it.each([false, true])("shows saved-key guidance (probe excluded: %s)", async (orderBlocked) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -619,24 +619,39 @@ describe("ModelProvidersPage agent scope", () => {
         return {
           provider: "openai",
           status: "unknown",
-          error: "No check targets are available for this provider.",
-          results: [],
+          error: orderBlocked
+            ? "The connection check failed."
+            : "No check targets are available for this provider.",
+          results: orderBlocked
+            ? [
+                {
+                  profileId: "openai:key",
+                  status: "unknown",
+                  label: "Saved profile",
+                  error:
+                    "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.",
+                },
+              ]
+            : [],
         };
       }
       return originalRequest(method);
     });
     await saveKey(page, "replacement");
-    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
+    await waitForSolid(() =>
+      expect(page.view.props.messages.openai?.kind).toBe(orderBlocked ? "success" : "warning"),
+    );
 
     expect(page.view.props.keyEditorProvider).toBeNull();
     expect(page.view.props.messages.openai).toMatchObject({
-      kind: "warning",
-      text: expect.stringContaining("No check targets are available"),
+      text: orderBlocked
+        ? "API key saved."
+        : expect.stringContaining("No check targets are available"),
       warning: notice,
     });
     const row = await expandProvider(page, "openai");
     expect(row.textContent).toContain(notice);
-    expect(row.textContent).toContain("No check targets are available");
+    expect(row.textContent?.includes("No check targets are available")).toBe(!orderBlocked);
     const alert = row
       .querySelector("a.learn-more-link[href$='#rotation-order']")
       ?.closest(".callout");

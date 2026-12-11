@@ -1,3 +1,6 @@
+export const AUTH_ORDER_EXCLUDED_PROBE_MESSAGE =
+  "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.";
+
 export class ProviderCredentialsSavedError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

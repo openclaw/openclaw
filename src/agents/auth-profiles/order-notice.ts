@@ -34,15 +34,15 @@ export async function describeAuthProfileOrderExclusions(params: {
     const routes = params.provider
       ? [params.provider]
       : new Set([...Object.keys(cfg.auth?.order ?? {}), ...Object.keys(store.order ?? {})]);
-    const notices: string[] = [];
+    const notices = new Set<string>();
     for (const provider of routes) {
-      const { order, fromStore } = resolveExplicitAuthOrderSelection({
+      const { order, fromStore, orderKey } = resolveExplicitAuthOrderSelection({
         storeOrder: store.order,
         configuredOrder: cfg.auth?.order,
         providerKey: provider,
         providerAuthKey: resolveProviderIdForAuth(provider, { config: cfg }),
       });
-      if (!order) {
+      if (!order || orderKey === undefined) {
         continue;
       }
       const outsideOrder = profiles.filter(({ profileId }) => {
@@ -76,12 +76,12 @@ export async function describeAuthProfileOrderExclusions(params: {
           continue;
         }
         const setting = fromStore ? "the order for this agent" : "the order in your settings";
-        notices.push(
-          `${profileId} is outside your ${provider} profile order. Add it to ${setting} to use it automatically. Learn more at https://docs.openclaw.ai/concepts/model-failover#rotation-order`,
+        notices.add(
+          `${profileId} is outside your ${orderKey} profile order. Add it to ${setting} to use it automatically. Learn more at https://docs.openclaw.ai/concepts/model-failover#rotation-order`,
         );
       }
     }
-    return notices.length ? notices.join("\n") : undefined;
+    return notices.size ? [...notices].join("\n") : undefined;
   } catch {
     authProfilesLog.warn("Could not check which accounts are in the provider’s order.");
     return undefined;

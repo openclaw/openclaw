@@ -1,3 +1,4 @@
+import { AUTH_ORDER_EXCLUDED_PROBE_MESSAGE } from "../../../../src/shared/provider-auth-result.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -82,6 +83,7 @@ export function createModelProviderConfigActions(deps: {
     action: "edit" | "add";
     profileId: string;
     activate: boolean;
+    excludedByOrder: boolean;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
     // With no usable model yet, activation runs the same check and makes the key the default.
@@ -131,6 +133,16 @@ export function createModelProviderConfigActions(deps: {
       };
     }
     if (!params.ownsProbe()) {
+      return null;
+    }
+    const [target] = result.results;
+    if (
+      params.excludedByOrder &&
+      result.status === "unknown" &&
+      result.results.length === 1 &&
+      target?.profileId === params.profileId &&
+      target.error === AUTH_ORDER_EXCLUDED_PROBE_MESSAGE
+    ) {
       return null;
     }
     setProbeResult(params.provider, result);
@@ -205,6 +217,7 @@ export function createModelProviderConfigActions(deps: {
                   action,
                   profileId: receipt.profileId,
                   activate,
+                  excludedByOrder: Boolean(receipt.profileOrderNotice),
                   ownsProbe: () => isCurrent() && isLatestProbe(),
                 });
               } finally {
