@@ -204,6 +204,7 @@ export async function prepareFollowupRunOperatorAuthority(
     state.failure = undefined;
   } catch (error) {
     state.failure = error;
+    run.run.internalEventExecution?.onFailed?.(error);
     const input = run.controllerInput;
     if (
       input &&
