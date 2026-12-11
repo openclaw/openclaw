@@ -72,6 +72,7 @@ import {
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { participationDisablesCodeMode } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
@@ -160,7 +161,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       model: attempt.model,
       modelProvider: attempt.provider,
       modelId: attempt.modelId,
-      codeModeOverride: participationCeiling ? false : attempt.codeModeOverride,
+      codeModeOverride: participationDisablesCodeMode(
+        { ...attempt, participationCeiling },
+        params.setup.sessionAgentId,
+      )
+        ? false
+        : attempt.codeModeOverride,
       disableToolSearch:
         attempt.disableToolSearch || (participationCeiling && attempt.swarmCollector)
           ? true

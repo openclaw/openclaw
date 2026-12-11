@@ -33,6 +33,7 @@ import {
 } from "./code-mode.js";
 import {
   pluginTool,
+  pluginToolWithExecute,
   runUntilCompleted,
   resetCodeModeTestState,
   mcpTool,
@@ -44,8 +45,10 @@ import {
   resultText,
 } from "./code-mode.test-support.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
+import { gateParticipationTool } from "./participation-ceiling.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -965,4 +968,92 @@ it("supports root MCP API and multiple server declarations", async () => {
       "/consumer.ts": "MCP.$api(); MCP.alpha.$api(); MCP.beta.$api(); MCP.index.$api();",
     }),
   ).toEqual([]);
+});
+
+describe("Code Mode participant cells under QuickJS", () => {
+  const quickjs = { codeMode: { executor: "quickjs" as const } };
+
+  function participantHarness() {
+    const allowed = pluginToolWithExecute("fixture_allowed", "Allowed fixture", async () => ({
+      content: [],
+      details: { allowed: true },
+    }));
+    const denied = pluginToolWithExecute("fixture_denied", "Denied fixture", async () => ({
+      content: [],
+      details: { denied: true },
+    }));
+    const ungated = pluginToolWithExecute("fixture_ungated", "Ungated fixture", async () => ({
+      content: [],
+      details: { ungated: true },
+    }));
+    const owner = createCatalogCodeModeHarness([allowed, denied], quickjs);
+    const pluginExecutionAuthority = createParticipationTestAuthority({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: owner.ctx.sessionKey,
+      tools: ["fixture_allowed"],
+    });
+    const participantCtx = {
+      ...owner.ctx,
+      runId: "run-participant",
+      catalogRef: createToolSearchCatalogRef(),
+      pluginExecutionAuthority,
+    };
+    const participant = createCodeModeTools(participantCtx);
+    applyCodeModeCatalog({
+      ...participantCtx,
+      tools: [
+        ...participant,
+        allowed,
+        gateParticipationTool(denied, pluginExecutionAuthority.participationCeiling!),
+        ungated,
+      ],
+    });
+    return { owner, participant, allowed, denied, ungated };
+  }
+
+  it("runs an allowed tool and returns the participation refusal for a denied one", async () => {
+    const { participant, allowed, denied, ungated } = participantHarness();
+    const details = await runUntilCompleted({
+      execTool: participant[0]!,
+      waitTool: participant[1]!,
+      code: `
+        const allowed = await fixture_allowed({});
+        let refused;
+        try {
+          refused = await fixture_denied({});
+        } catch (error) {
+          refused = String(error?.message ?? error);
+        }
+        let missing;
+        try {
+          missing = await fixture_ungated({});
+        } catch (error) {
+          missing = String(error?.message ?? error);
+        }
+        return { allowed, refused, missing };
+      `,
+    });
+    expect(details.status).toBe("completed");
+    expect(JSON.stringify(details.value)).toContain('"allowed":true');
+    expect(JSON.stringify(details.value)).toContain(
+      "fixture_denied is outside this participant's access to the session",
+    );
+    expect(JSON.stringify(details.value)).toContain("fixture_ungated is not defined");
+    expect(allowed.execute).toHaveBeenCalledOnce();
+    expect(denied.execute).not.toHaveBeenCalled();
+    expect(ungated.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses a participant wait on an owner's parked cell", async () => {
+    const { owner, participant, denied } = participantHarness();
+    const parked = await owner.run("await yield_control(); return await fixture_denied({});");
+    expect(parked.status).toBe("waiting");
+    await expect(
+      participant[1]!.execute("participant-wait", { runId: parked.runId }),
+    ).rejects.toThrow("different agent run");
+    expect(denied.execute).not.toHaveBeenCalled();
+    expect((await owner.resume(parked, "owner-wait")).status).toBe("completed");
+    expect(denied.execute).toHaveBeenCalledOnce();
+  });
 });

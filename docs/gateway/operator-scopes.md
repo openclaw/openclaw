@@ -609,6 +609,17 @@ and retries only the removal; the grants stay listed and can still be revoked.
 `session.members.listEvidence` offers this as the `makePermanent` grant action
 only to viewers who can call `config.patch` and `users.setRole`.
 
+Participant turns use Code Mode only when the agent's
+[Code Mode executor](/tools/code-mode/executors) is QuickJS and that executor
+is available. A QuickJS cell has no host access, so every tool call it makes
+is checked like a direct call: a call outside the participant's access never
+runs and returns the same refusal a direct call would. A participant turn
+reuses the Code Mode tool list an owner turn started when that list covers
+every tool the participant's turn built. Under the default `node` executor, or
+when QuickJS is unavailable, participant turns run without Code Mode because
+Node cells run in the Gateway process. A participant's `wait` cannot resume a
+cell from another turn, including the owner's.
+
 Participant skill tools read only installed skills eligible for that agent, including
 text companions bounded to each skill directory. `invitedTools` can remove these
 tools; enabling them does not expand the file tools' session root. Participant exec
