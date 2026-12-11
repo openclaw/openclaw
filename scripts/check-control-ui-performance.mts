@@ -98,10 +98,12 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
-  // Chat Find retained titles (#217558): measured 1,346,546 B on 9339c68b2 over the
-  // paired base 1,346,435 B; the 111 B over base is the retained-title bookkeeping,
-  // which cannot be lazy-loaded without losing Find matches for loaded rows; plus 64 B.
-  chatBootJsGzipBytes: 1_344_332,
+  // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 1,346,410 B
+  // over main 3c93b400fa7e (+248 B), with no added headroom.
+  // Chat Find retained titles (#217558): measured 1,346,546 B on 9339c68b2 over its paired
+  // base 1,346,435 B (+111 B); that bookkeeping cannot be lazy-loaded without losing Find
+  // matches for loaded rows, so main's 1,346,410 B ceiling + 111 B + 64 B headroom.
+  chatBootJsGzipBytes: 1_344_307,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -111,9 +113,11 @@ const controlUiPerformanceBudgets = {
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
   // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
   // 8caef416 over main 26050372, plus 64 B.
-  // Same Chat Find retained titles (#217558): measured 829,823 B on 9339c68b2 over the
-  // paired base 829,728 B (+95 B), plus 64 B.
-  newBootJsGzipBytes: 829_887,
+  // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 829,713 B
+  // over main 3c93b400fa7e (+380 B), with no added headroom.
+  // Same Chat Find retained titles (#217558): measured 829,823 B on 9339c68b2 over its paired
+  // base 829,728 B (+95 B), so main's 829,713 B ceiling + 95 B + 64 B headroom.
+  newBootJsGzipBytes: 829_872,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
