@@ -23,17 +23,9 @@ import {
   captureSessionTarget,
   type SessionTarget,
 } from "../../../sessions/session-controller.target.js";
-import type { PendingGroupHistoryEdit } from "../../get-reply-options.types.js";
 import { normalizeThinkLevel } from "../../thinking.js";
-import { attachPendingGroupHistory } from "./ambient-context.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
-import {
-  isFollowupRunAborted,
-  type FollowupRun,
-  type InternalFollowupRun,
-  type QueueDropPolicy,
-  type QueueSettings,
-} from "./types.js";
+import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
 
 export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
@@ -50,43 +42,6 @@ export function* followupQueueSources(
 ): Generator<FollowupRun> {
   yield* queue.items;
   yield* queue.summarySources;
-}
-
-export function updateQueuedGroupHistory(
-  owner: symbol,
-  key: string,
-  edit: PendingGroupHistoryEdit,
-): boolean {
-  let matched = false;
-  for (const queue of sessionControllerMailboxes()) {
-    for (const source of followupQueueSources(queue)) {
-      const run: InternalFollowupRun = source;
-      const history = run.pendingGroupHistory;
-      const input = run.controllerInput;
-      if (
-        !history ||
-        history.owner !== owner ||
-        history.key !== key ||
-        input?.retirementRequested ||
-        input?.custody.adopted ||
-        input?.custody.completed ||
-        input?.claim?.custody.adopted ||
-        input?.claim?.custody.completed ||
-        isFollowupRunAborted(run)
-      ) {
-        continue;
-      }
-      let changed = false;
-      for (const row of [...history.own, ...history.carried]) {
-        changed = row.edit?.(edit) || changed;
-      }
-      if (changed) {
-        attachPendingGroupHistory(run);
-        matched = true;
-      }
-    }
-  }
-  return matched;
 }
 
 export function getExistingFollowupQueue(

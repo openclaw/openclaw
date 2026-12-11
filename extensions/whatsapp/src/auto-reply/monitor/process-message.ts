@@ -18,12 +18,7 @@ import {
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
-import {
-  getPrimaryIdentityId,
-  getSelfIdentity,
-  getSenderIdentity,
-  identitiesOverlap,
-} from "../../identity.js";
+import { getPrimaryIdentityId, getSelfIdentity, getSenderIdentity } from "../../identity.js";
 import {
   resolveWhatsAppCommandAuthorized,
   resolveWhatsAppInboundPolicy,
@@ -31,14 +26,13 @@ import {
 import type { WhatsAppInboundAdmission } from "../../inbound/admission.js";
 import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
-import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { deliverWebReply } from "../deliver-reply.js";
 import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
-  editGroupHistoryEntry,
+  bindGroupHistoryRows,
   groupHistoryOwner,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
@@ -373,14 +367,18 @@ export async function processMessage(params: {
     suppressMessageReceivedHooks: true,
   });
   const { inbound, turnInput, ctxPayload } = prepared;
-  const pendingRows = visibleRows?.length
-    ? new WeakMap(
-        (inbound.message.inboundHistory ?? []).map((entry, i) => [entry, visibleRows[i]!]),
-      )
-    : undefined;
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
+  if (turnAdmission.kind === "dispatch" && visibleRows?.length) {
+    bindGroupHistoryRows(
+      params.groupHistories,
+      params.groupHistoryKey,
+      historyVisibility.authDir,
+      inbound.message.inboundHistory ?? [],
+      visibleRows.map(({ entry }) => entry),
+    );
+  }
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
@@ -525,35 +523,6 @@ export async function processMessage(params: {
                         visibleRows[i]!.senderIds,
                       ]),
                     ),
-                    resolveBody: (entry, edit) => {
-                      const row = pendingRows?.get(entry);
-                      if (
-                        !row ||
-                        (edit &&
-                          (!edit.senderIds.some((id) =>
-                            identitiesOverlap(
-                              { jid: row.entry.senderJid, e164: row.entry.senderE164 },
-                              id.startsWith("+") ? { e164: id } : { jid: id },
-                              historyVisibility.authDir,
-                            ),
-                          ) ||
-                            !editGroupHistoryEntry(row.entry, edit.messageId, edit.body)))
-                      ) {
-                        return undefined;
-                      }
-                      if (edit) {
-                        cacheInboundMessageEdit(
-                          admission.accountId,
-                          params.msg.platform.chatJid,
-                          edit.messageId,
-                          {
-                            body: edit.body,
-                            ...(row.entry.senderJid ? { participant: row.entry.senderJid } : {}),
-                          },
-                        );
-                      }
-                      return row.entry.body;
-                    },
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,

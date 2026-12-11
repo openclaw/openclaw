@@ -33,7 +33,6 @@ import type {
   InternalGetReplyOptions,
 } from "./reply/get-reply.types.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";
-import { updateQueuedGroupHistory } from "./reply/queue/state.js";
 import {
   composeReplyDispatchBeforeDeliver,
   createReplyDispatcher,
@@ -57,27 +56,6 @@ type InternalDispatchReplyOptions = Omit<
   InternalGetReplyOptions,
   "onBlockReply" | "onPreparedBlockReply"
 >;
-
-function dispatchQuietGroupHistoryCorrection(
-  ctx: FinalizedMsgContext,
-  options: InternalDispatchReplyOptions | undefined,
-): DispatchFromConfigResult {
-  const history = options?.pendingGroupHistory;
-  if (
-    history &&
-    ctx.ProviderUpdateKind === "edited_message" &&
-    normalizeChatType(ctx.ChatType) === "group" &&
-    ctx.WasMentioned === false &&
-    ctx.MessageSid
-  ) {
-    updateQueuedGroupHistory(history.owner, history.key, {
-      messageId: ctx.MessageSid,
-      body: ctx.RawBody ?? ctx.Body ?? "",
-      senderIds: [ctx.SenderId, ctx.SenderE164].filter((value): value is string => Boolean(value)),
-    });
-  }
-  return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-}
 
 type ReplyPayloadRunState = {
   runId?: string;
@@ -442,16 +420,8 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
 
 /** Creates a plain dispatcher, installs global send hooks, and dispatches the inbound message. */
 export async function dispatchInboundMessageWithDispatcher(
-  params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges"> & {
-    dispatchIntent?: "quiet-group-history-correction";
-  },
+  params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges">,
 ): Promise<DispatchInboundResult> {
-  if (params.dispatchIntent === "quiet-group-history-correction") {
-    return dispatchQuietGroupHistoryCorrection(
-      finalizeInboundContext(params.ctx),
-      params.replyOptions,
-    );
-  }
   return await dispatchInboundMessageWithPlainDispatcherCore(params, "legacy");
 }
 

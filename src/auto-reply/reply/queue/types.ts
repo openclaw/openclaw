@@ -4,11 +4,7 @@ import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
-import type {
-  GetReplyOptions,
-  PendingGroupHistoryEdit,
-  SourceReplyDeliveryMode,
-} from "../../get-reply-options.types.js";
+import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -49,7 +45,6 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   renderLine: () => string;
   senderIds: readonly string[];
-  edit?: (edit: PendingGroupHistoryEdit) => boolean;
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
@@ -61,6 +56,7 @@ export type QueuedGroupHistory = Pick<
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;
+  consumed?: true;
 };
 
 /** A synthetic continuation or serialized run must not inherit the source's quiet rows. */
@@ -69,6 +65,11 @@ export function bindQueuedGroupHistory(
   history: QueuedGroupHistory | undefined,
 ): void {
   if (history) {
+    if (run.currentInboundContext && !run.currentInboundContext.fragments) {
+      run.currentInboundContext.fragments = [
+        { kind: "conversation-data", text: run.currentInboundContext.text },
+      ];
+    }
     Object.defineProperty(run, "pendingGroupHistory", { value: history });
   }
 }

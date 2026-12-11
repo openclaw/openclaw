@@ -4,6 +4,7 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
+import { editGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
 
 const {
   resolvePolicyMock,
@@ -340,38 +341,55 @@ describe("processMessage inbound context", () => {
         account: { ...policy.account, authDir },
       });
       buildContextMock.mockImplementationOnce((_params, actual) => actual);
+      const key = "whatsapp:default:group:123@g.us";
+      const histories = new Map<string, GroupHistoryEntry[]>([
+        [
+          key,
+          [{ sender: "Alice", body: "Thursday", id: "history-1", senderJid: "88000000001@lid" }],
+        ],
+      ]);
       await callProcessMessage({
-        groupHistories: new Map([
-          [
-            "whatsapp:default:group:123@g.us",
-            [{ sender: "Alice", body: "Thursday", id: "history-1", senderJid: "88000000001@lid" }],
-          ],
-        ]),
-        dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        groupHistories: histories,
+        dispatchReplyFromConfig: async ({ ctx }) => {
           const entry = ctx.InboundHistory?.[0];
-          const resolveBody = replyOptions?.pendingGroupHistory?.resolveBody;
-          if (!entry || !resolveBody) {
-            throw new Error("Expected captured group history");
-          }
+          expect(entry?.body).toBe("Thursday");
+          histories.delete(key);
           await fs.writeFile(
             path.join(authDir, "lid-mapping-88000000001_reverse.json"),
             JSON.stringify("+15550002222"),
           );
           expect(
-            resolveBody(entry, {
-              messageId: "history-1",
-              body: "Wrong member's correction",
-              senderIds: ["+15550003333"],
-            }),
-          ).toBeUndefined();
-          expect(resolveBody(entry)).toBe("Thursday");
+            editGroupHistory(
+              histories,
+              key,
+              authDir,
+              { e164: "+15550003333" },
+              "history-1",
+              "Wrong member",
+            ),
+          ).toBe(false);
           expect(
-            resolveBody(entry, {
-              messageId: "history-1",
-              body: "Friday",
-              senderIds: ["+15550002222"],
-            }),
-          ).toBe("Friday");
+            editGroupHistory(
+              histories,
+              key,
+              authDir + "-other",
+              { e164: "+15550002222" },
+              "history-1",
+              "Wrong account",
+            ),
+          ).toBe(false);
+          expect(entry?.body).toBe("Thursday");
+          expect(
+            editGroupHistory(
+              histories,
+              key,
+              authDir,
+              { e164: "+15550002222" },
+              "history-1",
+              "Friday",
+            ),
+          ).toBe(true);
+          expect(entry?.body).toBe("Friday");
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         },
       });

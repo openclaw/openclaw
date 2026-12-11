@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { consumeQueuedGroupHistory } from "../../../auto-reply/reply/queue/group-history.js";
 import {
   setRuntimeContextDataRanges,
   type RuntimeContextDataRange,
@@ -77,10 +78,9 @@ export function buildCurrentInboundPrompt(params: {
   prompt: string;
   preferResumableText?: boolean;
 }): string {
+  const context = consumeQueuedGroupHistory(params.context);
   const contextText =
-    params.preferResumableText === true
-      ? (params.context?.resumableText ?? params.context?.text)
-      : params.context?.text;
+    params.preferResumableText === true ? (context?.resumableText ?? context?.text) : context?.text;
   const prefix = contextText?.trim() ?? "";
   return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
 }
@@ -91,6 +91,7 @@ function createSteeringRuntimeContext(
   if (!context) {
     return undefined;
   }
+  context = consumeQueuedGroupHistory(context)!;
   const fragments = (
     context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
   )

@@ -606,30 +606,12 @@ export function buildInboundUserContext(
         window &&
         index >= boundedHistory.length - window
       ) {
-        const resolveBody = pending.resolveBody;
-        let latestBody = body;
         pendingGroupHistory.own.push({
           renderLine() {
-            if (resolveBody) {
-              try {
-                latestBody = resolveBody(entry) ?? latestBody;
-              } catch {}
-            } else {
-              latestBody = entry.body;
-            }
+            const latestBody = entry.body;
             return latestBody === body ? line : (formatLine(latestBody) ?? "");
           },
           senderIds: pending.senders.get(entry)!,
-          edit: resolveBody
-            ? (edit) => {
-                const editedBody = resolveBody(entry, edit);
-                if (editedBody === undefined) {
-                  return false;
-                }
-                latestBody = editedBody;
-                return true;
-              }
-            : undefined,
         });
       }
       return line ? [line] : [];

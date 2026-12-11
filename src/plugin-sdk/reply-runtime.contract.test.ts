@@ -1,11 +1,6 @@
 import type { PluginHookReplyDispatchEvent } from "openclaw/plugin-sdk/core";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { buildInboundUserContext } from "../auto-reply/reply/inbound-meta.js";
-import { enqueueFollowupRun } from "../auto-reply/reply/queue.js";
-import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
-import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
-import { bindQueuedGroupHistory } from "../auto-reply/reply/queue/types.js";
 import { PLUGIN_COMMAND_DISPATCH } from "../plugins/plugin-command-dispatch-contract.js";
 import type { PluginRuntimeChannel } from "../plugins/runtime/types-channel.js";
 import {
@@ -214,147 +209,66 @@ vi.mock("../auto-reply/reply/dispatch-from-config.js", async (importOriginal) =>
   return { ...actual, dispatchReplyFromConfig: normalDispatch };
 });
 
-it.each([false, true])(
-  "keeps ordinary unmentioned SDK edits dispatchable with resolver=%s",
-  async (hasResolver) => {
-    normalDispatch.mockImplementation(
-      async ({ ctx, cfg, replyOptions, replyResolver, dispatcher }) => {
-        const reply = await replyResolver?.(ctx, replyOptions, cfg);
-        const replies = Array.isArray(reply) ? reply : reply ? [reply] : [];
-        for (const payload of replies) {
-          dispatcher.sendFinalReply(payload);
-        }
-        return { queuedFinal: replies.length > 0, counts: dispatcher.getQueuedCounts() };
-      },
-    );
-    const delivered: string[] = [];
-    const resolver = vi.fn(async () => ({ text: "ordinary edit reply" }));
-    const history: NonNullable<Options["pendingGroupHistory"]> = {
-      owner: Symbol("sdk-history"),
-      key: "sdk-group",
-      limit: 1,
-      rowCount: 0,
-      senders: new WeakMap(),
-      includesSender: () => false,
-      ...(hasResolver ? { resolveBody: () => "readable history" } : {}),
-    };
-    for (const route of ["direct", "buffered", "plain"]) {
-      for (const isEdit of [false, true]) {
-        const params = {
-          ctx: {
-            Body: "ordinary plugin message",
-            SessionKey: "agent:main:sdk-history-edit-" + route,
-            ChatType: "group",
-            WasMentioned: false,
-            MessageSid: route + (isEdit ? "-edit" : "-message"),
-            ...(isEdit ? { ProviderUpdateKind: "edited_message" as const } : {}),
-          },
-          cfg: {},
-          replyOptions: { pendingGroupHistory: history },
-          replyResolver: resolver,
-        };
-        const dispatcherOptions = {
-          deliver: async (payload: { text?: string }) => {
-            delivered.push(route + ":" + isEdit + ":" + payload.text);
-          },
-        };
-        if (route === "direct") {
-          await dispatchInboundMessage({
-            ...params,
-            dispatcher: createReplyDispatcher(dispatcherOptions),
-          });
-        } else if (route === "buffered") {
-          await dispatchInboundMessageWithBufferedDispatcher({ ...params, dispatcherOptions });
-        } else {
-          await dispatchInboundMessageWithDispatcher({ ...params, dispatcherOptions });
-        }
+it("keeps ordinary unmentioned SDK edits dispatchable with pending history", async () => {
+  normalDispatch.mockImplementation(
+    async ({ ctx, cfg, replyOptions, replyResolver, dispatcher }) => {
+      const reply = await replyResolver?.(ctx, replyOptions, cfg);
+      const replies = Array.isArray(reply) ? reply : reply ? [reply] : [];
+      for (const payload of replies) {
+        dispatcher.sendFinalReply(payload);
+      }
+      return { queuedFinal: replies.length > 0, counts: dispatcher.getQueuedCounts() };
+    },
+  );
+  const delivered: string[] = [];
+  const resolver = vi.fn(async () => ({ text: "ordinary edit reply" }));
+  const history: NonNullable<Options["pendingGroupHistory"]> = {
+    owner: Symbol("sdk-history"),
+    key: "sdk-group",
+    limit: 1,
+    rowCount: 0,
+    senders: new WeakMap(),
+    includesSender: () => false,
+  };
+  for (const route of ["direct", "buffered", "plain"]) {
+    for (const isEdit of [false, true]) {
+      const params = {
+        ctx: {
+          Body: "ordinary plugin message",
+          SessionKey: "agent:main:sdk-history-edit-" + route,
+          ChatType: "group",
+          WasMentioned: false,
+          MessageSid: route + (isEdit ? "-edit" : "-message"),
+          ...(isEdit ? { ProviderUpdateKind: "edited_message" as const } : {}),
+        },
+        cfg: {},
+        replyOptions: { pendingGroupHistory: history },
+        replyResolver: resolver,
+      };
+      const dispatcherOptions = {
+        deliver: async (payload: { text?: string }) => {
+          delivered.push(route + ":" + isEdit + ":" + payload.text);
+        },
+      };
+      if (route === "direct") {
+        await dispatchInboundMessage({
+          ...params,
+          dispatcher: createReplyDispatcher(dispatcherOptions),
+        });
+      } else if (route === "buffered") {
+        await dispatchInboundMessageWithBufferedDispatcher({ ...params, dispatcherOptions });
+      } else {
+        await dispatchInboundMessageWithDispatcher({ ...params, dispatcherOptions });
       }
     }
-    expect(delivered).toEqual([
-      "direct:false:ordinary edit reply",
-      "direct:true:ordinary edit reply",
-      "buffered:false:ordinary edit reply",
-      "buffered:true:ordinary edit reply",
-      "plain:false:ordinary edit reply",
-      "plain:true:ordinary edit reply",
-    ]);
-    expect(resolver).toHaveBeenCalledTimes(6);
-  },
-);
-
-it("applies explicit SDK quiet corrections without resolving or delivering a reply", async () => {
-  const key = "agent:main:sdk-explicit-history";
-  const entry = { messageId: "original", sender: "Alice", body: "Thursday" };
-  let body = entry.body;
-  const failure = new Error("channel edit failed");
-  const history: NonNullable<Options["pendingGroupHistory"]> = {
-    owner: Symbol("sdk-explicit-history"),
-    key,
-    limit: 1,
-    rowCount: 1,
-    senders: new WeakMap([[entry, ["+15550101001"]]]),
-    includesSender: () => true,
-    resolveBody: (_entry, edit) => {
-      if (edit) {
-        if (edit.messageId !== entry.messageId || !edit.senderIds.includes("+15550101001")) {
-          return undefined;
-        }
-        if (edit.body === "fail") {
-          throw failure;
-        }
-        body = edit.body;
-      }
-      return body;
-    },
-  };
-  const context = buildInboundUserContext(
-    { ChatType: "group", InboundHistory: [entry] },
-    undefined,
-    undefined,
-    history,
-  );
-  const run = createQueueTestRun(
-    { prompt: "Which day?", currentInboundContext: { text: context.text } },
-    { sessionKey: key },
-  );
-  bindQueuedGroupHistory(run, context.pendingGroupHistory);
-  const resolver = vi.fn(async () => ({ text: "unexpected reply" }));
-  const deliver = vi.fn(async () => {});
-  const correct = (text: string, messageId = "original") =>
-    dispatchInboundMessageWithDispatcher({
-      dispatchIntent: "quiet-group-history-correction",
-      ctx: {
-        Body: "must not override the raw edit",
-        RawBody: text,
-        MessageSid: messageId,
-        SenderId: "+15550101001",
-        ChatType: "group",
-        ProviderUpdateKind: "edited_message",
-        WasMentioned: false,
-      },
-      cfg: {},
-      replyOptions: { pendingGroupHistory: history },
-      replyResolver: resolver,
-      dispatcherOptions: { deliver },
-    });
-  try {
-    expect(
-      enqueueFollowupRun(key, run, { mode: "followup", cap: 2, dropPolicy: "old", debounceMs: 0 }),
-    ).toBe(true);
-    expect(await correct("Friday")).toEqual({
-      queuedFinal: false,
-      counts: { tool: 0, block: 0, final: 0 },
-    });
-    expect(run.currentInboundContext?.text).toContain("Alice: Friday");
-    await correct("unmatched", "another-message");
-    expect(body).toBe("Friday");
-    await correct("");
-    expect(body).toBe("");
-    expect(run.currentInboundContext?.text).not.toContain("Friday");
-    await expect(correct("fail")).rejects.toBe(failure);
-    expect(resolver).not.toHaveBeenCalled();
-    expect(deliver).not.toHaveBeenCalled();
-  } finally {
-    clearFollowupQueue(key, "reset");
   }
+  expect(delivered).toEqual([
+    "direct:false:ordinary edit reply",
+    "direct:true:ordinary edit reply",
+    "buffered:false:ordinary edit reply",
+    "buffered:true:ordinary edit reply",
+    "plain:false:ordinary edit reply",
+    "plain:true:ordinary edit reply",
+  ]);
+  expect(resolver).toHaveBeenCalledTimes(6);
 });

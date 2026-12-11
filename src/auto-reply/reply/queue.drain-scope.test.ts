@@ -21,7 +21,9 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
+import { collectRuntimeMetadata } from "./queue/delivery-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
+import { consumeQueuedGroupHistory } from "./queue/group-history.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
@@ -110,6 +112,43 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     operation.complete();
     clearFollowupQueue(key, "reset");
   }
+});
+
+it("consumes every collected history source after preparation and freezes replay", () => {
+  const bodies = ["Thursday", "Thursday"];
+  const sources = bodies.map((_, index) => {
+    const run = createRun({
+      prompt: "question",
+      currentInboundContext: { text: "Thursday", resumableText: "Thursday" },
+    });
+    bindQueuedGroupHistory(run, {
+      owner: Symbol("history"),
+      key: "history",
+      includesSender: () => true,
+      own: [{ senderIds: ["Alice"], renderLine: () => bodies[index]! }],
+      ownText: "Thursday",
+      carried: [],
+      spare: 0,
+    });
+    return run;
+  });
+  const aggregate = collectRuntimeMetadata(sources).currentInboundContext!;
+  const prepared = { ...aggregate };
+  bodies[0] = "Friday";
+  bodies[1] = "Saturday";
+  const consumed = consumeQueuedGroupHistory(prepared, sources)!;
+  expect(consumed.text).toBe("Queued #1 context:\nFriday\n\nQueued #2 context:\nSaturday");
+  expect(consumed.resumableText).toBe(consumed.text);
+  expect(
+    consumed.fragments?.filter(({ kind }) => kind === "conversation-data").map(({ text }) => text),
+  ).toEqual(["Friday", "Saturday"]);
+  bodies.fill("Sunday");
+  expect(consumeQueuedGroupHistory(consumed, sources)).toEqual(consumed);
+  expect(consumed.text).not.toContain("Sunday");
+  expect(sources.map((source) => source.currentInboundContext?.text)).toEqual([
+    "Friday",
+    "Saturday",
+  ]);
 });
 
 it.each([

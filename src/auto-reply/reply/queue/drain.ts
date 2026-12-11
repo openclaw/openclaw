@@ -32,7 +32,7 @@ import {
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../../state/agent-database-admission-error.js";
 import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
-import { attachAmbientOverflowContext, attachPendingGroupHistory } from "./ambient-context.js";
+import { attachAmbientOverflowContext } from "./ambient-context.js";
 import { collectRuntimeMetadata, resolveFollowupReplyDeliveryKey } from "./delivery-context.js";
 import { runOutsideAdmittedTurnScopes } from "./drain-admission-scope.js";
 import {
@@ -44,6 +44,7 @@ import {
   resolveAggregateOwner,
   resolveOriginRoutingMetadata,
 } from "./envelope.js";
+import { attachPendingGroupHistory } from "./group-history.js";
 import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,

@@ -8,8 +8,12 @@ import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
 import type { GroupHistoryEntry } from "./auto-reply/monitor/inbound-context.js";
 import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
+import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "./inbound-policy.js";
+import { buildWhatsAppInboundAdmission } from "./inbound/admission.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
+import { createWhatsAppInboundMessageDebouncer } from "./inbound/message-debounce.js";
+import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
@@ -34,6 +38,63 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
     remoteJid: group + "@g.us",
   }).messages[0]!;
 }
+
+it("checks retained edit admission before changing a buffered original or quote cache", async () => {
+  let current: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
+  const resolveIngress = () =>
+    resolveWhatsAppIngressAccess({
+      cfg: current,
+      policy: resolveWhatsAppInboundPolicy({ cfg: current, selfE164: "+123" }),
+      isGroup: true,
+      conversationId: "123@g.us",
+      senderId: "+111",
+    });
+  const received = await resolveIngress();
+  expect(received.ingress.admission).toBe("dispatch");
+  const admission = buildWhatsAppInboundAdmission({
+    policy: resolveWhatsAppInboundPolicy({ cfg: current, selfE164: "+123" }),
+    access: received,
+    channelIngress: received,
+    resolveChannelIngress: resolveIngress,
+    isGroup: true,
+    conversationId: "123@g.us",
+    senderId: "+111",
+  });
+  const base = {
+    ...createTestWebInboundMessage({
+      event: { id: "buffered-original" },
+      payload: { body: "Thursday" },
+      platform: { chatJid: "123@g.us", sender: { e164: "+111" }, senderJid: "111@s.whatsapp.net" },
+      wasMentioned: false,
+    }),
+    admission,
+  };
+  const delivered: string[] = [];
+  const debouncer = createWhatsAppInboundMessageDebouncer({
+    resolveDebounceMs: () => 60_000,
+    onMessage: async (message) => {
+      delivered.push(message.payload.body);
+    },
+    markRead: async () => {},
+    onPendingWorkChanged: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  await debouncer.enqueue(base);
+  await debouncer.enqueue({
+    ...base,
+    event: { ...base.event, isEdit: true },
+    payload: { body: "Friday" },
+  });
+  current = { channels: { whatsapp: { groupPolicy: "disabled" } } };
+  expect((await resolveIngress()).ingress.admission).toBe("drop");
+  await debouncer.drain();
+  expect(delivered).toEqual(["Thursday"]);
+  expect(
+    lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "123@g.us", "buffered-original"),
+  ).toBeUndefined();
+});
 
 it("uses the latest text and native mention for edits to buffered group messages", async () => {
   const cfg: OpenClawConfig = {

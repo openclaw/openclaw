@@ -2,6 +2,7 @@ import { createInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound-debo
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
+import { resolveWhatsAppAdmissionChannelIngress } from "./admission.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import type { AdmittedWebInboundCallbackMessage } from "./types.js";
@@ -60,7 +61,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       }
       const id = entry.event.id;
       const original = messages.find((msg) => matchesBufferedEdit(msg, entry));
-      if (original && id && entry.admission.ingress.admission === "dispatch") {
+      if (original && id) {
+        const currentIngress = await resolveWhatsAppAdmissionChannelIngress(entry.admission);
+        if ((currentIngress?.ingress ?? entry.admission.ingress).admission !== "dispatch") {
+          continue;
+        }
         original.payload = entry.payload;
         original.quote = entry.quote;
         original.group = {

@@ -393,37 +393,17 @@ message, delivery, and reply terms.
 - [Channel outbound API](/plugins/sdk-channel-outbound) — the send side of the same channel plugin
 - [Building channel plugins](/plugins/sdk-channel-plugins) — the full channel plugin walkthrough
 
-### Corrections to queued group history
+### Queued group history
 
-Channels that supply `replyOptions.pendingGroupHistory` can provide the optional
-`resolveBody(entry, edit?)` callback. This is a public callback contract, not an
-intent to suppress replies. Ordinary messages and edits retain normal dispatch
-whether or not a channel supplies this callback.
+`replyOptions.pendingGroupHistory` identifies a bounded, admitted channel window.
+It is not a reply-suppression signal: ordinary messages and edits use normal
+reply dispatch. A channel that handles a quiet history correction consumes it
+inside its inbound owner, before reply dispatch.
 
-Without an edit, `resolveBody` returns the current body of that exact admitted
-row. An `undefined` read or a thrown read keeps the last successfully resolved
-body. An empty string is a valid body. With an edit, the callback must check the
-original message and author, apply a matching correction, and return the corrected
-body. Return `undefined` for an unmatched edit. Edit errors propagate to the caller;
-they are not treated as read misses.
-
-To submit a correction without starting a reply, call
-`dispatchInboundMessageWithDispatcher` from `openclaw/plugin-sdk/reply-runtime`
-with the optional top-level
-`dispatchIntent: "quiet-group-history-correction"`. Supply the original
-`MessageSid`, native sender identity, `ProviderUpdateKind: "edited_message"`,
-`ChatType: "group"`, `WasMentioned: false`, and the same `pendingGroupHistory`
-owner and key. Core derives the correction's message ID, body, and author IDs
-from the finalized inbound context. Only this explicit intent bypasses normal
-reply setup and resolution. A missing or unmatched unread row is ignored without
-creating a reply turn. The other dispatch entrypoints do not infer this intent
-from edit metadata or a history resolver.
-
-Keep the data bound to the original channel's bounded, admitted history window,
-not a transcript or a separately retained cache. Rows and callbacks are
-process-local and are not restored after a restart. The queue refreshes eligible
-history at drain and before steering handoff, including rows carried from an
-evicted mention. Corrections stop when the owning input or claim is adopted,
-completed, retired, or aborted. Waiting built-in steering context is snapshotted
-at consumption; persisted input and replay remain frozen. Corrections do not
-change the request, quote, sender, or authority.
+The queue retains the existing `HistoryEntry` objects for eligible unread rows,
+including rows carried from an evicted request. It reads each row's `body` when
+that input consumes its context, then freezes the rendered text for transcript
+and replay. A channel can expose its own live row through the existing `body`
+property; the read must not mutate state or decide access. This is in-process
+history, not restart recovery or a second transcript cache. History bounds,
+original author checks, and fresh edit admission remain the channel's concern.

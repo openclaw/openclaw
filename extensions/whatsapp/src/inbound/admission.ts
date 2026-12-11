@@ -55,7 +55,7 @@ export type WhatsAppInboundAdmission = WhatsAppInboundAdmissionAccess & {
 };
 
 type WhatsAppIngressResolver = (
-  contextBinding: ChannelIngressContextBinding,
+  contextBinding?: ChannelIngressContextBinding,
 ) => Promise<ResolvedChannelMessageIngress>;
 const ingressResolverByAdmission = new WeakMap<WhatsAppInboundAdmission, WhatsAppIngressResolver>();
 
@@ -117,7 +117,7 @@ export function buildWhatsAppInboundAdmission(params: {
 
 export async function resolveWhatsAppAdmissionChannelIngress(
   admission: WhatsAppInboundAdmission,
-  contextBinding: ChannelIngressContextBinding,
+  contextBinding?: ChannelIngressContextBinding,
 ): Promise<ResolvedChannelMessageIngress | undefined> {
   return await ingressResolverByAdmission.get(admission)?.(contextBinding);
 }

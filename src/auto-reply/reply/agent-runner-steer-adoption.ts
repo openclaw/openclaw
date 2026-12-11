@@ -48,7 +48,7 @@ import {
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
-import { attachPendingGroupHistory } from "./queue/ambient-context.js";
+import { attachPendingGroupHistory } from "./queue/group-history.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";

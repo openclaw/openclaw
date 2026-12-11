@@ -19,7 +19,6 @@ import { createReplyOperation, type ReplyOperation } from "../../sessions/sessio
 import { releaseSessionControllerClaim } from "../../sessions/session-controller.mailbox.js";
 import * as configuredOwners from "../../state/user-channel-identity-operations.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
-import { attachPendingGroupHistory } from "./queue/ambient-context.js";
 import type { FollowupRun } from "./queue/types.js";
 import { createPreparationRun } from "./reply-agent-turn-preparation.test-support.js";
 import type { ScheduledSessionAutomation } from "./session-event-contract.js";
@@ -516,29 +515,6 @@ it("uses admission-time session generation, model lock, policy, and goal context
   expect(state.resolveSendPolicy).toHaveBeenCalledWith(
     expect.objectContaining({ chatType: "group" }),
   );
-});
-
-it("keeps unread history corrections in the prepared turn", async () => {
-  const { refreshActiveGoalContext } =
-    await vi.importActual<typeof import("./inbound-meta.js")>("./inbound-meta.js");
-  state.refreshGoal.mockImplementation(refreshActiveGoalContext);
-  let body = "Thursday";
-  const queued = {
-    ...createRun({ currentInboundContext: { text: body } }),
-    pendingGroupHistory: {
-      owner: Symbol("history"),
-      key: "history",
-      includesSender: () => true,
-      own: [{ senderIds: ["sender"], renderLine: () => body }],
-      carried: [],
-      spare: 0,
-      ownText: body,
-    },
-  };
-  const turn = await admitted(prepare(queued));
-  body = "Friday";
-  attachPendingGroupHistory(queued);
-  expect(turn.queued.currentInboundContext?.text).toBe("Friday");
 });
 
 it("clears queued generation facts when only the lifecycle revision advances", async () => {

@@ -1,6 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
@@ -65,70 +64,6 @@ export function carryPendingGroupHistory(
     // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
-}
-
-export function attachPendingGroupHistory(run: InternalFollowupRun): void {
-  const history = run.pendingGroupHistory;
-  const current = run.currentInboundContext;
-  if (!current || !history) {
-    return;
-  }
-  const ownText = history.ownText;
-  const refreshed =
-    ownText && history.own.length
-      ? [
-          ...ownText.split("\n").slice(0, -history.own.length),
-          ...history.own.map((row) => row.renderLine()),
-        ].join("\n")
-      : ownText;
-  const carried =
-    history.carried.length || history.truncated
-      ? [
-          markInboundContextLabel("Earlier unread group history:"),
-          ...(history.truncated
-            ? ["[Earlier visible messages omitted at this turn's history limit.]"]
-            : []),
-          ...history.carried.map((row) => row.renderLine()),
-        ].join("\n")
-      : undefined;
-  const previousCarried = history.carriedText;
-  if (refreshed === ownText && carried === previousCarried) {
-    return;
-  }
-  const replaceOwn = (text: string) =>
-    ownText && refreshed ? text.replace(ownText, () => refreshed) : text;
-  const render = (text: string) => {
-    const refreshedText = replaceOwn(text);
-    return previousCarried
-      ? refreshedText.replace(previousCarried, () => carried ?? "")
-      : [carried, refreshedText].filter(Boolean).join("\n\n");
-  };
-  const fragments = (values: RuntimeContextFragment[]) => [
-    ...(carried && !previousCarried ? [{ kind: "conversation-data" as const, text: carried }] : []),
-    ...values.map((fragment) => ({
-      ...fragment,
-      text: previousCarried
-        ? replaceOwn(fragment.text).replace(previousCarried, () => carried ?? "")
-        : replaceOwn(fragment.text),
-    })),
-  ];
-  Object.assign(current, {
-    text: render(current.text),
-    ...(current.resumableText !== undefined
-      ? { resumableText: render(current.resumableText) }
-      : {}),
-    ...(current.participationAssessed
-      ? {
-          participationAssessed: {
-            text: render(current.participationAssessed.text),
-            fragments: fragments(current.participationAssessed.fragments),
-          },
-        }
-      : {}),
-    fragments: fragments(current.fragments ?? [{ kind: "conversation-data", text: current.text }]),
-  });
-  history.ownText = refreshed;
-  history.carriedText = carried;
 }
 
 export function preview(text: string, limit: number): string {

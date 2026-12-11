@@ -485,7 +485,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.queued.groupParticipation.promptComponentByMode,
         );
       }
-      params.queued.currentInboundContext = turn.queued.currentInboundContext;
       if (automaticSuccessor) {
         const currentEntry =
           replySessionKey && params.defaults.storePath

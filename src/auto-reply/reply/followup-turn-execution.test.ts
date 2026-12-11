@@ -8,11 +8,13 @@ import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-e
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
+  executeQueuedFollowupTurnForTest,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -95,6 +97,50 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
+  it("consumes single-source history through its claim after preparation", async () => {
+    const q = createQueueCase({ mode: "followup", debounceMs: 0 });
+    let body = "Thursday";
+    const source = createTurn().queued;
+    source.run.sessionKey = q.key;
+    source.currentInboundContext = { text: body };
+    bindQueuedGroupHistory(source, {
+      owner: Symbol("history"),
+      key: "history",
+      includesSender: () => true,
+      own: [{ senderIds: ["sender"], renderLine: () => body }],
+      carried: [],
+      spare: 0,
+      ownText: body,
+    });
+    const execution = createDeferred<void>();
+    try {
+      expect(q.add(source)).toBe(true);
+      q.start(async (queued) => {
+        try {
+          await executeQueuedFollowupTurnForTest(queued, {
+            runId: "history-followup",
+            admit: true,
+            opts: {
+              onQueuedFollowupAdmitted: async () => {
+                body = "Friday";
+              },
+            },
+          });
+          execution.resolve();
+        } catch (error) {
+          execution.reject(error);
+        }
+      });
+      await execution.promise;
+      await source.controllerInput!.settlement.promise;
+      expect(state.execute).toHaveBeenCalledOnce();
+      const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
+      expect(input.currentInboundContext?.text).toBe("Friday");
+    } finally {
+      clearFollowupQueue(q.key, "reset");
+    }
+  });
+
   it.each([
     { typingMode: "instant", speaking: false },
     { typingMode: "instant", speaking: true },

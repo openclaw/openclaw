@@ -3,7 +3,7 @@ import {
   formatMediaPlaceholderText,
   resolveInboundSupplementalSenderAllowed,
 } from "openclaw/plugin-sdk/channel-inbound";
-import type { HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
+import type { HistoryEntry, HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -23,16 +23,94 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
 };
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
-const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, symbol>();
+type HistoryRowReference = { row: WeakRef<GroupHistoryEntry>; keys: Set<string> };
+type GroupHistoryOwner = {
+  id: symbol;
+  rows: Map<string, Set<HistoryRowReference>>;
+  references: WeakMap<GroupHistoryEntry, HistoryRowReference>;
+  cleanup: FinalizationRegistry<HistoryRowReference>;
+};
+const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
-/** The reply queue needs buffer identity, not access to this monitor's other chats. */
-export function groupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): symbol {
+function getGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): GroupHistoryOwner {
   let owner = historyOwners.get(histories);
   if (!owner) {
-    owner = Symbol("whatsapp-group-history");
+    const rows = new Map<string, Set<HistoryRowReference>>();
+    owner = {
+      id: Symbol("whatsapp-group-history"),
+      rows,
+      references: new WeakMap(),
+      cleanup: new FinalizationRegistry((reference) => {
+        for (const key of reference.keys) {
+          const entries = rows.get(key);
+          entries?.delete(reference);
+          if (!entries?.size) {
+            rows.delete(key);
+          }
+        }
+      }),
+    };
     historyOwners.set(histories, owner);
   }
   return owner;
+}
+
+export function groupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): symbol {
+  return getGroupHistoryOwner(histories).id;
+}
+
+export function bindGroupHistoryRows(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  entries: HistoryEntry[],
+  rows: GroupHistoryEntry[],
+): void {
+  const owner = getGroupHistoryOwner(histories);
+  const scope = JSON.stringify([key, authDir]);
+  const retained = owner.rows.get(scope) ?? new Set<HistoryRowReference>();
+  owner.rows.set(scope, retained);
+  entries.forEach((entry, index) => {
+    const row = rows[index]!;
+    let reference = owner.references.get(row);
+    if (!reference) {
+      reference = { row: new WeakRef(row), keys: new Set() };
+      owner.references.set(row, reference);
+      owner.cleanup.register(row, reference);
+    }
+    reference.keys.add(scope);
+    retained.add(reference);
+    Object.defineProperty(entry, "body", {
+      enumerable: true,
+      configurable: true,
+      get: () => row.body,
+    });
+  });
+}
+
+export function editGroupHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  sender: Parameters<typeof identitiesOverlap>[1],
+  messageId: string,
+  body: string,
+): boolean {
+  const rows = new Set(histories.get(key));
+  const retained = historyOwners.get(histories)?.rows.get(JSON.stringify([key, authDir]));
+  for (const reference of retained ?? []) {
+    const row = reference.row.deref();
+    if (row) {
+      rows.add(row);
+    }
+  }
+  let changed = false;
+  for (const row of rows) {
+    if (identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)) {
+      changed = editGroupHistoryEntry(row, messageId, body) || changed;
+    }
+  }
+  return changed;
 }
 
 export function editGroupHistoryEntry(
