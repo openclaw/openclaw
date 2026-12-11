@@ -256,7 +256,7 @@ suite.define(() => {
       const copy = notice.getByRole("button", { name: "Copy error", exact: true });
       const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
       const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
-      const earlier = notice.getByText("Earlier failure", { exact: true });
+      const earlier = notice.getByText("Earlier failure");
       expect(await earlier.count()).toBe(0);
       if (captureUiProofEnabled) {
         const frame = await takeControlUiScreenshotFrame(page, notice, [toggle, retryButton], {
@@ -403,7 +403,7 @@ suite.define(() => {
         });
         await writeFile(join(suite.artifactDir, "earlier-failure-details.png"), frame.png);
       }
-      expect(await notice.getByText("3:45 AM", { exact: true }).isVisible()).toBe(true);
+      expect(await notice.getByText("3:45 AM").isVisible()).toBe(true);
       expect(await earlier.isVisible()).toBe(true);
     });
   });

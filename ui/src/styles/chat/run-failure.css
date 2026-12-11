@@ -56,16 +56,6 @@
   color: var(--danger);
 }
 
-.chat-run-failure[data-historical] .chat-run-failure__icon {
-  color: inherit;
-}
-
-.chat-run-failure__context {
-  display: inline-flex;
-  flex: none;
-  gap: 6px;
-}
-
 .chat-run-failure__icon svg,
 .chat-run-failure__chevron svg {
   width: 13px;

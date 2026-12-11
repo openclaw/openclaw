@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 const enChatMessageMetadata = {
   chat: {
     messages: {
+      earlierFailure: "Earlier failure",
       attachedContext: {
         label: "Context attached",
         captured: "Captured when this message was sent.",

@@ -1501,7 +1501,6 @@ const startupEnglish = {
       retryingIn: "Retrying in {seconds}s",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
-      earlierFailure: "Earlier failure",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
       billingProblem: "{provider} reports a billing problem",
       openModels: "Open Models",

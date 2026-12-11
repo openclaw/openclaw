@@ -7,6 +7,7 @@ import { resolveThemeBranding } from "../../../../../packages/gateway-protocol/s
 import { resolveControlUiAuthToken } from "../../../app/control-ui-auth.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "../../../app/theme-branding.ts";
 import { resolveAvatarHat } from "../../../components/agent-avatar-hat.ts";
+import { i18n } from "../../../i18n/index.ts";
 import type { BoardProvider } from "../../../lib/board/provider.ts";
 import * as draftStore from "../../../lib/chat/composer-draft-store.runtime.ts";
 import * as messageNormalizer from "../../../lib/chat/message-normalizer.ts";
@@ -477,6 +478,11 @@ describe("chat transcript invalidation", () => {
 
   it("keeps message rows prepared and refreshes failure actions when a retained transcript returns", async () => {
     vi.spyOn(Date, "now").mockReturnValue(60_000);
+    const previousLocale = i18n.getLocale();
+    onTestFinished(async () => {
+      await i18n.setLocale(previousLocale);
+    });
+    await i18n.setLocale("en");
     const owner = new EventTarget();
     let visible = true;
     const props = {
@@ -531,6 +537,16 @@ describe("chat transcript invalidation", () => {
       expect(find(container, ".chat-run-failure__retry")).toBeNull();
       expect(required(container, ".chat-run-failure").textContent).toContain("Earlier failure");
       expect(prepare).not.toHaveBeenCalled();
+
+      const failureTime = ".chat-run-failure__repeat";
+      const time = required(container, failureTime);
+      const date = new Date(3_000);
+      expect(time.textContent).toContain(date.toLocaleTimeString("en", { timeStyle: "short" }));
+      await i18n.setLocale("de");
+      await waitForSolid(() => {
+        expect(required(container, failureTime)).toBe(time);
+        expect(time.textContent).toContain(date.toLocaleTimeString("de", { timeStyle: "short" }));
+      });
     } finally {
       render(null, container);
       transcript.dispose();
