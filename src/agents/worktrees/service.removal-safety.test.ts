@@ -74,16 +74,8 @@ describe("managed removal custody", () => {
       ownerKind,
     });
 
-  it("snapshots a switched checkout and keeps the unmerged recorded branch", async () => {
-    const created = await materialize("switched");
-    await git(created.path, "commit", "--allow-empty", "-m", "unpublished work");
-    const tip = await git(created.path, "rev-parse", "HEAD");
-    await git(created.path, "checkout", "-b", "replacement", "main");
-    await expect(remove(created.id)).resolves.toMatchObject({ removed: true });
-    expect(await git(repo, "rev-parse", created.branch)).toBe(tip);
-  });
-
   it.each([
+    ["switched", /branch|HEAD/],
     ["after-inspection", /HEAD changed after lossless inspection/],
     ["during-removal", /not fully merged/],
   ] as const)("preserves unpublished work (%s)", async (stage, error) => {
@@ -93,7 +85,10 @@ describe("managed removal custody", () => {
       await git(created.path, "commit", "--allow-empty", "-m", "unpublished work");
       tip = await git(created.path, "rev-parse", "HEAD");
     };
-    if (stage === "after-inspection") {
+    if (stage === "switched") {
+      await advance();
+      await git(created.path, "checkout", "-b", "replacement", "main");
+    } else if (stage === "after-inspection") {
       const release = service.release.bind(service);
       vi.spyOn(service, "release").mockImplementation(async (id) => {
         await release(id);
@@ -112,7 +107,9 @@ describe("managed removal custody", () => {
         return run(cwd, args, options);
       });
     }
-    await expect(service.removeIfLossless(created.id)).rejects.toThrow(error);
+    const operation =
+      stage === "switched" ? remove(created.id) : service.removeIfLossless(created.id);
+    await expect(operation).rejects.toThrow(error);
     expect(await git(repo, "rev-parse", created.branch)).toBe(tip);
     if (stage === "during-removal") {
       expect(registry(created.id)?.runEndCleanup?.outcome).toBe("failed");

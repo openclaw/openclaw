@@ -25,6 +25,7 @@ import {
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
 import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
+import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -95,6 +96,29 @@ function missingPathOrThrow(error: unknown): undefined {
     throw error;
   }
   return undefined;
+}
+
+/**
+ * Snapshots capture HEAD even after a rename, switch or detach. Restore re-creates the
+ * recorded branch at that HEAD, so it must not hold commits HEAD lacks.
+ */
+export async function requireManagedWorktreeHead(
+  record: ManagedWorktreeRecord,
+  options: GitOptions,
+): Promise<string> {
+  const head = await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
+  const branchRef = `refs/heads/${record.branch}`;
+  const diverged = await requireGit(
+    record.repoRoot,
+    ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
+    options,
+  );
+  if (diverged === branchRef) {
+    throw new WorktreeBranchMovedError(
+      `${record.branch} has commits the checkout HEAD lacks; checkout and branch preserved.`,
+    );
+  }
+  return head;
 }
 
 /** Keep native branch deletion's ancestry and checked-out-elsewhere checks. */

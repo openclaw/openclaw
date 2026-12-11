@@ -12,7 +12,7 @@ import {
 } from "./checkout-inspection.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
-import { requireGit, worktreePathExists } from "./git.js";
+import { worktreePathExists } from "./git.js";
 import { prepareWorktreeRegistryGuard, readRegistryWorktreeForMutation } from "./registry-read.js";
 import {
   deferFailedWorktreeRemoval,
@@ -28,8 +28,10 @@ import {
 import {
   isWorktreePermissionError,
   isWorktreeRepositoryCorruptionError,
+  WorktreeBranchMovedError,
   WorktreeRemovalLockError,
 } from "./removal-errors.js";
+import { requireManagedWorktreeHead } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import type {
@@ -143,14 +145,10 @@ export async function removeWorktreeIfLossless(
     });
     claimed = true;
     record = await params.prepareRecord(record);
-    const inspectedHead = await requireGit(
-      record.path,
-      ["rev-parse", "--verify", "HEAD^{commit}"],
-      {
-        signal: params.signal,
-        beforeRun: assertCurrent,
-      },
-    );
+    const inspectedHead = await requireManagedWorktreeHead(record, {
+      signal: params.signal,
+      beforeRun: assertCurrent,
+    });
     const inspection = await inspectManagedWorktreeCheckout(record, "lossless", {
       env,
       getConfig,
@@ -405,80 +403,84 @@ export function createWorktreeGcRemoval(context: {
       return;
     }
     let error = initialError;
-    try {
-      if (await hasMissingManagedWorktreeGitdir(record)) {
-        const token = randomUUID();
-        const assertOwnerCurrent = await prepareOwnerCurrent(record, retiredOwner);
-        const custody = { env, ...ownerGuard(record, assertOwnerCurrent) };
-        await withOwnerMutation(() =>
-          claimWorktreeRemoval(env, {
-            worktreeId: record.id,
-            token,
-            assertCurrent: custody.commitGuard,
-            workerAuthority: custody.workerAuthority,
-          }),
-        );
-        try {
-          await withWorktreeMutationLease({ ...custody, id: record.id }, async (guard) => {
-            const assertClaim = createWorktreeRemovalClaimsGuard(env, [record.id], token);
-            if (!(await hasMissingManagedWorktreeGitdir(record))) {
-              throw new WorktreeRemovalLockError(
-                "busy",
-                "worktree Git metadata changed during cleanup",
+    if (error instanceof WorktreeBranchMovedError) {
+      await deferWorktreeGcRecord(env, record, "branch-moved", assertCurrent);
+    } else {
+      try {
+        if (await hasMissingManagedWorktreeGitdir(record)) {
+          const token = randomUUID();
+          const assertOwnerCurrent = await prepareOwnerCurrent(record, retiredOwner);
+          const custody = { env, ...ownerGuard(record, assertOwnerCurrent) };
+          await withOwnerMutation(() =>
+            claimWorktreeRemoval(env, {
+              worktreeId: record.id,
+              token,
+              assertCurrent: custody.commitGuard,
+              workerAuthority: custody.workerAuthority,
+            }),
+          );
+          try {
+            await withWorktreeMutationLease({ ...custody, id: record.id }, async (guard) => {
+              const assertClaim = createWorktreeRemovalClaimsGuard(env, [record.id], token);
+              if (!(await hasMissingManagedWorktreeGitdir(record))) {
+                throw new WorktreeRemovalLockError(
+                  "busy",
+                  "worktree Git metadata changed during cleanup",
+                );
+              }
+              const retired = await withOwnerMutation(() =>
+                retireMissingRegistryWorktree(env, record, now, () => {
+                  guard.commitGuard?.();
+                  assertClaim();
+                }),
               );
-            }
-            const retired = await withOwnerMutation(() =>
-              retireMissingRegistryWorktree(env, record, now, () => {
-                guard.commitGuard?.();
-                assertClaim();
-              }),
-            );
-            if (retired.protection) {
-              progress.protect("idle", record.id, retired.protection);
-              return;
-            }
-            if (retired.record?.removedAt !== now) {
-              throw new WorktreeRemovalLockError("busy", "worktree retirement was not admitted");
-            }
-            progress.result.orphansRetired += 1;
-            progress.result.retiredCheckoutPaths.push(record.path);
-            progress.record(
-              "orphans",
-              "retired",
-              `missing-gitdir; checkout files preserved at ${record.path}`,
-              record.id,
-            );
-          });
-        } finally {
-          await abortWorktreeRemoval(env, record.id, token);
+              if (retired.protection) {
+                progress.protect("idle", record.id, retired.protection);
+                return;
+              }
+              if (retired.record?.removedAt !== now) {
+                throw new WorktreeRemovalLockError("busy", "worktree retirement was not admitted");
+              }
+              progress.result.orphansRetired += 1;
+              progress.result.retiredCheckoutPaths.push(record.path);
+              progress.record(
+                "orphans",
+                "retired",
+                `missing-gitdir; checkout files preserved at ${record.path}`,
+                record.id,
+              );
+            });
+          } finally {
+            await abortWorktreeRemoval(env, record.id, token);
+          }
+          return;
         }
-        return;
+      } catch (retirementError) {
+        assertCurrent?.();
+        if (await retainUnreadable(retirementError)) {
+          return;
+        }
+        // An unavailable repository or uncertain repair cannot authorize retirement.
+        if (
+          retirementError instanceof WorktreeRemovalLockError ||
+          retirementError instanceof WorktreeRemovalContentionError
+        ) {
+          error = retirementError;
+        }
       }
-    } catch (retirementError) {
-      assertCurrent?.();
-      if (await retainUnreadable(retirementError)) {
-        return;
-      }
-      // An unavailable repository or uncertain repair cannot authorize retirement.
+      log.warn(`idle cleanup failed for ${record.id}: ${String(error)}`);
       if (
-        retirementError instanceof WorktreeRemovalLockError ||
-        retirementError instanceof WorktreeRemovalContentionError
+        /not a git repository|gitfile does not point to a valid repository|^Git metadata is unavailable /u.test(
+          formatErrorMessage(error),
+        )
       ) {
-        error = retirementError;
+        await deferWorktreeGcRecord(
+          env,
+          record,
+          "Git metadata unavailable; repair and run openclaw worktrees gc --retry-deferred",
+          assertCurrent,
+        );
       }
-    }
-    log.warn(`idle cleanup failed for ${record.id}: ${String(error)}`);
-    if (
-      /not a git repository|gitfile does not point to a valid repository|^Git metadata is unavailable /u.test(
-        formatErrorMessage(error),
-      )
-    ) {
-      await deferWorktreeGcRecord(
-        env,
-        record,
-        "Git metadata unavailable; repair and run openclaw worktrees gc --retry-deferred",
-        assertCurrent,
-      );
     }
     progress.error("idle", error, record.id);
   };

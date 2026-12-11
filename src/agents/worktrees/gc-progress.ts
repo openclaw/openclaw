@@ -2,7 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
-import { classifyWorktreeRemovalError } from "./removal-errors.js";
+import { classifyWorktreeRemovalError, WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
 
 const MAX_WORKTREE_GC_ISSUES = 64;
@@ -93,6 +93,14 @@ export class WorktreeGcProgress {
         "live-refused",
         `Worktree ${error.blockedByRun.worktreeId} has an active run in pid ${error.blockedByRun.pid}`,
       );
+      return;
+    }
+    if (
+      error instanceof WorktreeBranchMovedError &&
+      id &&
+      (stage === "idle" || stage === "limits")
+    ) {
+      this.protect(stage, id, "branch-moved");
       return;
     }
     const reason = classifyWorktreeRemovalError(error);
