@@ -16,7 +16,6 @@ function contrast(first: Rgb, second: Rgb): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-
 /** Bound every possible image pixel, not a sparse sample of a particular photograph. */
 export function backgroundImageOpacityLimit(
   surface: Rgb,
