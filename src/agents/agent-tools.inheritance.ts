@@ -69,14 +69,14 @@ export function captureEffectiveChildToolPolicy(params: {
       ...(capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? []),
     );
   }
+  if (params.requesterToolAllowlist) {
+    replaceWithEffectiveToolAllowlist(params.requesterToolAllowlist, tools);
+  }
   if (
     params.inheritedToolAllowlist.length === 0 &&
     !capabilityProfile.policy.inheritancePolicies.some(hasRestrictiveAllowPolicy)
   ) {
     return;
-  }
-  if (params.requesterToolAllowlist) {
-    replaceWithEffectiveToolAllowlist(params.requesterToolAllowlist, tools);
   }
   const fallback = capabilityProfile.policy.delegatedToolPolicy?.allow
     ? capabilityProfile.policy.inheritedToolPolicyForSpawn

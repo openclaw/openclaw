@@ -140,6 +140,77 @@ it("keeps an empty captured requester ceiling on completion", () => {
   ).toEqual([]);
 });
 
+it("keeps a deny-only completion ceiling when its worker spawns again", () => {
+  const cfg = config();
+  cfg.agents!.entries!.worker = { tools: { allow: ["sessions_spawn"] } };
+  const names = ["read", "write", "sessions_spawn"];
+  const worker = childProfile(cfg);
+  const captured = capture(worker, names);
+  const helper = "agent:worker:subagent:helper";
+  const store = descendantStore(
+    helper,
+    selectChild(cfg, prepareFloor(worker), { targetAgentId: "worker", ...captured }),
+    { inheritedToolAllow: captured.inheritedToolAllowlist },
+  );
+  cfg.agents!.entries!.worker!.tools = {};
+  const completion = completionProfile(cfg, helper, child, "child-id", store);
+  const continued = "agent:worker:subagent:continued";
+  const next = capture(completion, names);
+  const resumed = profile(cfg, {
+    agentId: "worker",
+    sessionKey: continued,
+    preparedSessionCapabilityStore: {
+      ...store,
+      [continued]: {
+        sessionId: "continued-id",
+        spawnedBy: child,
+        spawnDepth: 2,
+        ...preserveSessionInheritedToolPolicy({
+          inheritedToolPolicyVersion: 1,
+          inheritedToolAllow: next.inheritedToolAllowlist,
+          inheritedToolDeny: next.inheritedToolDenylist,
+          delegatedToolPolicy: selectChild(cfg, prepareFloor(completion), {
+            targetAgentId: "worker",
+            ...next,
+          }),
+        }),
+      },
+    },
+  });
+  expect(project(resumed, names)).toEqual(["sessions_spawn"]);
+});
+
+it("captures an active grant's requester after its local allowlist is removed", () => {
+  const { cfg, helper, store, resumed } = capturedChain(["sessions_create"]);
+  cfg.agents!.entries!.worker!.tools = {};
+  const names = ["read", "exec", "sessions_spawn"];
+  const worker = resumed();
+  const captured = capture(worker, names);
+  const source = "agent:worker:subagent:next";
+  const sourceEntry = {
+    sessionId: "next-id",
+    spawnedBy: helper,
+    spawnDepth: 3,
+    ...preserveSessionInheritedToolPolicy({
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: captured.inheritedToolAllowlist,
+      inheritedToolDeny: captured.inheritedToolDenylist,
+      delegatedToolPolicy: selectChild(cfg, prepareFloor(worker), {
+        requesterSessionKey: helper,
+        targetAgentId: "worker",
+        ...captured,
+      }),
+    }),
+  };
+  expect(
+    project(
+      completionProfile(cfg, source, helper, "helper-id", { ...store, [source]: sourceEntry }),
+      names,
+    ),
+  ).toEqual(names);
+  expect(capture(worker, []).requesterToolAllowlist).toEqual([]);
+});
+
 it("keeps a deny-only continuation when its worker enables local allowlist delegation", () => {
   const cfg = config();
   cfg.agents!.entries!.worker = {

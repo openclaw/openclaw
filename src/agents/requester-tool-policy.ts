@@ -244,18 +244,22 @@ function resolveDelegatedPolicy(
       ? resolveDelegatedExecutionToolPolicy({ config, ...targetEnvelope })
       : undefined;
     const completionPolicy = policyFromEnvelope(envelope, true);
+    const targetOrdinaryPolicy = policyFromEnvelope(targetEnvelope);
     const targetFloor = targetEnvelope?.delegatedToolPolicy
-      ? (targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope))
+      ? (targetExecutionPolicy ?? targetOrdinaryPolicy)
       : undefined;
     const completionDeny = [...(completionPolicy?.deny ?? []), ...(targetFloor?.deny ?? [])];
     const completionAllow = [completionPolicy?.allow, targetFloor?.allow].flatMap((allow) =>
+      allow ? (readToolAllowlistIntersection(allow) ?? [allow]) : [],
+    );
+    const spawnAllow = [completionPolicy?.allow, targetOrdinaryPolicy?.allow].flatMap((allow) =>
       allow ? (readToolAllowlistIntersection(allow) ?? [allow]) : [],
     );
     return envelope
       ? {
           delegated: true,
           source: "completion-handoff",
-          sessionPolicy: targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope),
+          sessionPolicy: targetExecutionPolicy ?? targetOrdinaryPolicy,
           policy:
             completionAllow.length || completionDeny.length
               ? {
@@ -273,7 +277,9 @@ function resolveDelegatedPolicy(
           ...(targetEnvelope?.delegatedToolPolicy
             ? {
                 policyForSpawn: {
-                  ...policyFromEnvelope(targetEnvelope),
+                  ...(spawnAllow.length
+                    ? { allow: attachToolAllowlistIntersection(spawnAllow.flat(), spawnAllow) }
+                    : {}),
                   deny: [...(completionPolicy?.deny ?? []), ...targetEnvelope.inheritedToolDeny],
                 },
                 delegatedToolPolicy: targetExecutionPolicy
