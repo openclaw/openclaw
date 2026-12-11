@@ -184,7 +184,7 @@ async function readWordedCalendarDays(quote: string): Promise<CalendarWords | un
     return undefined;
   }
   const names = [...spellings]
-    .sort((a, b) => b.length - a.length)
+    .toSorted((a, b) => b.length - a.length)
     .map(escapeRegExp)
     .join("|");
   return {
@@ -196,16 +196,16 @@ async function readWordedCalendarDays(quote: string): Promise<CalendarWords | un
 export async function workspaceImportClaimDates(claims: MemoryImportClaim[], excerpt: string) {
   const calendars = new Map<string, Promise<CalendarWords | undefined>>();
   return await Promise.all(
-    claims.map(async (claim) => {
-      const initial = importClaimDates(claim, excerpt);
-      const quote = claim.date_clause ?? claim.text;
+    claims.map(async (proposal) => {
+      const initial = importClaimDates(proposal, excerpt);
+      const quote = proposal.date_clause ?? proposal.text;
       if (
         !initial.unresolvedDate ||
         !excerpt.includes(quote) ||
         !dateFields.some((field) => {
-          const value = claim[field];
+          const value = proposal[field];
           return (
-            validClaimDate(field, value, claim.kind) &&
+            validClaimDate(field, value, proposal.kind) &&
             value.length === 10 &&
             quote.includes(value.slice(0, 4))
           );
@@ -216,7 +216,7 @@ export async function workspaceImportClaimDates(claims: MemoryImportClaim[], exc
       const pending = calendars.get(quote) ?? readWordedCalendarDays(quote);
       calendars.set(quote, pending);
       const calendar = await pending;
-      return calendar ? importClaimDates(claim, excerpt, calendar) : initial;
+      return calendar ? importClaimDates(proposal, excerpt, calendar) : initial;
     }),
   );
 }
