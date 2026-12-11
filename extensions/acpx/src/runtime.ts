@@ -97,7 +97,7 @@ type BridgeSession = {
   native?: boolean;
   mcpServers?: readonly AcpxMcpServer[];
 };
-type OpenClawRuntimeEnsureInput = Parameters<AcpRuntime["ensureSession"]>[0] & {
+type OpenClawRuntimeEnsureInput = Parameters<CompleteAcpRuntime["ensureSession"]>[0] & {
   agentCommand?: string[];
   bridgeSession?: BridgeSession | null;
 };
@@ -570,11 +570,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     });
   }
 
+  // Any separate observer/admission can adopt a just-created native delegate.
+  private readonly provisional = new WeakMap<AcpxGeneration, object>();
+
   private async runInGeneration<T>(
     target: BridgeSession & { acpxRecordId?: string; bridgeSession?: BridgeSession | null },
     scope: { generation: AcpxGeneration; closeRecord?: AcpLoadedSessionRecord },
     run: () => Promise<T>,
   ): Promise<T> {
+    if (this.provisional.get(scope.generation) !== target) {
+      this.provisional.delete(scope.generation);
+    }
     const recordId = target.acpxRecordId ?? scope.generation.resource;
     const release = this.generationRegistry.retainGenerationOperation(scope.generation, recordId);
     const idle = this.idleWorkers.get(recordId);
@@ -1012,10 +1018,22 @@ export class AcpxRuntime implements CompleteAcpRuntime {
 
   async ensureSession(input: OpenClawRuntimeEnsureInput): Promise<OpenClawRuntimeHandle> {
     const resource = assertAcpxSessionOwnerLocator(input, this.legacyBareSessionKeys);
+    const { onPreflightRelease, ...target } = input;
     const ensured = await this.generationRegistry.runAdmission(resource, (generation) =>
-      this.runInGeneration(input, { generation }, async () => {
+      this.runInGeneration(target, { generation }, async () => {
         this.generationRegistry.assertCurrentGeneration(generation);
-        const resolved = await this.ensureSessionUnlocked(input, generation);
+        const isolate = Boolean(
+          onPreflightRelease &&
+          target.bridgeSession?.native &&
+          !generation.delegate &&
+          !generation.admitted &&
+          generation.activeOperations === 1 &&
+          generation.pendingAdmissions === 1,
+        );
+        if (isolate) {
+          this.provisional.set(generation, target);
+        }
+        const resolved = await this.ensureSessionUnlocked(target, generation, isolate);
         const record = generation.records.get(resolved.acpxRecordId ?? resource);
         const handle = {
           ...resolved,
@@ -1034,6 +1052,20 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           });
         }
         this.generationRegistry.assertCurrentGeneration(generation);
+        if (onPreflightRelease && this.provisional.get(generation) === target) {
+          this.provisional.set(generation, handle);
+          onPreflightRelease(async () => {
+            if (this.provisional.get(generation) !== handle) {
+              return;
+            }
+            this.provisional.delete(generation);
+            const id = handle.acpxRecordId ?? resource;
+            await this.generationRegistry.abandonPreflight(generation);
+            if (generation.retired && this.idleWorkers.get(id)?.generation === generation) {
+              this.cancelIdleReap(id);
+            }
+          });
+        }
         return handle;
       }),
     );
@@ -1044,6 +1076,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private async ensureSessionUnlocked(
     logicalInput: OpenClawRuntimeEnsureInput,
     generation: AcpxGeneration,
+    isolate: boolean,
   ): Promise<OpenClawRuntimeHandle> {
     assertSupportedRuntimeSessionMode(logicalInput.mode);
     const command =
@@ -1055,6 +1088,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const delegate = this.generationRegistry.resolveDelegate(
       generation,
       resolveBridgeSession(logicalInput)?.native === true,
+      isolate,
     );
     const logicalTarget = {
       sessionKey: logicalInput.sessionKey,
@@ -1169,6 +1203,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       });
     const turnPromise = this.runWithOperationSnapshot(input.handle, (snapshot) => {
       const { command, generation } = snapshot;
+      this.provisional.delete(generation);
       const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
       const scope = { generation, onRecordSaved: followTurnBackendSession(input, snapshot) };
       return this.sessionScope.run(resolveBridgeSession(input.handle), () =>

@@ -177,6 +177,22 @@ export async function runAcpHarnessAttempt(params: {
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
+  const closeLoopback = () => {
+    const owned = loopback;
+    loopback = undefined;
+    return owned?.close();
+  };
+  let releasePreflight: (() => Promise<void>) | undefined;
+  const onPreflightRelease = (release: () => Promise<void>) => {
+    releasePreflight = release;
+  };
+  async function abandonPreflight() {
+    const release = releasePreflight;
+    releasePreflight = undefined;
+    await release?.().catch(() =>
+      log.warn("Could not release unused ACP worker", { runId: input.runId }),
+    );
+  }
   let mcpServers: Extract<AcpRuntimeOptions["mcpServers"], unknown[]> | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
   const activeRun = {
@@ -221,6 +237,7 @@ export async function runAcpHarnessAttempt(params: {
       }
       assertActive();
       staleRetried = true;
+      await abandonPreflight();
       await refresh?.();
       assertActive();
       return await operation(arg);
@@ -239,6 +256,7 @@ export async function runAcpHarnessAttempt(params: {
   ) {
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
     const target = () => ({
+      onPreflightRelease,
       agentId,
       sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
       agent: params.agent,
@@ -278,6 +296,7 @@ export async function runAcpHarnessAttempt(params: {
         reason: "native-tools-reattach",
         discardPersistentState: false,
       });
+      releasePreflight = undefined;
       assertActive();
       handle = await runtime.ensureSession(target());
       assertActive();
@@ -750,7 +769,7 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     clearTimeout(timer);
-    toolFacts = await loopback?.close();
+    toolFacts = await closeLoopback();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
@@ -834,7 +853,10 @@ export async function runAcpHarnessAttempt(params: {
   } finally {
     settled = true;
     clearTimeout(timer);
-    toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
+    if (failure || signal.aborted) {
+      await abandonPreflight();
+    }
+    toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(

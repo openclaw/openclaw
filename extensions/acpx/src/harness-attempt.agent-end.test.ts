@@ -18,6 +18,11 @@ import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import {
+  ownerAgentScript,
+  promptJson,
+  withProcessRuntime,
+} from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({
@@ -169,7 +174,11 @@ function makeRuntime(): CompleteAcpRuntime {
   } as unknown as CompleteAcpRuntime;
 }
 
-async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
+async function runAttempt(
+  input: AgentHarnessAttemptParamsV2,
+  runtime = makeRuntime(),
+  command = ["fixture"],
+) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
@@ -177,11 +186,70 @@ async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRunt
       agent: "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
-      command: ["fixture"],
+      command,
       generationSignal: new AbortController().signal,
     }),
   );
 }
+
+it.each([false, true])(
+  "rejected native preflight releases only its unadopted worker (adopted=%s)",
+  async (adopted) => {
+    const spawned: string[] = [],
+      exited: string[] = [];
+    await withProcessRuntime(
+      "acpx-rejected-preflight",
+      async ({ runtime, directory, store }) => {
+        const ensure = vi.spyOn(runtime, "ensureSession");
+        vi.spyOn(runtime, "advertisesHttpMcp").mockImplementationOnce(async () => {
+          if (adopted) {
+            await runtime.ensureSession({
+              ...ensure.mock.calls[0]![0],
+              onPreflightRelease: undefined,
+            });
+          }
+          throw new Error("fixture capability failure");
+        });
+        const result = await runAttempt(makeInput(), runtime, [
+          process.execPath,
+          ownerAgentScript,
+          directory,
+          "--model-controls",
+        ]);
+        expect(result.terminal).toMatchObject({
+          kind: "failed",
+          error: { message: "fixture capability failure" },
+        });
+        expect(streamMock.consume).not.toHaveBeenCalled();
+        const handle = await ensure.mock.results[0]!.value;
+        const record = await store.load(handle.acpxRecordId!);
+        expect(record?.acpSessionId).toBe(handle.backendSessionId);
+        expect(record?.closed).not.toBe(true);
+        expect(record?.lastPromptAt).toBeUndefined();
+        expect(spawned).toHaveLength(1);
+        expect(exited).toEqual(adopted ? [] : spawned);
+        if (adopted) {
+          const borrowed = await ensure.mock.results[1]!.value;
+          expect((await promptJson(runtime, borrowed, "still here")).history).toEqual([
+            "still here",
+          ]);
+          expect(spawned).toHaveLength(1);
+        }
+      },
+      {
+        processLifecycle: {
+          onSpawned: (child) => {
+            spawned.push(child.launchId);
+          },
+          onExit: (child) => {
+            exited.push(child.launchId);
+          },
+        },
+      },
+    );
+  },
+  25000,
+);
 
 it.each([
   ["healthy", 1, 1, 0, "ok", true],
@@ -227,9 +295,11 @@ it.each([
         .mockRejectedValueOnce(new Error("status temporarily unavailable"));
     }
     const ensure = vi.mocked(runtime.ensureSession);
+    const releaseAttached = vi.fn(async () => {});
     if (kind === "abort on attach") {
       const handle = { sessionKey: "native", backend: "acpx", runtimeSessionName: "first" };
-      ensure.mockResolvedValueOnce(handle).mockImplementationOnce(async () => {
+      ensure.mockResolvedValueOnce(handle).mockImplementationOnce(async (input) => {
+        input.onPreflightRelease?.(releaseAttached);
         abort.abort();
         return { ...handle, runtimeSessionName: "attached" };
       });
@@ -258,6 +328,8 @@ it.each([
     expect(streamMock.consume).toHaveBeenCalledTimes(prompts);
     expect(runtime.close).toHaveBeenCalledTimes(closes);
     if (kind === "abort on attach") {
+      expect(releaseAttached).toHaveBeenCalledTimes(1);
+      expect(toolsMock.close).toHaveBeenCalledTimes(1);
       expect(runtime.close).toHaveBeenLastCalledWith({
         handle: expect.objectContaining({ runtimeSessionName: "first" }),
         reason: "native-tools-reattach",
@@ -316,7 +388,7 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
     kind: "failed",
     error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
   });
-  expect(toolsMock.close).toHaveBeenCalled();
+  expect(toolsMock.close).toHaveBeenCalledTimes(1);
 });
 
 function failedToolStream(final?: string) {

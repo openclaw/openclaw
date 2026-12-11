@@ -2,7 +2,11 @@
 import type { AcpxRuntime as BaseAcpxRuntime } from "acpx/runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { AcpRuntimeError } from "../runtime-api.js";
-import type { AcpxGeneration, ResetAwareSessionStore } from "./runtime-session-store.js";
+import {
+  acpxOperationScope,
+  type AcpxGeneration,
+  type ResetAwareSessionStore,
+} from "./runtime-session-store.js";
 
 export class AcpxGenerationRegistry {
   private readonly generations = new Map<string, AcpxGeneration>();
@@ -45,14 +49,19 @@ export class AcpxGenerationRegistry {
     }
   }
 
-  resolveDelegate(generation: AcpxGeneration, nativeTools: boolean): BaseAcpxRuntime {
+  resolveDelegate(
+    generation: AcpxGeneration,
+    nativeTools: boolean,
+    isolate = false,
+  ): BaseAcpxRuntime {
     this.assertRunning();
     if (generation.delegate && generation.nativeTools !== nativeTools) {
       throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.");
     }
     if (!generation.delegate) {
       // Reset successors need isolation from the prior runtime's queued work.
-      generation.delegate = generation.afterReset ? this.createDelegate() : this.delegate;
+      generation.delegate =
+        generation.afterReset || isolate ? this.createDelegate() : this.delegate;
       generation.nativeTools = nativeTools;
       if (generation.delegate !== this.delegate) {
         this.privateDelegates.add(generation.delegate);
@@ -119,7 +128,24 @@ export class AcpxGenerationRegistry {
     this.releaseRetiredDelegate(generation);
   }
 
-  private releaseRetiredDelegate(generation: AcpxGeneration): void {
+  async abandonPreflight(generation: AcpxGeneration): Promise<void> {
+    // Release only this admission's private clients. Logical close also cancels
+    // record-wide work and writes closed state to the store shared with siblings.
+    if (
+      generation.delegate === this.delegate ||
+      this.isStopping ||
+      this.generations.get(generation.resource) !== generation ||
+      generation.activeOperations ||
+      generation.pendingAdmissions
+    ) {
+      return;
+    }
+    generation.retired = true;
+    this.generations.delete(generation.resource);
+    await acpxOperationScope.run({ generation }, () => this.releaseRetiredDelegate(generation));
+  }
+
+  private releaseRetiredDelegate(generation: AcpxGeneration): Promise<void> | undefined {
     const delegate = generation.delegate;
     if (
       !generation.retired ||
@@ -134,8 +160,10 @@ export class AcpxGenerationRegistry {
     this.retiringDelegates.add(delegate);
     // Post-reset runtimes belong to one generation. The normal shared runtime
     // stays service-owned because it may still host unrelated sessions.
-    void delegate.shutdown().then(
-      () => this.privateDelegates.delete(delegate),
+    return delegate.shutdown().then(
+      () => {
+        this.privateDelegates.delete(delegate);
+      },
       () => {
         /* Retain failed cleanup for service shutdown to report. */
       },
