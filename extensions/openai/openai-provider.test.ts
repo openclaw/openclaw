@@ -335,6 +335,11 @@ describe("buildOpenAIProvider", () => {
         id: "gpt-6.3-astra",
         name: "GPT-6.3 Astra",
         contextWindow: 1_050_000,
+        contextWindows: [
+          { id: "272k", contextWindow: 272_000 },
+          { id: "1m", contextWindow: 1_050_000 },
+        ],
+        contextWindowDefault: "272k",
         maxTokens: 128_000,
         input: ["text", "image"],
         compat: {

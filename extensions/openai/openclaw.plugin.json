@@ -100,6 +100,11 @@
             "reasoning": true,
             "input": ["text", "image", "document"],
             "contextWindow": 1050000,
+            "contextWindows": [
+              { "id": "272k", "label": "272K", "contextWindow": 272000 },
+              { "id": "1m", "label": "1M", "contextWindow": 1050000 }
+            ],
+            "contextWindowDefault": "272k",
             "maxTokens": 128000,
             "cost": {
               "input": 8,
