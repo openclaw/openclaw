@@ -88,6 +88,36 @@ describe("model catalog display cache", () => {
       await original;
     }
   });
+  it("keys catalog reads by projection fields, not their order or refresh flag", async () => {
+    const configured = { models: [prepared] };
+    const detailed = { models: [published] };
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce(configured)
+      .mockResolvedValueOnce(detailed);
+    const client = createTestGatewayClient(request);
+    const scope = { agentId: "writer", provider: "fixture", includeProviderCapabilities: true };
+    expect(await loadModelCatalog(client, scope)).toBe(configured);
+    expect(
+      peekModelCatalog(client, {
+        refresh: true,
+        includeProviderCapabilities: true,
+        provider: "fixture",
+        includeDetails: undefined,
+        view: "configured",
+        agentId: " writer ",
+      }),
+    ).toBe(configured);
+    expect(
+      await loadModelCatalog(client, {
+        includeProviderCapabilities: true,
+        provider: "fixture",
+        agentId: "writer",
+        refresh: false,
+      }),
+    ).toBe(configured);
+    expect(await loadModelCatalog(client, { ...scope, includeDetails: true })).toBe(detailed);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
   it("rereads readiness when the earliest Gateway cooldown expires without a publication", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
     const cooling = {

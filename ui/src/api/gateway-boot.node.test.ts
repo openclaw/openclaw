@@ -537,3 +537,38 @@ it.each([false, true])(
     expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, frame.params.modelCatalog);
   },
 );
+
+it("drops the provisional early catalog when a socket closes before hello", async () => {
+  boot.client.stop();
+  const target = { sessionKey: key };
+  boot = new EarlyGateway({ ...options, modelCatalog: target }, key, undefined, href);
+  const first = wsInstances.at(-1)!;
+  first.emitOpen();
+  first.emitConnectChallenge({
+    nonce: "before-close",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot"],
+  });
+  await boot.client.connectSent;
+  expect(JSON.parse(first.sent.at(-1)!).params.modelCatalog).toEqual(target);
+  const onHello = vi.fn();
+  const replacement = { sessionKey: "agent:main:replacement" };
+  expect(boot.adopt({ ...options, modelCatalog: replacement, onHello })).toBe(boot.client);
+  first.emitClose(1006, "connection lost before hello");
+  await vi.advanceTimersByTimeAsync(2_000);
+  const ws = wsInstances.at(-1)!;
+  expect(ws).not.toBe(first);
+  ws.emitOpen();
+  ws.emitConnectChallenge({
+    nonce: "replacement",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot"],
+  });
+  await boot.client.connectSent;
+  const connectFrame = JSON.parse(ws.sent.at(-1)!);
+  expect(connectFrame.params.modelCatalog).toEqual(replacement);
+  const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+  ws.emitMessage({ type: "res", id: connectFrame.id, ok: true, payload: hello });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, undefined);
+});
