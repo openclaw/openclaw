@@ -28,7 +28,13 @@ per minute, independently of cron and cold storage. `mode: "warn"` and disabled
 archive retention preserve these archives from age-based deletion. Live references
 and pending publication protect both the canonical archive and its derived file.
 
-Reset boundaries start a fresh history window without deleting earlier transcript rows. When session rollover advances the live `sessionKey -> sessionId` mapping, the previous SQLite session, transcript, trajectory, and search rows also remain; ordinary entry and session lists show only the live mapping. Retained reset history is bounded by the disk budget, not by `resetArchiveRetention`, which only ages archive artifacts. Explicit deletion is different: it stores and verifies the compressed transcript archive in SQLite in the same transaction that removes the deleted session's rows. It then publishes, syncs, and reads back the derived `*.jsonl.deleted.<timestamp>.zst` file before reporting success when zstd is available.
+Reset boundaries start a fresh history window without deleting earlier transcript rows. When session rollover advances the live `sessionKey -> sessionId` mapping, the previous SQLite session, transcript, trajectory, and search rows also remain; ordinary entry and session lists show only the live mapping. Retained reset history is bounded by the disk budget, not by `resetArchiveRetention`, which only ages archive artifacts. Explicit deletion of a transcript that is not already in a cold file is different: it stores and verifies the compressed transcript archive in SQLite in the same transaction that removes the deleted session's rows. It then publishes, syncs, and reads back the derived `*.jsonl.deleted.<timestamp>.zst` file before reporting success when zstd is available.
+
+For a transcript already stored in a cold file, explicit deletion removes the
+SQLite session and transcript rows without reading the cold file or producing a
+separate deletion archive. The original cold files remain under the owning
+store's reset custody; ordinary archive expiry and disk-budget pruning do not
+remove them.
 
 If an archive file export fails after deletion commits, its stored archive
 remains in SQLite for retry. Creating an unrelated new session does not retry

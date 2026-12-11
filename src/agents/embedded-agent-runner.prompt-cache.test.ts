@@ -547,17 +547,16 @@ it.for(cases)(
               expect(retainedUserIndex).toBeGreaterThan(firstUserIndex);
             }
             let previousPrefix = previous.prefix;
-            if (route === "completions" && pruning) {
-              // Legacy Chat Completions moves the same Runtime facts to the new
-              // first user when the history window retires its original carrier.
+            if ((route === "completions" || route === "responses") && pruning) {
+              // Native Responses and legacy Chat Completions move the same Runtime facts to the
+              // new first user when the history window retires its original carrier.
               const retired: unknown = JSON.parse(previous.prefix.history[firstUserIndex]!);
               const retained: unknown = JSON.parse(previous.prefix.history[retainedUserIndex]!);
               assert(isRecord(retired) && Array.isArray(retired.content));
-              assert(isRecord(retained) && typeof retained.content === "string");
+              assert(isRecord(retained));
               const runtime: unknown = retired.content.at(-1);
               assert(
                 isRecord(runtime) &&
-                  runtime.type === "text" &&
                   typeof runtime.text === "string" &&
                   runtime.text.startsWith("Runtime: "),
               );
@@ -567,7 +566,10 @@ it.for(cases)(
                   retainedUserIndex,
                   JSON.stringify({
                     ...retained,
-                    content: `${retained.content}\n\n${runtime.text}`,
+                    content:
+                      typeof retained.content === "string"
+                        ? `${retained.content}\n\n${runtime.text}`
+                        : [...(retained.content as unknown[]), runtime],
                   }),
                 ),
               };
