@@ -20,6 +20,7 @@ type HeaderSearchFieldProps = {
   controlRef?: () => ((element: HTMLElement) => void) | undefined;
   inputRef?: (element: HTMLInputElement) => void;
   onQueryChange: (query: string) => void;
+  onInput?: (event: InputEvent) => void;
   onClose: () => void;
   onKeyDown?: (event: KeyboardEvent) => void;
   ownsEscape?: () => boolean;
@@ -76,7 +77,10 @@ export function HeaderSearchField(props: HeaderSearchFieldProps) {
       placeholder={props.placeholder ?? props.label}
       value={props.query}
       disabled={props.disabled}
-      onInput={(event) => props.onQueryChange(event.currentTarget.value)}
+      onInput={(event) => {
+        props.onQueryChange(event.currentTarget.value);
+        props.onInput?.(event);
+      }}
     />
   );
 }

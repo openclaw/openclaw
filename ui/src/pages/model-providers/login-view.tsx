@@ -4,6 +4,7 @@ import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -161,22 +162,15 @@ function PickerDialog(props: {
               fallback={
                 <>
                   <div class="model-provider-login__search">
-                    <input
-                      class="input"
-                      type="search"
-                      data-models-login-search
-                      autofocus
-                      autocomplete="off"
-                      aria-label={t("modelProviders.search")}
-                      placeholder={t("modelProviders.search")}
-                      ref={[
-                        (element) => {
-                          searchInput = element;
-                        },
-                        props.controller.setSearchInput.bind(props.controller),
-                      ]}
-                      value={current().query}
-                      onInput={(event) => current().onQuery(event.currentTarget.value)}
+                    <SearchField
+                      label={t("modelProviders.search")}
+                      query={current().query}
+                      inputProps={{ autofocus: true, "data-models-login-search": "" }}
+                      inputRef={(element) => {
+                        searchInput = element;
+                        props.controller.setSearchInput(element);
+                      }}
+                      onQueryChange={(query) => current().onQuery(query)}
                     />
                   </div>
                   <ul

@@ -525,10 +525,10 @@ suite.define(() => {
         const titleBottom = (await activity.locator(".page-title").boundingBox())!;
         const searchTop = (await activity.locator(".activity-feed__search").boundingBox())!;
         expect(Math.round(searchTop.y - (titleBottom.y + titleBottom.height))).toBe(24);
-        const searchStyle = (input: ReturnType<Page["locator"]>) =>
-          input.evaluate((element) => {
+        const searchStyle = (field: ReturnType<Page["locator"]>) =>
+          field.evaluate((element) => {
             const style = getComputedStyle(element);
-            const icon = element.parentElement!.querySelector(".sessions-search__icon")!;
+            const icon = element.querySelector(".search-field__icon")!;
             return [
               style.height,
               style.backgroundColor,
@@ -541,7 +541,7 @@ suite.define(() => {
             ];
           });
         const activitySearch = await searchStyle(
-          activity.locator(".activity-feed__search .sessions-search__input"),
+          activity.locator(".activity-feed__search.search-field"),
         );
 
         await settleRows(page);
@@ -616,9 +616,9 @@ suite.define(() => {
           search: "?time=30d",
         });
         await page.goto(`${suite.server.baseUrl}sessions`);
-        expect(
-          await searchStyle(page.locator(".sessions-controls .sessions-search__input")),
-        ).toEqual(activitySearch);
+        expect(await searchStyle(page.locator(".sessions-controls .sessions-search"))).toEqual(
+          activitySearch,
+        );
         await page.goBack();
         await activity.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${priya.id}"]`).click();

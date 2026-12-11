@@ -1,17 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Icon } from "./icon.tsx";
 import { useScrollState } from "./scroll-state.ts";
-
-export function CatalogDiscoverySearch(props: { children: JSX.Element }): JSX.Element {
-  return (
-    <label class="plugin-catalog-search">
-      <span aria-hidden="true">
-        <Icon name="search" />
-      </span>
-      {props.children}
-    </label>
-  );
-}
 
 export function CatalogDiscoveryChips(props: {
   label: string;

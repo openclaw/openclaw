@@ -13,6 +13,7 @@ import {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveIdentityHue } from "../../lib/identity-avatar.ts";
@@ -24,7 +25,6 @@ import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { isSessionWorking } from "../../lib/session-run-state.ts";
-import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import {
   PeriodMenu,
   PersonProfileHeader,
@@ -309,11 +309,12 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     return id ? resolveIdentityHue({ id }) : undefined;
   });
   const searchInput = (label: () => string) => (
-    <SessionsSearch
-      class="activity-feed__search"
+    <SearchField
+      class="sessions-search activity-feed__search"
+      inputClass="sessions-search__input"
       label={label()}
-      value={props.searchInputValue}
-      onInput={changeSearch}
+      query={props.searchInputValue}
+      onQueryChange={changeSearch}
     />
   );
   const feedbackRegion = () => (

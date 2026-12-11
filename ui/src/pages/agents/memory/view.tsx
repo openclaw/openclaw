@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { SearchField } from "../../../components/solid/search-field.tsx";
 import {
   type SettingIdentifier,
   SettingsRow,
@@ -125,36 +126,37 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
           )}
         >
           <Show when={props.onOpenKnowledge}>
-            {(open) => (
-              <form
-                class="row memory-review__search"
-                role="search"
-                aria-label={t("memoryWikiPanel.wiki.searchKnowledge")}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const query = new FormData(event.currentTarget).get("query");
-                  if (typeof query === "string" && query.trim()) {
-                    open()(query.trim());
-                  }
-                }}
-              >
-                <input
-                  class="settings-input"
-                  type="search"
-                  name="query"
-                  required
-                  maxlength={200}
+            {(open) => {
+              const [query, setQuery] = createSignal("");
+              return (
+                <form
+                  class="row memory-review__search"
+                  role="search"
                   aria-label={t("memoryWikiPanel.wiki.searchKnowledge")}
-                  placeholder={t("memoryWikiPanel.wiki.searchKnowledge")}
-                />
-                <button class="btn btn--sm" type="submit">
-                  {t("common.search")}
-                </button>
-                <button class="btn btn--subtle btn--sm" type="button" onClick={() => open()()}>
-                  {t("memoryWikiPanel.wiki.browseKnowledge")}
-                </button>
-              </form>
-            )}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const value = new FormData(event.currentTarget).get("query");
+                    if (typeof value === "string" && value.trim()) {
+                      open()(value.trim());
+                    }
+                  }}
+                >
+                  <SearchField
+                    class="memory-review__query"
+                    label={t("memoryWikiPanel.wiki.searchKnowledge")}
+                    query={query()}
+                    inputProps={{ name: "query", required: true, maxlength: 200 }}
+                    onQueryChange={setQuery}
+                  />
+                  <button class="btn btn--sm" type="submit">
+                    {t("common.search")}
+                  </button>
+                  <button class="btn btn--subtle btn--sm" type="button" onClick={() => open()()}>
+                    {t("memoryWikiPanel.wiki.browseKnowledge")}
+                  </button>
+                </form>
+              );
+            }}
           </Show>
           <MemoryWikiPanelRead
             on={[props.selectedAgentId, props.wikiOverview === null && props.wikiOverviewLoading]}

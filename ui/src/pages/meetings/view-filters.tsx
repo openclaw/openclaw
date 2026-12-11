@@ -6,6 +6,7 @@ import { createMemo, onSettled, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { createPhoneSheetLayout, PhoneSheet } from "../../components/solid/phone-sheet.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import {
@@ -28,26 +29,38 @@ function FilterField(
   let input!: HTMLInputElement;
   onSettled(() => (props.name === "query" ? props.onFocusTarget?.("search", input) : undefined));
   return (
-    <label class={["field", { "transcripts-filters__search": props.compact }]}>
-      {props.compact ? (
-        <span class="transcripts-filters__search-icon" aria-hidden="true">
-          <Icon name="search" />
-        </span>
-      ) : (
-        <span>{props.label}</span>
-      )}
-      <input
-        name={props.name}
-        type={props.type ?? "search"}
-        aria-label={props.label}
-        placeholder={props.compact ? props.label : undefined}
-        maxlength={props.name === "query" ? undefined : TRANSCRIPT_QUERY_LIMIT}
-        aria-invalid={props.invalid ? "true" : undefined}
-        aria-describedby={props.invalid ? "transcript-query-length-error" : undefined}
-        ref={[liveValue(() => props.drafts[props.name] ?? ""), (element) => (input = element)]}
-        onInput={(event) => props.onDraft(props.name, event.currentTarget.value)}
+    <Show
+      when={props.compact}
+      fallback={
+        <label class="field">
+          <span>{props.label}</span>
+          <input
+            name={props.name}
+            type={props.type ?? "search"}
+            aria-label={props.label}
+            maxlength={TRANSCRIPT_QUERY_LIMIT}
+            aria-invalid={props.invalid ? "true" : undefined}
+            aria-describedby={props.invalid ? "transcript-query-length-error" : undefined}
+            ref={[liveValue(() => props.drafts[props.name] ?? ""), (element) => (input = element)]}
+            onInput={(event) => props.onDraft(props.name, event.currentTarget.value)}
+          />
+        </label>
+      }
+    >
+      <SearchField
+        class="transcripts-filters__search"
+        label={props.label}
+        query={props.drafts[props.name] ?? ""}
+        inputProps={{
+          name: props.name,
+          "aria-invalid": props.invalid ? "true" : undefined,
+          "aria-describedby": props.invalid ? "transcript-query-length-error" : undefined,
+        }}
+        inputRef={(element) => (input = element)}
+        onQueryChange={(value) => props.onDraft(props.name, value)}
+        onClear={() => input.form?.requestSubmit()}
       />
-    </label>
+    </Show>
   );
 }
 

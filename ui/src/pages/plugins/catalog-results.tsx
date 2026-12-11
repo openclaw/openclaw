@@ -16,13 +16,13 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
-  CatalogDiscoverySearch,
   CatalogDiscoverySection,
 } from "../../components/solid/catalog-discovery.tsx";
 import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import type { PageReadResult } from "../../lib/page-request.ts";
@@ -722,16 +722,12 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
       class="plugin-catalog-results plugin-catalog-results--rows"
       aria-label={t("pluginsPage.exploreTitle")}
     >
-      <CatalogDiscoverySearch>
-        <input
-          type="search"
-          class="settings-input"
-          aria-label={t("pluginsPage.searchPlugins")}
-          placeholder={t("pluginsPage.searchPlugins")}
-          value={props.query}
-          onInput={(event) => props.onQueryChange(event.currentTarget.value)}
-        />
-      </CatalogDiscoverySearch>
+      <SearchField
+        class="catalog-search"
+        label={t("pluginsPage.searchPlugins")}
+        query={props.query}
+        onQueryChange={props.onQueryChange}
+      />
       {}
       <Reveal collapsed>
         <CategoryChips {...props} categories={visibleCategories()} />
