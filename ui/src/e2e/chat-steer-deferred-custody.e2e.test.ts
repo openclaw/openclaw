@@ -96,6 +96,16 @@ async function verifyCustody(page: Page) {
   await expectCount(queued, 1);
   await expectCount(bubble, 0);
   await expectVisible(stop);
+  await gateway.setMethodResponse("chat.steerNow", { status: "queued", reason: "incompatible" });
+  await queued.locator(".chat-queue__steer").click();
+  const steer = await gateway.waitForRequest("chat.steerNow");
+  expect(steer.params).toMatchObject({ runId: pendingRunId, retryQueued: true });
+  await expectCount(queued, 1);
+  await composer.fill("/stop all");
+  await composer.press("Enter");
+  const abort = await gateway.waitForRequest("sessions.abort");
+  expect(abort.params).toEqual({ key: sessionKey, userInitiated: true, clearQueued: true });
+  expect(await gateway.getRequests("chat.send")).toHaveLength(1);
 }
 
 suite.define(() => {
