@@ -55,6 +55,7 @@ async function readWorker(
   );
   trackSqliteDatabaseAdmissionWorker(worker);
   const exited = once(worker, "exit");
+  exited.catch(() => {});
   try {
     const results: CompactedContextWorkerResult = [];
     for (let index = 0; index < input.requests.length; index++) {
@@ -89,6 +90,8 @@ const cases = [
   "fenced-branch",
   "fenced-sibling",
   "reset-placed",
+  "reset-malformed-prefix",
+  "reset-malformed-window",
   "reset-unknown-keep",
   "reset-opaque-active",
   "reset-opaque-message",
@@ -256,6 +259,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
                 parentId = "side-p";
               }
+              if (
+                turn === (kind === "reset-malformed-prefix" ? 40 : 78) &&
+                kind.startsWith("reset-malformed")
+              ) {
+                add("malformed", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  data: { afterEntryId: null, resultEntryIds: [] },
+                });
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -350,23 +363,8 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               add("boundary", { type: "reset", reason: "new", firstKeptEntryId: "opaque-o" });
             } else if (kind !== "no-boundary") {
               add("boundary", {
-                type: [
-                  "reset",
-                  "fenced-reset",
-                  "fenced-branch",
-                  "fenced-sibling",
-                  "reset-placed",
-                  "reset-unknown-keep",
-                  "reset-identity-gap",
-                  "reset-side-thinking",
-                  "fenced-forward-side",
-                  "fenced-prefix-forward",
-                  "fenced-reset-leaf-forward",
-                  "fenced-reset-side-replay",
-                  "fenced-reset-opaque-parent",
-                ].includes(kind)
-                  ? "reset"
-                  : "compaction",
+                type:
+                  kind.startsWith("reset") || kind.startsWith("fenced-") ? "reset" : "compaction",
                 firstKeptEntryId:
                   kind === "prefix-model"
                     ? "boundary"
@@ -561,6 +559,26 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           readSessionTranscriptModelContext(scope, request.through, request.limits),
         ),
       );
+    if (kind.startsWith("reset-malformed")) {
+      const invalid = /marker: resultEntryIds is not a non-empty list of ids \(entry malformed\)/;
+      expect(() => read(requests[0]!)).toThrow(invalid);
+      const worker = readWorker({ scope, requests: [requests[0]!] });
+      if (kind === "reset-malformed-window") {
+        await expect(worker).rejects.toThrow(invalid);
+        return;
+      }
+      const [result] = await worker;
+      expect(result!.navigationRows).toBeLessThan(20);
+      const { events } = JSON.parse(result!.json) as { events: Array<{ id: string }> };
+      expect(events.slice(1).map((event) => event.id)).toEqual(
+        ["thinking", "user-78", "assistant-78", "result-78", "user-79", "assistant-79"].concat([
+          "result-79",
+          "boundary",
+          "latest",
+        ]),
+      );
+      return;
+    }
     const expected = requests.map(read);
     const actual = await readWorker({ scope, requests }, async (index) => {
       if (kind === "prefix-rewrite" && index === 0) {
