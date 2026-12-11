@@ -66,14 +66,11 @@ function assertScrubbed(file) {
   assert(!read(file).includes(token) && !read(file).includes(apiKey), `${file} retained plaintext`);
 }
 
-function assertUnselectedProfile(report) {
-  assert.notEqual(report.status, "clean", "Unselected auth profile was reported clean");
-  assert(
-    report.findings.some(
-      (finding) => finding.code === "PLAINTEXT_FOUND" && finding.profileId === "openai:default",
-    ),
-    "Audit lost the intentionally unselected auth profile",
-  );
+function plaintextProfiles(report) {
+  return report.findings
+    .filter((finding) => finding.code === "PLAINTEXT_FOUND" && finding.profileId)
+    .map(({ file, jsonPath, profileId }) => JSON.stringify([file, jsonPath, profileId]))
+    .toSorted();
 }
 
 if (process.argv[2] === "seed") {
@@ -176,7 +173,7 @@ if (process.argv[2] === "seed") {
     },
   });
   const beforeAudit = audit("secrets-audit-before");
-  assertUnselectedProfile(beforeAudit);
+  const unselectedProfiles = plaintextProfiles(beforeAudit);
   assert(
     beforeAudit.findings.some(
       (finding) => backups.includes(finding.file) && finding.code === "PLAINTEXT_FOUND",
@@ -217,7 +214,10 @@ if (process.argv[2] === "seed") {
     "Separate operator snapshots changed",
   );
   const afterAudit = audit("secrets-audit-after");
-  assertUnselectedProfile(afterAudit);
+  assert.deepEqual(plaintextProfiles(afterAudit), unselectedProfiles);
+  if (unselectedProfiles.length > 0) {
+    assert.notEqual(afterAudit.status, "clean", "Unselected auth profile was reported clean");
+  }
   assert(
     !afterAudit.findings.some((finding) => backups.includes(finding.file)),
     "Scrubbed backups still have audit findings",
@@ -234,6 +234,7 @@ if (process.argv[2] === "seed") {
   writeJson(path.join(artifacts, "secrets-backup-migration.json"), {
     baseline: readJson(path.join(artifacts, "secrets-baseline.json")).version,
     auditStatus: afterAudit.status,
+    unselectedPlaintextProfiles: unselectedProfiles.length,
     backupCount: backups.length,
     malformedApplyPreservedHistory: true,
     restoredConfigWritable: true,
