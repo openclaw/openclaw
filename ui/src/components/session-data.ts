@@ -88,8 +88,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   };
   readonly sessionListProjection = new SidebarProjectionMemo<SessionsListResult | null>();
 
-  get sidebarContinuationSnapshot(): SessionListSnapshot | undefined {
-    return this.continuation?.snapshot;
+  get sidebarContinuation():
+    | { scope: SessionListOptions; snapshot: SessionListSnapshot }
+    | undefined {
+    return this.continuation;
   }
 
   async loadMoreSidebarSessions(): Promise<boolean | undefined> {
@@ -743,7 +745,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return rosterActivityStore(this.context).refresh();
     }
     this.bindSessionList();
-    return refreshSidebarSessionList(this, { affectedAgentId });
+    return refreshSidebarSessionList(this, {
+      affectedAgentId,
+      continuationQuery: this.continuation?.scope,
+    });
   }
 
   /** Gateway time crossed a saved pin's wake outside the sidebar window. */

@@ -222,6 +222,41 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("review continuation: keeps a new-agent canonical result separate before selection catches up", async () => {
+    const { controller, context, list, selectAgent } = await readyController("active", 1, true);
+    await controller.loadMoreSidebarSessions();
+    const key = "agent:research:current";
+    list.mockResolvedValue({
+      ...sessionPage([key], 2),
+      totalCount: 1,
+      hasMore: false,
+      nextOffset: null,
+    });
+    await context.sessions.refresh({ agentId: "research", force: true });
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([key]);
+    expect(controller.sessionResultsByAgent.research?.sessions.map((row) => row.key)).toEqual([
+      key,
+    ]);
+    selectAgent("research");
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([key]);
+  });
+
+  it("review continuation: refreshes displayed filtered membership and its terminal cursor", async () => {
+    const { controller, list } = await readyController("archived");
+    await controller.loadMoreSidebarSessions();
+    expect(controller.sessionsResult?.hasMore).toBe(false);
+    const key = "agent:main:replacement";
+    list.mockResolvedValue({
+      ...sessionPage([key], 2),
+      hasMore: true,
+      nextOffset: 1,
+      totalCount: 2,
+    });
+    await controller.refreshSidebarSessions();
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([key]);
+    expect(controller.sessionsResult).toMatchObject({ hasMore: true, nextOffset: 1 });
+  });
+
   it.each(["active", "all"] as const)(
     "coalesces %s session and presence publications while preserving immediate state",
     async (statusFilter) => {

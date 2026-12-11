@@ -591,6 +591,7 @@ export type ManagedSessionList = ObservedSessionList & {
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
   nextPage?: Promise<void>;
+  failedReplacement?: boolean;
   /** Admitted reads may serve primary presentation and observed membership independently. */
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;

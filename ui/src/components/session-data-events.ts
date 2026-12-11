@@ -37,7 +37,7 @@ type SidebarSessionListOwner = {
   readonly context: ApplicationContext | undefined;
   sessionResultsByAgent: Record<string, NonNullable<SessionListSnapshot["result"]>>;
   sessionsResult: SessionListSnapshot["result"];
-  readonly sidebarContinuationSnapshot?: SessionListSnapshot;
+  readonly sidebarContinuation?: { scope: SessionListOptions; snapshot: SessionListSnapshot };
   readonly sessionListProjection: SidebarProjectionMemo<SessionListSnapshot["result"]>;
   sessionsAgentId: SessionListSnapshot["agentId"];
   sessionsLoading: boolean;
@@ -123,7 +123,11 @@ export function publishSidebarSessionList(
   snapshot: SessionListSnapshot,
 ): void {
   const base = snapshot.result;
-  const continuation = owner.sidebarContinuationSnapshot;
+  const observed = owner.sidebarContinuation;
+  const continuation =
+    observed && (observed.scope.agentId ?? null) === snapshot.agentId
+      ? observed.snapshot
+      : undefined;
   const page = continuation?.pagination ?? continuation?.result;
   const result = owner.sessionListProjection.read(
     () => [base, continuation?.result, page],
@@ -220,7 +224,10 @@ export function scheduleFilteredSidebarSessions(
 
 export function refreshSidebarSessionList(
   owner: SidebarSessionListOwner,
-  { affectedAgentId }: { affectedAgentId?: string },
+  {
+    affectedAgentId,
+    continuationQuery,
+  }: { affectedAgentId?: string; continuationQuery?: SessionListOptions },
 ): Promise<void> {
   const query = owner.sessionListQuery(owner.expandedAgentId());
   if (
@@ -231,7 +238,12 @@ export function refreshSidebarSessionList(
   ) {
     return Promise.resolve();
   }
-  return owner.context.sessions.refreshList({ ...query, force: true });
+  const sessions = owner.context.sessions;
+  return Promise.all(
+    [query, ...(continuationQuery ? [continuationQuery] : [])].map((scope) =>
+      sessions.refreshList({ ...scope, force: true }),
+    ),
+  ).then(() => undefined);
 }
 
 type SessionGatewayEventOwner = {

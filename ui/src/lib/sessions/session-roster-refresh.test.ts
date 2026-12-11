@@ -31,6 +31,48 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
+  it.each([true, false])(
+    "review continuation: retries failed replacement=%s without stale membership",
+    async (replacement) => {
+      const keys = ["agent:main:a", "agent:main:b", "agent:main:c"];
+      const page = (indices: number[], ts: number) =>
+        sessionsResult(
+          indices.map((i) => ({ key: keys[i]!, kind: "direct" as const, updatedAt: ts })),
+          ts,
+        );
+      const request = vi
+        .fn()
+        .mockResolvedValue({ ...page([0, 1], 1), hasMore: true, nextOffset: 2 });
+      const { sessions, watch, listResult } = rosterFixture(request);
+      const query = {
+        agentId: "main",
+        source: "sidebar" as const,
+        archivedFilter: "all" as const,
+        excludeSubagentKeys: true,
+        limit: 2,
+      };
+      watch(query);
+      await sessions.refreshList({ ...query, force: true });
+      request.mockRejectedValueOnce(new Error("Fixture refresh failed"));
+      await sessions.refreshList({
+        ...query,
+        ...(replacement ? { force: true } : { append: true }),
+      });
+      expect(sessions.listSnapshot(query).error).toBe("Fixture refresh failed");
+      request.mockResolvedValue({
+        ...page(replacement ? [1, 2] : [2], 2),
+        hasMore: false,
+        nextOffset: null,
+      });
+      await sessions.refreshList({ ...query, append: true });
+      expect(listResult(query)?.sessions.map((row) => row.key)).toEqual(
+        replacement ? keys.slice(1) : keys,
+      );
+      expect(sessions.listSnapshot(query).error).toBeNull();
+      expect(request.mock.lastCall?.[1]?.offset).toBe(replacement ? undefined : 2);
+    },
+  );
+
   it("shares the initial child list across sidebar and chat observers", async () => {
     const initial = createDeferred<SessionsListResult>();
     const result = sessionsResult([{ key: "agent:main:child", kind: "direct" }]);

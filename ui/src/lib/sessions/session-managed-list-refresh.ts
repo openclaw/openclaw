@@ -208,6 +208,9 @@ export function createSessionManagedListRefresh(
       undefined,
       false,
     );
+    if (!next.append) {
+      entry.failedReplacement = false;
+    }
     entry.receivedKeys = receivedKeys;
     entry.connectionEpoch = read.scope.epoch;
     entry.startupRetryAttempt = 0;
@@ -273,6 +276,9 @@ export function createSessionManagedListRefresh(
     } catch (error) {
       failure = { error };
       if (readIsCurrent(read) && read.managed) {
+        if (!read.managed.refresh.append) {
+          entry.failedReplacement = true;
+        }
         if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
           entry.deniedConnectionEpoch = read.scope.epoch;
         }
@@ -620,7 +626,7 @@ export function createSessionManagedListRefresh(
           const { pagination, result } = entry.snapshot;
           // An omitted cursor falls back to accumulated rows; an explicit null is terminal.
           const page = pagination ?? result;
-          if (!page) {
+          if (!page || entry.failedReplacement) {
             await refreshManaged(entry, { append: false });
           } else if (page.hasMore && page.nextOffset !== null) {
             await refreshManaged(entry, {
