@@ -553,8 +553,7 @@ Saving keeps your existing draft and does not send a message.
 **Ask in side chat** asks about the passage in Side chat. While the Home agent
 sidebar is open alongside another chat, that action becomes **Add to Home
 agent**. Choosing it attaches the passage to Home's work context and focuses
-the Home composer. Closing the sidebar or switching to **Ask OpenClaw**
-restores **Ask in side chat**. **New session**
+the Home composer. Closing the sidebar restores **Ask in side chat**. **New session**
 opens the new-session launcher with the passage attached as a
 comment; starting the session sends it as a quote ahead of your prompt,
 followed by a link to the session it came from. The launcher's comment preview can delete the passage but not edit it, and your
@@ -1526,14 +1525,22 @@ the diagram. Diagram source cannot run scripts or click handlers, load external
 images, or add custom CSS to the Control UI.
 
 Renderer loading or timeout errors instead suggest reloading the dashboard and
-checking proxy authentication. The renderer runs in an isolated frame, so its
-`assets/pele.min-*.js` and `assets/frame-*.js` requests do not send `SameSite=Lax`
-or `SameSite=Strict` cookies. Behind a cookie-authenticated reverse proxy, those
-static asset URLs must be reachable without those cookies, including under any
-configured `gateway.controlUi.basePath`. Check the browser Network panel for
-blocked requests or redirects to a login page. Keep authentication on the
+checking proxy authentication. The dashboard page fetches the renderer's
+`assets/pele.min-*.js` and `assets/frame-*.js` itself, with the same cookies and
+transport as its other assets, including over OpenClaw ID remote access. It then
+runs them inside an isolated frame that makes no network requests. The Gateway's
+Content-Security-Policy allows exactly these two scripts by hash. Check the
+browser Network panel for those two requests being blocked or redirected to a
+login page, including under any configured `gateway.controlUi.basePath`, and
+reload after correcting the access rules.
+
+A custom `gateway.controlUi.root` or development server whose `index.html` does
+not declare the renderer script hashes loads these scripts from the isolated
+frame instead. Those requests do not send `SameSite=Lax` or `SameSite=Strict`
+cookies, so behind a cookie-authenticated reverse proxy the two static asset
+URLs must be reachable without those cookies. Keep authentication on the
 dashboard and Gateway APIs; any proxy exception should cover only these static
-renderer assets. Reload after correcting the asset access rules.
+renderer assets.
 
 ## Hosted embeds
 

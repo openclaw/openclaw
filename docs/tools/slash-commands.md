@@ -219,8 +219,11 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
   server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
-  first owner. Control UI pairing has an explicit owner checkbox. Authorized
-  non-owners receive a refusal with the exact configuration command for their
+  first owner only with `--owner` and only when no owner is configured. Without
+  that flag, approval grants DM access only. Control UI pairing has an explicit
+  owner checkbox. For an already-approved sender, run [`openclaw doctor`](/cli/doctor)
+  for the exact configuration command instead of reusing the consumed pairing code.
+  Authorized non-owners receive a refusal with the exact configuration command for their
   sender ID when using an owner-only command such as `/restart` or `/update`.
   Use the channel's direct-user target, for example `discord:user:123456789012345678`
   or `telegram:123456789`. Doctor preserves `user:` when the channel requires it
