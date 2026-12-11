@@ -15,7 +15,8 @@ import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
 import { collectAuditModelRefs } from "./audit-model-refs.js";
 import { runSecurityAuditCore } from "./audit.js";
 
-vi.mock("../infra/container-environment.js", () => ({
+vi.mock("../infra/container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/container-environment.js")>()),
   isContainerEnvironment: vi.fn(),
 }));
 

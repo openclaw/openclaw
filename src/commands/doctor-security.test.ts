@@ -25,7 +25,8 @@ const note = vi.hoisted(() => vi.fn());
 const pluginRegistry = vi.hoisted(() => ({ list: [] as unknown[] }));
 const listReadOnlyChannelPluginsForConfigAsyncMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../infra/container-environment.js", () => ({
+vi.mock("../infra/container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/container-environment.js")>()),
   isContainerEnvironment: vi.fn(),
 }));
 
