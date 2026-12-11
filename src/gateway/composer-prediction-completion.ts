@@ -39,6 +39,7 @@ export async function completeComposerPrediction(params: {
         ? resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry)
         : undefined,
     useUtilityModel: params.choice === "utility" ? "required" : false,
+    modelPolicy: params.operatorAuthority?.modelPolicy,
     ...(conversationModel
       ? {
           modelRef: conversationModel.provider + "/" + conversationModel.model,

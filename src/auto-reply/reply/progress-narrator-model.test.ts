@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { mockPublishedUtilityModel } from "../../agents/test-helpers/published-utility-model.js";
 import {
   generateNarrationWithUtilityModel,
@@ -56,6 +58,59 @@ it("sends the progress request and tool notes to the pinned session account in A
       prompt: expect.stringContaining("Check the invoice"),
     }),
   );
+});
+
+it("prepares the current narration route and skips a denied fallback after a retryable failure", async () => {
+  const cfg = {
+    agents: {
+      defaults: {
+        model: "primary/chat",
+        utilityModel: {
+          fallbacks: ["forbidden/small", "local/first", "local/denied", "local/backup"],
+        },
+      },
+    },
+  };
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "owner",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg,
+      policy: { sourceAgent: "main", allow: ["local/first", "local/backup"] },
+      manifestPlugins: [],
+    }),
+  });
+  mockPublishedUtilityModel("local", "backup", "local:session");
+  const onNarrationUpdate = vi.fn();
+  const opts = attachProgressNarratorToReplyOptions({
+    cfg,
+    agentId: "main",
+    model: { provider: "local", model: "chat" },
+    authProfileId: "local:session",
+    userMessage: "Check the invoice",
+    opts: { operatorAuthority, onNarrationUpdate, onToolStart: vi.fn() },
+  });
+  mockPublishedUtilityModel("local", "first", "local:session");
+  complete.mockImplementation(async ({ model }) => {
+    if (model === "first") {
+      throw new FailoverError("Fixture server unavailable", { reason: "server_error" });
+    }
+    return { text: "Checking the invoice." };
+  });
+  await opts?.onToolStart?.({ name: "read", phase: "start" });
+  await vi.waitFor(() =>
+    expect(onNarrationUpdate).toHaveBeenCalledWith({ text: "Checking the invoice." }),
+  );
+  expect(
+    complete.mock.calls.map(([{ provider, model, authProfileId }]) => [
+      provider,
+      model,
+      authProfileId,
+    ]),
+  ).toEqual([
+    ["local", "first", "local:session"],
+    ["local", "backup", "local:session"],
+  ]);
 });
 
 it.each(["fallback", "exhausted", "direct", "aborted"] as const)(

@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { completeComposerPrediction } from "./composer-prediction-completion.js";
@@ -54,6 +56,58 @@ it("sends an Auto utility prediction to the pinned session model and account", a
       provider: "local",
       model: "conversation",
       authProfileId: "profile:chosen",
+    }),
+  );
+});
+
+it.each([
+  { utilityModel: "external/small@external:utility", authProfileId: "external:utility" },
+  { utilityModel: { fallbacks: ["external/small"] }, authProfileId: undefined },
+])(
+  "keeps a cross-provider utility prediction on its own account and runtime: $utilityModel",
+  async ({ utilityModel, authProfileId }) => {
+    const params = input("utility", { model: "primary/chat", utilityModel });
+    const entry = { ...params.entry, agentRuntimeOverride: "claude-cli" };
+    await completeComposerPrediction({ ...params, entry });
+    expect(route).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        provider: "external",
+        model: "small",
+        authProfileId,
+        explicitRuntimeOverride: undefined,
+      }),
+    );
+    expect(completion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        provider: "external",
+        model: "small",
+        authProfileId,
+        agentHarnessRuntimeOverride: "openclaw",
+      }),
+    );
+  },
+);
+
+it("prepares the permitted Auto fallback on the session account before predicting", async () => {
+  const params = input("utility", {
+    model: "primary/chat",
+    utilityModel: { fallbacks: ["denied/small", "example/spare"] },
+  });
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "owner",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: params.cfg,
+      policy: { sourceAgent: "main", allow: ["example/spare"] },
+      manifestPlugins: [],
+    }),
+  });
+  await completeComposerPrediction({ ...params, operatorAuthority });
+  expect(completion).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: "example",
+      model: "spare",
+      authProfileId: params.entry.authProfileOverride,
     }),
   );
 });

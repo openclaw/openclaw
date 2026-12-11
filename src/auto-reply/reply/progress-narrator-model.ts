@@ -41,7 +41,7 @@ function buildNarrationUserPrompt(input: ProgressNarrationInput): string {
 export async function prepareNarrationModel(
   params: Pick<
     Parameters<typeof prepareUtilityCompletionForAgent>[0],
-    "cfg" | "agentId" | "modelRef" | "sessionPrimary"
+    "cfg" | "agentId" | "sessionPrimary" | "modelPolicy"
   >,
 ) {
   try {

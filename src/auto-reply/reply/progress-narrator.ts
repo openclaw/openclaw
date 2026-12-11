@@ -63,11 +63,12 @@ export function attachProgressNarratorToReplyOptions(params: {
   }
   const sessionPrimary =
     params.model && sessionUtilityPrimaryForModel(params.model, params.authProfileId);
+  const modelPolicy = opts.operatorAuthority?.modelPolicy;
   const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
     ...sessionPrimary,
-    modelPolicy: opts.operatorAuthority?.modelPolicy,
+    modelPolicy,
   });
   if (!("modelRef" in utility)) {
     return opts;
@@ -158,8 +159,8 @@ export function attachProgressNarratorToReplyOptions(params: {
       const prepared = await (preparedPromise ??= prepareNarrationModel({
         cfg,
         agentId,
-        modelRef: utility.modelRef,
         sessionPrimary,
+        modelPolicy,
       }));
       // Failed or borrowed routes recheck credentials on the next narration.
       if (!prepared || prepared.agentHarnessRuntimeOverride) {
