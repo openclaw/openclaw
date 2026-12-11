@@ -49,7 +49,8 @@ export async function loadVisibleApproval(params: {
   const participationAccess = () =>
     params.allowApprovalRuntime
       ? canResolveParticipationExecApproval(
-          params.execApprovalManager.getLiveSnapshot(participationId),
+          params.execApprovalManager.getLiveSnapshot(participationId) ??
+            params.pluginApprovalManager.getLiveSnapshot(participationId),
           params.client,
         )
       : undefined;

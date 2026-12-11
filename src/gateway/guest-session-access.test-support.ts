@@ -44,6 +44,7 @@ type GuestGatewayOptions = {
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
   onInvitedEvent?: (event: GatewayEvent) => void;
+  onSenderEvent?: (event: GatewayEvent) => void;
 };
 
 async function startInvitedGuestGateway(
@@ -281,7 +282,10 @@ async function startInvitedGuestGateway(
       mode: "webchat",
       scopes: ["operator.admin"],
       caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
-      onEvent: (event) => events.sender.push(event),
+      onEvent: (event) => {
+        events.sender.push(event);
+        options.onSenderEvent?.(event);
+      },
       deviceIdentity: loadOrCreateDeviceIdentity({
         path: state.path("sender-device", "client", "credentials.sqlite"),
       }),

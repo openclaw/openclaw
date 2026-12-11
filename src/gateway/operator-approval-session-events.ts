@@ -48,6 +48,9 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 
 const MAX_SESSION_APPROVAL_REPLAY = 1_000;
 const MAX_IDLE_REPLAY_SCOPES = 64;
+const isParticipationApprovalKind = (
+  kind: OperatorApprovalRecord["kind"],
+): kind is "exec" | "plugin" => kind === "exec" || kind === "plugin";
 type ApprovalReplaySnapshot = Omit<PreparedSessionApprovalReplay, "release"> & {
   records: OperatorApprovalRecord[];
   reusable: boolean;
@@ -56,7 +59,6 @@ type ApprovalReplayScope = {
   sessionKey: string;
   reviewerDeviceId: string | undefined;
   execApprovalSelection?: OperatorApprovalExecSelection;
-  kind?: "exec";
   references: number;
   revision: number;
   preparation?: Promise<ApprovalReplaySnapshot>;
@@ -110,8 +112,9 @@ export function createOperatorApprovalSessionEventRuntime(params: {
   const approvalRecipient = (record: OperatorApprovalRecord) => {
     const manager = params.getLiveManager?.(record.kind);
     const live = manager?.getLiveSnapshot(record.id);
-    const participation =
-      record.kind === "exec" ? participationExecApprovalRecipient(manager, record.id) : undefined;
+    const participation = isParticipationApprovalKind(record.kind)
+      ? participationExecApprovalRecipient(manager, record.id)
+      : undefined;
     return (client: GatewayClient | null) =>
       Boolean(
         params.isCurrent?.() !== false &&
@@ -138,8 +141,10 @@ export function createOperatorApprovalSessionEventRuntime(params: {
   };
 
   const participantProjection = (record: OperatorApprovalRecord, sessionKey: string) => {
-    const manager = params.getLiveManager?.("exec");
-    const live = record.kind === "exec" ? manager?.getLiveSnapshot(record.id) : undefined;
+    const manager = isParticipationApprovalKind(record.kind)
+      ? params.getLiveManager?.(record.kind)
+      : undefined;
+    const live = manager?.getLiveSnapshot(record.id);
     if (
       !live?.participation ||
       resolveApprovalSourceStreamKey(live.participation.sessionKey, record.source.agentId) !==
@@ -151,7 +156,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     }
     const canReceive = (client: GatewayClient | null) =>
       params.isCurrent?.() !== false &&
-      params.getLiveManager?.("exec") === manager &&
+      params.getLiveManager?.(record.kind) === manager &&
       manager.getLiveSnapshot(record.id) === live &&
       canObserveParticipationExecApproval(live, client);
     const event: Extract<SessionApprovalEvent, { phase: "participant" }> = {
@@ -234,7 +239,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     }
     const snapshot = projectOperatorApprovalSnapshot(event.record, controlUiBasePath);
     const boundRecord = manager?.getLiveSnapshot(event.record.id);
-    if (event.record.kind === "exec") {
+    if (isParticipationApprovalKind(event.record.kind)) {
       trackParticipationApproval(event.record, pending && boundRecord?.participation !== undefined);
     }
     const turnActor = participationApprovalTurnActor(boundRecord);
@@ -248,10 +253,9 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     }
     const sourceStreamKey = resolveApprovalSourceStreamKeyForRecord(event.record);
     const canReceive = approvalRecipient(event.record);
-    const participationApprovalRecipient =
-      event.record.kind === "exec"
-        ? participationExecApprovalRecipient(manager, event.record.id)
-        : undefined;
+    const participationApprovalRecipient = isParticipationApprovalKind(event.record.kind)
+      ? participationExecApprovalRecipient(manager, event.record.id)
+      : undefined;
     for (const sessionKey of event.record.audienceSessionKeys) {
       const participant = participantProjection(event.record, sessionKey);
       if (participant) {
@@ -299,7 +303,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     const input = {
       audienceSessionKey: sessionKey,
       reviewerDeviceId,
-      kind: scope.kind,
       execApprovalSelection: scope.execApprovalSelection,
       limit: MAX_SESSION_APPROVAL_REPLAY + 1,
       nowMs: snapshotAtMs,
@@ -365,11 +368,12 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       const deviceId = client?.connect.device?.id;
       const reviewerDeviceId = admin ? undefined : deviceId?.trim();
       const ordinaryReviewer = canReviewOperatorApproval(client);
-      const liveManager = params.getLiveManager?.("exec");
       const include: string[] = [];
       const exclude: string[] = [];
       for (const id of [...(participationApprovals.get(sessionKey) ?? [])].toSorted()) {
-        const record = liveManager?.getLiveSnapshot(id);
+        const record =
+          params.getLiveManager?.("exec")?.getLiveSnapshot(id) ??
+          params.getLiveManager?.("plugin")?.getLiveSnapshot(id);
         if (!record?.participation || record.resolvedAtMs !== undefined) {
           continue;
         }
@@ -387,7 +391,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         : include.length || exclude.length
           ? { include, exclude, ordinary: true }
           : undefined;
-      const kind = ordinaryReviewer ? undefined : "exec";
       const assertCurrent = () => {
         if (
           params.isCurrent?.() === false ||
@@ -398,13 +401,12 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         }
       };
       assertCurrent();
-      const key = JSON.stringify([sessionKey, reviewerDeviceId, kind, execApprovalSelection]);
+      const key = JSON.stringify([sessionKey, reviewerDeviceId, execApprovalSelection]);
       let scope = replayScopes.get(key);
       if (!scope) {
         scope = {
           sessionKey,
           reviewerDeviceId,
-          kind,
           execApprovalSelection,
           references: 0,
           revision: 0,
@@ -467,10 +469,9 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         const approvals = prepared.replay.approvals
           .filter((approval) => recipients.get(approval.id)?.(client))
           .map((approval) => {
-            const record =
-              approval.presentation.kind === "exec"
-                ? params.getLiveManager?.("exec")?.getLiveSnapshot(approval.id)
-                : undefined;
+            const record = isParticipationApprovalKind(approval.presentation.kind)
+              ? params.getLiveManager?.(approval.presentation.kind)?.getLiveSnapshot(approval.id)
+              : undefined;
             const turnActor = participationApprovalTurnActor(record);
             return Object.assign(
               {},
