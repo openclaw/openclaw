@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core";
 import {
   ErrorCodes,
   errorShape,
@@ -6,6 +7,7 @@ import {
   type SessionsGoalClearParams,
   type SessionsGoalUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createSessionGoalOperationResult } from "../../config/sessions/goals-operation-policy.js";
 import {
   mutateSessionGoal,
   SessionGoalOperationError,
@@ -22,6 +24,7 @@ import {
   captureSessionTarget,
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
+import { pendingChatSendDedupeKey } from "../server-shared.js";
 import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -217,26 +220,39 @@ async function handleSessionGoalMutation(
               ...("note" in request && request.note ? { note: request.note } : {}),
             }
     ) satisfies SessionGoalOperation;
-    const committed = await runSessionMutation({
-      target: captureSessionTarget({
-        storeScope: target.storePath,
-        sessionKey: target.storeKey,
-        agentId: target.agentId,
-        incarnation: target.entry.sessionId,
-      }),
-      requiredSessionId: target.entry.sessionId,
-      policy: "allow-live",
-      assertCurrent: source,
-      run: () =>
-        mutateSessionGoal({
-          agentId: target.agentId,
-          sessionKey: target.storeKey,
-          storePath: target.storePath,
-          expectedSessionId: target.entry.sessionId,
-          operation,
+    const resumeReplay =
+      request.action === "resume" &&
+      (context.dedupe.has(`chat:${request.operationId}`) ||
+        context.dedupe.has(pendingChatSendDedupeKey(request.operationId)));
+    const committed = resumeReplay
+      ? {
+          result: createSessionGoalOperationResult(
+            target.entry.sessionId,
+            operation,
+            target.entry.goal,
+          ),
+          sessionEntry: undefined,
+        }
+      : await runSessionMutation({
+          target: captureSessionTarget({
+            storeScope: target.storePath,
+            sessionKey: target.storeKey,
+            agentId: target.agentId,
+            incarnation: target.entry.sessionId,
+          }),
+          requiredSessionId: target.entry.sessionId,
+          policy: "allow-live",
           assertCurrent: source,
-        }),
-    });
+          run: () =>
+            mutateSessionGoal({
+              agentId: target.agentId,
+              sessionKey: target.storeKey,
+              storePath: target.storePath,
+              expectedSessionId: target.entry.sessionId,
+              operation,
+              assertCurrent: source,
+            }),
+        });
     if (committed.sessionEntry) {
       await publishCommittedSessionGoalChange(context, {
         sessionKey: target.canonicalKey,
@@ -250,7 +266,6 @@ async function handleSessionGoalMutation(
       respond(true, committed.result, undefined);
       return;
     }
-    // Resume continues the goal only when idle; a running turn already pursues it.
     const { handleSessionGoalContinuationChat } = await import("./chat-send-handler.js");
     const message =
       "Continue pursuing the current goal.\nBefore continuing, call get_goal to read its current objective and constraints.";
@@ -267,7 +282,7 @@ async function handleSessionGoalMutation(
       },
       respond: (ok, payload, error, meta) => {
         if (ok) {
-          const runId = (payload as { runId?: unknown } | undefined)?.runId;
+          const runId = isRecord(payload) ? payload.runId : undefined;
           respond(
             true,
             {
@@ -278,9 +293,7 @@ async function handleSessionGoalMutation(
             undefined,
             meta,
           );
-        } else if (
-          (error?.details as { reason?: unknown } | undefined)?.reason === "goal-session-busy"
-        ) {
+        } else if (isRecord(error?.details) && error.details.reason === "goal-session-busy") {
           respond(true, committed.result, undefined, meta);
         } else {
           respond(false, payload, error, meta);

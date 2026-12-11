@@ -626,7 +626,7 @@ export function registerGoalAutomaticContinuationCases(
       status: "complete",
     });
     await rpc("sessions.goal.update", request);
-    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "active" });
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "complete" });
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(testCase.stopCall + 1);
     expect(userMessages()).toHaveLength(2);
     restore();

@@ -88,7 +88,10 @@ export function applySessionGoalOperation(
       };
     }
     const status = STATUS_BY_ACTION[operation.action];
-    if (current.status === status) {
+    if (
+      current.status === status &&
+      (operation.note === undefined || operation.note === current.lastStatusNote)
+    ) {
       return { goal: current, changed: false };
     }
     return {

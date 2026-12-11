@@ -46,6 +46,7 @@ function expectUnchanged(respond: ReturnType<typeof vi.fn>, error: Record<string
 }
 
 const resumeChat = vi.hoisted(() => vi.fn());
+// mock-isolation: Resume cases observe the continuation request without starting a model turn.
 vi.mock("./chat-send-handler.js", () => ({ handleSessionGoalContinuationChat: resumeChat }));
 
 const sessionKey = "agent:main:goal-controls";
@@ -107,12 +108,14 @@ async function invoke(
     client?: GatewayClient;
     commitGuard?: () => void;
     direct?: boolean;
+    dedupe?: Map<string, unknown>;
     sessionMutationAuthorization?: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   } = {},
 ) {
   const respond = vi.fn();
   const context = {
     getRuntimeConfig: () => cfg,
+    dedupe: options.dedupe ?? new Map(),
     getSessionEventSubscriberConnIds: () => new Set<string>(),
     broadcastToConnIds: vi.fn(),
     logGateway: { warn: vi.fn() },
@@ -333,3 +336,19 @@ it.each([
     expect(await loadTranscriptEvents({ ...scope, sessionId })).toEqual([]);
   }),
 );
+
+it("replays a resumed Goal's run without reopening the Goal it completed", () =>
+  withGoalState(async () => {
+    await seedSession({ goal: { ...initialGoal(), status: "complete", completedAt: 5 } });
+    resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
+      options.respond(true, { runId: "goal-operation", status: "ok" }, undefined);
+    });
+    const dedupe = new Map([["chat:goal-operation", { ts: 1, ok: true, payload: {} }]]);
+    const result = await invoke(operation("resume"), { dedupe });
+    expect(result.mock.calls[0]?.slice(0, 3)).toEqual([
+      true,
+      expect.objectContaining({ status: "started", runId: "goal-operation" }),
+      undefined,
+    ]);
+    expect(readGoal()?.status).toBe("complete");
+  }));

@@ -95,3 +95,17 @@ it("refuses an operation aimed at a goal that was replaced", () => {
     applySessionGoalOperation(other, { operationId: "op", action: "pause", goalId: "goal" }, 10),
   ).toThrow(expect.objectContaining({ code: "goal-rebound" }));
 });
+
+it("records a new status note when the status already holds", () => {
+  const paused = {
+    ...entry,
+    goal: { ...entry.goal!, status: "paused" as const, lastStatusNote: "lunch" },
+  };
+  const pause = { operationId: "op", action: "pause", goalId: "goal" } as const;
+  expect(applySessionGoalOperation(paused, { ...pause, note: "lunch" }, 10).changed).toBe(false);
+  expect(applySessionGoalOperation(paused, pause, 10).changed).toBe(false);
+  expect(applySessionGoalOperation(paused, { ...pause, note: "meeting" }, 10)).toMatchObject({
+    goal: { status: "paused", lastStatusNote: "meeting" },
+    changed: true,
+  });
+});

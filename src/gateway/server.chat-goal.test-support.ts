@@ -300,7 +300,7 @@ export function registerGoalChatSpawnCases(fixture: {
       goal: { id: goal?.id, createdAt: goal?.createdAt, objective, status: "complete" },
     });
     await rpc("sessions.goal.update", request);
-    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "active" });
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "complete" });
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
     expect(userMessages()).toHaveLength(2);
   });
