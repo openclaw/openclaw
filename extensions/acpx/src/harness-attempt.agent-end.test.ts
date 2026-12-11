@@ -14,6 +14,7 @@ import {
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
@@ -411,6 +412,69 @@ it("reports the message tool's delivery facts in the attempt result", async () =
 });
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
+  it("withholds an answer rejected by before_agent_finalize", async () => {
+    const finalize = vi.fn((event: unknown) =>
+      asOptionalRecord(event)?.lastAssistantMessage === "FIRST"
+        ? { action: "revise", reason: "Use SECOND" }
+        : undefined,
+    );
+    const agentEnd = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_agent_finalize", handler: finalize },
+        { hookName: "agent_end", handler: agentEnd },
+      ]),
+    );
+    streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
+      await onOutputEvent({ type: "text_delta", stream: "output", text: "FIRST" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    const onPartialReply = vi.fn();
+    const onAgentEvent = vi.fn();
+    const result = await runAttempt(
+      makeInput({ maxBeforeAgentFinalizeRevisions: 1, onPartialReply, onAgentEvent }),
+    );
+
+    expect({
+      hookDrafts: finalize.mock.calls.map(
+        ([event]) => asOptionalRecord(event)?.lastAssistantMessage,
+      ),
+      revisionReason: result.beforeAgentFinalizeRevisionReason,
+      partialReplies: onPartialReply.mock.calls,
+      assistantEvents: onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant"),
+      transcriptWrites: transcriptMock.appendStrict.mock.calls.length,
+      endEvents: agentEnd.mock.calls.length,
+    }).toEqual({
+      hookDrafts: ["FIRST"],
+      revisionReason: "Use SECOND",
+      partialReplies: [],
+      assistantEvents: [],
+      transcriptWrites: 0,
+      endEvents: 0,
+    });
+  });
+
+  it("keeps a buffered answer hidden when Stop arrives during before_agent_finalize", async () => {
+    const controller = new AbortController();
+    const finalize = vi.fn(() => controller.abort());
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: finalize }]),
+    );
+    streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
+      await onOutputEvent({ type: "text_delta", stream: "output", text: "DRAFT" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ abortSignal: controller.signal, onPartialReply }));
+
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(result.terminal.kind).toBe("aborted");
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.currentAttemptAssistant).toBeUndefined();
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
   it("fires agent_end exactly once on success", async () => {
     const agentEnd = installAgentEndHook();
     streamMock.consume.mockImplementation(
