@@ -782,7 +782,8 @@ describe("requester settle wake product flow", () => {
     },
   );
 
-  it.each(["missed", "quiet", "retired"] as const)("settles its last %s wake", async (outcome) => {
+  const lastWakeOutcomes = ["missed", "quiet", "retired", "consumed"] as const;
+  it.each(lastWakeOutcomes)("settles its last %s wake", async (outcome) => {
     const context = createGatewayContext();
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
@@ -822,22 +823,37 @@ describe("requester settle wake product flow", () => {
       lifecycleRunId: runId,
       endedAt: Date.now(),
     });
-    if (outcome === "quiet") {
+    const commit = createDeferred();
+    onTestFinished(() => commit.resolve());
+    if (outcome === "quiet" || outcome === "consumed") {
       vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(
-        async ({ settledEntry, completeBatch }) => {
-          await completeBatch([settledEntry], settledEntry.requesterSettleWake?.rearmGeneration);
+        async ({ settledEntry, completeBatch, recordRequesterDelivery }) => {
+          const batch = [settledEntry];
+          if (outcome === "consumed") {
+            await recordRequesterDelivery!(
+              batch,
+              { state: "consumed", runId: "intermediate-turn", at: Date.now() },
+              () => {},
+            );
+            await commit.promise;
+          }
+          await completeBatch(
+            batch,
+            settledEntry.requesterSettleWake?.rearmGeneration,
+            outcome === "consumed" ? { delivered: false, path: "none" } : undefined,
+          );
           return false;
         },
       );
     }
     for (const child of [first, last]) {
-      if (outcome === "retired") {
+      if (outcome === "retired" || (outcome === "consumed" && child === last)) {
         await registry.markSubagentRunTerminated({
           runId: child.runId,
           reason: "killed",
           suppressTaskDelivery: true,
         });
-        if (child === last) {
+        if (child === last && outcome === "retired") {
           const stopped = registry.getSubagentRunByRunId(child.runId)!;
           await registry.addSubagentRunForTests({
             ...stopped,
@@ -858,9 +874,21 @@ describe("requester settle wake product flow", () => {
           { requesterNotified: true },
         );
         expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
+        if (outcome === "consumed") {
+          expect(registry.getSubagentRunByRunId(first.runId)?.requesterSettleWake).toBeDefined();
+          expect(delivered).not.toHaveBeenCalled();
+          commit.resolve();
+        }
       } else {
         rejectNextRequesterWake = outcome === "missed";
         emitCompleted(child.runId, child.childSessionKey, child.runId);
+        if (outcome === "consumed") {
+          await waitForRun(
+            child.runId,
+            (run) => run.delivery?.requesterDelivery?.state === "consumed",
+          );
+          continue;
+        }
         if (outcome === "quiet") {
           await waitForRun(child.runId, (run) => !run.requesterSettleWake);
         } else {

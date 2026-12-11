@@ -133,11 +133,11 @@ export class SessionFollowupCompletion<
   static recordPreparedReply(
     runId: string,
     sessionKey: string | undefined,
-    payloads: ReplyPayload[],
+    preparePayloads: () => ReplyPayload[],
   ) {
     const owner = state.executions.get(runId);
     if (owner?.request.sourceReply && owner.request.targetSessionKey === sessionKey) {
-      owner.execution.payloads = payloads;
+      owner.execution.payloads = preparePayloads();
     }
   }
 

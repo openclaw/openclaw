@@ -1,32 +1,11 @@
-import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
-import {
-  getFollowupForCohort,
-  promoteFollowupYield,
-  SessionFollowupCompletion,
-} from "../../agents/subagents/completion/session-followup-completion.js";
-import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
-import { markReplyPayloadForSourceSuppressionDelivery } from "../../auto-reply/reply-payload.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
-import { createQueueCase } from "../../auto-reply/reply/queue.case.test-support.js";
-import { admitFollowupRunLifecycle, type FollowupRun } from "../../auto-reply/reply/queue.js";
-import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
-import {
-  clearFollowupQueue,
-  getExistingFollowupQueue,
-} from "../../auto-reply/reply/queue/state.js";
 import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
-import { prepareSourceReplyContinuation } from "../../auto-reply/reply/source-reply-continuation.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
-import {
-  createOpenClawTestState,
-  withOpenClawTestState,
-} from "../../test-utils/openclaw-test-state.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
 import { PluginInstance } from "../plugin-instance.js";
 import { createEmptyPluginRegistry } from "../registry-empty.js";
@@ -149,221 +128,6 @@ describe("inbound dispatch", () => {
     };
   }
 
-  it.each([
-    "suppressed",
-    "policy-changed",
-    "yield-notify-pending",
-    "room-event",
-    "message-tool-only",
-    "failed",
-    "service-stop",
-    "collected-stop",
-    "yield-notify-failed",
-    "retain-failed",
-  ] as const)("settles a retained source through its SDK callback (%s)", async (outcome) => {
-    const { owner, delivered, dispatch } = createOwnedInboundFixture();
-    const runId = randomUUID();
-    const resumedRunId = randomUUID();
-    const sessionKey = "agent:main:owned-channel:direct:test";
-    const entries = [
-      createSubagentRunRecord({
-        runId: randomUUID(),
-        requesterSessionKey: sessionKey,
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-        requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
-      }),
-    ];
-    const service = new AbortController();
-    const pendingNotification = Promise.withResolvers<void>();
-    const entry: SessionEntry = {
-      sessionId: "source-session",
-      updatedAt: 1,
-      sendPolicy: outcome === "suppressed" ? "deny" : "allow",
-    };
-    const policyState =
-      outcome === "policy-changed"
-        ? await createOpenClawTestState({ scenario: "minimal", applyEnv: true })
-        : undefined;
-    const storePath = policyState?.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
-    if (storePath) {
-      replaceSessionEntrySync({ storePath, sessionKey }, entry);
-    }
-    let queueCase: ReturnType<typeof createQueueCase> | undefined;
-    let completion: FollowupCompletionOwner | undefined;
-    let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
-    Object.assign(delivered, {
-      ownsCompletion: () => true,
-      onYielded: () => {
-        if (outcome === "yield-notify-failed") {
-          throw new Error("Yield notification failed");
-        }
-        return outcome === "yield-notify-pending" ? pendingNotification.promise : undefined;
-      },
-    });
-    dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
-      const options: InternalGetReplyOptions | undefined = turn.replyOptions;
-      if (!options?.onQueuedFollowupReplyBatch) {
-        throw new Error("Source callback is missing");
-      }
-      const run = createQueueTestRun(
-        {
-          prompt: "Delegate the request",
-          originatingChannel: "owned-channel",
-          currentInboundEventKind: outcome === "room-event" ? "room_event" : undefined,
-          abortSignal: new AbortController().signal,
-          turnAdoptionLifecycle: options.turnAdoptionLifecycle,
-          [replyCallbackCustody]: options[replyCallbackCustody],
-          queuedFollowupReplyDisposition: {
-            kind: "deliver",
-            deliver: options.onQueuedFollowupReplyBatch,
-          },
-        },
-        {
-          sessionKey,
-          agentId: "main",
-          sourceReplyDeliveryMode:
-            outcome === "message-tool-only" ? "message_tool_only" : "automatic",
-        },
-      );
-      const yieldRun = async (followupRun: FollowupRun) => {
-        if (outcome === "collected-stop") {
-          expect(followupRun.controllerClaim?.sources).toHaveLength(2);
-        }
-        await admitFollowupRunLifecycle(followupRun);
-        if (outcome === "retain-failed") {
-          followupRun[replyCallbackCustody] = {
-            retain: () => {
-              throw new Error("Source callback custody closed");
-            },
-          };
-        }
-        const params = { followupRun, storePath, getActiveSessionEntry: () => entry };
-        continuation = prepareSourceReplyContinuation(params, runId);
-        promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
-        completion = getFollowupForCohort(entries);
-        const settlement = continuation?.settle({
-          runId,
-          outcome: {
-            kind: "settled",
-            status: "ok",
-            result: { payloads: [], meta: { durationMs: 0, yielded: true } },
-            resolved: { provider: "openai", model: "test" },
-            fallback: { exhausted: false, attempts: [] },
-            autoCompactionCount: 0,
-          },
-        });
-        if (outcome === "retain-failed") {
-          await expect(settlement).rejects.toThrow("Source callback custody closed");
-        } else if (outcome === "yield-notify-pending") {
-          const returned = vi.fn();
-          void settlement?.then(returned);
-          try {
-            await vi.waitFor(() => expect(returned).toHaveBeenCalledOnce());
-          } finally {
-            pendingNotification.resolve();
-            await settlement;
-          }
-        } else {
-          await settlement;
-        }
-        continuation?.close();
-      };
-      if (outcome === "collected-stop") {
-        queueCase = createQueueCase();
-        for (let index = 0; index < 2; index += 1) {
-          queueCase.add({
-            ...run,
-            abortSignal: AbortSignal.any([service.signal, new AbortController().signal]),
-          });
-        }
-        const queue = getExistingFollowupQueue(queueCase.key);
-        if (!queue) {
-          throw new Error("Source inputs were not queued");
-        }
-        const settlements = queue.entries.map((input) => input.settlement.promise);
-        queueCase.start(yieldRun);
-        await Promise.allSettled(settlements);
-        await vi.waitFor(() => expect(queue.inFlight.size).toBe(0));
-      } else {
-        await yieldRun(run);
-      }
-      return { status: "handled" };
-    });
-    try {
-      await dispatch({
-        onQueuedFollowupReplyBatch: delivered,
-        turnAdoptionLifecycle: { abortSignal: service.signal, onAdopted: () => undefined },
-      });
-      if (!completion) {
-        throw new Error("Yield did not retain its completion owner");
-      }
-      if (outcome === "retain-failed") {
-        expect(completion.signal.aborted).toBe(true);
-        expect(owner.hasRetainedConsumers).toBe(false);
-        expect(delivered).not.toHaveBeenCalled();
-        return;
-      }
-      expect(owner.hasRetainedConsumers).toBe(true);
-      if (outcome === "service-stop" || outcome === "collected-stop") {
-        service.abort();
-        await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
-        expect(delivered).not.toHaveBeenCalled();
-        return;
-      }
-      if (outcome === "failed") {
-        completion.close(new Error("Continuation failed before settlement"));
-      } else {
-        if (storePath) {
-          replaceSessionEntrySync({ storePath, sessionKey }, { ...entry, sendPolicy: "deny" });
-        } else if (outcome === "suppressed") {
-          entry.sendPolicy = "allow";
-        }
-        const successor = completion.successor(entries, resumedRunId, () => undefined);
-        await completion.prepareSuccessor(successor);
-        completion.adopt(successor);
-        completion.markAccepted(resumedRunId);
-        SessionFollowupCompletion.recordPreparedReply(resumedRunId, sessionKey, [
-          { text: "Private answer" },
-          ...(outcome === "message-tool-only"
-            ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
-            : []),
-        ]);
-        await completion.settle(resumedRunId, { status: "ok" });
-        completion.finishExecution(resumedRunId);
-      }
-      await vi.waitFor(() =>
-        expect(delivered).toHaveBeenCalledExactlyOnceWith({
-          kind: "queued-followup",
-          runId: outcome === "failed" ? runId : resumedRunId,
-          originatingChannel: "owned-channel",
-          payloads:
-            outcome === "message-tool-only"
-              ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
-              : outcome === "yield-notify-failed" || outcome === "yield-notify-pending"
-                ? [{ text: "Private answer" }]
-                : [],
-          completion:
-            outcome === "failed"
-              ? {
-                  kind: "failed",
-                  error: expect.stringContaining("Continuation failed before settlement"),
-                }
-              : { kind: "completed" },
-        }),
-      );
-      await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
-    } finally {
-      if (queueCase) {
-        clearFollowupQueue(queueCase.key, "reset");
-      }
-      completion?.close();
-      continuation?.close();
-      await owner.dispose();
-      await policyState?.cleanup();
-    }
-  });
-
   it("removes event custody before invoking the host-bound reply dispatcher", async () => {
     const callback = vi.fn();
     const dispatch = vi.fn(async () => ({
@@ -460,9 +224,11 @@ describe("inbound dispatch", () => {
       return { status: "handled" };
     });
     try {
+      const onYielded = vi.fn();
+      const source = Object.assign(delivered, { onYielded, ownsCompletion: () => true });
       const replyOptions = observerOnly
         ? { onModelSelected: delivered }
-        : { onQueuedFollowupReplyBatch: delivered };
+        : { onQueuedFollowupReplyBatch: source };
       await dispatch(replyOptions);
       const queued = dispatchRoutedChannelTurn.mock.calls.at(-1)?.[0];
       if (!queued) {
@@ -479,6 +245,12 @@ describe("inbound dispatch", () => {
       const callback = observerOnly
         ? () => queued.replyOptions?.onModelSelected?.(model)
         : () => queued.replyOptions?.onQueuedFollowupReplyBatch?.(batch);
+      if (!observerOnly) {
+        const source = queued.replyOptions?.onQueuedFollowupReplyBatch;
+        expect(source?.ownsCompletion?.("owned-channel")).toBe(true);
+        source?.onYielded?.(batch.runId);
+        expect(onYielded).toHaveBeenCalledExactlyOnceWith(batch.runId);
+      }
       await callback();
       expect(owner.hasRetainedConsumers).toBe(true);
       expect(delivered).toHaveBeenCalledExactlyOnceWith(observerOnly ? model : batch);

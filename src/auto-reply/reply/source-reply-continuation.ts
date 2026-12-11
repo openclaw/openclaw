@@ -8,8 +8,6 @@ import type { FollowupReply } from "../../agents/subagents/completion/session-fo
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
@@ -38,18 +36,8 @@ export function prepareSourceReplyContinuation(
     return undefined;
   }
   let releaseCallbacks: (() => void) | undefined;
-  const sendPolicy = (cfg: OpenClawConfig, entry: SessionEntry | undefined) =>
-    resolveSendPolicy({
-      cfg,
-      entry,
-      sessionKey: run.runtimePolicySessionKey ?? sessionKey,
-      channel: channel ?? run.messageProvider,
-      chatType: normalizeChatType(
-        followupRun.originatingChatType ?? run.chatType ?? entry?.chatType,
-      ),
-    });
   const suppressReply =
-    sendPolicy(run.config, getActiveSessionEntry()) === "deny" ||
+    source.sendPolicy !== "allow" ||
     (followupRun.currentInboundEventKind === "room_event" && !isInternalMessageChannel(channel));
   const signal =
     followupRun.turnAdoptionLifecycle?.abortSignal ??
@@ -119,7 +107,17 @@ export function prepareSourceReplyContinuation(
                 : getActiveSessionEntry();
               const cfg =
                 followupRun.readAdmissionConfig?.() ?? selectLiveRuntimeConfig(run.config);
-              if (sendPolicy(cfg, entry) === "allow") {
+              if (
+                resolveSendPolicy({
+                  cfg,
+                  entry,
+                  sessionKey: run.runtimePolicySessionKey ?? sessionKey,
+                  channel: channel ?? run.messageProvider,
+                  chatType: normalizeChatType(
+                    followupRun.originatingChatType ?? run.chatType ?? entry?.chatType,
+                  ),
+                }) === "allow"
+              ) {
                 payloads = selectSourceDeliverablePayloads(reply.payloads, run);
               }
             }

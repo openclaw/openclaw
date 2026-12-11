@@ -1,10 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
-import {
-  getFollowupForCohort,
-  promoteFollowupYield,
-} from "../../agents/subagents/completion/session-followup-completion.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import {
   resolveSessionTranscriptReadFence,
@@ -22,10 +17,8 @@ import type { ReplyPayload } from "../types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
-import { collectRuntimeMetadata } from "./queue/delivery-context.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
-import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 
 const state = vi.hoisted(() => ({
   account: vi.fn(),
@@ -261,53 +254,6 @@ describe("createFollowupRunner", () => {
       await createRunner()(turn.queued);
       expect(resolveSessionTranscriptReadFence(admission)).toBe(admission);
     });
-  });
-
-  it("settles a collected source without a yield observer only on the retained terminal", async () => {
-    const older = vi.fn<(batch: QueuedFollowupReplyBatch) => void>();
-    const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
-      ownsCompletion: () => true,
-      onYielded: () => {},
-    });
-    const sources = [older, primary].map((deliver) =>
-      createQueueTestRun(
-        {
-          prompt: turn.queued.prompt,
-          queuedFollowupReplyDisposition: { kind: "deliver", deliver },
-        },
-        turn.queued.run,
-      ),
-    );
-    Object.assign(turn.queued, collectRuntimeMetadata(sources));
-    const child = createSubagentRunRecord({ runId: "child", requesterSessionKey: "main" });
-    const { runId } = turn;
-    state.execute.mockImplementationOnce(async () => {
-      const execution = createExecution();
-      if (execution.execution.outcome.kind !== "settled") {
-        throw new Error("Expected a settled turn");
-      }
-      execution.execution.outcome.result.meta.yielded = true;
-      const params = { followupRun: turn.queued, getActiveSessionEntry: turn.session.current };
-      const source = prepareSourceReplyContinuation(params, runId)!;
-      try {
-        promoteFollowupYield({ requesterTurnRunId: runId, entries: [child], rearmGeneration: 1 });
-        await source.settle(execution.execution);
-      } finally {
-        source.close();
-      }
-      return execution;
-    });
-    try {
-      await createRunner()(turn.queued);
-      const completion = getFollowupForCohort([child])!;
-      await completion.settle(runId, { status: "error", error: "Child stopped" });
-      completion.finishExecution(runId);
-      await vi.waitFor(() => expect(older.mock.lastCall?.[0].completion.kind).toBe("failed"));
-      expect(older).toHaveBeenCalledTimes(1);
-      expect(primary).toHaveBeenCalledTimes(1);
-    } finally {
-      getFollowupForCohort([child])?.close();
-    }
   });
 
   it.each(["recovery", "silent", "send-policy"] as const)(

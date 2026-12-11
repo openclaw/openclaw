@@ -4,12 +4,13 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export type FollowupReply = AgentWaitResult & { replyText?: string; payloads?: ReplyPayload[] };
 type FollowupCustody = {
-  run<T>(work: () => T): T;
-  /** Re-enters the sending turn's requester, when one was retained, for that person's next turn. */
-  runWithRequester<T>(work: () => Promise<T>): Promise<T>;
   assertCurrent(): void;
   signal: AbortSignal;
   release(): void;
+};
+type RequesterCustody = FollowupCustody & {
+  run<T>(work: () => T): T;
+  runWithRequester<T>(work: () => Promise<T>): Promise<T>;
 };
 export type FollowupRequesterAuthority = {
   bind(params: { entry: SubagentRunRecord; runs: ReadonlyMap<string, SubagentRunRecord> }): void;
@@ -23,13 +24,12 @@ export type FollowupRequest = {
   requesterAgentId: string;
   targetSessionKey: string;
   targetAgentId: string;
-  custody: FollowupCustody;
+  custody: RequesterCustody;
   requesterAuthority?: FollowupRequesterAuthority | undefined;
   completion?: FollowupCompletionOwner<FollowupRequest>;
 };
 export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
-  custody: Omit<FollowupCustody, "run" | "runWithRequester"> &
-    Partial<Pick<FollowupCustody, "run" | "runWithRequester">>;
+  custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   sourceReply?: {
     onYielded: (runId: string) => void;
   };

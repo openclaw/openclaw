@@ -505,8 +505,11 @@ when initialization must finish before the child runs.
 
       A source-owned `onQueuedFollowupReplyBatch` callback can retain the result across
       subagent yields by declaring `ownsCompletion(channel)` and the optional `onYielded(runId)`.
-      The host calls `onYielded` synchronously. Keep the task open when it yields.
-      Collected sources receive one terminal batch when the retained result settles.
+      The host reports the physical turn through `onAgentRunTerminalOutcome` before
+      calling `onYielded` synchronously. Keep the task open until its terminal batch,
+      including when the original turn started directly. For collected inputs, the
+      primary source opts in for the group. Each source receives one terminal batch
+      when the retained result settles.
       The host checks the current send policy before returning content through the
       original callback. A waiting acknowledgment stays out of the task result. Forward the source service's abort signal through
       `turnAdoptionLifecycle.abortSignal` so shutdown releases outstanding result custody,

@@ -506,9 +506,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
         delivered: AgentCommandDeliveryResult,
         preparedPayloads: ReplyPayload[],
       ) => {
-        SessionFollowupCompletion.recordPreparedReply(
-          runId,
-          sessionKey,
+        SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () =>
           selectSourceDeliverablePayloads(preparedPayloads, params.opts),
         );
         const deliveryStatus = delivered.deliveryStatus;

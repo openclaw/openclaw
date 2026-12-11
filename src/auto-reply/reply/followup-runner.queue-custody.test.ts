@@ -1,13 +1,20 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   installSessionPlacementAdmissionProvider,
   withRequiredSessionPlacement,
 } from "../../agents/session-placement-admission.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  getFollowupForCohort,
+  promoteFollowupYield,
+  SessionFollowupCompletion,
+} from "../../agents/subagents/completion/session-followup-completion.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   getCurrentSessionControllerOwner,
@@ -22,12 +29,18 @@ import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
+import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
+import type { QueuedFollowupReplyBatch } from "./queue/types.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
 import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
@@ -71,6 +84,172 @@ function admitted(queued: FollowupRun, operation: ReplyOperation, runId: string)
   };
   return { kind: "admitted" as const, turn };
 }
+
+it.each([
+  "allowed",
+  "admitted denial",
+  "later denial",
+  "room event",
+  "service stop",
+  "retain failure",
+] as const)("settles collected source replies across yield (%s)", async (mode) => {
+  const key = `agent:main:collector-${mode.replaceAll(" ", "-")}`;
+  const root = "requester";
+  const child = createSubagentRunRecord({
+    runId: "child",
+    requesterSessionKey: key,
+    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+  });
+  const older = vi.fn<(batch: QueuedFollowupReplyBatch) => void>();
+  const pending = createDeferred();
+  const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
+    ownsCompletion: () => true,
+    onYielded: () => {
+      if (mode === "allowed") {
+        throw new Error("optional observer failed");
+      }
+      return pending.promise;
+    },
+  });
+  const service = new AbortController();
+  const stateDir =
+    mode === "later denial"
+      ? await createOpenClawTestState({ scenario: "minimal", applyEnv: true })
+      : undefined;
+  const storePath = stateDir?.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+  const entry = { sessionId: "original", updatedAt: 1 };
+  if (storePath) {
+    replaceSessionEntrySync({ storePath, sessionKey: key }, entry);
+  }
+  const recipients = mode === "room event" ? [primary] : [older, primary];
+  const sources = recipients.map((deliver) =>
+    createQueueTestRun(
+      {
+        prompt: "queued source",
+        originatingChannel: "a2a",
+        currentInboundEventKind: mode === "room event" ? "room_event" : undefined,
+        turnAdoptionLifecycle: {
+          admission: "cancel-only",
+          abortSignal: service.signal,
+          onAdopted: () => {},
+        },
+        queuedFollowupReplyDisposition: { kind: "deliver", deliver },
+      },
+      {
+        agentId: "main",
+        sessionKey: key,
+        sessionId: entry.sessionId,
+        sourceReplyDeliveryMode: "message_tool_only",
+      },
+    ),
+  );
+  onTestFinished(async () => {
+    pending.resolve();
+    getFollowupForCohort([child])?.close();
+    clearFollowupQueue(key, "reset");
+    await stateDir?.cleanup();
+  });
+  state.admit.mockImplementationOnce(async ({ queued }) => {
+    const operation = createReplyOperation({
+      sessionId: entry.sessionId,
+      sessionKey: key,
+      resetTriggered: false,
+      mailboxClaim: queued.controllerClaim ?? queued.controllerInput!.claim,
+    });
+    await admitFollowupRunLifecycle(queued);
+    const disposition = queued.queuedFollowupReplyDisposition;
+    if (disposition?.kind === "deliver") {
+      disposition.sendPolicy = mode === "admitted denial" ? "deny" : "allow";
+    }
+    return admitted(queued, operation, root);
+  });
+  state.execute.mockImplementationOnce(async ({ turn }: { turn: AdmittedFollowupTurn }) => {
+    markReplyOperationExecutionStarted(turn.operation);
+    if (mode === "retain failure") {
+      turn.queued[replyCallbackCustody] = {
+        retain() {
+          throw new Error("Custody closed");
+        },
+      };
+    }
+    const source = prepareSourceReplyContinuation(
+      { followupRun: turn.queued, storePath, getActiveSessionEntry: () => entry },
+      root,
+    )!;
+    const execution: AgentTurnExecutionResult = {
+      runId: root,
+      outcome: {
+        kind: "settled",
+        status: "ok",
+        result: { payloads: [], meta: { durationMs: 0, yielded: true } },
+        resolved: { provider: "openai", model: "test" },
+        fallback: { exhausted: false, attempts: [] },
+        autoCompactionCount: 0,
+      },
+    };
+    try {
+      promoteFollowupYield({ requesterTurnRunId: root, entries: [child], rearmGeneration: 1 });
+      await source.settle(execution);
+    } finally {
+      source.close();
+    }
+    return {
+      execution,
+      progress: { drain: async () => {} },
+      pendingToolTasks: new Set(),
+      sessionCtx: {},
+    };
+  });
+  for (const source of sources) {
+    enqueueFollowupRun(key, source, { mode: "collect", debounceMs: 0 }, "none", undefined, false);
+  }
+  scheduleFollowupDrain(key, createFollowupRunner({ typingMode: "never", defaultModel: "test" }));
+  const completion = () => getFollowupForCohort([child])!;
+  if (mode === "retain failure") {
+    await vi.waitFor(() =>
+      expect(older).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ completion: expect.objectContaining({ kind: "failed" }) }),
+      ),
+    );
+    return;
+  }
+  await Promise.all(sources.map((source) => source.controllerInput!.settlement.promise));
+  const owner = completion();
+  if (mode === "service stop") {
+    service.abort();
+    await vi.waitFor(() => expect(owner.signal.aborted).toBe(true));
+    expect(primary).not.toHaveBeenCalled();
+    return;
+  }
+  if (storePath) {
+    replaceSessionEntrySync({ storePath, sessionKey: key }, { ...entry, sendPolicy: "deny" });
+  }
+  const successor = owner.successor([child], "successor", () => {});
+  await owner.prepareSuccessor(successor);
+  owner.adopt(successor);
+  owner.markAccepted(successor.runId);
+  const notice = markReplyPayloadForSourceSuppressionDelivery({ text: "Host notice" });
+  SessionFollowupCompletion.recordPreparedReply(successor.runId, key, () => [
+    { text: "ordinary text" },
+    notice,
+  ]);
+  await owner.settle(successor.runId, { status: "ok" });
+  owner.finishExecution(successor.runId);
+  await vi.waitFor(() =>
+    expect(primary).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        runId: successor.runId,
+        completion: { kind: "completed" },
+        payloads: mode === "allowed" ? [notice] : [],
+      }),
+    ),
+  );
+  if (mode !== "room event") {
+    expect(older).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ completion: { kind: "completed" }, payloads: [] }),
+    );
+  }
+});
 
 it("acquires fresh required placement for a queued successor after its predecessor releases", async () => {
   const queued = createQueueTestRun({ prompt: "queued required-placement successor" });
