@@ -699,12 +699,8 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, retryActi
   const repaired = { ...agent.command, programArguments };
   return async () => {
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
-    let scope = { kind: "gateway" as const, env: serviceEnv };
-    let expected = readDaemonRuntimePin(scope, repaired, agent.command);
-    if (differentConfig && !expected.stored) {
-      scope = { kind: "gateway", env };
-      expected = readDaemonRuntimePin(scope, repaired, agent.command);
-    }
+    const scope = { kind: "gateway", env: serviceEnv } as const;
+    const expected = readDaemonRuntimePin(scope, repaired, agent.command);
     if (agent.resident) {
       await agent.publication.assertCurrent();
       return;

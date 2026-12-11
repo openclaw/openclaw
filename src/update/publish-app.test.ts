@@ -174,9 +174,9 @@ it("serializes racing app publications and preserves the first trial", async () 
   expect(await readUpdateLock(prefix)).toBeNull();
 });
 
-it.runIf(process.platform === "darwin")(
-  "reattaches the saved app service when resuming a trial, preserving its settings and rollback",
-  async () => {
+it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
+  "reattaches the saved app service when resuming a trial with a pin for the %s config",
+  async (pinOwner) => {
     const { env, prefix } = await seedPublication(true);
     const stateDir = path.dirname(prefix);
     vi.stubEnv("HOME", stateDir);
@@ -197,7 +197,8 @@ it.runIf(process.platform === "darwin")(
     };
     const pin = { runtime: "node", path: "/usr/bin/node" } as const;
     const programArguments = [pin.path, direct, "gateway"];
-    const scope = { kind: "gateway", env: { ...env, ...environment } } as const;
+    const savedScope = { kind: "gateway", env: { ...env, ...environment } } as const;
+    const scope = { kind: "gateway", env: pinOwner === "service" ? savedScope.env : env } as const;
     await withDaemonRuntimePinMigration(scope.env, () => {
       commitDaemonRuntimePin(
         scope,
@@ -223,7 +224,10 @@ it.runIf(process.platform === "darwin")(
       programArguments: ["/usr/bin/node", launcher, "gateway"],
       environment,
     });
-    expect(readDaemonRuntimePin(scope, saved).pin).toEqual(pin);
+    expect(readDaemonRuntimePin(savedScope, saved).stored).toBe(pinOwner === "service");
+    expect(
+      readDaemonRuntimePin(scope, pinOwner === "service" ? saved : { programArguments }).pin,
+    ).toEqual(pin);
     const staged = await fs.readFile(plistPath);
     const { restoreAppGatewayLauncher } = await import("../daemon/service.js");
     await expect(restoreAppGatewayLauncher(env, "install")).resolves.toBe(true);
