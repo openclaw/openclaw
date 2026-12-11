@@ -1604,6 +1604,10 @@
     "./plugin-sdk/provider-catalog-live-runtime": {
       "default": "./dist/plugin-sdk/provider-catalog-live-runtime.js"
     },
+    "./plugin-sdk/vendor-model-row-runtime": {
+      "types": "./dist/plugin-sdk/vendor-model-row-runtime.d.ts",
+      "default": "./dist/plugin-sdk/vendor-model-row-runtime.js"
+    },
     "./plugin-sdk/provider-catalog-runtime": {
       "types": "./dist/plugin-sdk/provider-catalog-runtime.d.ts",
       "default": "./dist/plugin-sdk/provider-catalog-runtime.js"
