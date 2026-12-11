@@ -116,6 +116,8 @@ Agent workspace access inside the sandbox (`agents.defaults.sandbox.workspaceAcc
 
 Extra `sandbox.docker.binds` are validated against normalized source paths with symlinks resolved. A blocked-path denylist covers `/etc`, `/private/etc`, `/proc`, `/sys`, `/dev`, `/root`, `/boot`, and directories that commonly contain or alias the Docker socket (`/run`, `/var/run`, and `docker.sock` under them), plus HOME credential subpaths (`.aws`, `.cargo`, `.config`, `.docker`, `.gnupg`, `.netrc`, `.npm`, `.ssh`). Parent-symlink tricks and home-directory aliases are resolved through existing ancestors and re-checked, so they are still rejected if they resolve into a blocked root.
 
+When the Gateway's resolved home is `/root`, an allowed sandbox workspace can bind paths within `/root/.openclaw/workspace`. The source must stay inside that directory after symlink resolution. The external-source override does not extend this exception to other paths under `/root`.
+
 <Note>
 `tools.elevated` is the global baseline escape hatch that runs exec outside the sandbox. The effective host is `gateway` by default, or `node` when the exec target is configured to `node`. Keep `tools.elevated.allowFrom` tight and do not enable it for strangers. Further restrict per agent via `agents.entries.*.tools.elevated`. See [Elevated mode](/tools/elevated).
 </Note>
