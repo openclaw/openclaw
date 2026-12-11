@@ -1,4 +1,6 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
+import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
+import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 
 export type ModelTransportRoute = {
   api?: unknown;
@@ -44,9 +46,28 @@ export function modelTransportRoutesMatch(
   const catalogApi = normalizeApi(catalogRoute.api);
   const configuredApi = normalizeApi(configuredRoute.api) || catalogApi;
   const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, catalogApi);
+  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, configuredApi);
+  if (configuredApi !== catalogApi || !configuredBaseUrl || configuredBaseUrl === catalogBaseUrl) {
+    return configuredApi === catalogApi;
+  }
+  const endpoints =
+    (
+      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+        allowWorkspaceScopedSnapshot: true,
+      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
+    )?.owners.providerEndpoints ?? [];
+  const endpointClass = (baseUrl: string) => {
+    const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
+    const normalizedBaseUrl = baseUrl.toLowerCase();
+    return endpoints.find((endpoint) =>
+      matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
+    )?.endpointClass;
+  };
+  const catalogClass = catalogBaseUrl ? endpointClass(catalogBaseUrl) : undefined;
   return (
-    configuredApi === catalogApi &&
-    (normalizeBaseUrl(configuredRoute.baseUrl, configuredApi) || catalogBaseUrl) === catalogBaseUrl
+    catalogClass !== undefined &&
+    catalogClass !== "custom" &&
+    endpointClass(configuredBaseUrl) === catalogClass
   );
 }
 
