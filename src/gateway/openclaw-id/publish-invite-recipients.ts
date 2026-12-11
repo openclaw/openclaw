@@ -2,6 +2,7 @@ import {
   bytesToHex,
   sha256,
   signDiscoveryRequest,
+  type InviteAudience,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
@@ -26,11 +27,11 @@ export function createInviteRecipientPublisher(params: {
       const issuer = params.issuer();
       if (!issuer || !record?.authority || !record.binding) return;
       const signal = params.signal();
-      const recipients: Record<string, { email: string | null; expires: number }> = {};
+      const recipients: Record<string, { audience: InviteAudience; expires: number }> = {};
       for (const { cap, status } of Object.values(record.authority.invites)) {
         if (status !== "consumed" && cap.expires_at > Date.now() / 1000) {
           recipients[cap.invite_id + "." + cap.secret_hash] = {
-            email: cap.audience.kind === "email" ? cap.audience.value : null,
+            audience: cap.audience,
             expires: cap.expires_at,
           };
         }

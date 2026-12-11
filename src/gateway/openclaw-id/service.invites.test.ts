@@ -69,7 +69,7 @@ describe("Gateway invites (spec section 6.3)", () => {
       const publication = await request.json();
       expect(publication.recipients).toEqual({
         [invite.inviteId + "." + invite.cap.body.secret_hash]: {
-          email: "bob@example.com",
+          audience: { kind: "email", value: "bob@example.com" },
           expires: invite.cap.body.expires_at,
         },
       });
