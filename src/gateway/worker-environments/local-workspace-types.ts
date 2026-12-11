@@ -13,6 +13,10 @@ export type LocalWorkspaceOwner = {
   /** Complete effect authority, including any allocation or caller authority in workerAuthority. */
   assertCurrent: () => void;
   workerAuthority?: WorktreeWorkerAuthority;
+  reportNote?: (
+    message: string,
+    targets?: readonly ("canonical" | "projection")[],
+  ) => Promise<void>;
   env?: NodeJS.ProcessEnv;
 };
 

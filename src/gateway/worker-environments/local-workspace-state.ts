@@ -82,6 +82,7 @@ export function projectionOperations(
   let checkpointPreparation: LocalWorkspacePreparedEntry[] | undefined;
   let checkpointObjects: Array<[string, string]> | undefined;
   let oversizedFiles: Map<string, boolean> | undefined;
+  let omissionTarget: Direction | undefined;
   let refreshStartedHere = false;
   const signal = store.signal;
   let row = initialRow;
@@ -114,7 +115,7 @@ export function projectionOperations(
   const {
     read: readManifest,
     repair: repairBaseline,
-    probeUnchanged,
+    probeUnchanged: probeManifestUnchanged,
   } = createLocalWorkspaceManifestReader({
     store,
     current,
@@ -123,6 +124,13 @@ export function projectionOperations(
       return (row = await store.accept(prepared, owner.workerAuthority));
     },
   });
+  const probeUnchanged = async (...args: Parameters<typeof probeManifestUnchanged>) => {
+    const unchanged = await probeManifestUnchanged(...args);
+    if (unchanged) {
+      await owner.reportNote?.("", args[0]);
+    }
+    return unchanged;
+  };
   const baselineDocument = async () => {
     const document = await readManifest({ kind: "materialize" });
     current();
@@ -225,7 +233,8 @@ export function projectionOperations(
       ...checkpoint
     } = snapshot;
     checkpointObjects = existingObjects;
-    oversizedFiles = observedOversizedFiles && new Map(observedOversizedFiles);
+    oversizedFiles = new Map(observedOversizedFiles);
+    omissionTarget = target;
     if (observation) {
       // Admit host paths and unchanged-file identities without materializing the tree here.
       row = await store.accept(observation, owner.workerAuthority);
@@ -233,6 +242,25 @@ export function projectionOperations(
     inputPaths = Promise.resolve(snapshot.buildCacheInputs);
     preparedInputPaths = undefined;
     return checkpoint;
+  };
+  const reportOmissions = async () => {
+    if (!oversizedFiles) {
+      return;
+    }
+    const paths = [...oversizedFiles.keys()].toSorted();
+    const shown = paths
+      .slice(0, 5)
+      .map((entryPath) => JSON.stringify(entryPath))
+      .join(", ");
+    const more = paths.length > 5 ? ` and ${paths.length - 5} more` : "";
+    await owner.reportNote?.(
+      paths.length
+        ? `Left out (larger than the 64 MiB limit): ${shown}${more}. ` +
+            `${paths.length === 1 ? "The file is" : "These files are"} still in the original folder.`
+        : "",
+      omissionTarget && [omissionTarget],
+    );
+    oversizedFiles = undefined;
   };
   const recover = () =>
     recoverLocalWorkspaceCheckpoint({
@@ -436,6 +464,7 @@ export function projectionOperations(
       if (!retainAccepted) {
         await cleanupAccepted();
       }
+      await reportOmissions();
     }, preparedSnapshot?.currentManifestRef);
   const synchronize = async (target: Direction, options?: LocalWorkspaceSyncOptions) => {
     await rejection.synchronize({
@@ -445,6 +474,7 @@ export function projectionOperations(
       settle,
       scan,
     });
+    await reportOmissions();
     // Public operation callbacks retain their frozen-workspace contract.
     await quiescence?.pause();
   };
@@ -547,6 +577,8 @@ export function projectionOperations(
       checkpointPreparation = await prehashLocalWorkspaceCheckpoint(store, owner.worktree.path);
     },
     capture,
+    inspectResult: () =>
+      readManifest({ kind: "scan", target: "canonical", canonicalRoot: owner.worktree.path }),
     buildCacheInputs,
     oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
     baselineDocument,

@@ -16,6 +16,7 @@ import type {
   ManagedWorktreeRecord,
   WorktreeWorkerAuthority,
 } from "../../agents/worktrees/types.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -28,6 +29,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
+import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
 import { removeLocalWorkspaceCheckpointCapture } from "./local-workspace-checkpoint.js";
 import { finishLocalWorkspaceHandoff } from "./local-workspace-handoff.js";
@@ -192,6 +194,7 @@ export async function withSettledLocalWorkspace<T>(
   },
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
+  const sessionStore = getRuntimeConfig().session?.store;
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
   const env = { ...(params.env ?? process.env), ...context.environment };
   const persistentRetirements: Array<{ finish: () => Promise<void> }> = [];
@@ -296,6 +299,17 @@ export async function withSettledLocalWorkspace<T>(
           assertWorktreeCurrent();
         },
       };
+      owner.reportNote = createWorkerWorkspaceConflictTranscriptHandlers(
+        {
+          agentId: owner.agentId,
+          sessionKey: owner.sessionKey,
+          sessionId: owner.sessionId,
+          expectedLifecycleRevision: owner.lifecycleRevision ?? undefined,
+          storePath: resolveSessionStorePathCore(sessionStore, { agentId: owner.agentId, env }),
+          env,
+        },
+        owner.assertCurrent,
+      ).reportNote;
       return await runLocalWorkspaceProjection(
         owner,
         store,
@@ -639,6 +653,14 @@ export async function resolveLocalWorkspaceOwner(params: {
         predicates: [{ kind: "live-binding", record: worktree }],
       },
       env,
+      reportNote: createWorkerWorkspaceConflictTranscriptHandlers(
+        {
+          ...scope,
+          sessionId: entry.sessionId,
+          expectedLifecycleRevision: entry.lifecycleRevision,
+        },
+        assertCurrent,
+      ).reportNote,
       [Symbol.dispose]: release,
     };
     if (entry.localWorkspaceHandoff) {

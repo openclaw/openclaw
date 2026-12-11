@@ -132,20 +132,39 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
         "Recovered cloud workspace conflict",
       );
     },
-    reportNote: async (note: string) => {
+    reportNote: async (note: string, localTargets?: readonly ("canonical" | "projection")[]) => {
       await withWorkerTranscript(
         () =>
           appendSessionTranscriptReport(target, {
             kind: "custom",
             customTypes: [WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE],
             selectReport: (latestNote) => {
-              const content = boundedWorkerError(note, 768);
+              const content = localTargets && !note ? "" : boundedWorkerError(note, 768);
+              if (localTargets) {
+                const details = latestNote?.details as
+                  | { localWorkspaceNotes?: { canonical?: string; projection?: string } }
+                  | undefined;
+                const notes = details?.localWorkspaceNotes;
+                if (localTargets.every((localTarget) => (notes?.[localTarget] ?? "") === content)) {
+                  return undefined;
+                }
+                const localWorkspaceNotes = { ...notes };
+                for (const localTarget of localTargets) {
+                  localWorkspaceNotes[localTarget] = content;
+                }
+                return {
+                  customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
+                  content,
+                  display: content.length > 0,
+                  details: { localWorkspaceNotes },
+                };
+              }
               return latestNote?.content === content
                 ? undefined
                 : { customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE, content, display: true };
             },
           }),
-        "Cloud workspace history note",
+        localTargets && !note ? undefined : "Cloud workspace history note",
       );
     },
     reportFailure: async (failure: string) => {

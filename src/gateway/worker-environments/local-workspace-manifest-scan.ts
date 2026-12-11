@@ -52,7 +52,11 @@ import type {
 } from "./local-workspace-store.types.js";
 import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
 import { workspaceCtimeIsReusable, workspaceStatIdentity } from "./workspace-hash-memo.js";
-import { sameEntry } from "./workspace-manifest-comparison.js";
+import {
+  MAX_WORKSPACE_RESULT_CHANGED_PATHS,
+  WorkspaceResultLimitError,
+} from "./workspace-inventory-limits.js";
+import { hasPathAncestor, sameEntry } from "./workspace-manifest-comparison.js";
 import {
   MAX_RECONCILIATION_FILE_BYTES,
   parseWorkerWorkspaceManifest,
@@ -528,7 +532,8 @@ export async function executeLocalWorkspaceManifestRead(
   const previousFingerprints =
     fingerprintTarget === "canonical" ? row.canonical_fingerprints : row.projection_fingerprints;
   const seen = new Set<string>();
-  const changes: LocalWorkspaceManifestChange[] = [];
+  let changes: LocalWorkspaceManifestChange[] = [];
+  const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
   const previousTreeRoot = row.tree_root_digest
     ? localWorkspaceDigestReference(row.tree_root_digest)
     : null;
@@ -576,6 +581,17 @@ export async function executeLocalWorkspaceManifestRead(
             throw changedDuringProbe;
           }
           changes.push({ path: node.path, node });
+          if (
+            action.kind === "scan" &&
+            node.type === "file" &&
+            node.size > MAX_RECONCILIATION_FILE_BYTES
+          ) {
+            oversizedFiles.push([
+              node.path,
+              canonicalPaths.has(node.path) || records.has(node.path),
+            ]);
+            return;
+          }
           if (node.type !== "directory") {
             if (action.kind === "scan" && action.prehash) {
               // A recent observation cannot become trustworthy just by aging during preparation.
@@ -621,19 +637,40 @@ export async function executeLocalWorkspaceManifestRead(
     });
   }
 
-  const inspected = new Set<string>();
-  const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
-  for (const change of changes) {
-    if (
-      target === "canonical" &&
-      change.node?.type === "file" &&
-      change.node.size > MAX_RECONCILIATION_FILE_BYTES
-    ) {
-      oversizedFiles.push([
-        change.path,
-        canonicalPaths.has(change.path) || records.has(change.path),
-      ]);
+  if (changes.length > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
+    throw new WorkspaceResultLimitError(
+      `Workspace result changes ${changes.length} files/directories (limit ${MAX_WORKSPACE_RESULT_CHANGED_PATHS}).`,
+    );
+  }
+  if (oversizedFiles.length) {
+    const preserved = new Set(oversizedFiles.map(([entryPath]) => entryPath));
+    const parents = new Set<string>();
+    for (const entryPath of seen) {
+      for (const ancestor of workspacePathAncestors(entryPath)) {
+        parents.add(ancestor);
+      }
     }
+    const eligibleAncestors = new Set<string>();
+    for (const entryPath of seen) {
+      if (!parents.has(entryPath) && !preserved.has(entryPath)) {
+        for (const ancestor of workspacePathAncestors(entryPath)) {
+          eligibleAncestors.add(ancestor);
+        }
+      }
+    }
+    for (const [entryPath] of oversizedFiles) {
+      for (const ancestor of workspacePathAncestors(entryPath)) {
+        if (!eligibleAncestors.has(ancestor) && records.get(ancestor)?.node.type !== "directory") {
+          preserved.add(ancestor);
+        }
+      }
+    }
+    changes = changes.filter(
+      ({ path }) => !preserved.has(path) && !hasPathAncestor(preserved, path),
+    );
+  }
+  const inspected = new Set<string>();
+  for (const change of changes) {
     inspected.add(change.path);
     for (const ancestor of workspacePathAncestors(change.path)) {
       inspected.add(ancestor);
