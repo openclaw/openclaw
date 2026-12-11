@@ -172,7 +172,7 @@ export async function prepareAgyContainedLaunch(params: {
   command: readonly string[];
   agentProcessEnvAllow?: readonly string[];
   agentProcessEnvBlock?: readonly string[];
-}): Promise<{ command: string[]; cwd: string }> {
+}): Promise<{ command: string[]; cwd: string; geminiDir: string }> {
   const native = resolveNativeCliLaunch("antigravity");
   if (
     !native ||
@@ -214,7 +214,7 @@ export async function prepareAgyContainedLaunch(params: {
   if (command.some((arg) => arg.startsWith(SKIP_PERMISSIONS_FLAG))) {
     throw containmentError(`its launch must not pass ${SKIP_PERMISSIONS_FLAG}.`);
   }
-  return { command, cwd };
+  return { command, cwd, geminiDir };
 }
 
 export async function assertAgyDefaultMode(params: {

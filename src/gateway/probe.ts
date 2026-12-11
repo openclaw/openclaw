@@ -17,6 +17,7 @@ import {
   loadDeviceAuthTokenReadOnly,
   loadOriginDeviceTokenReadOnly,
 } from "../infra/device-auth-store.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { publicKeyRawBase64UrlFromEd25519Pem } from "../infra/ed25519-signature.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -313,7 +314,10 @@ export async function probeGateway(opts: {
             paired?.publicKey !== publicKeyRawBase64UrlFromEd25519Pem(identity.publicKeyPem) ||
             !issuedToken ||
             issuedToken.revokedAtMs ||
-            !verifyPairingToken(cachedOperatorToken.token.trim(), issuedToken.token)
+            !verifyPairingToken(
+              cachedOperatorToken.token.trim(),
+              deviceAuthTokenForWire(issuedToken),
+            )
           ) {
             return null;
           }
