@@ -71,10 +71,8 @@ export function resolveModelExtraParamSources(params: {
   const agentModelParams = paramsForModel(agent?.models);
   const agentParams = agent?.params;
   const continueAfterRepetition =
-    resolveAliasedParamValue(
-      [defaultParams, modelParams, agentModelParams, agentParams],
-      ["repetitionRecovery"],
-    ) === "continue-once";
+    resolveAliasedParamValue([modelParams, agentModelParams], ["repetitionRecovery"]) ===
+    "continue-once";
   return {
     defaultParams: withoutRepetitionRecovery(defaultParams),
     modelParams: withoutRepetitionRecovery(modelParams),

@@ -45,7 +45,9 @@ it("keeps repetition recovery local to the selected model and agent, outside pro
       const config = configuration(source, { repetitionRecovery: value });
       expect(classify(config)).toBe(false);
       const { continueAfterRepetition, ...providerSources } = read(config);
-      expect(continueAfterRepetition).toBe(value === "continue-once");
+      expect(continueAfterRepetition).toBe(
+        (source === "model" || source === "agent-model") && value === "continue-once",
+      );
       for (const params of Object.values(providerSources)) {
         expect(params ?? {}).not.toHaveProperty("repetitionRecovery");
       }
