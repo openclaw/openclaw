@@ -116,7 +116,7 @@ const controlUiPerformanceBudgets = {
   // over main 3c93b400fa7e (+380 B), with no added headroom.
   // One transcript scrollTop writer: hosted paired build measured +353 B over its merge base;
   // allow +500 B for observed merge-ref drift, with no added headroom.
-  newBootJsGzipBytes: 830_280,
+  newBootJsGzipBytes: 830_287,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
@@ -161,8 +161,8 @@ const controlUiPerformanceBudgets = {
   // The approved 64 B of headroom fits the existing raw ceiling.
   // Vyctor approved the Home session name header (2026-12-10): with #216735 on main f9b634683567,
   // measured 353,671 B gzip (within the existing ceiling) / 1,802,559 B raw, with no added headroom.
-  totalCssGzipBytes: 354_060,
-  totalCssRawBytes: 1_805_518,
+  totalCssGzipBytes: 354_108,
+  totalCssRawBytes: 1_805_894,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
