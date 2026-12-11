@@ -5250,7 +5250,8 @@ function createCompactNodeTestShardBundles(
           (fullHostedInventory &&
             (COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES.has(group.shard_name) ||
               group.shard_name === "agentic-control-plane-agent-chat" ||
-              group.shard_name === "agentic-commands-doctor-sessions-cron")) ||
+              group.shard_name === "agentic-commands-doctor-sessions-cron" ||
+              group.shard_name === "core-runtime-infra-system-runtime")) ||
           (compactMode === "push" &&
             (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
               planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST))));
