@@ -69,6 +69,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
           policy: { maxPayload },
         },
       });
+      await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
     };
     const reconnect = async (nonce: string) => {
