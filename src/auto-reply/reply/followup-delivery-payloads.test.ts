@@ -33,7 +33,7 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 
 describe("resolveFollowupDeliveryPayloads", () => {
   it.each(["off", "first", "all"] as const)(
-    "threads untargeted queued replies to the current message, not inbound ancestry, with %s mode",
+    "prepares untargeted queued quotes using the current message and %s mode",
     (mode) => {
       const turn = createTurn();
       Object.assign(turn.queued, {
@@ -43,6 +43,7 @@ describe("resolveFollowupDeliveryPayloads", () => {
         originatingReplyToMode: mode,
       });
       turn.queued.run.messageProvider = "telegram";
+      turn.queued.prepareQueuedOriginReply = (payload) => payload;
       const replies = resolveFollowupDeliveryPayloads({
         ...resolveFollowupPayloadContext(turn),
         payloads: [{ text: answer }, { text: "second" }],
