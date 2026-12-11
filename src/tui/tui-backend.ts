@@ -220,6 +220,7 @@ export type TuiBackend = {
   ) => Promise<{ text: string; continuationPrompt?: string }>;
   runUsageCostCommand?: (opts: { sessionKey: string; agentId?: string }) => Promise<{
     text: string;
+    signal?: AbortSignal;
     readUpdate?: (signal?: AbortSignal) => Promise<string | undefined>;
   }>;
 };

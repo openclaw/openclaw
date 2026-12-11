@@ -237,9 +237,11 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
       markCommandReplyForDelivery(partial);
       const delivery = await deliverBlockReply(() => sendPartial(partial));
       if (delivery.outcome !== "delivered" || delivery.pending) {
-        return sessionCommandReply(
-          hasBlockReplyDeliveryCustody(delivery) ? undefined : report.text,
-        );
+        if (hasBlockReplyDeliveryCustody(delivery) || params.opts?.abortSignal?.aborted) {
+          return sessionCommandReply(undefined);
+        }
+        const text = await report.readSingle().catch(() => report.text);
+        return sessionCommandReply(params.opts?.abortSignal?.aborted ? undefined : text);
       }
       await params.opts?.turnAdoptionLifecycle?.onAdopted();
       const update = await report.readUpdate(params.opts?.abortSignal);

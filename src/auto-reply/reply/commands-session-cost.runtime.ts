@@ -62,29 +62,43 @@ export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
   });
 }
 
+type SessionUsageCostReport =
+  | { text: string; readUpdate?: never }
+  | {
+      text: string;
+      readSingle: () => Promise<string>;
+      readUpdate: (signal?: AbortSignal) => Promise<string | undefined>;
+    };
+
 export async function getSessionUsageCostReport(
   params: SessionCostTarget,
   delivery: "single" | "progressive" = "progressive",
-) {
+): Promise<SessionUsageCostReport> {
   const agentId = resolveSessionCostAgentId(params);
   const session = await loadCurrentSessionCostSummary(params);
   const query = { config: params.cfg, agentId, ...recentUsageCostWindow() };
   const today = new Date(query.endMs).toLocaleDateString("en-CA");
-  const initial =
-    delivery === "single"
-      ? await loadCostUsageSummary(query)
-      : await loadCostUsageSummaryFromCache({ ...query, requestRefresh: "background" });
+  const readSingle = async () =>
+    formatSessionUsageCostSummary(session, await loadCostUsageSummary(query), today);
+  if (delivery === "single") {
+    return { text: await readSingle() };
+  }
+  const initial = await loadCostUsageSummaryFromCache({ ...query, requestRefresh: "background" });
   const text = formatSessionUsageCostSummary(session, initial, today);
-  if (delivery === "single" || !initial.cacheStatus || initial.cacheStatus.status === "fresh") {
+  if (!initial.cacheStatus || initial.cacheStatus.status === "fresh") {
     return { text };
   }
   return {
     text,
+    readSingle,
     async readUpdate(signal?: AbortSignal): Promise<string | undefined> {
       for (const delayMs of [5_000, 10_000]) {
         try {
           await sleep(delayMs, signal);
           const updated = await loadCostUsageSummaryFromCache(query);
+          if (signal?.aborted) {
+            return undefined;
+          }
           if (updated.cacheStatus?.status === "fresh") {
             const latestSession =
               session?.staleSince !== undefined || (!session && params.sessionEntry?.sessionId)

@@ -17,6 +17,7 @@ import { withTempDir } from "../../test-utils/temp-dir.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import type { ReplyPayload } from "../reply-payload.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import { handleFastCommand, handleUsageCommand } from "./commands-session.js";
 import type { HandleCommandsParams } from "./commands-types.js";
@@ -126,20 +127,36 @@ describe("handleUsageCommand", () => {
       totals: buildCostTotals({ totalCost: 4.56 }),
     };
     loadSingleCostMock.mockResolvedValue(summary);
-    loadCachedCostMock.mockResolvedValue({ ...summary, totals: buildCostTotals({ totalCost: 1 }) });
-  });
-
-  it("refreshes the selected agent before returning a single cost reply", async () => {
-    const result = await handleUsageCommand(buildUsageParams(), true);
-
-    expect(result?.shouldContinue).toBe(false);
-    expectArgs(loadSessionCostSummaryMock, {
-      agentId: "target",
-      sessionId: "session-1",
+    loadCachedCostMock.mockResolvedValue({
+      ...summary,
+      totals: buildCostTotals({ totalCost: 1 }),
+      cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
     });
-    expect(result?.reply?.text).toContain("Last 30d $4.56");
-    expect(loadSingleCostMock).toHaveBeenCalledWith(expect.objectContaining({ agentId: "target" }));
   });
+
+  it.each(["no callback", "cancelled block"] as const)(
+    "refreshes the selected agent before its only cost reply (%s)",
+    async (delivery) => {
+      const onBlockReply =
+        delivery === "cancelled block"
+          ? () => setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }))
+          : undefined;
+      const result = await handleUsageCommand(
+        buildUsageParams(undefined, { opts: { onBlockReply } }),
+        true,
+      );
+
+      expect(result?.shouldContinue).toBe(false);
+      expectArgs(loadSessionCostSummaryMock, {
+        agentId: "target",
+        sessionId: "session-1",
+      });
+      expect(result?.reply?.text).toContain("Last 30d $4.56");
+      expect(loadSingleCostMock).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "target" }),
+      );
+    },
+  );
 
   it("lets cost lookups release reply order while footer changes keep their place", () => {
     const canRunAlongside = (body: string) =>

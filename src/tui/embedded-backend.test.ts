@@ -1077,19 +1077,37 @@ describe("EmbeddedTuiBackend", () => {
     });
   });
 
-  it("displays the correction from the embedded cost backend", async () => {
-    const backend = new EmbeddedTuiBackend();
-    getSessionUsageCostReportMock.mockResolvedValueOnce({
-      text: "Partial total",
-      readUpdate: async () => "Updated total",
-    });
-    const tui = createTuiCommandHandlersHarness({
-      opts: { local: true },
-      runUsageCostCommand: vi.fn(backend.runUsageCostCommand.bind(backend)),
-    });
-    await tui.handleCommand("/usage cost");
-    expect(tui.addSystem.mock.calls).toEqual([["Partial total"], ["Updated total"]]);
-  });
+  it.each([false, true])(
+    "displays the embedded cost correction only while open (stop=%s)",
+    async (stop) => {
+      const backend = new EmbeddedTuiBackend();
+      const started = deferred<AbortSignal | undefined>();
+      const updated = deferred<string>();
+      getSessionUsageCostReportMock.mockResolvedValueOnce({
+        text: "Partial total",
+        readUpdate: (signal?: AbortSignal) => {
+          started.resolve(signal);
+          return updated.promise;
+        },
+      });
+      const tui = createTuiCommandHandlersHarness({
+        opts: { local: true },
+        runUsageCostCommand: vi.fn(backend.runUsageCostCommand.bind(backend)),
+      });
+      const command = tui.handleCommand("/usage cost");
+      const signal = await started.promise;
+      const stopping = stop ? backend.stop() : undefined;
+      updated.resolve("Updated total");
+      await command;
+      await stopping;
+      expect(tui.addSystem.mock.calls).toEqual(
+        stop ? [["Partial total"]] : [["Partial total"], ["Updated total"]],
+      );
+      if (stop) {
+        expect(signal?.aborted).toBe(true);
+      }
+    },
+  );
 
   it.each(selectedGlobalSessionCases)(
     "runs local usage cost with the stored owner: $input.sessionKey",
@@ -1105,7 +1123,7 @@ describe("EmbeddedTuiBackend", () => {
       });
       const backend = new EmbeddedTuiBackend();
 
-      await expect(backend.runUsageCostCommand(input)).resolves.toEqual({
+      await expect(backend.runUsageCostCommand(input)).resolves.toMatchObject({
         text: "💸 Usage cost\nSession $1.23",
       });
 

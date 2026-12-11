@@ -801,13 +801,14 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
     const { getSessionUsageCostReport } =
       await import("../auto-reply/reply/commands-session-cost.runtime.js");
-    return getSessionUsageCostReport({
+    const { text, readUpdate } = await getSessionUsageCostReport({
       cfg,
       sessionKey: canonicalKey,
       agentId,
       sessionEntry: entry,
       storePath,
     });
+    return { text, readUpdate, signal: this.scheduler.signal };
   }
 
   private abortSessionRuns(params: { sessionKey: string; agentId?: string }) {
