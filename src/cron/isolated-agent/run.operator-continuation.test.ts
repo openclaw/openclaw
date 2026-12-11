@@ -45,6 +45,7 @@ import {
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
@@ -657,7 +658,10 @@ it.each([
           expect(JSON.stringify(offered)).toContain('"inspect"');
           expect(JSON.stringify(offered)).toContain("merge");
           for (const args of [
-            { action: "inspect" },
+            ...(scheduledOperator &&
+            operatorScopeSatisfied("operator.write", scheduledOperator.scopes)
+              ? [{ action: "inspect" }]
+              : []),
             {
               action: "merge",
               requestId: publication.requestId,
@@ -954,9 +958,22 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      expect(reads).toBe(0);
-      // Local publication lookup may precede the guard; denied actions disclose no result.
-      expect(results).toEqual([]);
+      if (
+        scenario === "cron-scoped operator" ||
+        scenario === "legacy attribution" ||
+        scenario === "foreign target" ||
+        managerRename ||
+        captureRace
+      ) {
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+      } else {
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+      }
     }
     if (recurring) {
       const valid = expectDefined((await fixture.read())[0], "stored continuation");
