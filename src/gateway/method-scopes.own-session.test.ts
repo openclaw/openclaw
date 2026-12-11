@@ -252,6 +252,7 @@ describe("method scope resolution and authorization", () => {
       { ...archivedParams, archivedOnly: "yes" },
       { ...archivedParams, emitLifecycleHooks: false },
       { ...archivedParams, expectedSessionId: "sess-1", futureField: true },
+      { ...archivedParams, expectedSessionId: "sess-1", purge: true },
     ]) {
       deny(ADMIN, "sessions.delete", [WRITE], params);
     }
@@ -262,6 +263,11 @@ describe("method scope resolution and authorization", () => {
     expectScope(ADMIN, "sessions.delete", {
       ...archivedParams,
       emitLifecycleHooks: false,
+    });
+    allow("sessions.delete", [ADMIN], {
+      ...archivedParams,
+      expectedSessionId: "sess-1",
+      purge: true,
     });
     allow("sessions.delete", [ADMIN]);
   });
