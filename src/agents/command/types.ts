@@ -24,7 +24,7 @@ import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CliSessionBindingFacts } from "../cli-runner/session-binding.types.js";
 import type { RuntimeContextFragment } from "../internal-runtime-context.js";
-import type { ReplyExpectation } from "../reply-completion.js";
+import type { CommandReplyExpectation } from "../reply-completion.js";
 import type { RequesterOrigin } from "../requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/subagent-announce-handoff.js";
@@ -186,7 +186,7 @@ export type AgentCommandOpts = {
   /** Admitted private completion owns a hidden input and its processing receipt. */
   privateCompletion?: true;
   /** Input-owner obligation, captured by trusted ingress; never supplied by model output. */
-  replyExpectation?: ReplyExpectation;
+  replyExpectation?: CommandReplyExpectation;
   /** Visible source replies must be sent through the message tool when set. */
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   /** Internal runs can omit the channel message tool entirely. */

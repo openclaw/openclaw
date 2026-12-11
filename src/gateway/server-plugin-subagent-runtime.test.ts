@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { FailoverError } from "../agents/failover-error.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import {
+  resolveCommandReplyExpectation,
+  resolveReplyCompletion,
+} from "../agents/reply-completion.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   resetConfigRuntimeState,
@@ -127,6 +132,51 @@ afterEach(() => {
   resetCommandQueueStateForTest();
   resetConfigRuntimeState();
   vi.restoreAllMocks();
+});
+
+describe("plugin wake reply policy", () => {
+  it.each([
+    { sessionKey: "agent:main:main", declared: false, silent: "missing" },
+    { sessionKey: "agent:main:main", declared: true, silent: "silent" },
+    { sessionKey: "agent:main:subagent:worker", declared: true, silent: "missing" },
+    {
+      sessionKey: "agent:main:dashboard:worker",
+      spawnedBy: "agent:main:main",
+      declared: true,
+      silent: "missing",
+    },
+  ])(
+    "settles $sessionKey with optional reply declared=$declared",
+    async ({ sessionKey, spawnedBy, declared, silent }) => {
+      const dispatch = vi
+        .spyOn(inProcessDispatch, "dispatchGatewayMethodInProcess")
+        .mockResolvedValue({ runId: "wake" });
+      const request = {
+        sessionKey,
+        message: "Check for updates",
+        deliver: false,
+        ...(declared && { replyExpectation: "optional" as const }),
+      };
+      await createRuntime().run(request);
+      const [, wire, options] = dispatch.mock.calls[0]!;
+      expect(wire).not.toHaveProperty("replyExpectation");
+      const expectation = resolveCommandReplyExpectation({
+        cfg: config,
+        sessionKey,
+        sessionEntry: { spawnedBy },
+        opts: { replyExpectation: options?.replyExpectation },
+      });
+      expect(
+        ["NO_REPLY\n", "Updated.", ""].map((rawText) => {
+          const { disposition } = prepareAgentRunTerminalReply({ rawText }).terminalReply;
+          return resolveReplyCompletion(
+            expectation ?? "required",
+            disposition === "visible" ? "ready" : disposition,
+          ).outcome;
+        }),
+      ).toEqual([silent, "ready", "missing"]);
+    },
+  );
 });
 
 describe("plugin background completions", () => {
