@@ -66,6 +66,7 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
+  completion?: Promise<void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   storePath: string;
@@ -166,19 +167,21 @@ async function flushPendingUsageCostRefresh(
     }
     state.resume?.();
   }
-  if (pending.length === 0) {
-    return;
+  if (pending.length > 0) {
+    await waitForUsageCostPublication(Promise.all(pending), maxPublicationWaitMs);
   }
+}
+
+async function waitForUsageCostPublication(publication: Promise<unknown>, maxWaitMs: number) {
+  const signal = getAsyncWorkSignal();
+  signal?.throwIfAborted();
   // Reports can serve the last committed projection after their wait budget;
   // exact reads keep awaiting their selected sessions. Publication owns the refresh.
   const waiting = new AbortController();
   const stopWaiting = () => waiting.abort();
   signal?.addEventListener("abort", stopWaiting, { once: true });
   try {
-    await Promise.race([
-      Promise.all(pending),
-      waitForUsageCostRefresh(waiting.signal, maxPublicationWaitMs),
-    ]);
+    await Promise.race([publication, waitForUsageCostRefresh(waiting.signal, maxWaitMs)]);
     signal?.throwIfAborted();
   } finally {
     signal?.removeEventListener("abort", stopWaiting);
@@ -266,24 +269,30 @@ async function loadAggregateCostUsageSummary(
   } else {
     result = await runUsageReportAfterRefresh(prepared, params, run);
   }
-  const { summary, invalidRows } = result;
-  const cacheStatus = summary.cacheStatus!;
   if (
     refreshFirst
-      ? invalidRows.length > 0
+      ? result.invalidRows.length > 0
       : params.requestRefresh !== false &&
-        cacheStatus.staleFiles > 0 &&
+        result.summary.cacheStatus!.staleFiles > 0 &&
         result.staleSessionFiles.length === 0
   ) {
-    // Private sessions report counts without files; refresh the whole actor.
-    requestCostUsageCacheRefresh({
+    const queued = enqueueUsageCostCacheRefresh({
       config: params.config,
       agentId: params.agentId,
       storePath,
-      rebuildRows: invalidRows,
+      rebuildRows: result.invalidRows,
       sessionActor: prepared.sessionActor,
     });
+    if (queued?.completion && params.publicationDeadline !== undefined) {
+      await waitForUsageCostPublication(
+        queued.completion,
+        Math.max(0, params.publicationDeadline - monotonicNow()),
+      );
+      result = await run();
+    }
   }
+  const { summary } = result;
+  const cacheStatus = summary.cacheStatus!;
   if (
     refresh === "busy" ||
     isUsageCostRefreshQueued(databasePath) ||
@@ -496,7 +505,7 @@ export async function loadSessionUsageOverviewFromCache(params: {
   if (refreshing) {
     status.cacheStatus.status = "refreshing";
   }
-  return { ...status, usage: { kind: "packed", batch, refreshing } };
+  return { ...status, usage: { kind: "packed", batch, refreshing: Boolean(refreshing) } };
 }
 
 /** The SQL overview of one agent and its usage refresh queue after the request. */
@@ -591,10 +600,12 @@ export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): v
   enqueueUsageCostCacheRefresh(params);
 }
 
-function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean {
+function enqueueUsageCostCacheRefresh(
+  params: UsageCostRefreshRequest,
+): UsageCostRefreshState | undefined {
   const scopeSignal = getAsyncWorkSignal();
   if (scopeSignal?.aborted) {
-    return false;
+    return undefined;
   }
   const databasePath =
     params.sessionActor?.path ??
@@ -609,14 +620,14 @@ function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean 
     (usageCostMemoryFailures.peek(scopeKey) ?? 0) > now ||
     (!params.sessionFiles && (usageCostMemoryFailures.peek(`${scopeKey}:discovery`) ?? 0) > now)
   ) {
-    return false;
+    return undefined;
   }
   const ready = (file?: string) =>
     (usageCostMemoryFailures.peek(memoryFailureKey(databasePath, params, file)) ?? 0) <= now;
   const sessionFiles = params.sessionFiles?.filter(ready);
   const rebuildRows = params.rebuildRows?.filter(({ key }) => ready(key));
   if (sessionFiles?.length === 0 && !rebuildRows?.length) {
-    return false;
+    return undefined;
   }
   const request = { ...params, sessionFiles, rebuildRows };
   const queueKey = databasePath;
@@ -625,7 +636,7 @@ function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean 
   if (existing) {
     mergeUsageCostRefreshRequest(existing, request);
     existing.resume?.();
-    return true;
+    return existing;
   }
 
   const state: UsageCostRefreshState = {
@@ -650,8 +661,8 @@ function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean 
   usageCostRefreshes.set(scopeSignal, refreshes);
   // Register the initial timer and every retry now, not after a timer fires.
   refreshes.set(queueKey, state);
-  void trackAsyncWork(() => runQueuedUsageCostRefresh(state, refreshes, scopeSignal));
-  return true;
+  state.completion = trackAsyncWork(() => runQueuedUsageCostRefresh(state, refreshes, scopeSignal));
+  return state;
 }
 
 function mergeUsageCostRefreshRequest(
