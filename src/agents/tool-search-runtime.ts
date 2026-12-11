@@ -20,6 +20,7 @@ import {
 } from "./agent-tools.execution-validation.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
+import { bindFileCheckpoint, readFileCheckpoint } from "./file-checkpoint-receipt.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
 import {
@@ -758,12 +759,20 @@ export class ToolSearchRuntime {
           ? { sideEffectPluginId: pluginMeta.pluginId }
           : {}),
       };
-      return delivery === "dispatch" &&
+      if (
+        delivery === "dispatch" &&
         options?.parentToolCallId &&
         entry.source === "openclaw" &&
         entry.sourceName === "core"
-        ? bindDispatchedSearchPoll(callResult, options.parentToolCallId, acceptedResult, toolCallId)
-        : callResult;
+      ) {
+        bindDispatchedSearchPoll(callResult, options.parentToolCallId, acceptedResult, toolCallId);
+        bindFileCheckpoint(
+          callResult,
+          options.parentToolCallId,
+          readFileCheckpoint(acceptedResult, toolCallId),
+        );
+      }
+      return callResult;
     } finally {
       // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({

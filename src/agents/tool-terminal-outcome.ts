@@ -9,6 +9,7 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import { readFileCheckpoint } from "./file-checkpoint-receipt.js";
 import { readSearchPoll, type SearchPoll } from "./shell-call-receipt.js";
 import {
   isToolCallDispatcherName,
@@ -257,12 +258,12 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
-    const file =
+    const checkpointFor =
       isCron &&
       executionStarted &&
       observation.outcome === "success" &&
       (name === "write" || name === "edit" || name === "apply_patch")
-        ? readToolResultDetails(targetResult)
+        ? readFileCheckpoint(observation.result, observation.toolCallId)
         : undefined;
     let searchError: ToolErrorSummary | undefined;
     for (const history of searches.values()) {
@@ -284,7 +285,7 @@ export function createToolTerminalObserver(
         }
         if (
           search.kind === "partial" &&
-          file?.checkpointFor === search.process &&
+          checkpointFor === search.process &&
           !failure.checkpointedRead
         ) {
           record.failure = { ...failure, checkpointedRead: true };

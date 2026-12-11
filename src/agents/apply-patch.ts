@@ -22,6 +22,7 @@ import {
 import { type Hunk, parsePatchText } from "./apply-patch-parse.js";
 import { resolveApplyPatchInputPath, toDisplayPath } from "./apply-patch-paths.js";
 import { applyUpdateHunk } from "./apply-patch-update.js";
+import { bindFileCheckpoint } from "./file-checkpoint-receipt.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   preserveAtPrefixedRelativePath,
@@ -37,6 +38,7 @@ import {
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { textResult } from "./tools/tool-results.js";
 
 export type ApplyPatchSummary = {
   added: string[];
@@ -50,7 +52,6 @@ type ApplyPatchResult = {
 };
 
 type ApplyPatchToolDetails = {
-  checkpointFor?: string;
   summary: ApplyPatchSummary;
 };
 
@@ -75,7 +76,6 @@ const applyPatchSchema = Type.Object({
 
 const ApplyPatchToolOutputSchema = Type.Object(
   {
-    checkpointFor: Type.Optional(Type.String()),
     summary: Type.Object(
       {
         added: Type.Array(Type.String()),
@@ -112,11 +112,10 @@ export function createApplyPatchTool(
     description: "Patch one/many files. Input requires *** Begin Patch and *** End Patch.",
     parameters: applyPatchSchema,
     outputSchema: ApplyPatchToolOutputSchema,
-    execute: async (_toolCallId, args, signal) => {
+    execute: async (toolCallId, params, signal) => {
       const executionSignal = options.abortSignal
         ? AbortSignal.any(signal ? [signal, options.abortSignal] : [options.abortSignal])
         : signal;
-      const params = args;
       const input = typeof params.input === "string" ? params.input : "";
       if (!input.trim()) {
         throw new ToolInputError("Provide a patch input.");
@@ -147,16 +146,10 @@ export function createApplyPatchTool(
 
       // A no-op patch is not terminal — the model may still be mid-task and
       // needs a continuation, not an ended turn.
-      return {
-        content: [{ type: "text", text: result.text }],
-        details: {
-          summary: result.summary,
-          ...(params.checkpointFor &&
-          (result.summary.added.length || result.summary.modified.length)
-            ? { checkpointFor: params.checkpointFor }
-            : {}),
-        },
-      };
+      const output = textResult(result.text, { summary: result.summary });
+      return result.summary.added.length || result.summary.modified.length
+        ? bindFileCheckpoint(output, toolCallId, params.checkpointFor)
+        : output;
     },
   };
 }

@@ -25,6 +25,7 @@ import { buildExecExitOutcome } from "./bash-tools.exec-output.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
+import { bindFileCheckpoint } from "./file-checkpoint-receipt.js";
 import { createEditTool, createWriteTool } from "./sessions/tools/index.js";
 import { bindSearchLaunch, bindShellProcess, readSearchPoll } from "./shell-call-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
@@ -453,6 +454,16 @@ test.each(["write", "edit", "apply_patch"])(
         .join("\n")
         .match(/checkpointFor=([\w-]+)/u)?.[1];
       expect(claim).toBeTruthy();
+      expect(
+        silentFailed(
+          observe({
+            toolName: "write",
+            toolCallId: "unverified",
+            outcome: "success",
+            result: { details: { changed: true, checkpointFor: claim } },
+          }),
+        ),
+      ).toBe(true);
       const file = "anything.bin";
       expect(
         silentFailed(
@@ -556,7 +567,8 @@ test.each([2, "signal"] as const)(
       silentFailed(
         observe({
           toolName: "edit",
-          result: { details: { checkpointFor: claim } },
+          toolCallId: "saved",
+          result: bindFileCheckpoint({}, "saved", claim),
           outcome: "success",
         }),
       ),

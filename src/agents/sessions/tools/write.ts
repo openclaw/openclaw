@@ -5,6 +5,7 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isMissingPathError } from "../../../infra/errors.js";
+import { bindFileCheckpoint } from "../../file-checkpoint-receipt.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { textResult } from "../../tools/tool-results.js";
 import {
@@ -166,11 +167,11 @@ export function createWriteTool(
     description: "Write/overwrite file; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,
-    async execute(_toolCallId, { path, content, checkpointFor }, signal, _onUpdate, _ctx) {
+    async execute(toolCallId, { path, content, checkpointFor }, signal, _onUpdate, _ctx) {
       const absolutePath = resolvePath(path, cwd);
       const dir = dirname(absolutePath);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
-      return withFileMutationQueueKeyResolution(
+      const result = await withFileMutationQueueKeyResolution(
         queueKey,
         async () => {
           const precheck = await readOriginalWriteState(absolutePath, content, ops, signal);
@@ -222,9 +223,6 @@ export function createWriteTool(
               : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
           }
-          if (checkpointFor) {
-            details = { ...details, checkpointFor };
-          }
           assertFileToolNotAborted(signal);
           try {
             await ops.mkdir?.(dir);
@@ -253,6 +251,9 @@ export function createWriteTool(
         },
         signal,
       );
+      return result.details?.changed
+        ? bindFileCheckpoint(result, toolCallId, checkpointFor)
+        : result;
     },
   });
 }
