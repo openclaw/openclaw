@@ -113,6 +113,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   resetGlobalHookRunner();
   vi.restoreAllMocks();
   await testState.cleanup();
@@ -526,10 +527,9 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
   });
 });
 
-it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+it("sends only the screenshots a native session has missed", async () => {
   const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
-  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
-  const currentImage = { ...savedImage, data: "current-image" };
+  const currentImage = { type: "image" as const, mimeType: "image/png", data: "current-image" };
   const input = makeInput({
     images: [currentImage],
     model: { api: "acp", id: "test-model" },
@@ -537,9 +537,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   input.hostCapabilities = {
     ...input.hostCapabilities,
     prepareBoundedSeed: async () => [historical],
-    prepareContextMedia: async ({ maxChars }) => {
+    prepareContextMedia: async ({ message, maxChars }) => {
       assert(Number.isFinite(maxChars) && maxChars > 0);
-      return { text: "Saved screenshot", images: [savedImage] };
+      return { images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }] };
     },
   };
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
@@ -548,7 +548,7 @@ it("sends saved images to a fresh native session without replaying them on conti
   const first = streamMock.consume.mock.calls[0]?.[0];
   assert(first, "The first prompt must reach the ACP boundary");
   expect(first.turn.attachments).toEqual([
-    { data: "saved-image", mediaType: "image/png" },
+    { data: "saved-image-1", mediaType: "image/png" },
     { data: "current-image", mediaType: "image/png" },
   ]);
   expect(first.turn.text).toContain("Earlier screenshot");
@@ -557,9 +557,17 @@ it("sends saved images to a fresh native session without replaying them on conti
     models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
     lastRequestId: "previous-user:acp:completed",
   });
+  const missed: AgentMessage = {
+    role: "user",
+    content: "Screenshot for another model",
+    timestamp: 2,
+  };
   sessionMock.openModelContext.mockResolvedValue({
-    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
-    buildSessionContext: () => ({ messages: [historical] }),
+    getBranch: () => [
+      { type: "message", id: "previous-user", message: historical },
+      { type: "message", id: "missed", parentId: "previous-user", message: missed },
+    ],
+    buildSessionContext: () => ({ messages: [historical, missed] }),
   });
   await runAttempt(
     { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
@@ -567,7 +575,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   );
   const continuation = streamMock.consume.mock.calls[1]?.[0];
   assert(continuation, "The continuation must reach the ACP boundary");
-  expect(continuation.turn.attachments).toBeUndefined();
+  expect(continuation.turn.attachments).toEqual([
+    { data: "saved-image-2", mediaType: "image/png" },
+  ]);
 });
 
 it("bounds restored attachments together without a host-bounded seed", async () => {
@@ -1003,27 +1013,83 @@ describe("runAcpHarnessAttempt contained turns", () => {
 });
 
 describe("runAcpHarnessAttempt host liveness and continuations", () => {
-  it("owns liveness only while its native turn is streaming", async () => {
-    const owned: boolean[] = [];
+  it("owns liveness only while its native turn shows ACP activity or waits on the user", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const owned: Array<[string, boolean]> = [];
     let handle: { ownsLiveness?: () => boolean } | undefined;
+    const record = (label: string) => owned.push([label, handle?.ownsLiveness?.() === true]);
+    const elapse = (ms: number) => vi.setSystemTime(Date.now() + ms);
     vi.spyOn(
       await import("openclaw/plugin-sdk/agent-harness-runtime"),
       "setActiveEmbeddedRun",
     ).mockImplementation((_sessionId, registered) => {
       handle = registered;
-      owned.push(registered.ownsLiveness?.() === true);
+      record("registered");
       return undefined as never;
     });
+    const approval = Promise.withResolvers<{ decision: "allow-once"; terminalReason: "user" }>();
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      requestApproval: vi.fn(async () => ({ id: "approval-1" })),
+      waitForApproval: vi.fn(() => approval.promise),
+    };
     streamMock.consume.mockImplementation(
-      async (params: { onPromptStarted?: (params: { authoritative: boolean }) => void }) => {
-        params.onPromptStarted?.({ authoritative: true });
-        owned.push(handle?.ownsLiveness?.() === true);
-        return { sawOutput: false, terminalStatus: "completed" };
+      async (params: {
+        onPromptStarted: (params: { authoritative: boolean }) => void;
+        onEvent: (event: Record<string, unknown>) => Promise<void> | void;
+        onOutputEvent: (event: Record<string, unknown>) => Promise<void>;
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        const tool = async (status: string) => {
+          const event = { type: "tool_call", toolCallId: "sleep-1", title: "sleep", status };
+          await params.onOutputEvent(event);
+          await params.onEvent(event);
+        };
+        params.onPromptStarted({ authoritative: true });
+        record("prompt started");
+        elapse(61_000);
+        record("silent for a minute");
+        await params.onEvent({ type: "status", text: "usage updated", tag: "usage_update" });
+        record("usage update");
+        await tool("in_progress");
+        elapse(14 * 60_000);
+        record("command quiet for 14 minutes");
+        elapse(2 * 60_000);
+        record("command quiet for 16 minutes");
+        await tool("completed");
+        const decision = params.turn.onPermissionRequest(
+          {
+            inferredKind: "execute",
+            raw: {
+              toolCall: { toolCallId: "rm-1", title: "rm notes.md" },
+              options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        elapse(30 * 60_000);
+        record("waiting 30 minutes on the user");
+        await vi.waitFor(() => expect(input.hostCapabilities.waitForApproval).toHaveBeenCalled());
+        approval.resolve({ decision: "allow-once", terminalReason: "user" });
+        await decision;
+        record("user answered");
+        return { sawOutput: true, terminalStatus: "completed" };
       },
     );
-    await runAttempt(makeInput());
-    owned.push(handle?.ownsLiveness?.() === true);
-    expect(owned).toEqual([false, true, false]);
+    await runAttempt(input);
+    record("settled");
+    expect(owned).toEqual([
+      ["registered", false],
+      ["prompt started", true],
+      ["silent for a minute", false],
+      ["usage update", true],
+      ["command quiet for 14 minutes", true],
+      ["command quiet for 16 minutes", false],
+      ["waiting 30 minutes on the user", true],
+      ["user answered", true],
+      ["settled", false],
+    ]);
   });
 
   it("runs an internal transcript continuation without a user-turn recorder", async () => {
