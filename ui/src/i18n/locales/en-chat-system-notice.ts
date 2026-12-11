@@ -14,6 +14,7 @@ const reason = {
 
 const catalog = {
   chat: {
+    systemNotice: { earlierFailure: "Earlier failure" },
     pendingInputs: {
       steerRefused: {
         no_active_run: "No reply is running. Your message stays queued.",

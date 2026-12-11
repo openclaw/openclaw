@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Match, onSettled, Show, Switch } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
@@ -12,18 +12,13 @@ import {
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
-import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { formatTimeMs } from "../../../lib/reactive/format.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 
-registerEnglishCatalog(registerChatMessageMetadataEnglish);
-
-let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
 const FIX_TITLES = new Map([
   ["auth", "credentialsRejected"],
@@ -44,8 +39,7 @@ function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top"
 /** One terminal notice, separate from assistant prose and preserved partial output. */
 export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
-  timestamp?: number;
-  historical?: boolean;
+  metadata?: string;
   summary: string;
   summaryAsTitle?: true;
   cause?: RunFailureCause;
@@ -55,7 +49,7 @@ export function ChatRunFailureNotice(props: {
   onRetry?: () => void;
   onStartNewSession?: () => void;
 }) {
-  const panelId = `chat-run-failure-${++nextPanelId}`;
+  const panelId = createUniqueId();
   const [line, setLine] = createSignal<HTMLElement>();
   const [open, setOpen] = createSignal(false);
   const [placement, setPlacement] = createSignal<"bottom" | "top">("bottom");
@@ -75,8 +69,6 @@ export function ChatRunFailureNotice(props: {
     t(`chat.recovery.${fixTitle() ?? "failedTitle"}`, {
       provider: providerDisplayLabel(props.cause?.provider ?? "", props.presentation),
     });
-  // The well always holds the full error, so a one-line error is not repeated above it.
-  const lead = createMemo(() => (concise() === detail() ? undefined : concise()));
   const logRef = createScrollStateRef(
     (log, state) => {
       log.toggleAttribute("data-fade-top", !state.atStart);
@@ -93,129 +85,135 @@ export function ChatRunFailureNotice(props: {
   let stopFollowing: (() => void) | undefined;
   onSettled(() => () => stopFollowing?.());
   return (
-    <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
-      <div class="chat-run-failure" role="status" data-placement={placement()} ref={setLine}>
-        <Popover
-          id={panelId}
-          class="chat-run-failure__panel"
-          label={title()}
-          positionAnchor={line()}
-          placement={placement()}
-          triggerClass="chat-run-failure__toggle"
-          triggerAriaLabel={null}
-          trigger={
-            <>
-              <span class="chat-run-failure__icon" aria-hidden="true">
-                <Icon name="circleX" />
-              </span>
-              <span class="chat-run-failure__title">{title()}</span>
-              <Show when={(props.repeatCount ?? 1) > 1 || props.historical || props.timestamp}>
-                <span class="chat-run-failure__repeat">
-                  {(props.repeatCount ?? 1) > 1
-                    ? ` · ${t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}`
-                    : ""}
-                  {props.historical ? ` · ${t("chat.messages.earlierFailure")}` : ""}
-                  {props.timestamp ? ` · ${formatTimeMs(props.timestamp)}` : ""}
-                </span>
-              </Show>
-              <span class="chat-run-failure__chevron" aria-hidden="true">
-                <Icon name="chevronRight" />
-              </span>
-            </>
-          }
-          ref={(handle) => {
-            panel = handle;
-          }}
-          onOpenChange={(next) => {
-            stopFollowing?.();
-            stopFollowing = undefined;
-            if (next) {
-              place();
-              const initialAnchor = line();
-              const thread = initialAnchor?.closest(".chat-thread");
-              if (initialAnchor && thread) {
-                // The accepted overlay lifetime owns following its transcript anchor.
-                const follow = () => {
-                  const { top, bottom } = initialAnchor.getBoundingClientRect();
-                  const bounds = thread.getBoundingClientRect();
-                  if (bottom <= bounds.top || top >= bounds.bottom) {
-                    panel?.hide();
-                  } else {
-                    place();
-                  }
-                };
-                const stops = [
-                  listen(thread, "scroll", follow, { passive: true }),
-                  listen(window, "resize", place),
-                ];
-                stopFollowing = () => stops.forEach((stop) => stop());
+    <openclaw-chat-run-failure-notice
+      class="chat-run-failure"
+      role="status"
+      data-placement={placement()}
+      ref={setLine}
+    >
+      <Popover
+        id={panelId}
+        class="chat-run-failure__panel"
+        label={title()}
+        positionAnchor={line()}
+        placement={placement()}
+        triggerClass="chat-run-failure__toggle"
+        triggerAriaLabel={null}
+        trigger={
+          <>
+            <span class="chat-run-failure__icon" aria-hidden="true">
+              <Icon name="circleX" />
+            </span>
+            <span class="chat-run-failure__title">{title()}</span>
+            <Show
+              when={
+                ((props.repeatCount ?? 1) > 1
+                  ? ` · ${t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}`
+                  : "") + (props.metadata ?? "")
               }
+            >
+              {(metadata) => <span class="chat-run-failure__repeat">{metadata()}</span>}
+            </Show>
+            <span class="chat-run-failure__chevron" aria-hidden="true">
+              <Icon name="chevronRight" />
+            </span>
+          </>
+        }
+        ref={(handle) => {
+          panel = handle;
+        }}
+        onOpenChange={(next) => {
+          stopFollowing?.();
+          stopFollowing = undefined;
+          if (next) {
+            place();
+            const initialAnchor = line();
+            const thread = initialAnchor?.closest(".chat-thread");
+            if (initialAnchor && thread) {
+              // The accepted overlay lifetime owns following its transcript anchor.
+              const follow = () => {
+                const { top, bottom } = initialAnchor.getBoundingClientRect();
+                const bounds = thread.getBoundingClientRect();
+                if (bottom <= bounds.top || top >= bounds.bottom) {
+                  panel?.hide();
+                } else {
+                  place();
+                }
+              };
+              const stops = [
+                listen(thread, "scroll", follow, { passive: true }),
+                listen(window, "resize", place),
+              ];
+              stopFollowing = () => stops.forEach((stop) => stop());
             }
-            setOpen(next);
-          }}
-        >
-          <Show when={lead()}>
+          }
+          setOpen(next);
+        }}
+      >
+        {/* The well already displays one-line errors in full. */}
+        <Show when={concise() !== detail() && concise()}>
+          {(lead) => (
             <p class="chat-run-failure__summary">
               <bdi>{lead()}</bdi>
             </p>
-          </Show>
-          {/* Logs are technical strings, so they stay left to right in every locale. */}
-          <div class="chat-run-failure__well" dir="ltr">
-            <pre
-              ref={logRef}
-              class="chat-run-failure__log"
-              tabindex="0"
-              aria-label={t("chat.errorDetails")}
-            >
-              {detail()}
-            </pre>
-            <span class="chat-run-failure__copy">
-              <CopyButton text={props.summary} idleLabel={t("chat.copyError")} bare iconFeedback />
-            </span>
-          </div>
-        </Popover>
-        <Switch>
-          <Match when={openModels()}>
-            {(provider) => (
-              <button
-                type="button"
-                class="btn primary btn--sm chat-run-failure__retry"
-                onClick={() => openModelProviderSettings(app, provider())}
-              >
-                {t("chat.recovery.openModels")}
-              </button>
-            )}
-          </Match>
-          <Match when={startNewSession()}>
-            <button
-              type="button"
-              class="btn primary btn--sm chat-run-failure__retry"
-              onClick={() => props.onStartNewSession?.()}
-            >
-              {t("chat.recovery.startNewSession")}
-            </button>
-          </Match>
-          <Match when={props.onRetry}>
-            <button
-              type="button"
-              class="btn primary btn--sm chat-run-failure__retry"
-              onClick={() => props.onRetry?.()}
-            >
-              <Icon name="refresh" />
-              {t("chat.recovery.tryAgain")}
-            </button>
-          </Match>
-        </Switch>
-        <Show when={props.feedback}>
-          {(feedback) => (
-            <PluginSurface
-              surface="run-failure-feedback"
-              props={feedback()}
-              renderDefault={() => null}
-            />
           )}
         </Show>
-      </div>
+        {/* Logs are technical strings, so they stay left to right in every locale. */}
+        <div class="chat-run-failure__well" dir="ltr">
+          <pre
+            ref={logRef}
+            class="chat-run-failure__log"
+            tabindex="0"
+            aria-label={t("chat.errorDetails")}
+          >
+            {detail()}
+          </pre>
+          <span class="chat-run-failure__copy">
+            <CopyButton text={props.summary} idleLabel={t("chat.copyError")} bare iconFeedback />
+          </span>
+        </div>
+      </Popover>
+      <Switch>
+        <Match when={openModels()}>
+          {(provider) => (
+            <button
+              type="button"
+              class="btn primary btn--sm chat-run-failure__retry"
+              onClick={() => openModelProviderSettings(app, provider())}
+            >
+              {t("chat.recovery.openModels")}
+            </button>
+          )}
+        </Match>
+        <Match when={startNewSession()}>
+          <button
+            type="button"
+            class="btn primary btn--sm chat-run-failure__retry"
+            onClick={() => props.onStartNewSession?.()}
+          >
+            {t("chat.recovery.startNewSession")}
+          </button>
+        </Match>
+        <Match when={props.onRetry}>
+          <button
+            type="button"
+            class="btn primary btn--sm chat-run-failure__retry"
+            onClick={() => props.onRetry?.()}
+          >
+            <Icon name="refresh" />
+            {t("chat.recovery.tryAgain")}
+          </button>
+        </Match>
+      </Switch>
+      <Show when={props.feedback}>
+        {(feedback) => (
+          <PluginSurface
+            surface="run-failure-feedback"
+            props={feedback()}
+            renderDefault={() => null}
+          />
+        )}
+      </Show>
     </openclaw-chat-run-failure-notice>
   );
 }
