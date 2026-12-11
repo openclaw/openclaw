@@ -70,6 +70,23 @@ export async function deletePluginStateKeys(
   await operation.execute({ type: "deleteKeys", input: undefined }, { writeStores });
 }
 
+export async function transferCorePluginStateEntries(
+  source: Store,
+  destination: Store,
+  entries: ReadonlyArray<{ key: string; value: unknown }>,
+): Promise<void> {
+  if (entries.length === 0) {
+    return;
+  }
+  const operation = preparePluginStateOperation(source, [source, destination], (binding) => {
+    if (!binding.options.pluginId.startsWith("core:")) {
+      throw invalidInput("Plugin state transfer requires a core-owned store.");
+    }
+    return { transferEntries: entries };
+  });
+  await operation.execute({ type: "transferEntries", input: undefined }, { writeStores: [0, 1] });
+}
+
 /** Capture module generation, source, and live grants before dispatch can suspend. */
 export function createPluginStateOperation<Operations extends PluginStateOperationDefinitions>(
   owner: object,
@@ -203,7 +220,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         ? beginPluginStateMutation(
             context.admission.coordinationKey,
             writes,
-            "deleteKeys" in handler ? "command" : "receipt",
+            "module" in handler ? "receipt" : "command",
           )
         : undefined;
       const prior = capturePluginStateMutationSettlement(

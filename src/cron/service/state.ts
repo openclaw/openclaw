@@ -107,6 +107,8 @@ export type CronIdleAdmissionWait = (
 ) => Promise<void>;
 export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () => void };
 
+export type DeferredCronReceiver = { job: CronJob; runAtMs: number };
+
 export type CronServiceDeps = {
   /** Shares the Gateway's state-directory selection across admission checks. */
   env?: NodeJS.ProcessEnv;
@@ -241,6 +243,10 @@ export type CronServiceDeps = {
   restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
   /** Release same-process requester holds after the scheduler stops. Saved notices remain. */
   releaseDeferredSessionEvents?: () => Promise<void>;
+  reassignDeferredWebhookNotices?: (
+    previousJob: CronStoredJob,
+    receiver: DeferredCronReceiver | undefined,
+  ) => Promise<void>;
   rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
   discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;

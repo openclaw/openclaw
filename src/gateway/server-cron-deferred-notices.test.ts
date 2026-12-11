@@ -97,6 +97,82 @@ it("delivers a deferred webhook to the unconditional turn after a condition chec
   }
 });
 
+it.each([
+  { edit: "clear pacing", replaceConversation: false },
+  { edit: "add a condition", replaceConversation: false },
+  { edit: "add a condition", replaceConversation: true },
+])(
+  "reconciles an accepted webhook after $edit (conversation replaced: $replaceConversation)",
+  async ({ edit, replaceConversation }) => {
+    const adapter = gateway();
+    const now = Date.parse("2030-01-02T11:00:00Z");
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        ...adapter,
+        resolveSessionEventTarget: adapter.resolveCronTarget,
+        nowMs: () => now,
+      }),
+    );
+    try {
+      const paced = edit === "clear pacing";
+      const first = await cron.add(
+        cronTestInput({
+          ...receiver,
+          ...(paced && { pacing: { min: "1m", max: "5m" } }),
+        }),
+      );
+      const originalSlot = now + (paced ? 120_000 : 60_000);
+      if (paced) {
+        expect(
+          await cron.update(first.id, {
+            state: { nextRunAtMs: originalSlot, pacedNextRunAtMs: originalSlot },
+          }),
+        ).toMatchObject({ state: { nextRunAtMs: originalSlot, pacedNextRunAtMs: originalSlot } });
+      }
+      const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
+      expect(
+        await cron.deferHookWake({
+          hookAction: "wake",
+          text: "Bring the umbrella",
+          agentId: "main",
+          expectedTarget,
+          commitGuard: () => {},
+        }),
+      ).toEqual({ ok: true, eventOutcome: "queued" });
+      const next = paced
+        ? await cron.update(first.id, { pacing: null })
+        : await cron.add(
+            cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+          );
+      if (!paced) {
+        await cron.update(first.id, { trigger: { script: "return { fire: false };" } });
+      }
+      if (replaceConversation) {
+        replaceSessionEntrySync(
+          { sessionKey: SESSION },
+          { sessionId: "replacement", updatedAt: now, lifecycleRevision: "new-chat" },
+        );
+      }
+      const expectedSlot = now + (paced ? 60_000 : 120_000);
+      expect(next.state.nextRunAtMs).toBe(expectedSlot);
+      resetSystemEventsForTest();
+      expect(await occurrenceNotices(next, expectedSlot - 1, false)).toEqual([]);
+      expect(await occurrenceNotices(next, expectedSlot)).toEqual(
+        replaceConversation ? [] : ["Bring the umbrella"],
+      );
+      resetSystemEventsForTest();
+      expect(await occurrenceNotices(next, expectedSlot + 1)).toEqual([]);
+      if (!paced && !replaceConversation) {
+        const original = await cron.update(first.id, { trigger: null });
+        expect(await occurrenceNotices(original, expectedSlot + 1)).toEqual([]);
+      }
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
   const job = cronTestJob({ ...receiver, id: "all-day-reminder" });
   const slot = Date.now() + 60_000;
