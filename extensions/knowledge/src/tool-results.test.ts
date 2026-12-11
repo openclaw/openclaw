@@ -115,32 +115,36 @@ it("rechecks only legacy diary checkpoints and verifies hashless observations be
   expect((await check()).completed).toEqual([diary.path, note.path]);
 });
 
-it.each(["absent", "repeated"])(
-  "keeps a %s quote pending until its occurrence is verified",
-  async (caseName) => {
-    const { diaryPath, progress } = selectDiary(await registered());
-    const observation = "Yesterday’s logs said the west sensor seemed less responsive.";
-    const entry = `*December 2, 2026*\n${observation}`;
-    writeFileSync(diaryPath, `*December 1, 2026*\n${observation}\n---\n${entry}`);
-    const { sha256 } = (await progress({ operation: "check" })).files[0];
-    const save = { operation: "record_observation", about: "west sensor", observation };
-    const submitted = caseName === "absent" ? observation.replace("’", "'") : observation;
-    const reason = caseName === "absent" ? /does not occur/ : /more than once/;
-    await expect(progress({ ...save, observation: submitted })).rejects.toThrow(reason);
-    await expect(
-      progress({
-        operation: "no_grounded_observations",
-        sha256,
-        reason: "Could not verify the quote.",
-      }),
-    ).rejects.toThrow(reason);
-    expect((await progress({ operation: "check" })).completed).toEqual([]);
-    expect(await progress({ ...save, excerpt: entry, sha256 })).toMatchObject({
-      saved: 1,
-      completed: ["DREAMS.md"],
-    });
-  },
-);
+it.each([
+  ["absent", /does not occur/],
+  ["repeated", /more than once/],
+  ["wrong subject", /subject phrase/],
+] as const)("keeps the diary pending after a rejected quotation (%s)", async (caseName, reason) => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const observation = "Yesterday’s logs said the west sensor seemed less responsive.";
+  const entry = `*December 2, 2026*\n${observation}`;
+  writeFileSync(diaryPath, `*December 1, 2026*\n${observation}\n---\n${entry}`);
+  const { sha256 } = (await progress({ operation: "check" })).files[0];
+  const save = { operation: "record_observation", about: "west sensor", observation };
+  const submitted = caseName === "absent" ? observation.replace("’", "'") : observation;
+  const attempt =
+    caseName === "wrong subject"
+      ? { ...save, about: "east sensor", excerpt: entry }
+      : { ...save, observation: submitted };
+  await expect(progress(attempt)).rejects.toThrow(reason);
+  await expect(
+    progress({
+      operation: "no_grounded_observations",
+      sha256,
+      reason: "Could not verify the quote.",
+    }),
+  ).rejects.toThrow(reason);
+  expect((await progress({ operation: "check" })).completed).toEqual([]);
+  expect(await progress({ ...save, excerpt: entry, sha256 })).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
+});
 
 it("finishes from one sandbox snapshot when the source path disappears after opening", async () => {
   const { context, progress } = selectDiary(await registered());

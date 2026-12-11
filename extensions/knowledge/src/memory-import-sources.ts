@@ -221,7 +221,6 @@ async function inspectDiary(
   let problem = validLocator
     ? undefined
     : "Give a passage that contains the quoted observation exactly once.";
-  let subjectError: string | undefined;
   for await (const { anchor, entry, firstLine, bytes } of diarySections(chunks, hash)) {
     if (!validLocator) {
       continue;
@@ -250,11 +249,11 @@ async function inspectDiary(
         anchor.includes(about) &&
         !window.toString("utf8").replace(anchor, "").includes(about)
       ) {
-        subjectError =
-          "The date heading alone cannot supply the subject. Quote a subject from the entry text. If the diary only describes itself, use no_grounded_observations with the checked hash and a reason.";
+        problem ??=
+          "The date heading alone cannot supply the subject. Quote a subject from the entry text. Leave the diary pending if you cannot verify an observation.";
       }
       if (!about.trim() || !excerpt.includes(about) || !excerpt.includes(observation)) {
-        subjectError ??=
+        problem ??=
           "Copy one contiguous subject phrase exactly as it occurs in the entry. Retry the observation with that phrase in about and a verbatim excerpt containing both.";
       }
       const offset = at + within;
@@ -268,9 +267,6 @@ async function inspectDiary(
   const sha256 = hash.digest("hex");
   if (!selected || problem) {
     throw new DiaryQuoteMismatch(sha256, problem);
-  }
-  if (subjectError) {
-    throw new Error(subjectError);
   }
   const entry: DiaryPosition = {
     sha256,
