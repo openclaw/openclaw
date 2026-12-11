@@ -19,12 +19,32 @@ export type CodingToolAssembly = Generator<
   AnyAgentTool[]
 >;
 
-export function prewarmCodingToolAssembly(): Promise<unknown> {
-  return Promise.all([
-    import("./core-coding-tools.js"),
-    import("./channel-tools.js"),
-    import("./openclaw-plugin-tools.js"),
-    import("./openclaw-tools.js"),
+async function loadCreateCoreCodingTools() {
+  const { createCoreCodingTools } = await import("./core-coding-tools.js");
+  return createCoreCodingTools;
+}
+
+async function loadListChannelAgentTools() {
+  const { listChannelAgentTools } = await import("./channel-tools.js");
+  return listChannelAgentTools;
+}
+
+async function loadResolveOpenClawPluginToolsForOptionsAsync() {
+  const { resolveOpenClawPluginToolsForOptionsAsync } = await import("./openclaw-plugin-tools.js");
+  return resolveOpenClawPluginToolsForOptionsAsync;
+}
+
+async function loadCreateOpenClawToolsWithPreparation() {
+  const { createOpenClawToolsWithPreparation } = await import("./openclaw-tools.js");
+  return createOpenClawToolsWithPreparation;
+}
+
+export async function prewarmCodingToolAssembly(): Promise<void> {
+  await Promise.all([
+    loadCreateCoreCodingTools(),
+    loadListChannelAgentTools(),
+    loadResolveOpenClawPluginToolsForOptionsAsync(),
+    loadCreateOpenClawToolsWithPreparation(),
   ]);
 }
 
@@ -41,20 +61,20 @@ export async function prepareCodingToolAssemblyAsync(
     }
     let tools: AnyAgentTool[];
     if ("coreTools" in step.value) {
-      const { createCoreCodingTools } = await import("./core-coding-tools.js");
+      const createCoreCodingTools = await loadCreateCoreCodingTools();
       shared.assertCurrent();
       tools = createCoreCodingTools(step.value.coreTools);
     } else if ("channelTools" in step.value) {
-      const { listChannelAgentTools } = await import("./channel-tools.js");
+      const listChannelAgentTools = await loadListChannelAgentTools();
       shared.assertCurrent();
       tools = listChannelAgentTools(step.value.channelTools);
     } else if ("pluginTools" in step.value) {
-      const { resolveOpenClawPluginToolsForOptionsAsync } =
-        await import("./openclaw-plugin-tools.js");
+      const resolveOpenClawPluginToolsForOptionsAsync =
+        await loadResolveOpenClawPluginToolsForOptionsAsync();
       shared.assertCurrent();
       tools = await resolveOpenClawPluginToolsForOptionsAsync(step.value.pluginTools);
     } else {
-      const { createOpenClawToolsWithPreparation } = await import("./openclaw-tools.js");
+      const createOpenClawToolsWithPreparation = await loadCreateOpenClawToolsWithPreparation();
       shared.assertCurrent();
       tools = await createOpenClawToolsWithPreparation(step.value, shared);
     }
