@@ -290,6 +290,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       if (refusal === "role cannot access this agent") {
         // A committed config publication lifts the refusal on the next activity.
         member.agents = "*";
+        setRuntimeConfigSnapshot(cfg);
         publishOperatorRoleConfigChange({});
         await round(4);
         expect(complete).toHaveBeenCalledTimes(1);

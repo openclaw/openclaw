@@ -1,5 +1,6 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
+import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import { sessionPersonalProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -31,17 +32,22 @@ export function createActivitySummaryAuthority({
 }) {
   const profileId = sessionPersonalProfileId(getEntry());
   let catalog: Awaited<ReturnType<typeof prepareUserProfileCatalog>> | undefined;
-  let authority: ReturnType<typeof captureChannelOperatorRunAuthority> | undefined;
   let active = true;
-  const assertOwnerCurrent = () => {
+  const assertActive = () => {
     assertCurrent();
-    if (!active || sessionPersonalProfileId(getEntry()) !== profileId) {
+    if (!active) {
+      throw new Error("activity summary authority released");
+    }
+  };
+  const assertOwnerCurrent = () => {
+    assertActive();
+    if (sessionPersonalProfileId(getEntry()) !== profileId) {
       throw new Error("session owner is no longer current");
     }
   };
   return {
     operatorOwned: Boolean(profileId),
-    assertCurrent: assertOwnerCurrent,
+    assertCurrent: assertActive,
     /**
      * The owner's run authority, or why the owner may not run a recap now. A
      * refusal is a state for the caller to publish, never a retry; other disabled
@@ -58,6 +64,7 @@ export function createActivitySummaryAuthority({
       if (!profileId) {
         return {};
       }
+      const cfg = captureRuntimeConfig(getConfig());
       const refuse = (reason: ActivitySummaryRefusal["reason"]) => ({ refused: { reason } });
       const prepared = await prepareUserProfileCatalog();
       catalog = prepared;
@@ -85,14 +92,14 @@ export function createActivitySummaryAuthority({
       const role = resolveOperatorRolePolicyForAssignment(
         canonicalProfileId,
         assignedRole,
-        getConfig(),
+        cfg,
         githubLogin,
         operatorRoleSubject(profile),
       );
       if (role && role.agents !== "*" && !role.agents.includes(agentId)) {
         return refuse("agent-denied");
       }
-      authority = captureChannelOperatorRunAuthority({
+      const authority = captureChannelOperatorRunAuthority({
         profileId: canonicalProfileId,
         canonicalIdentity: { profileId: canonicalProfileId },
         assignedRole,
@@ -100,9 +107,8 @@ export function createActivitySummaryAuthority({
         openclawIdAccountIds: original.openclawIdAccountIds,
         scopes: [],
         gatewayAccessGrant: null,
-        getRuntimeConfig: getConfig,
+        getRuntimeConfig: () => cfg,
       });
-      const cfg = getConfig();
       const utility = resolveUtilityModelSelectionForAgent({
         cfg,
         agentId,
