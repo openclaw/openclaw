@@ -799,4 +799,29 @@ describe("spawnSubagentDirect seam flow", () => {
     expect(hoisted.callGatewayMock).not.toHaveBeenCalled();
     expect(hoisted.emitSessionLifecycleEventMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["telegram:5550001", "direct", "default"],
+    ["telegram:5550001", "group", "jira"],
+    ["telegram:-1001234567890", "group", "jira"],
+  ] as const)(
+    "resolves Telegram topic child account (%s, %s -> %s)",
+    async (to, chatType, accountId) => {
+      configOverride = createConfigOverride({
+        agents: { entries: { main: { subagents: { allowAgents: ["jira"] } }, jira: {} } },
+        bindings: [
+          { type: "route", agentId: "jira", match: { channel: "telegram", accountId: "jira" } },
+        ],
+      });
+      hoisted.loadSessionStoreMock.mockReturnValue({ "agent:main:main": { chatType } });
+      const ctx = {
+        agentChannel: "telegram",
+        agentAccountId: "default",
+        agentTo: to,
+        agentThreadId: "42",
+      };
+      expect((await spawn({ task: "check ticket", agentId: "jira" }, ctx)).status).toBe("accepted");
+      expect(agentParams()).toMatchObject({ channel: "telegram", accountId, to, threadId: "42" });
+    },
+  );
 });

@@ -97,6 +97,7 @@ export async function resolveSubagentChildPlan(params: {
     requesterAccountId: params.ctx.agentAccountId,
     requesterTo: requesterConversation.to,
     requesterThreadId: requesterConversation.threadId,
+    requesterChatType: params.ctx.currentChatType ?? params.requesterEntry?.chatType,
     requesterGroupSpace: params.ctx.agentGroupSpace,
     requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
   });

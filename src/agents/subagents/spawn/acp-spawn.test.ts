@@ -946,6 +946,30 @@ describe("spawnAcpDirect", () => {
     },
   );
 
+  it.each([
+    ["telegram:5550001", "direct", "default"],
+    ["telegram:5550001", "group", "jira"],
+    ["telegram:-1001234567890", "group", "jira"],
+  ] as const)(
+    "resolves Telegram topic origin account (%s, %s -> %s)",
+    async (to, chatType, accountId) => {
+      hoisted.state.cfg.acp = { ...hoisted.state.cfg.acp, allowedAgents: ["codex", "jira"] };
+      configureAgents({ main: {}, jira: acpAgent() });
+      hoisted.state.cfg.bindings = [
+        { type: "route", agentId: "jira", match: { channel: "telegram", accountId: "jira" } },
+      ];
+      hoisted.loadSessionStoreMock.mockReturnValue({ "agent:main:main": { chatType } });
+      const ctx = channelContext("telegram", to, {
+        agentAccountId: "default",
+        agentThreadId: "42",
+      });
+      expect((await spawn({ agentId: "jira" }, ctx)).status).toBe("accepted");
+      expectRegisteredRun({
+        requesterOrigin: { channel: "telegram", accountId, to, threadId: "42" },
+      });
+    },
+  );
+
   it("rejects disallowed ACP agents", async () => {
     hoisted.state.cfg.acp = { enabled: true, backend: "acpx", allowedAgents: ["claudecode"] };
     expectRecordFields(await spawn(), { status: "forbidden" });

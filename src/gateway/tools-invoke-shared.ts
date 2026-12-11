@@ -515,6 +515,7 @@ async function invokeGatewayToolWithSignal(
         accountId: params.accountId,
         agentTo: params.agentTo,
         agentThreadId: params.agentThreadId,
+        chatType: sessionEntry?.chatType,
         approvalReviewerDeviceId: params.approvalReviewerDeviceId,
         senderIsOwner: params.senderIsOwner,
         clientCaps: params.clientCaps,

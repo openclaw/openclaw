@@ -193,6 +193,7 @@ export async function resolveSkillDispatchTools(params: {
     senderIsOwner: params.senderIsOwner,
     sessionId: params.sessionEntry?.sessionId,
     currentChannelId: params.currentChannelId,
+    currentChatType: params.sessionEntry?.chatType,
     ...(beforeToolCallHookContext ? { beforeToolCallHookContext } : {}),
     modelProvider: params.provider,
     modelId: params.model,

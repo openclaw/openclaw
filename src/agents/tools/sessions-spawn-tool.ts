@@ -435,6 +435,7 @@ export function createSessionsSpawnTool(
           agentThreadId: opts?.agentThreadId,
           currentChannelId: opts?.currentChannelId,
           currentThreadTs: opts?.currentThreadTs,
+          currentChatType: opts?.currentChatType,
           currentConversationOrigin: opts?.currentConversationOrigin,
           currentMessageId: opts?.currentMessageId,
           agentGroupSpace: opts?.agentGroupSpace,
