@@ -69,7 +69,7 @@ public enum OpenClawChatTheme {
         return Color(uiColor: OpenClawIOSBrand.canvas.resolvedColor(with: traits))
             .mix(with: accent ?? Color(uiColor: OpenClawIOSBrand.accent), by: 0.15, in: .device)
         #else
-        self.desktopCanvas(in: colorScheme)
+        return self.desktopCanvas(in: colorScheme)
             .mix(with: accent ?? self.desktopAccent(in: colorScheme), by: 0.15, in: .device)
         #endif
     }
