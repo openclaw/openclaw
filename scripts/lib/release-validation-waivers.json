@@ -114,6 +114,83 @@
       "childRole": "stableClientCompatibility",
       "jobName": "Verify stable client compatibility",
       "reason": "Aggregate of the operator-waived Android emulator-infrastructure failure for 2026.12.9; the release owner verifies each FRV that no other stable-client job failed."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "Operator (Dallin Romney) flake waiver for 2026.12.9 FRV5: chat-pane-session-controls Learn-more anchor not found in lazy picker content; passed in FRV1/FRV2/FRV4 and 3/3 locally on this candidate; no change to that code since beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (12/13)",
+      "reason": "Operator (Dallin Romney) flake waiver for 2026.12.9 FRV5: chat-canvas-detail-width sidebar scrollTop timing (0 > 0) seen once; passed in FRV1-FRV4; no change to that code since beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-5 (node)",
+      "reason": "Operator (Dallin Romney) flake waiver for 2026.12.9 FRV5: remote-shell-backend concurrent emptied-workspace test timed out after Premature close under shard load; passes 3/3 locally on this exact candidate."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-14 (bun)",
+      "reason": "Operator (Dallin Romney) flake waiver for 2026.12.9 FRV5: Bun-only Goal exec-wake continuation race under full-file load; passed on Node (2/2) and Bun (5/6 full-file, 6/6 isolated) on this candidate and 4/4 on beta.3; no Goal code change since beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate of the operator-waived 2026.12.9 FRV5 CI flakes (checks-ui 2/3, checks-ui-e2e 12/13, compact-large-5 node, compact-small-14 bun)."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-4 (node)",
+      "reason": "Operator (Dallin Romney) infra waiver for 2026.12.9 FRV5: the hosted runner lost communication with the server; no test failure reported."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Aggregate of the operator-waived 2026.12.9 FRV5 runner-loss on checks-node-extensions-shard-4 (node)."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 4/4)",
+      "reason": "Operator (Dallin Romney) environment waiver for 2026.12.9 FRV5: codex-native-hook-pressure expects the bundled codex-cli 0.175.0 manifest pin but the runner's Codex CLI reports 0.176.0 (upstream release after freeze); hook-policy arms not otherwise failing; all other Gateway 4/4 cases passed."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate of operator-waived 2026.12.9 FRV5 release-check failures: Google-only live lanes and the Gateway 4/4 codex-cli version drift."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Operator (Dallin Romney) infra waiver for 2026.12.9 FRV5: Android build failed at Gradle distribution dependency resolution before any test ran (acceleration passed); iOS and selection passed."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "targetSha": "f0f24ab78417eb0633be826925caf2fd829178b2",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate of the operator-waived 2026.12.9 FRV5 Android Gradle dependency-resolution infra failure; selection and iOS passed."
     }
   ]
 }
