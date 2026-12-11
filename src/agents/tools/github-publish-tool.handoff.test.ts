@@ -592,6 +592,7 @@ it.for([
                     ? '"status":"published"'
                     : '"status":"prepared"',
             );
+            expect(await resumed.promise).toContain("reply NO_REPLY");
             if (outcome === "publication-refused") {
               expect(await resumed.promise).not.toContain("await its result");
             }
@@ -614,6 +615,10 @@ it.for([
                 executionStarted: true,
               });
               expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+              // The resume may stay silent when the yielding turn already reported the outcome.
+              expect(runEmbeddedAgentMock.mock.lastCall?.[0].terminalReplyExpectation).toBe(
+                "optional",
+              );
               expect(forbidden).not.toHaveBeenCalled();
               expect(publish).toHaveBeenCalledOnce();
               // The resumed internal turn drains passive notices like an ordinary turn.

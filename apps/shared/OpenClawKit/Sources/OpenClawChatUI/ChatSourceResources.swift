@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import OpenClawKit
 
 public struct OpenClawChatSourceContext: Hashable, Sendable {
     public let gatewayURL: URL
@@ -39,7 +41,7 @@ public actor OpenClawChatSourceResources {
     }
 
     private var contextTask: Task<ContextSnapshot?, Never>?
-    private var faviconTasks: [URL: Task<Data?, Never>] = [:]
+    private var faviconTasks: [URL: Task<CGImage?, Never>] = [:]
     private var faviconOrder: [URL] = []
     private static let maximumCachedFavicons = 32
 
@@ -85,12 +87,12 @@ public actor OpenClawChatSourceResources {
         return context
     }
 
-    public func loadFavicon(host: String) async -> Data? {
+    public func loadFavicon(host: String) async -> CGImage? {
         guard let snapshot = await loadContextSnapshot(), snapshot.context.automaticallyFetchFavicons,
               let url = Self.faviconURL(host: host, baseURL: snapshot.resourceBaseURL),
               await isCurrent(), !Task.isCancelled
         else { return nil }
-        let task: Task<Data?, Never>
+        let task: Task<CGImage?, Never>
         if let cached = self.faviconTasks[url] {
             task = cached
         } else {
@@ -102,45 +104,37 @@ public actor OpenClawChatSourceResources {
             self.faviconTasks[url] = task
             self.faviconOrder.append(url)
         }
-        let data = await task.value
+        let image = await task.value
         guard await self.isCurrent(), !task.isCancelled, !Task.isCancelled else { return nil }
-        return data
+        return image
     }
 
-    private func downloadFavicon(url: URL) async -> Data? {
+    private func downloadFavicon(url: URL) async -> CGImage? {
         guard await self.isCurrent(), !Task.isCancelled,
               let (data, response) = try? await self.request(url, Self.maximumFaviconBytes),
               await self.isCurrent(), !Task.isCancelled,
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               http.mimeType?.lowercased().hasPrefix("image/") == true,
-              !data.isEmpty, data.count <= Self.maximumFaviconBytes
+              !data.isEmpty, data.count <= Self.maximumFaviconBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil)
         else { return nil }
-        return data
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 32,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    /// Proxy and Gateway credentials share one HTTP header. Preserve the proxy
-    /// attempt, then retry only an authentication rejection with the Gateway bearer.
+    /// Shared native request composition preserves configured ingress credentials.
     public static func performAuthenticatedRequest(
         _ request: URLRequest,
         bearer: String?,
         send: @Sendable (URLRequest) async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse)
     {
-        var request = request
-        let configuredAuthorization = request.value(forHTTPHeaderField: "Authorization")
-        let gatewayAuthorization = bearer.map { "Bearer " + $0 }
-        if configuredAuthorization == nil {
-            request.setValue(gatewayAuthorization, forHTTPHeaderField: "Authorization")
-        }
-        let result = try await send(request)
-        guard let configuredAuthorization,
-              let gatewayAuthorization, gatewayAuthorization != configuredAuthorization,
-              let response = result.1 as? HTTPURLResponse,
-              response.statusCode == 401 || response.statusCode == 403
-        else { return result }
-        try Task.checkCancellation()
-        request.setValue(gatewayAuthorization, forHTTPHeaderField: "Authorization")
-        return try await send(request)
+        try await GatewayHTTPAuthorization.performRead(request, bearer: bearer, send: send)
     }
 
     private func discoverContext() async -> ContextSnapshot? {

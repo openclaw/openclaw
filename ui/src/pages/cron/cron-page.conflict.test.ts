@@ -96,9 +96,9 @@ it.each(["save", "toggle"] as const)(
         : "Review the latest settings before trying again.",
     );
     expect(updates).toBe(1);
-    await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);
-    await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     expect(updates).toBe(2);
     expect(
       request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
@@ -156,7 +156,7 @@ it.each(["another automation", "reopened editor", "Gateway source"] as const)(
       const selected = page.cron.cronEditingJob;
       const draft = page.cron.cronForm;
       pending.resolve(latest);
-      await harness.waitForCronPage(() => expect(originalState.cronBusy).toBe(false));
+      await harness.waitForCronPage(() => expect(originalState.cronMutations.size).toBe(0));
       await page.settle();
       expect(page.cron.cronEditingJob).toBe(selected);
       expect(page.cron.cronForm).toBe(draft);

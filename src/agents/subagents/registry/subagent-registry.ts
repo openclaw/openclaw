@@ -11,6 +11,7 @@ import {
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
@@ -602,7 +603,7 @@ export async function terminateLiveSubagentsForShutdown(
   );
 }
 
-function findRestartRetainedSubagentRun(childSessionKey: string) {
+export function findRestartRetainedSubagentRun(childSessionKey: string) {
   const entry = latestSubagentRun(getSubagentRunsForChildSession(childSessionKey));
   if (!entry) {
     return undefined;
@@ -610,7 +611,8 @@ function findRestartRetainedSubagentRun(childSessionKey: string) {
   if (
     entry.execution.status === "running" &&
     !hasSubagentRunEnded(entry) &&
-    !isSubagentRunLive(entry)
+    !isSubagentRunLive(entry) &&
+    !hasSubagentKill(entry)
   ) {
     return entry;
   }

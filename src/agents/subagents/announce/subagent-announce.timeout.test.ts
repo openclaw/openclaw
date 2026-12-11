@@ -190,7 +190,6 @@ describe("subagent announce timeout config", () => {
 
   it("delivers a recorded final reply while a queued follow-up keeps the child busy", async () => {
     sessionStore["agent:main:subagent:worker"] = { sessionId: "child-session" };
-    // The run itself has settled; a queued follow-up now keeps the session active.
     isActive.mockReturnValue(true);
     waitForEnd.mockResolvedValue(true);
 

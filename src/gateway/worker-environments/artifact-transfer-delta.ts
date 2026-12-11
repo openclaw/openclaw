@@ -4,7 +4,7 @@ import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { createGzip } from "node:zlib";
+import { constants, createGzip, createZstdCompress } from "node:zlib";
 import * as tar from "tar/raw";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import {
@@ -18,6 +18,7 @@ export async function prepareArtifactDelta(
   source: { handle: FileHandle; bytes: number; sha256: string },
   selection: Buffer | undefined,
   signal: AbortSignal,
+  compression: "gzip" | "zstd" = "gzip",
 ) {
   const directory = await fs.mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "artifact-delta-"),
@@ -25,10 +26,17 @@ export async function prepareArtifactDelta(
   const file = path.join(directory, "body");
   const manifest: WorkerBundleHashEntry[] = [];
   const pack = selection
-    ? new tar.Pack({ gzip: true, portable: true, noMtime: true, strict: true })
+    ? new tar.Pack({ portable: true, noMtime: true, strict: true })
     : undefined;
   const output = pack
-    ? pipeline(pack, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal })
+    ? pipeline(
+        pack,
+        compression === "zstd"
+          ? createZstdCompress({ params: { [constants.ZSTD_c_compressionLevel]: 6 } })
+          : createGzip(),
+        createWriteStream(file, { flags: "wx", mode: 0o600 }),
+        { signal },
+      )
     : undefined;
   void output?.catch(() => undefined);
   const archiveHash = createHash("sha256");

@@ -685,6 +685,23 @@ test("a confirmed silent retry finishes the reply and unlocks the next draft", a
   expectState(harness, { sendDisabled: false });
 });
 
+test("a stopped replay clears the draft and unlocks the composer without another event", async () => {
+  const harness = readyHarness("Stopped draft");
+  const retry = harness.send(false);
+  harness.resolveSend({
+    ...chatTarget("stopped-run"),
+    status: "timeout",
+    recoveredMessages: [
+      { role: "assistant", content: [], openclawAbort: { aborted: true, runId: "stopped-run" } },
+    ],
+  });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyState: "Stopped", replyError: "", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
 test("a cached terminal retry presents the recovered reply and unlocks without another event", async () => {
   const harness = readyHarness("recover my reply");
   const first = harness.send(false);
@@ -895,6 +912,34 @@ test.each(["before", "after"])(
   },
 );
 
+test("a reconnected reply resumes from a complete snapshot and keeps its draft", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "First" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Next question");
+  harness.event("reply", "delta", { message: { content: "First, missed, resumed" } });
+  expectState(harness, {
+    replyText: "First, missed, resumed",
+    replyState: "",
+    replyError: "",
+    draft: "Next question",
+    readOnly: false,
+    sendDisabled: true,
+  });
+  harness.event("reply", "delta", { deltaText: ", continuing" });
+  expect(harness.replyText()).toBe("First, missed, resumed, continuing");
+  harness.event("reply", "final", { message: { content: "Complete reply" } });
+  expectState(harness, {
+    replyText: "Complete reply",
+    draft: "Next question",
+    sendDisabled: false,
+  });
+  expect(harness.sendCount()).toBe(1);
+});
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");
@@ -904,7 +949,7 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   await harness.advanceTime(450);
   harness.setMessage("Follow-up");
   const snapshot = { message: { role: "assistant", content: "Complete reply" } };
-  harness.event("reply", "delta", snapshot);
+  harness.event("reply", "delta", { deltaText: " suffix" });
   harness.event("other", "final", snapshot);
   harness.event("reply", "final", { ...snapshot, sessionKey: "elsewhere" });
   harness.event("reply", "final", { ...snapshot, agentId: "another" });

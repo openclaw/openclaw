@@ -13,11 +13,11 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   138 |        138 |        0 |
-| state    | column        |  1437 |       1435 |        2 |
-| state    | index         |   295 |        295 |        0 |
+| state    | table         |   139 |        139 |        0 |
+| state    | column        |  1450 |       1448 |        2 |
+| state    | index         |   297 |        297 |        0 |
 | state    | foreignKey    |    33 |         33 |        0 |
-| state    | check         |   300 |        300 |        0 |
+| state    | check         |   302 |        302 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
@@ -42,6 +42,7 @@
 - meeting_transcript_utterances.final: 0/1 boolean candidate retained as bigint.
 - operator_approvals.requested_by_device_token_auth: 0/1 boolean candidate retained as bigint.
 - outbound_message_progress.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- session_inbox.id: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - session_repository_workspaces.run_setup_script: 0/1 boolean candidate retained as bigint.
 - session_state_events.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - template_mcp_server_refs.independent_owner: 0/1 boolean candidate retained as bigint.

@@ -29,8 +29,11 @@ internal const val OUTBOX_EXPIRED_ERROR = "expired"
 /** Delivery is ambiguous after dispatch without an acknowledgement; retry needs explicit intent. */
 internal const val OUTBOX_DELIVERY_UNCONFIRMED_ERROR = "delivery unconfirmed; retry manually"
 
-/** Connection-gated command rows never auto-replay across a reconnect; retry needs explicit intent. */
+/** Legacy persisted reason for commands parked by earlier app versions. */
 internal const val OUTBOX_CONNECTION_CHANGED_ERROR = "connection changed before this command was sent; retry manually"
+
+internal const val OUTBOX_RENAME_CHANGED_ERROR = "Session name changed while offline."
+internal const val OUTBOX_RENAME_UNVERIFIED_ERROR = "Couldn’t verify the previous session name."
 
 /** Owner-less migrated rows stay parked because their original default agent cannot be proven. */
 internal const val OUTBOX_OWNER_CHANGED_ERROR = "chat owner changed before this message was sent; retry from the original chat"
@@ -43,7 +46,7 @@ private const val OUTBOX_BRANCH_SWITCH_LEASE_MS = 5L * 60L * 1000L
 
 /**
  * gatedEpoch sentinel for rows migrated from schemas without epochs: it matches no live
- * connection generation, so legacy command-shaped rows park instead of auto-replaying.
+ * connection generation until a dispatch claims the row.
  */
 internal const val OUTBOX_GATED_EPOCH_NEVER = -1L
 
@@ -115,8 +118,7 @@ data class ChatOutboxItem(
   val status: ChatOutboxStatus,
   val retryCount: Int,
   val lastError: String?,
-  // Non-null marks a connection-gated row (slash command): it may only auto-send while this
-  // connection epoch is still active, so reconnects never silently replay a command.
+  // Slash-command connection generation; the send claim rebinds it for late side answers.
   val gatedEpoch: Long? = null,
   // Captured at admission and sent explicitly on every replay. Unscoped session keys otherwise
   // follow the gateway's mutable default agent and can cross owners after process restart.
@@ -133,6 +135,20 @@ data class ChatOutboxItem(
   /** Preserves ambiguous transport evidence across later branch parking. */
   val hadUnacknowledgedSend: Boolean = false,
 )
+
+// Gateway webchat normalizes the first line of /name, accepting whitespace or a colon before
+// the argument. An empty argument is a query; /name-like plugin commands are unrelated.
+internal fun queuedRenameTitle(text: String): String? {
+  val line = text.trim().substringBefore('\n').trimEnd()
+  if (!line.startsWith("/name", ignoreCase = true)) return null
+  val rest = line.substring(5)
+  if (rest.isEmpty() || (rest.first() != ':' && !rest.first().isWhitespace())) return null
+  return rest
+    .trimStart()
+    .removePrefix(":")
+    .trim()
+    .ifEmpty { null }
+}
 
 /** Durable branch ownership uses the same session+agent scope as outbox delivery. */
 data class ChatOutboxScope(
@@ -273,6 +289,7 @@ interface ChatCommandOutbox {
     expectedAttemptVersion: Int,
     retryCount: Int,
     lastError: String?,
+    dispatchEpoch: Long? = null,
   ): Int
 
   /**
@@ -511,13 +528,14 @@ internal interface ChatOutboxDao {
   ): Int
 
   @Query(
-    "UPDATE outbox_commands SET status = 'sending', retryCount = :retryCount, lastError = :lastError " +
+    "UPDATE outbox_commands SET status = 'sending', retryCount = :retryCount, lastError = :lastError, gatedEpoch = :gatedEpoch " +
       "WHERE id = :id AND status = 'queued'",
   )
   suspend fun claimQueuedForSending(
     id: String,
     retryCount: Int,
     lastError: String?,
+    gatedEpoch: Long?,
   ): Int
 
   @Query("UPDATE outbox_commands SET sessionKey = :sessionKey WHERE id = :id")
@@ -843,6 +861,7 @@ class RoomChatCommandOutbox internal constructor(
     expectedAttemptVersion: Int,
     retryCount: Int,
     lastError: String?,
+    dispatchEpoch: Long?,
   ): Int {
     val database = openDatabase()
     return database.withOutboxTransaction {
@@ -860,6 +879,7 @@ class RoomChatCommandOutbox internal constructor(
         id = id,
         retryCount = retryCount,
         lastError = lastError,
+        gatedEpoch = row.gatedEpoch?.let { dispatchEpoch ?: it },
       )
     }
   }

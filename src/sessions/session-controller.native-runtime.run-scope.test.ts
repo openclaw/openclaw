@@ -13,8 +13,11 @@ vi.mock("./session-controller.queries.js", () => ({
 }));
 // mock-isolation: only the run-scoped branch logic is under test, not controller state
 vi.mock("./session-controller.state.js", () => ({
-  resolveReplyRunForCurrentSessionId: (sessionId: string) => sessionRun(sessionId),
   getOperationBackendRunIds: (operation: unknown) => backendRunIds(operation),
+}));
+// mock-isolation: only the run-scoped branch logic is under test, not controller state
+vi.mock("./session-controller.identity.js", () => ({
+  resolveReplyRunForCurrentSessionId: (sessionId: string) => sessionRun(sessionId),
   getSessionControllerEntryForOperation: (operation: unknown) => ({
     mailbox: { claim: claimFor(operation) },
   }),

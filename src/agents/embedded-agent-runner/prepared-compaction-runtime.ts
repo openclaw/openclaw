@@ -108,6 +108,7 @@ export async function buildPreparedCompactionRuntime(
     mode || participationCeiling
       ? await prepareRunSessionPermissionPolicy({
           mode,
+          fullAccessConsentSessionId: params.sessionEntry?.fullAccessConsentSessionId,
           root: root ?? (await fs.realpath(resolvedWorkspace)),
           pluginExecutionAuthority: params.pluginExecutionAuthority,
           config: params.config,

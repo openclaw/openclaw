@@ -192,7 +192,7 @@ export async function installLaunchAgent(
   const bootstrap = async (
     plistPath: string,
     actionHint: string,
-    replacedArguments?: readonly string[],
+    replacedJob?: typeof previousJob,
   ) => {
     await bootstrapLaunchAgentOrThrow({
       domain,
@@ -200,7 +200,11 @@ export async function installLaunchAgent(
       plistPath,
       actionHint,
       retryPendingTeardown: true,
-      replacement: replacedArguments && { previousArguments: replacedArguments, install: args },
+      replacement: replacedJob?.programArguments && {
+        previousArguments: replacedJob.programArguments,
+        previousRuns: replacedJob.runs,
+        install: args,
+      },
       assertCurrent: assertGatewayServiceUpdateCurrent,
       preserveAutoStart: args.preserveAutoStart,
       preservedEnabled: enabled,
@@ -230,11 +234,7 @@ export async function installLaunchAgent(
     if (previousJob) {
       await bootoutLaunchAgent(serviceTarget);
     }
-    await bootstrap(
-      published.plistPath,
-      "openclaw gateway install --force",
-      previousJob?.programArguments,
-    );
+    await bootstrap(published.plistPath, "openclaw gateway install --force", previousJob);
     assertGatewayServiceUpdateCurrent();
     return published;
   };

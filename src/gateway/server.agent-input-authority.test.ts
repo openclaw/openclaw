@@ -397,11 +397,10 @@ describe("spawn input ownership transfer", () => {
             idempotencyKey: runId,
           },
           [
-            "denied-watched-followup",
+            "denied-followup",
             {
               sessionKey: childKey,
               mode: "followup",
-              watch: true,
               timeoutSeconds: 0,
               message: "This child input must never be admitted",
             },

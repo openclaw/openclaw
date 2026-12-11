@@ -284,35 +284,43 @@ export class NodeWorkerPreparedWorkspaceRuntime {
             }
             try {
               await verifyHead();
-              for (const publication of [false, true]) {
-                const manifestRef = publication
-                  ? NODE_WORKSPACE_EMPTY_MANIFEST_REF
-                  : input.sourceManifestRef;
-                const captured = await runNodeWorkerWorkspaceTransfer({
-                  gatewayUrl: gateway.url,
-                  gatewayTlsFingerprint: gateway.tlsFingerprint,
-                  gatewayCloudflareAccess: gateway.cloudflareAccess,
-                  environmentId: input.environmentId,
-                  workspaceDir: input.workspaceDir,
-                  manifestHome: input.homeDir,
-                  hashMemo,
-                  signal,
-                  isolation: this.isolation,
-                  prepared: { row, store },
-                  transfer: {
-                    direction: "upload",
-                    token: publication ? publicationToken : checkpointToken,
-                    baseManifestRef: manifestRef,
-                    referenceManifestRef: publication ? manifestRef : input.preparedManifestRef,
-                    ...(publication
-                      ? { publicationBaseCommit: baseCommit }
-                      : { resultVersion: 2 as const }),
-                  },
-                });
-                if (!publication && captured !== input.preparedManifestRef) {
-                  throw new Error(
-                    "Prepared checkpoint changed during capture. Rebuild the cloud device.",
-                  );
+              const captures = await Promise.allSettled(
+                [false, true].map(async (publication) => {
+                  const manifestRef = publication
+                    ? NODE_WORKSPACE_EMPTY_MANIFEST_REF
+                    : input.sourceManifestRef;
+                  const captured = await runNodeWorkerWorkspaceTransfer({
+                    gatewayUrl: gateway.url,
+                    gatewayTlsFingerprint: gateway.tlsFingerprint,
+                    gatewayCloudflareAccess: gateway.cloudflareAccess,
+                    environmentId: input.environmentId,
+                    workspaceDir: input.workspaceDir,
+                    manifestHome: input.homeDir,
+                    hashMemo,
+                    signal,
+                    isolation: this.isolation,
+                    prepared: { row, store },
+                    transfer: {
+                      direction: "upload",
+                      token: publication ? publicationToken : checkpointToken,
+                      baseManifestRef: manifestRef,
+                      referenceManifestRef: publication ? manifestRef : input.preparedManifestRef,
+                      ...(publication
+                        ? { publicationBaseCommit: baseCommit }
+                        : { resultVersion: 2 as const }),
+                    },
+                  });
+                  if (!publication && captured !== input.preparedManifestRef) {
+                    throw new Error(
+                      "Prepared checkpoint changed during capture. Rebuild the cloud device.",
+                    );
+                  }
+                }),
+              );
+              // Both transfers retain this quiescence and their upload tokens until settled.
+              for (const capture of captures) {
+                if (capture.status === "rejected") {
+                  throw capture.reason;
                 }
               }
               await control({

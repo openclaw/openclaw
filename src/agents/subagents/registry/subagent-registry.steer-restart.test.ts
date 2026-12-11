@@ -22,6 +22,7 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import * as gatewayCallRuntime from "../../../gateway/call.js";
+import * as attachmentCleanup from "../subagent-attachment-cleanup.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -723,7 +724,7 @@ describe("subagent registry steer restarts", () => {
 
   describe("graceful restart resume", () => {
     const childSessionKey = "agent:main:subagent:restart-resume";
-    const keepForRestartResume = async () => {
+    const keepForRestartResume = async (attachmentId?: string) => {
       await registerCompletionModeRun("run-interrupted", childSessionKey, "resumable task");
       // Graceful shutdown wrote this child's own resume marker with its saved requester.
       Object.assign(sessionStore[childSessionKey]!, {
@@ -743,21 +744,31 @@ describe("subagent registry steer restarts", () => {
       // The next Gateway lifetime starts.
       await updateRun("run-interrupted", (draft) => {
         draft.execution.lifecycleGeneration = "previous-gateway";
+        draft.attachmentId = attachmentId;
       });
     };
 
     it("wakes the parent once, with the resumed run's result", async () => {
       const settleRootWork = observeRootWork();
+      using removeAttachments = vi.spyOn(
+        attachmentCleanup,
+        "cleanupMaterializedSubagentAttachments",
+      );
+      const attachmentId = "f566e64f-9288-4ba0-bd5c-a07aaedcadc0";
       try {
-        await keepForRestartResume();
+        await keepForRestartResume(attachmentId);
 
         await expect(
           mod.adoptRestartRetainedSubagentRun({ childSessionKey, runId: "run-resumed" }),
         ).resolves.toBe(true);
         expect(listMainRuns().map((run) => run.runId)).toEqual(["run-resumed"]);
+        expect(removeAttachments).not.toHaveBeenCalled();
         emitLifecycleEnd("run-resumed");
 
         await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
+        expect(removeAttachments).toHaveBeenCalledWith(
+          expect.objectContaining({ childSessionKey, attachmentId }),
+        );
         expect(announceSpy).toHaveBeenCalledTimes(1);
         expect(requireFirstAnnounceCall().childRunId).toBe("run-resumed");
       } finally {

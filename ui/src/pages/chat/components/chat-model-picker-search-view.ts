@@ -67,7 +67,6 @@ export function createChatModelSearchView(
   search: ReturnType<typeof createChatModelSearch>,
   read: () => ChatModelSearchCatalog,
   reveal: (key: string) => void,
-  modelsActive: () => boolean = () => true,
 ) {
   const query = search.query;
   const listId = search.listId;
@@ -214,6 +213,9 @@ export function createChatModelSearchView(
       }
     },
     onPickerKeydown: handleModelPickerKeydown,
+    focusOnRowMount(key: string) {
+      state.focusRow = key;
+    },
     rowRef(readKey: () => string) {
       let element: HTMLElement;
       onSettled(() => {
@@ -289,9 +291,6 @@ export function createChatModelSearchView(
   onSettled(() =>
     state.details
       ? registerMenuShortcuts(state.details, () => {
-          if (!modelsActive()) {
-            return [];
-          }
           const items = selectable()
             .slice(0, 9)
             .flatMap(({ row }, index) => {
@@ -314,6 +313,12 @@ export function updateModelSearch(input: HTMLInputElement): void {
   if (state) {
     state.setQuery(input.value);
     state.view?.highlight(undefined);
+    onSettled(() => {
+      const key = state.view?.highlighted();
+      if (key) {
+        state.view?.reveal(key);
+      }
+    });
   }
 }
 

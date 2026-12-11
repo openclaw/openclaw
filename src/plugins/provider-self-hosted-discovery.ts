@@ -6,6 +6,7 @@ import {
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { parseConfiguredModelVisibilityEntries } from "../agents/model-selection-shared.js";
@@ -43,8 +44,8 @@ const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS = 200;
 const SELF_HOSTED_RUNTIME_CONTEXT_CONCURRENCY = 8;
 
-export function isSelfHostedReasoningModelId(modelId: string): boolean {
-  return /r1|reason|think|deepseek[-_]?v4|nemotron-3[-_](?:nano|super|ultra)\b/i.test(modelId);
+export function resolveSelfHostedModelReasoning(modelId: string): boolean {
+  return resolveVendorModelFacts({ id: modelId })?.reasoning ?? false;
 }
 
 type OpenAICompatibleModelDiscoveryRow = {
@@ -527,7 +528,7 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: isSelfHostedReasoningModelId(modelId),
+      reasoning: resolveSelfHostedModelReasoning(modelId),
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,

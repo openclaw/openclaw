@@ -2,6 +2,7 @@ import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
@@ -24,11 +25,16 @@ import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withPreparedSessionCapabilityRead } from "../../subagents/spawn/subagent-session-store.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../usage.js";
 import { isRunnerAbortError } from "../abort.js";
-import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
+import {
+  isCacheTtlEligibleProvider,
+  readLastCacheTtlTimestamp,
+  resolvePromptCacheLifetimeMs,
+} from "../cache-ttl.js";
 import {
   applyExtraParamsToAgent,
   resolveAgentTransportOverride,
@@ -110,6 +116,7 @@ export async function settleEmbeddedAttemptStream(input: {
   cache: {
     getObservation?: () => PromptCacheRequestObservation | undefined;
     retention: PromptCacheRetention;
+    promptCacheTtl: unknown;
   };
   shouldFlushForContextEngine: boolean;
 }) {
@@ -229,15 +236,30 @@ export async function settleEmbeddedAttemptStream(input: {
       { provider: attempt.provider, modelId: attempt.modelId },
       attempt.promptCacheKeepWarm,
     );
+    const lastCacheTouchAt = resolvePromptCacheTouchTimestamp({
+      lastCallUsage,
+      assistantTimestamp: usageAssistant?.timestamp,
+      fallbackLastCacheTouchAt,
+    });
+    const cacheLifetimeMs =
+      lastCacheTouchAt === null || compactionOccurredThisAttempt
+        ? undefined
+        : resolvePromptCacheLifetimeMs({
+            model: attempt.model,
+            route: { provider: attempt.provider, model: attempt.modelId },
+            readBranch: () => sessionManager[sessionManagerReadTranscriptBranch](),
+            retention: input.cache.retention,
+            promptCacheTtl: input.cache.promptCacheTtl,
+          });
     const promptCache = buildContextEnginePromptCacheInfo({
       retention: input.cache.retention,
       lastCallUsage,
       observation: input.cache.getObservation?.(),
-      lastCacheTouchAt: resolvePromptCacheTouchTimestamp({
-        lastCallUsage,
-        assistantTimestamp: usageAssistant?.timestamp,
-        fallbackLastCacheTouchAt,
-      }),
+      lastCacheTouchAt,
+      expiresAt:
+        lastCacheTouchAt !== null && cacheLifetimeMs !== undefined
+          ? lastCacheTouchAt + cacheLifetimeMs
+          : undefined,
     });
     return {
       compactionOccurredThisAttempt,
@@ -481,7 +503,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    (messages) => messages,
+    // A cached reply is sent once: its prompt items after the history take no cache checkpoint.
+    attempt.sessionForkRequest?.cachedReply
+      ? (messages) => {
+          const historyEnd = messages.findLastIndex((message) => message.role === "assistant");
+          return messages.map((message, index) =>
+            index > historyEnd && message.role === "user"
+              ? { ...message, cacheCheckpoint: false as const }
+              : message,
+          );
+        }
+      : (messages) => messages,
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
       const prepared = await materializeProviderContext({
@@ -533,6 +565,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
+      // A fork continues from its source's last response, so it reads the source's own prefix.
+      ...(attempt.sessionForkRequest?.pin?.sessionId
+        ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
+        : {}),
       ...(attempt.sessionForkRequest?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     };
     // Async payload preparation outlives stream admission; managed fetch rechecks Access at egress.

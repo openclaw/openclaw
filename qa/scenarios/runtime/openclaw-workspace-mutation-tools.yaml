@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - The real assembled apply_patch tool creates an artifact with exact draft bytes and reports its path and add summary.
     - A traversal patch is rejected by the workspace root guard without changing the outside sentinel.
-    - The real assembled edit tool changes the same artifact to exact final bytes and reports its display diff, unified patch, and first changed line.
+    - The real assembled edit tool changes the same artifact to exact final bytes and reports its display diff and first changed line.
     - Final disk bytes contain no draft marker.
   docsRefs:
     - docs/help/testing.md

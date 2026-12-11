@@ -28,6 +28,7 @@ import { createContext as createRequestContext } from "./server-plugin-in-proces
 import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
+  withSettledLocalWorkspace,
 } from "./worker-environments/local-workspace-projection.js";
 import * as workspaceStore from "./worker-environments/local-workspace-store.js";
 import { isLocalWorkspaceBaseRefreshRef } from "./worker-environments/workspace-result-inventory.js";
@@ -458,7 +459,10 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   });
   expect(commitFetches).toBe(fetchesBeforePendingRetry);
   await expect(
-    withLocalWorkspaceProjection(owner, (state) => state.prepareArchive()),
+    withSettledLocalWorkspace(
+      { worktree: owner.worktree, retireRuntime: "archive" },
+      async () => {},
+    ),
   ).rejects.toThrow("before archiving");
   await expect(f.coordinator.requestForSessionV2(f.request("unresolved", f.guest))).rejects.toThrow(
     "refresh_base",

@@ -515,6 +515,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-transcript-correction-read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["loadTranscriptCorrectionEventRowsAfterSeqSync"],
+        evidence:
+          "The full-tail correction reader is called only by runNative under !isMainThread. Main-thread correction dispatches through withSessionTranscriptReadSource and its session-entry worker, while memory-backed correction reads through its actor storage operation.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-export-read.ts",
     [
       {
@@ -1017,11 +1028,12 @@ const reviewedOperations = new Map([
         operations: [
           "prepareSessionLifecycleArtifactCleanupForMaintenance",
           "planSessionLifecycleArtifactCleanupPages",
+          "readOrphanTranscriptMarkerSessionIds",
           "readOrphanWindowPage",
           "sqliteTranscriptStateIsReclaimable",
         ],
         evidence:
-          "sqlite-artifact-cleanup.ts uses the history worker whenever main-thread database execution is supported, and returns for absent stores before planning. Native planning is exclusive maintenance only; session-transcript.worker.ts is the other planner caller. Agent deletion supplies workerAuthority and memory cleanup never reaches these SQL paths.",
+          "readOrphanTranscriptMarkerSessionIds is called only by planSqliteOrphanLifecycleTranscriptStateDeletes, which shares the planner's custody. sqlite-artifact-cleanup.ts uses the history worker whenever main-thread database execution is supported and returns for absent stores before planning; native planning is exclusive maintenance only, session-transcript.worker.ts is the other planner caller, and agent deletion supplies workerAuthority. Memory cleanup never reaches these SQL paths.",
       },
     ],
   ],
@@ -3636,7 +3648,6 @@ const workerModules = new Set([
   "src/gateway/github-publication-store.worker.ts", // Shared-state publication request, mutation, and read workers only.
   "src/state/user-github-connections.worker.ts", // openclaw-state-worker-registry installs its operation table; host imports are type-only.
   "src/config/sessions/session-accessor.sqlite-worktree-owner.ts", // Only session-entry-read.worker.ts reads the worktree projection after owner-protection's worker cutover.
-  "src/config/sessions/session-accessor.sqlite-transcript-incremental-read.ts", // Anchor-read kernel worker roots; the sqlite-read wrapper's sole value caller is correction.ts runNative under !isMainThread.
   "src/config/sessions/session-accessor.sqlite-model-context-navigation.ts", // The sole value caller, withTranscriptContextSnapshot in session-accessor.sqlite-model-context.ts, passes readCompactedModelContextNavigation only under !isMainThread; main-thread reads keep the canonical navigation.
   "src/gateway/worker-environments/placement-move-intent.ts", // Move reads and mutations run only in placement lifecycle, turn-claim, and projection workers.
   "src/gateway/worker-environments/placement-move-row-codec.ts", // SQL read callers are placement lifecycle/transitions/turn-claim workers, recordStagedWorkerWorkspaceResult in the turn-claim worker, and retireSessionRepositoryWorkspaceDiskInDatabase in session-repository-workspaces.worker.ts; other imports use pure codecs.
@@ -3647,6 +3658,7 @@ const workerModules = new Set([
   "src/skills/library/import.kernel.ts", // Upload commands execute only in the shared-state writer.
   "src/skills/library/read.kernel.ts", // Only openclaw-state-read-operation-registry.ts imports this worker operation table.
   "src/skills/library/service.kernel.ts", // Library catalog and revision reads use the shared-state read registry.
+  "src/sessions/session-inbox.kernel.ts", // Producer write transactions and drain reads run inside shared-state workers only.
   "src/skills/workshop-changes/changes.kernel.ts", // changes.worker.ts owns append/list SQL through the shared-state registry.
   "src/skills/runtime/skill-usage.kernel.ts", // skill-usage.worker.ts owns read/record SQL; host imports are type-only.
   "src/config/sessions/tool-usage-read.worker.ts", // Only session-history-read-operation.worker.ts imports this module, for agent-tool-usage and agent-tool-usage-import reads.
@@ -3707,7 +3719,9 @@ const workerModules = new Set([
   "src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.ts",
   "src/config/sessions/session-accessor.sqlite-summary.ts", // Only session-transcript.worker.ts dispatches the summary kernel at runtime.
   "src/config/sessions/session-accessor.sqlite-transcript-binding.ts", // History worker transcript-binding reader only.
-  "src/config/sessions/session-cold-storage-selection.ts", // Archive-worker preparation and cold-mutation kernels only.
+  "src/config/sessions/session-cold-storage-detach-prepare.worker.ts", // The archive writer and transcript read snapshot share eligibility and chunk metadata reads.
+  "src/config/sessions/session-cold-storage-detach.worker.ts", // Only the archive worker commits detachment and verifies the cold payloads.
+  "src/config/sessions/session-cold-storage-selection.ts", // Archive worker selects cold work; transcript worker selects detachment preview candidates.
   "src/config/sessions/session-cold-storage-worker.ts", // Archive-worker cold-mutate dispatcher only.
   "src/config/sessions/session-cold-storage-read.worker.ts", // Transcript/history workers dispatch cold probes; verified-chunk reads stay in their read snapshots.
   "src/config/sessions/session-transcript-hydration.worker.ts", // Only session-transcript-hydration-read.worker.ts dispatches hydration; cold records stream inside that worker.

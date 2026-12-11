@@ -5,18 +5,17 @@ import {
   type ActiveEmbeddedRunAttachment,
 } from "../agents/embedded-agent-runner/run-state.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic.js";
+import {
+  getSessionControllerEntryForOperation,
+  resolveReplyRunForCurrentSessionId,
+} from "./session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "./session-controller.queries.js";
 import {
   waitForReplyOperationOwnerSettlement,
   waitForReplyRunEndBySessionId,
 } from "./session-controller.settlement.js";
-import {
-  getOperationBackendRunIds,
-  getSessionControllerEntryForOperation,
-  resolveReplyRunForCurrentSessionId,
-} from "./session-controller.state.js";
+import { getOperationBackendRunIds } from "./session-controller.state.js";
 
-/** True when the session's one active operation was claimed for a different gateway run. */
 function sessionClaimedByOtherRun(sessionId: string, runId: string): boolean {
   const resolution = resolveReplyRunForCurrentSessionId(sessionId);
   if (resolution.kind !== "one" || getOperationBackendRunIds(resolution.operation)?.has(runId)) {
@@ -67,11 +66,7 @@ export async function waitForCapturedSessionNativeAttemptEnd(
   }
 }
 
-/**
- * Joins the exact native attempt and controller owner captured for a session run. With `runId`,
- * waits for that run only: a later run already holding the session (a queued follow-up) counts
- * as settled. Without a known identity it waits for the session as a whole.
- */
+/** Joins the exact native attempt and controller owner captured for a session run. */
 export async function waitForSessionRunEnd(
   sessionId: string,
   timeoutMs: number | null = 15_000,

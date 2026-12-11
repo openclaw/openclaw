@@ -257,6 +257,8 @@ export async function prepareChatHistorySessionRead({
             sessionKey,
             agentId: requestedAgent.agentId,
             allowMissing: true,
+            // Run lifecycle writers do not change who may read; membership changes still refuse.
+            sessionAccessOnly: true,
             // Retained reads outlive a successor's rollover; publication rechecks the transcript.
             followTranscript: Boolean(retainedSessionId),
           })

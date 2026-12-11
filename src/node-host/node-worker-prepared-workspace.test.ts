@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import { createServer } from "node:http";
+import http, { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  WebSocket,
+  WebSocketServer,
+} from "../../packages/gateway-client/src/websocket.test-support.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
 import { startNodeWorkspaceTransferTestServer } from "../gateway/worker-environments/node-workspace-transfer.test-support.js";
@@ -16,8 +21,10 @@ import {
   type WorkerWorkspaceManifest,
 } from "../gateway/worker-environments/workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "../gateway/worker-environments/workspace-process-runtime.test-support.js";
+import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import * as processExec from "../process/exec.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -131,7 +138,7 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
     serializeWorkerWorkspaceManifest(prepared.manifest),
   );
   const env = { ...process.env, HOME: root, OPENCLAW_STATE_DIR: path.join(root, "state") };
-  const options = { env, ephemeral: true };
+  const options = { env, ephemeral: true, gatewayProxyEnv: env };
   const runtime = new NodeWorkerWorkspaceRuntime(options);
   const registration = {
     action: "register" as const,
@@ -353,7 +360,7 @@ describe("prepared node workspace ownership", () => {
     expect(bound.count).toBe(0);
   });
 
-  it.each([
+  it.for([
     "idle",
     "prewarm",
     "service-inspection",
@@ -367,81 +374,99 @@ describe("prepared node workspace ownership", () => {
     "unknown",
     "restart",
     "refresh",
-  ] as const)("reuses only an untouched READY witness in a fresh node: %s", async (mode) => {
-    const f = await fixture(true);
-    const stats = path.join(f.root, "claim-stats");
-    const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
-    const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
-    const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
-    const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
-    const inspectionUrl = resolveRuntimeWorkerUrl(
-      workspaceProcessTestEntrypoints.serviceInspection,
-    );
-    const bundle =
-      mode === "prewarm" || mode === "idle-prewarm"
-        ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+  ] as const)(
+    "reuses only an untouched READY witness in a fresh node: %s",
+    async (mode, { signal }) => {
+      const f = await fixture(true);
+      const stats = path.join(f.root, "claim-stats");
+      const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
+      const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
+      const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
+      const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
+      const inspectionUrl = resolveRuntimeWorkerUrl(
+        workspaceProcessTestEntrypoints.serviceInspection,
+      );
+      const bundle =
+        mode === "prewarm" || mode === "idle-prewarm"
+          ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+          : undefined;
+      await using bundleServer = bundle
+        ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
         : undefined;
-    await using bundleServer = bundle
-      ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
-      : undefined;
-    await using checkpoint =
-      mode === "checkpoint" || mode === "checkpoint-abort"
-        ? await (async () => {
-            const transfer = createNodeWorkspaceTransferService({
-              temporaryRoot: path.join(f.root, "transfers"),
-              getOwner: () => ({
-                credential: undefined,
-                environment: {
-                  ownerEpoch: 2,
-                  provisionOperationId: "preparation",
-                  attachedSessionIds: [],
-                  destroyRequestedAtMs: null,
-                  state: "provisioning",
+      await using checkpoint =
+        mode === "checkpoint" || mode === "checkpoint-abort"
+          ? await (async () => {
+              const transfer = createNodeWorkspaceTransferService({
+                temporaryRoot: path.join(f.root, "transfers"),
+                getOwner: () => ({
+                  credential: undefined,
+                  environment: {
+                    ownerEpoch: 2,
+                    provisionOperationId: "preparation",
+                    attachedSessionIds: [],
+                    destroyRequestedAtMs: null,
+                    state: "provisioning",
+                  },
+                }),
+              });
+              const server = await startNodeWorkspaceTransferTestServer(transfer);
+              if (mode === "checkpoint") {
+                const uploads = new Set<string>();
+                const bothReceiving = createDeferred();
+                const receiveUpload = transfer.receiveUpload.bind(transfer);
+                vi.spyOn(transfer, "receiveUpload").mockImplementation(async (request) => {
+                  if (request.authorization.route.kind === "reconcile") {
+                    uploads.add(request.authorization.route.baseManifestRef);
+                    if (uploads.size === 2) {
+                      bothReceiving.resolve();
+                    }
+                    // Registration must send both real uploads before either can finish.
+                    await withinTest(bothReceiving.promise, signal);
+                  }
+                  return receiveUpload(request);
+                });
+              }
+              await transfer.prepareRepository({
+                environmentId: binding.environmentId,
+                ownerEpoch: 2,
+                provisionOperationId: "preparation",
+                sessionId: null,
+                baseCommit: f.baseCommit,
+                baseManifestRef: f.registration.sourceManifestRef,
+                isAuthorized: () => true,
+              });
+              return {
+                gateway: { url: server.gatewayUrl },
+                tokens: {
+                  checkpointToken: transfer.prepareUpload(
+                    binding.environmentId,
+                    f.registration.sourceManifestRef,
+                    () => {},
+                    2,
+                  ),
+                  publicationToken: transfer.prepareUpload(
+                    binding.environmentId,
+                    NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+                    () => {},
+                  ),
                 },
-              }),
-            });
-            const server = await startNodeWorkspaceTransferTestServer(transfer);
-            await transfer.prepareRepository({
-              environmentId: binding.environmentId,
-              ownerEpoch: 2,
-              provisionOperationId: "preparation",
-              sessionId: null,
-              baseCommit: f.baseCommit,
-              baseManifestRef: f.registration.sourceManifestRef,
-              isAuthorized: () => true,
-            });
-            return {
-              gateway: { url: server.gatewayUrl },
-              tokens: {
-                checkpointToken: transfer.prepareUpload(
-                  binding.environmentId,
-                  f.registration.sourceManifestRef,
-                  () => {},
-                  2,
-                ),
-                publicationToken: transfer.prepareUpload(
-                  binding.environmentId,
-                  NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-                  () => {},
-                ),
-              },
-              async [Symbol.asyncDispose]() {
-                await server.close();
-                await transfer.closeAll();
-              },
-            };
-          })()
-        : undefined;
-    const result = await processExec.runCommandWithTimeout(
-      [
-        resolveTestNodeExecPath(),
-        "--import",
-        "./scripts/tsx.mjs",
-        "--import",
-        "./src/node-host/node-worker-prepared-workspace.process.test-support.ts",
-        "--input-type=module",
-        "-e",
-        `
+                async [Symbol.asyncDispose]() {
+                  await server.close();
+                  await transfer.closeAll();
+                },
+              };
+            })()
+          : undefined;
+      const result = await processExec.runCommandWithTimeout(
+        [
+          resolveTestNodeExecPath(),
+          "--import",
+          "./scripts/tsx.mjs",
+          "--import",
+          "./src/node-host/node-worker-prepared-workspace.process.test-support.ts",
+          "--input-type=module",
+          "-e",
+          `
           import fs from 'node:fs';
           import { NodeWorkerWorkspaceRuntime } from ${JSON.stringify(workspaceUrl.href)};
           import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(stateUrl.href)};
@@ -563,48 +588,49 @@ describe("prepared node workspace ownership", () => {
             await closeOpenClawStateDatabaseAsync();
           }
           `,
-      ],
-      {
-        baseEnv: {
-          ...f.env,
-          OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
-          OPENCLAW_PREPARED_TEST_STATS: stats,
-        },
-        input: JSON.stringify({
-          registration: {
-            ...f.registration,
-            ...(checkpoint ? { initialCheckpointCapture: checkpoint.tokens } : {}),
+        ],
+        {
+          baseEnv: {
+            ...f.env,
+            OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
+            OPENCLAW_PREPARED_TEST_STATS: stats,
           },
-          binding,
-          mode,
-          gateway: checkpoint?.gateway,
-          ...(bundle && bundleServer
-            ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
-            : {}),
-        }),
-        timeoutMs: 30_000,
-      },
-    );
-    expect(result.code, result.stderr).toBe(0);
-    const body = JSON.parse(result.stdout.trim());
-    const observations = await fsp.readFile(stats, "utf8");
-    if (
-      [
-        "idle",
-        "prewarm",
-        "service-inspection",
-        "idle-prewarm",
-        "checkpoint",
-        "checkpoint-abort",
-      ].includes(mode)
-    ) {
-      expect(body).toEqual({ verified: true });
-      expect(observations).toBe("");
-    } else {
-      expect(body.error).toContain("does not match its manifest");
-      expect(observations).toContain("stat\n");
-    }
-  });
+          input: JSON.stringify({
+            registration: {
+              ...f.registration,
+              ...(checkpoint ? { initialCheckpointCapture: checkpoint.tokens } : {}),
+            },
+            binding,
+            mode,
+            gateway: checkpoint?.gateway,
+            ...(bundle && bundleServer
+              ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
+              : {}),
+          }),
+          timeoutMs: 30_000,
+        },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      const body = JSON.parse(result.stdout.trim());
+      const observations = await fsp.readFile(stats, "utf8");
+      if (
+        [
+          "idle",
+          "prewarm",
+          "service-inspection",
+          "idle-prewarm",
+          "checkpoint",
+          "checkpoint-abort",
+        ].includes(mode)
+      ) {
+        expect(body).toEqual({ verified: true });
+        expect(observations).toBe("");
+      } else {
+        expect(body.error).toContain("does not match its manifest");
+        expect(observations).toContain("stat\n");
+      }
+    },
+  );
 
   it("verifies completed setup before readiness and claim, preserving edits on replay and restart", async () => {
     const f = await fixture(true);
@@ -633,6 +659,84 @@ describe("prepared node workspace ownership", () => {
     expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
       "session changes\n",
     );
+  });
+
+  it("opens the prepared session upstream before worker connect-start", async () => {
+    const f = await fixture();
+    const gateway = http.createServer();
+    const wss = new WebSocketServer({ server: gateway });
+    const url = await listen(gateway);
+    const connected = once(wss, "connection");
+    const opened = createDeferred();
+    const unsubscribe = onInternalDiagnosticEvent((event) => {
+      if (
+        event.type === "log.record" &&
+        event.message === "Worker Gateway proxy phase" &&
+        event.attributes?.phase === "upstream-open"
+      ) {
+        opened.resolve();
+      }
+    });
+    setLoggerOverride({
+      level: "debug",
+      consoleLevel: "silent",
+      file: path.join(f.root, "upstream.log"),
+    });
+    const dial = vi.spyOn(http.globalAgent, "createConnection");
+    let supervisor: ReturnType<typeof createNodeWorkerSupervisor> | undefined;
+    try {
+      await f.runtime.prepare(f.registration);
+      await f.runtime.prepare(binding, undefined, { url });
+      // A missing bind hook fails synchronously, without waiting for a network timeout.
+      expect(dial).toHaveBeenCalledTimes(1);
+      const [remote] = await connected;
+      await opened.promise;
+      expect(remote.readyState).toBe(WebSocket.OPEN);
+      const input = testWorkerLaunchInput(f.workspaceDir, "prepared-upstream", "wait");
+      input.gatewayNamespace = binding.gatewayNamespace;
+      input.sessionKey = binding.sessionKey;
+      Object.assign(input.descriptor.admission, {
+        environmentId: binding.environmentId,
+        sessionId: binding.sessionId,
+        ownerEpoch: binding.ownerEpoch,
+      });
+      const bundleRoot = path.join(f.root, "bundles");
+      const bundleDir = path.join(
+        bundleRoot,
+        binding.gatewayNamespace,
+        "bundles",
+        input.expectedBundleHash,
+      );
+      await fsp.mkdir(bundleDir, { recursive: true });
+      const source = TEST_WORKER_SOURCE.replace(
+        "const mode = descriptor.assignment.prompt;",
+        `
+        const mode = descriptor.assignment.prompt;
+        const { createRequire } = await import("node:module");
+        const { WebSocket } = createRequire(${JSON.stringify(import.meta.url)})("ws");
+        const client = new WebSocket("ws+unix:" + descriptor.connectionEndpoint.socketPath + ":/");
+        await new Promise((resolve, reject) => {
+          client.once("open", () => { client.send("fixture worker hello"); resolve(); });
+          client.once("error", reject);
+        });
+      `,
+      );
+      await fsp.writeFile(path.join(bundleDir, "worker.mjs"), source);
+      supervisor = createNodeWorkerSupervisor({ bundleRoot, env: f.env, workspace: f.runtime });
+      const hello = once(remote, "message");
+      await supervisor.launch(input, { kind: "websocket", url: url + "/__openclaw__/worker" });
+      expect(String((await hello)[0])).toBe("fixture worker hello");
+      // Breaking the launch handoff would open a second public connection.
+      expect(dial).toHaveBeenCalledTimes(1);
+    } finally {
+      await supervisor?.close();
+      f.runtime.gatewayUpstreams?.close();
+      unsubscribe();
+      await flushLogger();
+      setLoggerOverride(null);
+      wss.close();
+      await gateway[Symbol.asyncDispose]();
+    }
   });
 
   it.each(["overlay", "checkpoint", "accepted"] as const)(
@@ -835,7 +939,46 @@ describe("prepared node workspace ownership", () => {
       ).rejects.toMatchObject({
         code: "ENOENT",
       });
-      await supervisor.launch({ ...input, sessionKey: binding.sessionKey }, TEST_WORKER_ENDPOINT);
+      const capture = createDiagnosticLogRecordCapture();
+      setLoggerOverride({
+        level: "debug",
+        consoleLevel: "silent",
+        file: path.join(f.root, "launch.log"),
+      });
+      try {
+        await supervisor.launch({ ...input, sessionKey: binding.sessionKey }, TEST_WORKER_ENDPOINT);
+        await capture.flush();
+        const phases = capture.records.filter((record) => record.message === "Worker launch phase");
+        expect(phases.map((record) => record.attributes?.phase)).toEqual([
+          "prepared-workspace-acquire-start",
+          "prepared-workspace-acquire-end",
+          "initialization-end",
+          "previous-turn-lookup-end",
+          "capacity-claim-end",
+          "durable-turn-claim-end",
+          "relay-spawn-requested",
+        ]);
+        for (const record of phases) {
+          expect(record.level).toBe("DEBUG");
+          expect(record.attributes).toEqual({
+            subsystem: "node/worker",
+            phase: record.attributes?.phase,
+            launchId: input.launchId,
+            ...(["durable-turn-claim-end", "relay-spawn-requested"].includes(
+              String(record.attributes?.phase),
+            )
+              ? {}
+              : { elapsedMs: expect.any(Number) }),
+          });
+        }
+        const elapsed = phases.flatMap((record) =>
+          typeof record.attributes?.elapsedMs === "number" ? [record.attributes.elapsedMs] : [],
+        );
+        expect(elapsed).toEqual(elapsed.toSorted((a, b) => a - b));
+      } finally {
+        capture.cleanup();
+        setLoggerOverride(null);
+      }
       expect((await waitForNodeWorkerTerminal(supervisor, input.launchId)).state).toBe("completed");
       const childEnv = JSON.parse(
         await fsp.readFile(path.join(f.workspaceDir, "prepared-turn.env.json"), "utf8"),

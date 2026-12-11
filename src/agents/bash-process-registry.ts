@@ -222,7 +222,7 @@ export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
 }
 
 /** True while a restored durable or lost ordinary background exec still owes this chat a wake. */
-export function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
 }
 
@@ -306,6 +306,14 @@ function queueProcessChange(session: ProcessSession) {
       }
     }, 5_000).unref(),
   );
+}
+
+/** Mark the command as a continuation of a yielded chat, not just detached work. */
+export function markProcessAwaitedByYield(session: ProcessSession) {
+  if (!session.resumesYieldedRun) {
+    session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
 }
 
 /** Return whether a process session id is live, retained, or reserved for notification. */
@@ -766,6 +774,16 @@ export function listRunningSessions() {
 /** Lists retained finished background sessions. */
 export function listFinishedSessions() {
   return Array.from(finishedSessions.values());
+}
+
+const adoptedExitNotices = new WeakSet<ProcessSession>();
+
+export function markExitNoticeAdopted(session: ProcessSession): void {
+  adoptedExitNotices.add(session);
+}
+
+export function hasDeliveredExit(session: ProcessSession): boolean {
+  return session.terminalPollObserved === true || adoptedExitNotices.has(session);
 }
 
 /** Test-only reset for in-memory registry state and retention timers. */

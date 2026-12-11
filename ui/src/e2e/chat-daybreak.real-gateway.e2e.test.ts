@@ -480,7 +480,7 @@ suite.define(() => {
         expect.objectContaining({ credential: "configured", access: { cyber: "daybreak_blue" } }),
       ]);
       const trace = [];
-      const rejection = "not advertised for the current account";
+      const rejection = "Daybreak setting";
       for (const phase of ["before-admission", "during-preparation"] as const) {
         await configureKey("sk-synthetic-configured-fixture");
         const key = "agent:main:dispatch-" + phase;

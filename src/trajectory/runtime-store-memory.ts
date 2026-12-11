@@ -17,6 +17,7 @@ export function createMemoryTrajectoryRuntimeSink(
     sessionId: string;
     sessionKey?: string;
     maxRuntimeFileBytes: number;
+    maxGlobalRuntimeBytes?: number;
     assertCommitAllowed?: () => void;
   },
 ) {
@@ -95,6 +96,7 @@ export function createMemoryTrajectoryRuntimeSink(
       events: [...batch.keys()],
       discardPrevious: batchDiscard,
       maxRuntimeBytes: params.maxRuntimeFileBytes,
+      maxGlobalRuntimeBytes: params.maxGlobalRuntimeBytes,
     })
       .then((result) => {
         committed = result.kind === "committed";

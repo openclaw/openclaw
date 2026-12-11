@@ -30,6 +30,10 @@ import {
   type NodeWorkerPlatformTrust,
 } from "./node-worker-environment.js";
 import {
+  NodeWorkerGatewayUpstreams,
+  resolveWorkerConnectionEndpoint,
+} from "./node-worker-gateway-proxy.js";
+import {
   createNodeWorkerCredentialScrubber,
   type NodeWorkerCredentialScrubber,
 } from "./node-worker-output.js";
@@ -97,12 +101,14 @@ export class NodeWorkerWorkspaceRuntime {
   private readonly workspaceHashMemos = new Map<string, Map<string, string>>();
   private readonly deletingWorkspaceGenerations = new Set<string>();
   private readonly activeRetainProtections = new Map<string, Set<string>>();
+  readonly gatewayUpstreams: NodeWorkerGatewayUpstreams;
   readonly processes = new NodeWorkerWorkspaceProcesses();
   readonly quiescence = new NodeWorkerWorkspaceQuiescence();
 
   constructor(
     options: {
       root?: string;
+      gatewayProxyEnv?: NodeJS.ProcessEnv;
       env?: NodeJS.ProcessEnv;
       ephemeral?: boolean;
       folders?: readonly string[];
@@ -112,6 +118,7 @@ export class NodeWorkerWorkspaceRuntime {
     } = {},
   ) {
     const env = options.env ?? process.env;
+    this.gatewayUpstreams = new NodeWorkerGatewayUpstreams(options.gatewayProxyEnv);
     const configuredRoot = path.resolve(
       options.root ?? path.join(resolveStateDir(env), "node-host"),
     );
@@ -181,7 +188,18 @@ export class NodeWorkerWorkspaceRuntime {
     signal?: AbortSignal,
     gateway?: NodeWorkerTransferGateway,
   ): Promise<NodeWorkerPreparedWorkspaceResult> {
-    return await this.prepared.prepare(input, signal, gateway);
+    const result = await this.prepared.prepare(input, signal, gateway);
+    if (input.action === "bind" && gateway) {
+      this.gatewayUpstreams.prepare(
+        launchGenerationKey(input),
+        resolveWorkerConnectionEndpoint({
+          gatewayUrl: gateway.url,
+          gatewayTlsFingerprint: gateway.tlsFingerprint,
+          gatewayCloudflareAccess: gateway.cloudflareAccess,
+        }),
+      );
+    }
+    return result;
   }
 
   async acquirePreparedWorkspace(
@@ -271,6 +289,7 @@ export class NodeWorkerWorkspaceRuntime {
         }
       }
       this.acceptedSnapshots.set(input.gatewayNamespace, next);
+      this.gatewayUpstreams.retain(input.gatewayNamespace, next.retainedGenerations);
       const retainedDuringPass = this.currentLocalProtection(input.gatewayNamespace);
       this.activeRetainProtections.set(input.gatewayNamespace, retainedDuringPass);
       try {

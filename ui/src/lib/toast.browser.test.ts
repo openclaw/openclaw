@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { showConfirmDialog } from "../components/confirm-dialog.ts";
 import "../styles.css";
+import "../styles/settings.css";
 import { i18n } from "../i18n/index.ts";
 import { waitForRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -173,22 +174,78 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     );
     expect(rect(block.toast).width).toBeCloseTo(360, 0);
     expect(rect(block.action).top).toBeGreaterThan(rect(block.body).bottom);
-    expect(rect(block.action).right).toBeCloseTo(rect(block.toast).right - 10, 0);
+    expect(rect(block.action).right).toBeCloseTo(
+      rect(block.toast.querySelector(".app-toast__content")!).right,
+      0,
+    );
     expect(getComputedStyle(block.toast).paddingBlockStart).toBe("12px");
     expect(getComputedStyle(block.toast).paddingBlockEnd).toBe("12px");
     expect(getComputedStyle(block.toast).borderTopLeftRadius).toBe("28px");
     expect(block.action.classList.contains("app-toast__action--primary")).toBe(true);
   });
 
+  it.each([390, 1440])("keeps text outside the dismiss hit area at width %i", async (width) => {
+    await useViewport(width, width === 390 ? 844 : 1050);
+    const shell = document.body.appendChild(document.createElement("div"));
+    shell.className = "shell shell--settings";
+    const host = shell.appendChild(document.createElement("openclaw-toast-host"));
+    for (const [message, wraps] of [
+      ["Saved", false],
+      ["Synthetic microphone settings request refused.", undefined],
+      [
+        "The current microphone settings could not be saved because the audio device is unavailable",
+        true,
+      ],
+    ] as const) {
+      const {
+        toast,
+        body,
+        dismiss,
+        message: text,
+      } = await renderToast({ severity: "error", actionLabel: undefined, message }, host);
+      dismiss.focus();
+      await settleAnimations(host);
+      const button = rect(dismiss);
+      const hitSlop = getComputedStyle(dismiss, "::after");
+      expect(button.width).toBeGreaterThanOrEqual(width === 390 ? 38 : 22);
+      expect(button.height).toBeGreaterThanOrEqual(width === 390 ? 38 : 22);
+      expect(hitSlop.left).toBe("-4px");
+      // Hit-test the expanded target, not just the visible close button.
+      expect(document.elementFromPoint(button.left - 2, button.top + button.height / 2)).toBe(
+        dismiss,
+      );
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const lines = [...range.getClientRects()];
+      expect(lines.length).toBeGreaterThan(0);
+      if (wraps !== undefined) {
+        expect(lines.length > 1).toBe(wraps);
+      }
+      const hitLeft = button.left + Number.parseFloat(hitSlop.left);
+      const hitBottom = button.bottom - Number.parseFloat(hitSlop.bottom);
+      expect(rect(body).right).toBeLessThanOrEqual(hitLeft);
+      for (const line of lines) {
+        expect(line.right <= hitLeft || line.top >= hitBottom, message).toBe(true);
+      }
+      dismiss.click();
+      await waitForSolid(() => expect(toast.dataset.active).toBe("false"));
+    }
+  });
+
   it("restores roomy padding when the title or action wraps after resizing", async () => {
+    // Leave room on both sides of the wrap threshold across system font metrics.
+    root.style.setProperty("--font-body", "monospace");
+    await useViewport(1280);
     const { host, toast } = await renderToast({
-      message: "Sitzung wurde archiviert",
-      actionLabel: "Wiederherstellen",
+      message: "Sitzung archiviert",
+      actionLabel: "Rückgängig",
     });
     const padding = () => getComputedStyle(toast).paddingBlockStart;
-    for (const width of [1280, 320, 1280]) {
+    for (const width of [1280, 280, 1280]) {
       await useViewport(width);
-      await waitForSolid(() => expect(padding()).toBe(width === 320 ? "12px" : "8px"));
+      await waitForSolid(() =>
+        expect(padding(), "viewport width " + width).toBe(width === 280 ? "12px" : "8px"),
+      );
     }
     root.style.setProperty("--control-ui-text-scale", "1.6");
     await useViewport(390);

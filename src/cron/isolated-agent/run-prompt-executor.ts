@@ -1,6 +1,5 @@
 /** Executes one isolated cron prompt with model fallback candidates. */
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
-import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -28,12 +27,13 @@ import {
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -54,10 +54,6 @@ import {
   resolveCronSandboxPlacement,
   type CronSandboxPlacement,
 } from "./run-admission.js";
-import {
-  createCronCandidateExecutionResolver,
-  createCronRuntimeOverrideResolver,
-} from "./run-candidate-runtime.js";
 import { finalizeCronPromptForResolvedTools } from "./run-delivery-trace.js";
 import {
   getCliSessionBinding,
@@ -72,7 +68,11 @@ import {
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
-import { resolveThinkingSelection } from "./run.runtime.js";
+import {
+  resolveEffectiveAgentRuntime,
+  resolveSessionRuntimeOverrideForProvider,
+  resolveThinkingSelection,
+} from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
@@ -151,11 +151,19 @@ export function createCronPromptExecutor(
   const currentAttemptCommittedMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(params.runSessionKey, attemptMediaTaskIds);
 
-  const resolveCandidateExecution = createCronCandidateExecutionResolver(params);
   // Resolved once per isolated run from the prepared session entry; every
   // candidate (initial, fallback, override) reuses the same placement facts.
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
+  // The run's selected account belongs to its own provider; a candidate on another
+  // provider selects its account like an interactive fallback.
+  const resolveLiveAuth = (provider: string) =>
+    resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
+    resolveProviderIdForAuth(params.liveSelection.provider, {
+      config: params.cfgWithAgentDefaults,
+    })
+      ? params.liveSelection
+      : undefined;
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
@@ -244,6 +252,12 @@ export function createCronPromptExecutor(
       prompt: promptText,
       messageChannel,
     });
+    const speedModel =
+      resolveSessionSpeedModelRef(
+        params.cfgWithAgentDefaults,
+        params.cronSession.sessionEntry,
+        params.agentId,
+      ) ?? params.liveSelection;
     const fallbackResult = await runEmbeddedAgentEntry({
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
@@ -251,7 +265,9 @@ export function createCronPromptExecutor(
         cfg: params.cfgWithAgentDefaults,
         provider: params.liveSelection.provider,
         model: params.liveSelection.model,
+        sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
+        pinnedHarnessId: resolveSessionPinnedHarnessId(params.cronSession.sessionEntry),
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
         userLockedAuthProfileId:
@@ -272,26 +288,13 @@ export function createCronPromptExecutor(
         workspaceDir: params.workspaceDir,
         sessionKey: params.runSessionKey,
         preparation: { kind: "direct" },
-        resolveRuntimeOverride: createCronRuntimeOverrideResolver(params),
-        resolveContextEngineHost: (provider, model, runtimeOverride) => {
-          const { executionProvider, cliExecution } = resolveCandidateExecution(
+        resolveRuntimeOverride: (provider) =>
+          resolveSessionRuntimeOverrideForProvider({
             provider,
-            model,
-            runtimeOverride,
-          );
-          if (!cliExecution) {
-            return undefined;
-          }
-          const backend = resolveCliBackendConfig(executionProvider, params.cfgWithAgentDefaults, {
-            agentId: params.agentId,
-          });
-          return buildGenericCliContextEngineHostSupport({
-            backendId: backend?.id ?? executionProvider,
-            ...(backend?.contextEngineHostCapabilities
-              ? { capabilities: backend.contextEngineHostCapabilities }
-              : {}),
-          });
-        },
+            entry: params.cronSession.sessionEntry,
+            cfg: params.cfgWithAgentDefaults,
+          }),
+        resolveAuthProfileId: (provider) => resolveLiveAuth(provider)?.authProfileId,
       },
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
       sessionOverride: { kind: "preserve" },
@@ -300,30 +303,26 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
-        // The run's selected account belongs to its own provider; a candidate on another
-        // provider selects its account like an interactive fallback.
-        const liveAuth =
-          resolveProviderIdForAuth(providerOverride, { config: params.cfgWithAgentDefaults }) ===
-          resolveProviderIdForAuth(params.liveSelection.provider, {
-            config: params.cfgWithAgentDefaults,
-          })
-            ? params.liveSelection
-            : undefined;
+        const liveAuth = resolveLiveAuth(providerOverride);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
           throw new Error(params.abortReason());
         }
-        const {
-          sessionRuntimeOverride,
-          executionProvider,
-          cliExecution,
-          runtime: candidateRuntime,
-        } = resolveCandidateExecution(
-          providerOverride,
-          modelOverride,
-          runOptions.agentHarnessRuntimeOverride,
-        );
+        const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
+        const cliExecution = runOptions.route.kind === "cli";
+        const executionProvider =
+          runOptions.route.kind === "cli" ? runOptions.route.backend : providerOverride;
+        const candidateRuntime =
+          sessionRuntimeOverride ??
+          resolveEffectiveAgentRuntime({
+            cfg: params.cfgWithAgentDefaults,
+            provider: providerOverride,
+            modelId: modelOverride,
+            agentId: params.agentId,
+            sessionKey: params.runSessionKey,
+            sessionEntry: params.cronSession.sessionEntry,
+          });
         const candidateConfiguredThinkLevel =
           params.immutableThinkLevel ??
           resolveConfiguredThinkingDefault({
@@ -411,6 +410,7 @@ export function createCronPromptExecutor(
           model: modelOverride,
           agentId: params.agentId,
           sessionEntry: params.cronSession.sessionEntry,
+          sessionModel: speedModel,
         });
         // Snapshot mutable session and transcript facts only when the runtime is invoked.
         const buildCommonRunParams = () =>
