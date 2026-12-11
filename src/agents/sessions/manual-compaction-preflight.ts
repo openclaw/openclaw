@@ -49,9 +49,7 @@ export function preflightManualCompactionPreparation<P>(
   );
   if (result.ok && !result.value && settings.keepRecentTokens > 0) {
     // Explicit manual compaction uses the smallest valid history rather than
-    // treating a session that fits the configured keep budget as a no-op,
-    // while keeping the newest turn intact so its user input and attachments
-    // are not summarized away.
+    // treating a session that fits the configured keep budget as a no-op.
     result = prepare({ ...settings, keepRecentTokens: 0 }, { preserveLatestTurn: true });
   }
   if (!result.ok) {

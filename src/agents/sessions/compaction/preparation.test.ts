@@ -323,7 +323,6 @@ describe("prepareAgentCompactionWork", () => {
     ]);
     expect(JSON.stringify(convertToLlm(rebuilt))).toContain(imageBlock.data);
 
-    // One-turn session has no older turns to summarize; preserve the sole turn instead of splitting it.
     expect(() =>
       prepareAgentCompactionWork([{ ...newestUser, parentId: null }, newestReply], {
         itemId: "manual-one-turn",
@@ -332,7 +331,6 @@ describe("prepareAgentCompactionWork", () => {
       }),
     ).toThrow("Nothing to compact (session too small)");
 
-    // Newest turn with tool-call/result pairing stays completely intact.
     const toolCall = makeAssistant(
       "newest-tool-call",
       newestUser.id,
@@ -368,7 +366,6 @@ describe("prepareAgentCompactionWork", () => {
       withTools.projectReplacement(withTools.preparation, "Summary").map((msg) => msg.role),
     ).toEqual(["compactionSummary", "user", "assistant", "toolResult", "assistant"]);
 
-    // Gateway turns record openclaw.system-update between the user photo message and assistant reply.
     const systemUpdate: SessionEntry = {
       type: "custom_message",
       customType: "openclaw.system-update",
@@ -398,7 +395,6 @@ describe("prepareAgentCompactionWork", () => {
     );
     expect(JSON.stringify(convertToLlm(rebuiltWithUpdate))).toContain(imageBlock.data);
 
-    // Large single-turn session still performs normal budgeted split-turn compaction.
     const largeToolResult: SessionMessageEntry = {
       type: "message",
       id: "large-tool-result",
