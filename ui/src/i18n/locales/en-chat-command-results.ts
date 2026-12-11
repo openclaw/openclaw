@@ -3,10 +3,6 @@ import { en } from "./en.ts";
 
 const enChatCommandResults = {
   chat: {
-    queue: {
-      steerUnconfirmed:
-        "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
-    },
     commandResults: {
       newUnavailable: "Couldn’t start a new session. Try again.",
       forkUnavailable: "Couldn’t fork this session. Try again.",
@@ -123,7 +119,6 @@ const enChatCommandResults = {
 export const registerChatCommandResultsEnglish = Object.assign(
   () => {
     const { fast, ...commands } = enChatCommandResults.chat.commandResults;
-    Object.assign(en.chat.queue, enChatCommandResults.chat.queue);
     Object.assign(en.chat.commandResults, commands);
     Object.assign(en.chat.commandResults.fast, fast);
   },

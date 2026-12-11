@@ -5,10 +5,8 @@ import type {
   ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
-import { UserFacingError } from "../../lib/format-error.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
@@ -56,15 +54,6 @@ export async function executePendingInputAction(
     if (chatProviderReviewRow(state)?.providerReview || isInitialChatHistoryUnavailable(state)) {
       return;
     }
-    const { registerChatCommandResultsEnglish } = await retryControlUiImport(
-      () => import("../../i18n/locales/en-chat-command-results.ts"),
-    ).catch((cause: unknown) => {
-      throw new UserFacingError(t("chat.pendingInputs.steerLoadFailed"), { cause });
-    });
-    if (!current()) {
-      return;
-    }
-    registerChatCommandResultsEnglish();
     const input = view.queuedInputs.find(
       (item) => item.id === action.inputId && item.queued && item.state === "queued",
     );
@@ -72,21 +61,25 @@ export async function executePendingInputAction(
       return;
     }
     setChatError(state, null);
-    try {
-      await client.request<ChatSteerResult>("chat.steerNow", {
+    const result = await client
+      .request<ChatSteerResult>("chat.steerNow", {
         ...scope,
         sessionId,
         runId: input.runId,
         retryQueued: true,
-      });
-    } catch {
-      if (current()) {
-        setChatError(state, t("chat.queue.steerUnconfirmed"));
-      }
+      })
+      .catch(() => undefined);
+    if (!current()) {
+      return;
     }
-    if (current()) {
-      await requestPendingInputPage(state, view.before, "refresh");
+    if (result?.status === "queued" && result.reason === "busy") {
+      setChatError(state, t("chat.pendingInputs.steerRefused.busy"));
+      return;
     }
+    if (!result) {
+      setChatError(state, t("chat.pendingInputs.steerUnconfirmed"));
+    }
+    await requestPendingInputPage(state, view.before, "refresh");
     return;
   }
   if (action.kind === "copy") {

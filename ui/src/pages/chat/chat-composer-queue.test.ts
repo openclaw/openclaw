@@ -193,6 +193,15 @@ describe("chat composer steering queue", () => {
     expect(view.error).not.toMatch(/https?:|assets\/|module|TypeError/);
   });
 
+  it("shows busy without refreshing while Send now holds the message", async () => {
+    const { host } = pendingSteerFixture({
+      "chat.steerNow": { status: "queued", reason: "busy" },
+    });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerRefused.busy"));
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+  });
+
   it("keeps the original message queued when Steer is refused", async () => {
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
     const refused = {

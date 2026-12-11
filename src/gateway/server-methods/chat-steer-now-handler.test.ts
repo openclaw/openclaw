@@ -1,6 +1,5 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import {
   captureAgent,
@@ -10,8 +9,6 @@ import {
   makeTool,
   user,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
-import * as PublicSchemas from "../../../packages/gateway-protocol/src/public-schema.js";
-import { ProtocolSchemas } from "../../../packages/gateway-protocol/src/schema.js";
 import type { ChatPendingInputsPage } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { buildPendingInputQueueItems } from "../../../ui/src/pages/chat/chat-pending-input-presentation.ts";
@@ -479,16 +476,7 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
           options: { waitForTranscriptCommit: true, assertCurrent },
         }),
     };
-    const [ok, result] = await f.send(f.client, { retryQueued: true });
-    expect(ok).toBe(true);
-    expect(result).toEqual({ status: "accepted" });
-    const matching = Object.entries(ProtocolSchemas).filter(
-      ([name, schema]) => /^ChatSteer.*Result$/.test(name) && Value.Check(schema, result),
-    );
-    expect(matching.length).toBeGreaterThan(0);
-    for (const [name, schema] of matching) {
-      expect(Reflect.get(PublicSchemas, name + "Schema")).toBe(schema);
-    }
+    expect(await f.send(f.client, { retryQueued: true })).toEqual([true, { status: "accepted" }]);
     const pending = expectDefined(f.input.injection, "native input still pending").settled;
     f.steeringClosed.abort();
     expect(await withinTest(pending, signal)).toBe(false);

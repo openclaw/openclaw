@@ -26,6 +26,8 @@ const catalog = {
           "This message uses different settings from the current reply. It will stay queued.",
         busy: "This message is already being handled. Its position will update shortly.",
       },
+      steerUnconfirmed:
+        "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",
       reason,
       endCause: {
