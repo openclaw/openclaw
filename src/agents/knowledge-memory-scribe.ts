@@ -168,11 +168,13 @@ export class MemoryScribeWork {
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
-        if (previous && previous.sha256 !== sha256) {
-          const key = this.sourcePath(path);
-          if (!sha256 || this.reads.get(key)?.sha256 !== sha256) {
-            this.reads.delete(key);
-          }
+        const key = this.sourcePath(path);
+        const read = this.reads.get(key);
+        if (
+          read &&
+          (sha256 && read.sha256 ? read.sha256 !== sha256 : previous && previous.sha256 !== sha256)
+        ) {
+          this.reads.delete(key);
         }
         if (
           (previous?.state === "processed" || previous?.state === "reviewed") &&

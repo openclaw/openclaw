@@ -185,11 +185,15 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
 });
 
 it("refreshes the checked hash when DREAMS.md changes before the final page", async () => {
-  const { f, workspace, work, file } = await openImport("Old diary entry.", "DREAMS.md");
-  await f.tool(progress, { operation: "check" });
+  const { f, workspace, work } = await openImport("Old diary entry.", "DREAMS.md");
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
     work.observe({ completed: [], readPage }),
   );
+  await read.execute("original", { path: "DREAMS.md" });
+  await writeFile(path.join(workspace, "DREAMS.md"), "New inventory entry.");
+  const inventory = await f.tool(progress, { operation: "check" });
+  expect(inventory.nextAction).toContain("Call OpenClaw’s read tool");
+  const [file] = inventory.files;
   await writeFile(path.join(workspace, file.path), "Edited diary entry.");
   const page = await read.execute("edited", { path: file.path });
   const readReceipt = expectDefined(
