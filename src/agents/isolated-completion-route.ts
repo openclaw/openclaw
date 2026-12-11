@@ -110,7 +110,6 @@ export async function resolveIsolatedCompletionRoute(params: {
     selection.builtIn ||
     selection.selectedReason !== "forced_plugin" ||
     selection.policy.runtimeSource !== "implicit" ||
-    selection.policy.forcedByEnvironment ||
     !selection.harness.loadModelCatalog
   ) {
     return { selection };
