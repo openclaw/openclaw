@@ -10,6 +10,10 @@ import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
+import { normalizeAgentRunTerminalReceipt } from "../../agent-run-terminal-receipt.js";
+import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
+import type { ProcessSession } from "../../bash-process-registry.js";
+import type { EmbeddedAgentRunMeta } from "../../embedded-agent-runner/result.types.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -18,6 +22,7 @@ import type {
   FollowupCohort as Cohort,
   FollowupSettlement,
   FollowupCompletionOwner,
+  FollowupExecWake,
   FollowupReply,
   FollowupRequest,
   FollowupCompletionRequest,
@@ -29,7 +34,30 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompl
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   // Logical obligations are indexed by their current physical execution only.
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
+  commandWakes: new WeakMap<ProcessSession, WeakRef<FollowupExecWake>>(),
 }));
+export function readFollowupReply(
+  runId: string,
+  meta:
+    | Pick<
+        EmbeddedAgentRunMeta,
+        "agentMeta" | "finalAssistantVisibleText" | "terminalReply" | "yielded"
+      >
+    | undefined,
+) {
+  const terminalReply = normalizeAgentRunTerminalReplySnapshot(meta?.terminalReply);
+  const receipt = normalizeAgentRunTerminalReceipt(meta?.agentMeta?.terminalReceipt);
+  return {
+    yielded: meta?.yielded === true,
+    terminalReply,
+    ...(terminalReply?.disposition === "visible"
+      ? { replyText: meta?.finalAssistantVisibleText ?? terminalReply.text }
+      : {}),
+    ...(receipt?.runId === runId && receipt.sourceReplyDelivered
+      ? { sourceReplyDelivered: true as const }
+      : {}),
+  };
+}
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
   return state.requests.run(request, run);
 }
@@ -84,8 +112,10 @@ export class SessionFollowupCompletion<
     yielded: boolean;
     admittedCohort?: Cohort;
     preparedReply?: FollowupReply["preparedReply"];
+    execWake?: FollowupExecWake;
   };
   private cohort?: Cohort;
+  private commands?: WeakSet<ProcessSession>;
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
   private acceptedExecution = false;
@@ -132,6 +162,89 @@ export class SessionFollowupCompletion<
       owner.request.targetSessionKey === sessionKey
     ) {
       owner.execution.preparedReply = prepare();
+    }
+  }
+
+  static trackCommand(session: ProcessSession) {
+    const owner = session.startedByRunId ? state.executions.get(session.startedByRunId) : undefined;
+    if (
+      owner?.request.targetAgentId &&
+      owner.request.targetAgentId === session.agentId &&
+      owner.request.targetSessionKey === session.notifySessionTarget?.sessionKey
+    ) {
+      (owner.commands ??= new WeakSet()).add(session);
+    }
+  }
+
+  static takeCommandWake(command: ProcessSession) {
+    const wake = state.commandWakes.get(command);
+    state.commandWakes.delete(command);
+    return wake?.deref();
+  }
+
+  static armCommandWake(runId: string, commands: readonly ProcessSession[]) {
+    const owner = state.executions.get(runId);
+    if (!owner?.request.targetAgentId || owner.cohort) {
+      return commands;
+    }
+    const owned = commands.filter((command) => owner.commands?.has(command));
+    if (!owned.length) {
+      return owned;
+    }
+    const predecessor = owner.execution;
+    let remaining = owned.length;
+    const wake: FollowupExecWake = {
+      ready: predecessor.settled.promise,
+      start(nextRunId) {
+        if (
+          owner.execution !== predecessor ||
+          predecessor.execWake !== wake ||
+          !predecessor.yielded ||
+          owner.cohort ||
+          owner.signal.aborted ||
+          owner.terminal
+        ) {
+          return;
+        }
+        try {
+          owner.assertCurrent();
+        } catch (error) {
+          owner.close(error);
+          return;
+        }
+        owner.replaceExecution(nextRunId);
+        owner.acceptedExecution = true;
+        return (reply) => owner.settleFinishedExecution(nextRunId, reply);
+      },
+      release() {
+        if (--remaining === 0 && owner.execution === predecessor && predecessor.execWake === wake) {
+          predecessor.execWake = undefined;
+          if (predecessor.yielded && !owner.cohort && !owner.terminal) {
+            void predecessor.settled.promise.then(() =>
+              owner.settleFinishedExecution(predecessor.runId, {
+                status: "error",
+                error: "The command ended before the follow-up could resume.",
+              }),
+            );
+          }
+        }
+      },
+    };
+    predecessor.execWake = wake;
+    const ref = new WeakRef(wake);
+    for (const command of owned) {
+      state.commandWakes.set(command, ref);
+    }
+    return owned;
+  }
+
+  private async settleFinishedExecution(runId: string, reply: FollowupReply) {
+    try {
+      await this.settle(runId, reply);
+    } catch (error) {
+      this.close(error);
+    } finally {
+      this.finishExecution(runId);
     }
   }
 
@@ -244,16 +357,14 @@ export class SessionFollowupCompletion<
     if (this.cohort !== successor.cohort) {
       throw new Error("Followup handoff no longer permits a new execution.");
     }
+    this.replaceExecution(successor.runId, successor.cohort);
+  }
+  private replaceExecution(runId: string, admittedCohort?: Cohort) {
     state.executions.delete(this.execution.runId);
-    this.execution = {
-      runId: successor.runId,
-      settled: createDeferredCore(),
-      yielded: false,
-      admittedCohort: successor.cohort,
-    };
+    this.execution = { runId, settled: createDeferredCore(), yielded: false, admittedCohort };
     this.cohort = undefined;
     this.acceptedExecution = false;
-    state.executions.set(successor.runId, this);
+    state.executions.set(runId, this);
   }
   async settle(
     runId: string,
@@ -265,7 +376,7 @@ export class SessionFollowupCompletion<
     if (this.execution.runId !== runId) {
       throw new Error("Followup terminal execution was replaced.");
     }
-    if (reply.status === "ok" && reply.yielded && this.cohort) {
+    if (reply.status === "ok" && reply.yielded && (this.cohort || this.execution.execWake)) {
       this.execution.yielded = true;
       return { kind: "yielded" };
     }

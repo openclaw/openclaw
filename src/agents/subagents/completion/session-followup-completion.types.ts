@@ -1,4 +1,5 @@
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
+import type { FinalDelivery } from "../../../auto-reply/reply/route-reply.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/source-reply-delivery-mode.types.js";
 import type { ChatRef } from "../../../sessions/chat-ref.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
@@ -12,6 +13,12 @@ export type FollowupReply = AgentWaitResult & {
     lifecycleRevision?: string;
     payloads: ReplyPayload[];
   };
+  finalDeliveries?: readonly FinalDelivery[];
+};
+export type FollowupExecWake = {
+  ready: Promise<void>;
+  start(runId: string): ((reply: FollowupReply) => Promise<void>) | undefined;
+  release(): void;
 };
 type FollowupCustody = {
   assertCurrent(): void;
@@ -39,6 +46,7 @@ export type FollowupRequest = {
   completion?: FollowupCompletionOwner<FollowupRequest>;
 };
 export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
+  targetAgentId?: string;
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
 };

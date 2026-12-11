@@ -2,6 +2,7 @@ import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -11,11 +12,8 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
-import {
-  type AgentWaitResult,
-  isTerminalAgentWaitTimeout,
-  waitForAgentRunReply,
-} from "../run-wait.js";
+import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
+import type { FollowupReply } from "../subagents/completion/session-followup-completion.types.js";
 import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../subagents/completion/subagent-completion-instructions.js";
 import {
   callAgentToolGatewayRequest,
@@ -49,7 +47,7 @@ export async function runSessionsSendA2AFlow(params: {
   requesterOrigin?: DeliveryContext;
   requester?: TrustedAgentToolCaller;
   requesterChannel?: string;
-  reply?: AgentWaitResult & { replyText?: string };
+  reply?: FollowupReply;
   notifyRequesterOnWaitFailure?: boolean;
   deliverRequesterReply?: (reply: { message: string; extraSystemPrompt?: string }) => Promise<void>;
 }) {
@@ -140,6 +138,23 @@ export async function runSessionsSendA2AFlow(params: {
           !params.requesterChannel ||
           params.requesterChannel === deliveryTarget.channel);
       if (canDeliverSourceReply) {
+        if (
+          !failure &&
+          params.reply?.finalDeliveries?.some(
+            ({ route }) =>
+              route.accountId === deliveryTarget.accountId &&
+              sourceDeliveryTargetsMatch(
+                {
+                  provider: route.channel,
+                  to: route.to,
+                  threadId: stringifyRouteThreadId(route.threadId),
+                },
+                deliveryTarget,
+              ),
+          )
+        ) {
+          return;
+        }
         if (!params.requesterDeliveryGeneration) {
           log.warn(
             "sessions_send reply skipped because its original session generation is unavailable",

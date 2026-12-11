@@ -49,6 +49,8 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
+import type { FollowupExecWake } from "./subagents/completion/session-followup-completion.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
@@ -90,6 +92,7 @@ export function prepareExecExitNotification(
         session.exitWakeAfterYield = true;
       }
       session.notifySessionTarget = target;
+      SessionFollowupCompletion.trackCommand(session);
     },
     (error: unknown) => {
       // A hidden subagent keeps its passive completion notice without a wake destination.
@@ -119,14 +122,16 @@ const processChat = (session: ProcessSession) =>
     : undefined;
 
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
-export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
-  for (const session of sessions) {
+export function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string): boolean {
+  const awaited = runId ? SessionFollowupCompletion.armCommandWake(runId, sessions) : sessions;
+  for (const session of awaited) {
     markProcessAwaitedByYield(session);
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  return awaited.length > 0;
 }
 
 /**
@@ -272,7 +277,12 @@ export async function maybeNotifyOnExit(
   execStallDeadlines.delete(session);
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
-    return notifyOnExit(session, status, subagentSession);
+    const wake = SessionFollowupCompletion.takeCommandWake(session);
+    const notice = await notifyOnExit(session, status, subagentSession, wake);
+    if (wake) {
+      void Promise.resolve(notice?.settled).then(wake.release, wake.release);
+    }
+    return;
   }
   try {
     const eventText = prepareExecExitWake(session, status);
@@ -476,6 +486,7 @@ async function notifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  followupWake?: FollowupExecWake,
 ) {
   const eventText = prepareExecExitWake(session, status);
   const sessionKey = session.sessionKey?.trim();
@@ -523,7 +534,7 @@ async function notifyOnExit(
       };
       // The completion outlives the turn that started the command, so it stores and wakes under
       // its own session actor and work scope: an incognito turn's actor and signal end with it.
-      await runOutsideAsyncWorkScope(() =>
+      return await runOutsideAsyncWorkScope(() =>
         runWithoutSessionActorStorage(async () => {
           // A store failure must not drop the result: it is delivered live once, without a
           // stored row to retry from or to replay after a restart.
@@ -568,16 +579,18 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
-          void wakeOwedExec(
+          const settled = wakeOwedExec(
             owed,
             {
               ...eventOptions,
               expectedTarget: admitted?.target ?? target,
+              followupWake,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
           ).finally(() => release?.());
+          return { settled };
         }),
       );
     } catch (error) {
@@ -612,4 +625,5 @@ async function notifyOnExit(
       `exec: completion ${session.id} was not queued (${sessionKind(sessionKey)} session; ${error.message}); use process poll.`,
     );
   }
+  return undefined;
 }

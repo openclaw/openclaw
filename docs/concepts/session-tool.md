@@ -521,6 +521,11 @@ and input preparation. If admission rejects the turn, the send returns an error
 For native-child followups with in-process one-way result delivery, yielding to
 accepted children keeps the same logical result obligation. Its exact admitted continuation returns
 one final result; an empty yielded predecessor is not a completed `no_reply`.
+If a follow-up starts a background command and yields to wait for it, the original
+request stays pending. When the command finishes, the agent resumes in the same
+chat and its answer completes the request. This also works after a subagent has
+already resumed the follow-up. If only another request's commands are running,
+the follow-up stays active and can use `process` to check a command it needs.
 A positive wait can transfer to asynchronous delivery without a second consumer.
 This custody is process-local: it does not restore caller authority after a
 Gateway restart, and it closes when that authority or either conversation changes.
@@ -593,10 +598,13 @@ starting a replacement turn. Inspect that run before retrying.
 Delegated turns write to the target session's transcript, including replies and workspace
 conflict reports from device-hosted workers. The requesting session keeps its own transcript.
 
-Replies come from the completed run's terminal result. When a same-session
-target has already delivered its final reply to the source conversation through
-`message`, OpenClaw skips the duplicate source-channel reply. Progress messages
-and replies stored only in the internal UI do not count as external delivery.
+Replies come from the completed run's terminal result. A same-session follow-up
+posts its answer once. A confirmed final from `message` or a background command's
+completion turn counts when it reaches the original channel, account, recipient,
+and thread. If the channel may already have posted the answer, or its delivery
+queue still owns the send, that channel handles recovery. The follow-up still
+returns the answer to its requester. Progress messages and replies stored only in
+the internal UI do not count as external delivery.
 When a same-session follow-up still needs source-channel delivery, its reply preserves
 the requesting turn's channel, account, recipient, and thread when available.
 Later messages can update the session's stored route without redirecting the

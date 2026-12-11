@@ -1,10 +1,20 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { copyReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+} from "../reply-payload.js";
+import type { FinalDelivery } from "./route-reply.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
+
+export class SessionEventDeliveryError extends Error {}
 
 type RouteReplyParams = Parameters<typeof import("./route-reply.js").routeReply>[0];
 type SessionEventDeliveryParams = Pick<
@@ -16,6 +26,7 @@ type SessionEventDeliveryParams = Pick<
   | "replyKind"
   | "abortSignal"
   | "beforeDeliver"
+  | "onFinalDelivery"
   | "assertCurrent"
 >;
 
@@ -66,8 +77,45 @@ export function createSessionEventReplyDelivery(params: {
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
+  let answerRoute: DeliveryContext | undefined;
+  let pendingDeliveries: FinalDelivery[] | undefined;
+  let unconfirmedAnswerParts = 0;
+  const trackAnswerPart = (payload: ReplyPayload, kind: "tool" | "block" | "final") => {
+    if (
+      !params.options.followupWake ||
+      kind !== "final" ||
+      !isReplyPayloadTerminalContent(payload) ||
+      isHostNoticePayload(payload) ||
+      getReplyPayloadMetadata(payload)?.precedingInputAnswer
+    ) {
+      return undefined;
+    }
+    unconfirmedAnswerParts++;
+    return (delivery: FinalDelivery) => {
+      const destination = delivery.route;
+      if (delivery.status === "pending") {
+        if (
+          !pendingDeliveries?.some((pending) =>
+            channelRouteTargetsMatchExact({ left: pending.route, right: destination }),
+          )
+        ) {
+          (pendingDeliveries ??= []).push(delivery);
+        }
+        return;
+      }
+      if (
+        !answerRoute ||
+        channelRouteTargetsMatchExact({ left: answerRoute, right: destination })
+      ) {
+        answerRoute = destination;
+        unconfirmedAnswerParts--;
+      }
+    };
+  };
   const state: {
     delivered: boolean;
+    readonly finalDeliveries?: readonly FinalDelivery[];
+    skipFinal: (payload: ReplyPayload) => void;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
@@ -76,6 +124,14 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
+    get finalDeliveries() {
+      return unconfirmedAnswerParts === 0 && answerRoute
+        ? [{ status: "confirmed" as const, route: answerRoute }]
+        : pendingDeliveries;
+    },
+    skipFinal(payload) {
+      trackAnswerPart(payload, "final");
+    },
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -93,6 +149,7 @@ export function createSessionEventReplyDelivery(params: {
       if (kind === "final" && payload.text) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
+      const onFinalDelivery = trackAnswerPart(payload, kind);
       const route = state.channelRoute;
       if (
         !route ||
@@ -136,6 +193,7 @@ export function createSessionEventReplyDelivery(params: {
         payload: deliveryPayload,
         replyKind: kind,
         abortSignal: params.signal,
+        onFinalDelivery,
         beforeDeliver: async () => {
           await params.options.scheduledAutomation?.beforeDeliver?.();
           assertDeliveryCurrent();
@@ -145,11 +203,10 @@ export function createSessionEventReplyDelivery(params: {
       state.delivered ||= result.delivered;
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
-        if (!params.options.scheduledAutomation) {
-          throw new Error(result.error ?? "Session event delivery failed");
-        }
-        // Cron records transport failure separately from completed agent work.
         state.deliveryError = result.error ?? "Session event delivery failed";
+        if (!params.options.scheduledAutomation) {
+          throw new SessionEventDeliveryError(state.deliveryError);
+        }
       }
     },
   };

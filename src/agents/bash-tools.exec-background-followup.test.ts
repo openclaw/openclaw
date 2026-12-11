@@ -15,6 +15,7 @@ import {
   vi,
 } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -66,10 +67,12 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
+import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
   type PluginToolExecutionCapabilities,
 } from "./plugin-tool-execution.js";
+import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -970,6 +973,91 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[1]).toMatchObject({ source: "exec", sourceRunId: "hidden-run" });
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
+
+test.for(["rejected", "suppressed"] as const)(
+  "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
+  async (mode, { signal }) => {
+    const key = "agent:main:retained-command";
+    const runId = "command-followup";
+    await seedOrigin(key);
+    const owner = SessionFollowupCompletion.bind({
+      runId,
+      targetAgentId: "main",
+      targetSessionKey: key,
+      requesterAgentId: "main",
+      requesterSessionKey: key,
+      requesterSessionId: key.replaceAll(":", "-"),
+      custody: {
+        signal,
+        assertCurrent: () => signal.throwIfAborted(),
+        release() {},
+        run: (f) => f(),
+        runWithRequester: (f) => f(),
+      },
+    });
+    const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
+    const claimYield = (requesterTurnRunId: string) =>
+      createRequesterYieldCallback({
+        requesterSessionKey: key,
+        requesterAgentId: "main",
+        requesterTurnRunId,
+      })?.();
+    try {
+      owner.markAccepted(runId);
+      const sendError = mode === "rejected" ? "Channel refused the answer" : undefined;
+      vi.spyOn(routedReplies, "routePreparedReply").mockImplementation(
+        async ({ plan, onFinalDelivery, channel, to }) => {
+          if (plan.payload.text === "Status update") {
+            onFinalDelivery?.({ status: "confirmed", route: { channel, to } });
+            return { ok: true, delivered: true };
+          }
+          return sendError
+            ? { ok: false, delivered: false, error: sendError }
+            : { ok: true, delivered: false, suppressed: true };
+        },
+      );
+      model.mockImplementationOnce(async (params) => {
+        await admitModelTurn(params);
+        expect(params.prompt).toContain("WAITER_DONE");
+        return {
+          payloads: [{ text: "Status update", isStatusNotice: true }, { text: "Command finished" }],
+          meta: {
+            durationMs: 1,
+            terminalReply: { disposition: "visible", text: "Command finished" },
+          },
+        };
+      });
+      await backgroundExec(key, {
+        agentId: "main",
+        runId,
+        messageProvider: "telegram",
+        currentChannelId: "123",
+      })("retained", waitForRelease(release));
+      const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
+      onTestFinished(() => later.close());
+      later.markAccepted(later.request.runId);
+      expect(await claimYield(later.request.runId)).toMatchObject({
+        error: expect.stringContaining("process"),
+      });
+      await claimYield(runId);
+      await owner.settle(runId, { status: "ok", yielded: true });
+      owner.finishExecution(runId);
+      await fs.writeFile(release, "release");
+      const reply = await withinTest(owner.take(), signal);
+      expect(reply, reply?.error).toMatchObject({ status: "ok", replyText: "Command finished" });
+      expect(reply?.finalDeliveries).toBeUndefined();
+      await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
+        status: sendError ? "failed" : "completed",
+        delivered: true,
+        deliveryError: sendError,
+      });
+    } finally {
+      owner.close();
+      await fs.writeFile(release, "release");
+      await withinTest(waitForExecScope(key), signal);
+    }
+  },
+);
 
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,

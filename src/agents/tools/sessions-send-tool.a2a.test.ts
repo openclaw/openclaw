@@ -104,10 +104,20 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   function expectNoSend() {
     expect(gatewayCalls.find((call) => call.method === "send")).toBeUndefined();
   }
-  it("passes threadId through to gateway send for Telegram forum topics", async () => {
+  it("keeps a delayed reply with the sender that owns delivery to its Telegram topic", async () => {
+    const flow = deliveryTarget("agent:main:telegram:group:-100123:topic:554");
+    const reply = visibleReply("Worker completed successfully");
+    const route = { channel: "telegram", to: "-100123", threadId: 554 };
+    for (const status of ["confirmed", "pending"] as const) {
+      await runFlow({ ...flow, reply: { ...reply, finalDeliveries: [{ status, route }] } });
+    }
+    expectNoSend();
     await runFlow({
-      ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
-      reply: visibleReply("Worker completed successfully"),
+      ...flow,
+      reply: {
+        ...reply,
+        finalDeliveries: [{ status: "pending", route: { ...route, threadId: 555 } }],
+      },
     });
 
     expect(requireGatewayCall("send").params).toMatchObject({

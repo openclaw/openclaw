@@ -2,7 +2,9 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveEffectiveMessagesConfig } from "../../agents/identity.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
+import type { MessageReceipt } from "../../channels/message/types.js";
 import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
@@ -29,6 +31,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
@@ -55,6 +58,8 @@ const BLOCK_REPLY_COMPLETION_RETENTION = {
   maxAgeMs: 24 * 60 * 60_000,
   maxEntries: 2_000,
 } as const;
+
+export type FinalDelivery = { status: "confirmed" | "pending"; route: DeliveryContext };
 
 type RouteReplyParams = {
   payload: ReplyPayload;
@@ -103,6 +108,7 @@ type RouteReplyParams = {
   /** Private producer authority revalidated at the final outbound adapter handoff. */
   assertCurrent?: () => void;
   beforeDeliver?: () => Promise<void>;
+  onFinalDelivery?: (delivery: FinalDelivery) => void;
 };
 
 type RouteReplyResult = {
@@ -343,6 +349,25 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
+  const reportFinalDelivery = (status: FinalDelivery["status"], receipt?: MessageReceipt) => {
+    if (!params.onFinalDelivery) {
+      return;
+    }
+    const recipients = listMessageReceiptSourceTargets(receipt);
+    const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
+    if (
+      recipients.length <= 1 &&
+      !receipt?.parts.some(
+        (part) => part.threadId !== undefined && part.threadId !== String(thread),
+      )
+    ) {
+      params.onFinalDelivery({
+        status,
+        route: { channel: channelId, to: recipients[0] ?? to, accountId, threadId: thread },
+      });
+    }
+  };
+
   try {
     // Keep outbound plumbing off the import path until a send is needed.
     const {
@@ -449,18 +474,21 @@ async function routeReplyOperation(
       const delivery = summarizeVisibleRouteReplyDelivery(
         send.status === "failed" ? [] : send.results,
       );
+      const ambiguous = durableMessageBatchMayHaveReachedRecipient(send);
+      const queueCustody = isOutboundDeliveryError(send.error)
+        ? send.error.queueCustody
+        : undefined;
+      if (ambiguous || queueCustody === "held") {
+        reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);
+      }
       return {
         ok: false,
         delivered: delivery.delivered,
         error: `Failed to route reply to ${channel}: ${formatErrorMessage(send.error)}`,
         cause: send.error,
         messageId: delivery.messageId,
-        ...(!delivery.delivered && durableMessageBatchMayHaveReachedRecipient(send)
-          ? { ambiguous: true }
-          : {}),
-        ...(isOutboundDeliveryError(send.error) && send.error.queueCustody
-          ? { queueCustody: send.error.queueCustody }
-          : {}),
+        ...(!delivery.delivered && ambiguous ? { ambiguous: true } : {}),
+        ...(queueCustody ? { queueCustody } : {}),
       };
     }
     if (
@@ -474,17 +502,23 @@ async function routeReplyOperation(
       return suppress("suppressed");
     }
     if (send.status === "suppressed" && durableMessageBatchMayHaveReachedRecipient(send)) {
-      return {
-        ok: true,
-        delivered: false,
-        ambiguous: true,
-      };
+      reportFinalDelivery("pending", send.receipt);
+      return { ok: true, delivered: false, ambiguous: true };
     }
     const results = send.status === "sent" ? send.results : [];
     const delivery = summarizeVisibleRouteReplyDelivery(results);
+    if (send.status === "sent" && delivery.delivered) {
+      const incomplete = send.payloadOutcomes?.some(
+        (outcome) => outcome.status !== "sent" || outcome.incompleteReason,
+      );
+      reportFinalDelivery(incomplete ? "pending" : "confirmed", send.receipt);
+    }
     return { ok: true, ...delivery };
   } catch (err) {
     const message = formatErrorMessage(err);
+    if (isOutboundDeliveryError(err) && (err.queueCustody === "held" || err.sentBeforeError)) {
+      reportFinalDelivery("pending");
+    }
     return {
       ok: false,
       delivered: false,
