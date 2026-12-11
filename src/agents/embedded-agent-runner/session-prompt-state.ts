@@ -275,8 +275,15 @@ function findSessionToolSurface(params: Omit<ToolSurfaceInput, "tools">) {
   return { known, historyId };
 }
 
-export function hasSessionToolPin(params: Omit<ToolSurfaceInput, "tools">): boolean {
-  return findSessionToolSurface(params).known?.tools !== undefined;
+export function hasSessionToolPin(
+  params: Omit<ToolSurfaceInput, "tools"> & { coveredToolNames?: readonly string[] },
+): boolean {
+  const pinned = findSessionToolSurface(params).known?.tools;
+  if (!pinned) {
+    return false;
+  }
+  const names = new Set(pinned.map((tool) => tool.name));
+  return (params.coveredToolNames ?? []).every((name) => names.has(name));
 }
 
 function resolveSessionToolSurface(params: ToolSurfaceInput) {

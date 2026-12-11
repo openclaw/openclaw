@@ -976,13 +976,23 @@ describe("session tool surface", () => {
       expect(
         resolveSessionToolPolicyDigest({}, "main", undefined, { ...ceiling, permission: "full" }),
       ).not.toBe(participantPolicy);
-      const select = (participationCeiling?: typeof ceiling, codeModeOverride?: boolean) =>
+      const select = (
+        participationCeiling?: typeof ceiling,
+        built: readonly string[] = [],
+        codeModeOverride?: boolean,
+      ) =>
         selectSessionToolPolicyDigest(
           { ...attempt, codeModeOverride },
           "main",
           participationCeiling,
           (toolPolicy) =>
-            hasSessionToolPin({ state: fixture.state, routeKey, toolPolicy, entries }),
+            hasSessionToolPin({
+              state: fixture.state,
+              routeKey,
+              toolPolicy,
+              entries,
+              coveredToolNames: built,
+            }),
         );
       const owner = ["exec", "ls", "message", "read"] as const;
       const participant = ["ls", "read"] as const;
@@ -991,7 +1001,7 @@ describe("session tool surface", () => {
         [undefined, owner, sharedPolicy, owner],
         [ceiling, participant, sharedPolicy, owner],
       ] as const) {
-        expect(select(participationCeiling)).toBe(policy);
+        expect(select(participationCeiling, built)).toBe(policy);
         const tools = surface(
           built.map((name) => tool(name)),
           entries,
@@ -1004,8 +1014,9 @@ describe("session tool surface", () => {
           fixture.reload();
         }
       }
-      expect(select(ceiling, true)).toBe(participantPolicy);
-      expect(select(undefined, true)).toBe(sharedPolicy);
+      expect(select(ceiling, ["read", "skills_read"])).toBe(participantPolicy);
+      expect(select(ceiling, participant, true)).toBe(participantPolicy);
+      expect(select(undefined, owner, true)).toBe(sharedPolicy);
     },
   );
 
