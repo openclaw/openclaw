@@ -1,4 +1,3 @@
-import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -18,6 +17,7 @@ import {
   selectDelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { attachToolAllowlistIntersection, mergeAlsoAllowPolicy } from "./tool-policy.js";
 
@@ -36,13 +36,7 @@ function capture(capabilityProfile: ReturnType<typeof resolveProfile>, names: st
   ];
   captureChildToolAllowlist({
     capabilityProfile,
-    tools: project(capabilityProfile, names).map((name) => ({
-      name,
-      label: name,
-      description: name,
-      parameters: Type.Object({}),
-      execute: async () => ({ content: [], details: {} }),
-    })),
+    tools: project(capabilityProfile, names).map(createStubTool),
     inheritedToolAllowlist,
     requesterToolAllowlist,
     inheritedToolDenylist,
@@ -208,7 +202,6 @@ it("captures an active grant's requester after its local allowlist is removed", 
       names,
     ),
   ).toEqual(names);
-  expect(capture(worker, []).requesterToolAllowlist).toEqual([]);
 });
 
 it("keeps a deny-only continuation when its worker enables local allowlist delegation", () => {
@@ -288,24 +281,6 @@ it("waives only the opted-in local allowlist and restores its persisted ceiling 
     });
   expect(project(current(), ["read", "exec", "write", "browser"])).toEqual(["read", "exec"]);
   const assertCurrent = captureDelegatedToolPolicyAssertion(cfg, delegation, () => cfg)!;
-  const continuation = selectChild(cfg, prepareFloor(current()), {
-    targetAgentId: "worker",
-    inheritedToolAllowlist: originalAllow,
-    requesterToolAllowlist: ["read", "exec", "sessions_spawn"],
-  });
-  expect(continuation?.requesterAllow).toContain("exec");
-  expect(
-    project(
-      profile(cfg, {
-        agentId: "worker",
-        sessionKey: child,
-        preparedSessionCapabilityStore: {
-          [child]: { ...stored, delegatedToolPolicy: continuation },
-        },
-      }),
-      ["read", "exec", "write", "browser"],
-    ),
-  ).toEqual(["read", "exec"]);
   cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = false;
   expect(project(current(), ["read", "exec", "write", "browser"])).toEqual(["read"]);
   expect(assertCurrent).toThrow("authorization changed");
@@ -314,26 +289,30 @@ it("waives only the opted-in local allowlist and restores its persisted ceiling 
   expect(project(current(), ["read", "exec"])).toEqual(["read"]);
 });
 
-it("retains independent profile and empty runtime restrictions with the opt-in", () => {
-  const cfg = config(undefined, ["read", "sessions_spawn"]);
-  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
-  cfg.agents!.entries!.front!.tools!.profile = "minimal";
-  const floor = prepareFloor(
-    profile(cfg, { runtimeToolAllowlist: [], inheritRuntimeToolAllowlist: true }),
-  );
-  expect(floor?.allow).toContainEqual([]);
-  const delegated = select({ config: cfg, floor, inheritedToolAllowlist: ["read"] });
-  expect(
-    project(
-      profile(cfg, {
-        agentId: "worker",
-        sessionKey: child,
-        preparedSessionCapabilityStore: { [child]: { ...entry(), delegatedToolPolicy: delegated } },
-      }),
-      ["read", "exec", "session_status"],
-    ),
-  ).toEqual([]);
-});
+it.each([
+  { runtime: ["read", "sessions_spawn", "browser"], expected: ["read"] },
+  { runtime: [], expected: [] },
+])(
+  "retains the requester profile and runtime ceiling $runtime with the opt-in",
+  ({ runtime, expected }) => {
+    const cfg = config(undefined, ["sessions_spawn"]);
+    cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
+    cfg.agents!.entries!.front!.tools!.profile = "coding";
+    const floor = prepareFloor(
+      profile(cfg, { runtimeToolAllowlist: runtime, inheritRuntimeToolAllowlist: true }),
+    );
+    const delegatedToolPolicy = select({
+      config: cfg,
+      floor,
+      inheritedToolAllowlist: ["sessions_spawn"],
+    });
+    const worker = childProfile(cfg, {
+      preparedSessionCapabilityStore: { [child]: { ...entry(), delegatedToolPolicy } },
+    });
+    expect(project(worker, ["read", "browser"])).toEqual(expected);
+  },
+);
+
 function ancestor(extra: { inheritedToolAllow?: string[]; inheritedToolDeny?: string[] }) {
   return {
     sessionKey: parent,

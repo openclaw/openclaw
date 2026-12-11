@@ -332,6 +332,18 @@ export function prepareDelegatedToolDenyFloor(
     !continuation &&
     policy.requesterPolicySource === "completion-handoff" &&
     policy.inheritedToolPolicyForSpawn;
+  const retainedPolicies = [
+    policy.globalPolicy,
+    policy.globalProviderPolicy,
+    continuation ? policy.agentPolicy : undefined,
+    policy.agentProviderPolicy,
+    policy.groupPolicy,
+    policy.senderPolicy,
+    policy.sandboxPolicy,
+    policy.subagentPolicy,
+    continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
+    policy.runtimeToolPolicyForInheritance,
+  ];
   return {
     policyAgentId: policy.agentId,
     ...(withoutOwnAllowlist
@@ -339,16 +351,7 @@ export function prepareDelegatedToolDenyFloor(
           allow: [
             mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
             mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
-            policy.globalPolicy,
-            policy.globalProviderPolicy,
-            continuation ? policy.agentPolicy : undefined,
-            policy.agentProviderPolicy,
-            policy.groupPolicy,
-            policy.senderPolicy,
-            policy.sandboxPolicy,
-            policy.subagentPolicy,
-            continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
-            policy.runtimeToolPolicyForInheritance,
+            ...retainedPolicies,
           ].flatMap((restriction) => {
             const allow = restriction?.allow;
             if (!allow) {
@@ -369,19 +372,7 @@ export function prepareDelegatedToolDenyFloor(
         !expandToolGroups(policy.agentPolicy?.deny).some(createToolPolicyMatcher(completionPolicy)),
     }),
     deny: normalizeInheritedToolDenylist([
-      ...collectExplicitDenylist([
-        policy.globalPolicy,
-        policy.globalProviderPolicy,
-        // A grantee's own local policy is never waived by the original requester's grant.
-        continuation ? policy.agentPolicy : undefined,
-        policy.agentProviderPolicy,
-        policy.groupPolicy,
-        policy.senderPolicy,
-        policy.sandboxPolicy,
-        policy.subagentPolicy,
-        continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
-        policy.runtimeToolPolicyForInheritance,
-      ]),
+      ...collectExplicitDenylist(retainedPolicies),
       ...additionalDeny,
     ]),
     ...(continuation
