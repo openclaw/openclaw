@@ -325,6 +325,23 @@ export const PluginsListResultSchema = closedObject({
   mutationAllowed: Type.Boolean(),
 });
 
+export const PluginsRecipesParamsSchema = closedObject({
+  kind: Type.String({ maxLength: 64, pattern: "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$" }),
+});
+
+export const PluginsRecipesResultSchema = closedObject({
+  recipes: Type.Array(
+    closedObject({
+      pluginId: NonEmptyString,
+      pluginName: NonEmptyString,
+      kind: NonEmptyString,
+      version: Type.Integer({ minimum: 1 }),
+      id: NonEmptyString,
+      spec: Type.Record(Type.String(), Type.Unknown()),
+    }),
+  ),
+});
+
 /** Request payload for inspecting one plugin's declared capability surface. */
 export const PluginsInspectParamsSchema = Type.Union([
   closedObject({ pluginId: NonEmptyString }),
@@ -772,6 +789,8 @@ export type ControlUiPluginWidgetKind = Static<typeof ControlUiPluginWidgetKindS
 export type PluginRuntimeStatus = Static<typeof PluginRuntimeStatusSchema>;
 export type PluginsListParams = Static<typeof PluginsListParamsSchema>;
 export type PluginsListResult = Static<typeof PluginsListResultSchema>;
+export type PluginsRecipesParams = Static<typeof PluginsRecipesParamsSchema>;
+export type PluginsRecipesResult = Static<typeof PluginsRecipesResultSchema>;
 export type PluginsInspectParams = Static<typeof PluginsInspectParamsSchema>;
 export type PluginsInspectResult = Static<typeof PluginsInspectResultSchema>;
 export type PluginOverviewCapabilities = Static<typeof PluginOverviewCapabilitiesSchema>;
