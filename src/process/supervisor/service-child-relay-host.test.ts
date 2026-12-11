@@ -319,17 +319,18 @@ it("reports cleanup uncertainty when deferred start delivery fails after abort",
 it("resolves a parked construction abort once the anchor's cancel receipt confirms extinction", async () => {
   const stub = mockWritableRelay();
   const writes = vi.spyOn(stub.control, "write");
+  const releasePreparation = createDeferredCore();
+  const prepareTargetSpawn = vi.fn(() => releasePreparation.promise);
   const abort = new AbortController();
   const starting = startRelay({
     abortSignal: abort.signal,
-    // A broker that never calls launch leaves the anchor parked at its gate,
-    // exactly like #200148's in-flight construction-abort shape.
-    initiateSpawn: () => {},
+    prepareTargetSpawn,
   });
   const rejected = expect(starting).rejects.toThrow(/^service child construction aborted$/);
   const { emit } = relayPeer(stub);
   emit({ type: "prepared" });
   await nextTurn();
+  expect(prepareTargetSpawn).toHaveBeenCalledOnce();
   expect(stub.killMock).not.toHaveBeenCalled();
   abort.abort();
   await vi.waitFor(() =>
@@ -359,19 +360,28 @@ it("resolves a parked construction abort once the anchor's cancel receipt confir
   // test guards against, which is why that signal is checked above, before any
   // receipt arrives, rather than after settlement.)
   await rejected;
+  releasePreparation.resolve();
+  await nextTurn();
+  expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+    false,
+  );
 });
 
 it("bounds a parked construction abort when the anchor never answers its cancel", async () => {
   clock();
   const stub = mockWritableRelay();
+  const writes = vi.spyOn(stub.control, "write");
+  const releasePreparation = createDeferredCore();
+  const prepareTargetSpawn = vi.fn(() => releasePreparation.promise);
   const abort = new AbortController();
   const outcome = startRelay({
     abortSignal: abort.signal,
-    initiateSpawn: () => {},
+    prepareTargetSpawn,
   }).catch((error: unknown) => error);
   await nextTurn();
   relayPeer(stub).emit({ type: "prepared" });
   await nextTurn();
+  expect(prepareTargetSpawn).toHaveBeenCalledOnce();
   abort.abort();
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
@@ -384,6 +394,11 @@ it("bounds a parked construction abort when the anchor never answers its cancel"
       expect.objectContaining({ message: expect.stringContaining("hard deadline") }),
     ],
   });
+  releasePreparation.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+    false,
+  );
 });
 
 it("keeps rejected Windows construction ownership failures visible to supervisor joins", async () => {
