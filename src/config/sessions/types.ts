@@ -737,9 +737,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     /** A direct chat turn in a visible spawned session, not its original delegated run. */
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
-    localChat?: {
-      knowledgeScribe?: import("../../agents/knowledge-scribe-scope.js").KnowledgeScribeScope;
-    };
+    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
     /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
     operatorSource?: QueuedOperatorRecoverySource;
     /** Restart resume scope of the Gateway that wrote the marker; see session-restart-resume-scope. */

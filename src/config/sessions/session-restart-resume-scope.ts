@@ -98,7 +98,7 @@ export function createLiveRestartResumeMarker(
   return createRestartResumeMarker(
     {
       ...marker,
-      ...(exact?.localChat && { localChat: exact.localChat }),
+      ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
@@ -106,7 +106,7 @@ export function createLiveRestartResumeMarker(
       // A later cancellation callback can arrive after its input custody closed. An
       // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
-        (exact?.localChat ? captured : undefined) ??
+        (exact?.memoryImport ? captured : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),

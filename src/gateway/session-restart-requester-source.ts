@@ -1,4 +1,4 @@
-import { isKnowledgeScribeScope } from "../agents/knowledge-scribe-scope.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
@@ -47,7 +47,7 @@ export function captureSessionRestartOperatorSource(
   }
 }
 
-export function captureRunningLocalChat(
+export function captureRunningMemoryImport(
   operation: ReplyOperation | undefined,
   sessionKey: string,
   sessionId: string | undefined,
@@ -86,15 +86,10 @@ export function captureRunningLocalChat(
   if (!direct && !restarted) {
     return undefined;
   }
-  const localChat = !toolBindings
-    ? {}
-    : isKnowledgeScribeScope(toolBindings.knowledge_scribe) &&
-        Object.keys(toolBindings).length === 1
-      ? { knowledgeScribe: toolBindings.knowledge_scribe }
-      : undefined;
-  if (!localChat) {
+  const memoryImport = toolBindings?.knowledge_scribe;
+  if (!isMemoryScribeSelection(memoryImport)) {
     return undefined;
   }
   const admittedSource = captureSessionRestartOperatorSource(operation);
-  return admittedSource?.kind === "gateway" ? { admittedSource, localChat } : undefined;
+  return admittedSource?.kind === "gateway" ? { admittedSource, memoryImport } : undefined;
 }

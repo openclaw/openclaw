@@ -12,7 +12,6 @@ import { TRANSCRIPT_CONTINUATION_PROMPT } from "../src/agents/embedded-agent-run
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
-import { patchSessionEntryCore } from "../src/config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntrySummariesInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
 import type { GatewayClient } from "../src/gateway/client.js";
@@ -726,22 +725,16 @@ it.skipIf(process.platform === "win32")(
         client = undefined;
         const interrupted = readRestartSession(instance.state.agentDir("other"), sessionKey);
         expect(interrupted?.lifecycleRunId).toEqual(expect.any(String));
-        expect(interrupted?.resumeAfterRestart).toMatchObject({
-          admittedSource: { kind: "gateway" },
-        });
+        expect(interrupted?.resumeAfterRestart).toBeUndefined();
         // Historical incomplete projections can be touched recently without belonging to this boot.
         const staleRun = await seedUnfinished(staleKey, staleStartedAt);
         provider.restart();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await provider.wait("resume:0:stream");
-        provider.release(0);
-        await waitFinal(sessionKey, "RESUMED_0_stream");
-        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toHaveLength(
-          1,
-        );
+        await waitFinal(sessionKey, MISSING_REQUESTER_NOTICE);
+        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toEqual([]);
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
-        elapsedMs.crashResumeCompleted = Math.round(performance.now() - proofStartedAt);
+        elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
         await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
@@ -823,10 +816,7 @@ it.skipIf(process.platform === "win32")(
             .filter((call) => call.resumeInput)
             .map(({ cycle, name }) => ({ cycle, name }))
             .toSorted((left, right) => left.cycle - right.cycle),
-        ).toEqual([
-          { cycle: 0, name: "stream" },
-          { cycle: 1, name: "stream" },
-        ]);
+        ).toEqual([{ cycle: 1, name: "stream" }]);
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
@@ -1671,14 +1661,13 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         const { profile } = await client.request<{ profile: { id: string } }>("users.self", {});
         {
           const cycle = mode === "managed" ? 1 : 0;
-          const streamUsesAgentRpc = mode === "SIGTERM";
           const cases: readonly Case[] = suspended
             ? ["stream"]
             : CASES.filter((name) => name !== "compact" || cycle === 1);
           provider.prepare();
           await Promise.all(
             cases.map(async (name) => {
-              const withWorktree = streamUsesAgentRpc && name === "stream";
+              const withWorktree = cycle === 0 && name === "stream" && !suspended;
               const created = await client!.request<{
                 entry: { createdActor: { type: string; source: string; id: string } };
               }>("sessions.create", {
@@ -1763,18 +1752,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           assert(child?.pid, "Owned Gateway process unavailable");
           const closed = once(child, "close");
           const shutdownLogStart = (await readFile(logPath, "utf8")).length;
-          const active = readRestartSession(
-            instance.state.agentDir("other"),
-            key(cycle, "stream"),
-            sharedStore,
-          );
-          if (streamUsesAgentRpc) {
-            expect(active).not.toHaveProperty("resumeAfterRestart");
-          } else {
-            expect(active?.resumeAfterRestart).toMatchObject({
-              admittedSource: { kind: "gateway" },
-            });
-          }
+          expect(
+            readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore),
+          ).not.toHaveProperty("resumeAfterRestart");
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
@@ -2113,10 +2093,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await instance.crashGateway();
         await client.stopAndWait();
         client = undefined;
-        await patchSessionEntryCore(
-          { agentId: "other", sessionKey: crashKey, storePath: sessionStore, env: instance.env },
-          () => ({ resumeAfterRestart: undefined }),
-        );
         provider.restart();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);

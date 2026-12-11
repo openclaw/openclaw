@@ -599,10 +599,8 @@ async function resumeRestartStore(
           let failed = false;
           let replacement: Promise<unknown> | undefined;
           try {
-            const localChat = marker.localChat;
-            const requiredQueuedStartScope = localChat?.knowledgeScribe
-              ? "operator.write"
-              : undefined;
+            const memoryImport = marker.memoryImport;
+            const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             authority = await prepareSessionSystemTurnAuthority({
               context,
               ...target,
@@ -675,12 +673,12 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     sourceRunId: marker.sourceRunId,
-                    restartScribe: localChat?.knowledgeScribe,
+                    memoryImport,
                     expectedTarget: captured,
                     abortSignal: signal,
                     // A session's latest destination cannot receive the interrupted requester's result.
                     ...(unresolved &&
-                      !localChat &&
+                      !memoryImport &&
                       (originalRoute
                         ? {
                             restartReplyToId: originalRoute.replyToId,
@@ -692,7 +690,7 @@ async function resumeRestartStore(
                             },
                           }
                         : { deliver: false })),
-                    ...(localChat && {
+                    ...(memoryImport && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -702,7 +700,7 @@ async function resumeRestartStore(
             const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
             authority = undefined;
             await accepted;
-            replacement = localChat ? receipt.settled : undefined;
+            replacement = memoryImport ? receipt.settled : undefined;
             summary.record(agentId, sessionKey, "resumed");
           } catch (error) {
             signal.throwIfAborted();

@@ -1,6 +1,5 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { hasAdmittedRestartSource } from "../config/sessions/session-restart-resume-scope.js";
@@ -32,7 +31,7 @@ import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-s
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import {
-  captureRunningLocalChat,
+  captureRunningMemoryImport,
   captureSessionRestartOperatorSource,
 } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -40,7 +39,7 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 
 type LifecycleRestartCapture = Pick<
   SessionLifecyclePatchInput,
-  "gatewayShutdown" | "restartOperatorSource" | "runningChat"
+  "gatewayShutdown" | "restartOperatorSource" | "runningMemoryImport"
 >;
 
 type GatewaySessionLifecycleEventParams = {
@@ -94,9 +93,9 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     restartOperatorSource: resumeOnShutdown
       ? captureSessionRestartOperatorSource(operation)
       : undefined,
-    runningChat:
+    runningMemoryImport:
       !resumeOnShutdown && phase === "start"
-        ? captureRunningLocalChat(operation, params.sessionKey, params.event.sessionId)
+        ? captureRunningMemoryImport(operation, params.sessionKey, params.event.sessionId)
         : undefined,
   };
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
@@ -152,7 +151,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
   if (
     startedRunId &&
-    (!restart.runningChat ||
+    (!restart.runningMemoryImport ||
       hasAdmittedRestartSource(sessionEntry.entry.resumeAfterRestart, startedRunId)) &&
     sessionEntry.entry.lifecycleRunId === startedRunId &&
     sessionEntry.entry.status === undefined &&
@@ -226,10 +225,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
         ...restart,
-        ...(restart.runningChat &&
-          isVisibleSpawnedSession(sessionEntry.canonicalKey, { entry: sessionEntry.entry }) && {
-            runningChat: { ...restart.runningChat, directChat: true },
-          }),
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview

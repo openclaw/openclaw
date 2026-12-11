@@ -267,8 +267,7 @@ export function resolveStartupRestartMarker(
           orphanedRun
             ? {
                 sourceRunId: orphanedRun,
-                ...(crashed?.directChat && { directChat: true }),
-                ...(crashed?.localChat && { localChat: crashed.localChat }),
+                ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},

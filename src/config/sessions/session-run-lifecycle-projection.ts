@@ -36,9 +36,9 @@ export type SessionLifecyclePatchInput = {
   gatewayShutdown?: true;
   /** Current interrupted input, captured before the lifecycle writer waits. */
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
-  runningChat?: Pick<
+  runningMemoryImport?: Pick<
     NonNullable<SessionEntry["resumeAfterRestart"]>,
-    "admittedSource" | "localChat" | "directChat"
+    "admittedSource" | "memoryImport"
   >;
   providerReview?: SessionLifecycleProviderReview;
   /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
@@ -446,10 +446,10 @@ export function projectSessionLifecyclePatch(
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
-  if (!params.gatewayShutdown && patch.lifecycleRunId && params.runningChat) {
+  if (!params.gatewayShutdown && patch.lifecycleRunId && params.runningMemoryImport) {
     patch.resumeAfterRestart = createRestartResumeMarker({
       sourceRunId: patch.lifecycleRunId,
-      ...params.runningChat,
+      ...params.runningMemoryImport,
     });
   }
   if (providerReview && Object.keys(patch).length > 0) {

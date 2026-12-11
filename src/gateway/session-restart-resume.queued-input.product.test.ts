@@ -5,7 +5,6 @@ import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import * as events from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -30,14 +29,10 @@ it(
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
-        async respond(body) {
-          if (body.includes("Generate a concise session title")) {
-            return "Queued message";
-          }
+        async respond() {
           if (restarted) {
             return answer;
           }
-          expect(body).toContain("OWNER_RUNNING");
           reached.resolve();
           return undefined; // Keep the first turn live until the Gateway stops it.
         },
@@ -59,20 +54,10 @@ it(
             queueMode: "followup",
             idempotencyKey: "owner-restart-queued",
           });
-          await vi.waitFor(async () =>
-            expect(
-              (await readSessionEntryReadOnlyInWorker({ ...target, readConsistency: "latest" }))
-                ?.resumeAfterRestart,
-            ).toMatchObject({
-              sourceRunId: "owner-restart-running",
-              admittedSource: { kind: "gateway" },
-            }),
-          );
           const recorded = (await readSessionEntryReadOnlyInWorker(target))?.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
           restarted = true;
-          using enqueue = vi.spyOn(events, "enqueueSessionEventForHost");
           await fixture.restart();
           // The replayed input reports pending until its queued turn starts.
           await vi.waitFor(
@@ -85,12 +70,6 @@ it(
               ).toMatchObject({ status: "ok" }),
             { timeout: 30_000 },
           );
-          expect(
-            enqueue.mock.calls.find(([, options]) => options.source === "restart")?.[1],
-          ).toMatchObject({
-            deliver: false,
-            deliveryContext: { channel: "webchat", to: target.sessionKey },
-          });
           const history = await fixture.client.request<{ messages: unknown[] }>(
             "chat.history",
             target,

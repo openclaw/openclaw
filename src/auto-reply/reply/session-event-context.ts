@@ -238,7 +238,7 @@ export function buildSessionEventContext(params: {
     | "sourceRunId"
     | "completedToolCall"
     | "scheduledAutomation"
-    | "restartScribe"
+    | "memoryImport"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -262,8 +262,8 @@ export function buildSessionEventContext(params: {
     BodyForAgent: text,
     InternalTurnSource: "event",
     GatewayRunToolBindings:
-      options.source === "restart" && options.restartScribe
-        ? { knowledge_scribe: options.restartScribe }
+      options.source === "restart" && options.memoryImport
+        ? { knowledge_scribe: options.memoryImport }
         : scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",
