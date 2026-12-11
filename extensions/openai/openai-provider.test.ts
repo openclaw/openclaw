@@ -330,6 +330,7 @@ describe("buildOpenAIProvider", () => {
         release: async () => {},
       }),
     });
+    expect(provider.models[0]?.compat).not.toHaveProperty("supportedReasoningEfforts");
     expect(provider.models).toMatchObject([
       {
         id: "gpt-6.3-astra",
@@ -343,7 +344,6 @@ describe("buildOpenAIProvider", () => {
         maxTokens: 128_000,
         input: ["text", "image"],
         compat: {
-          supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
           supportedServiceTiers: ["default", "priority"],
         },
       },
