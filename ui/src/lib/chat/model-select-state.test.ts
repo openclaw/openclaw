@@ -500,7 +500,8 @@ it.each([true, "auto"] as const)(
       persistedOverride: saved,
       supported: true,
       ultrafastSupported: true,
-      nextValue: "",
+      fastUnavailable: true,
+      nextValue: "off",
     });
     expectFast(selected(["default", "priority"]), {
       active: true,

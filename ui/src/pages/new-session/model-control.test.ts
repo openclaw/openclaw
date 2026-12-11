@@ -644,6 +644,13 @@ it("keeps a saved Fast preference without offering it on a route that excludes p
   expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
   expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("false");
   expect(control.fastMode).toBe(true);
+  find("speed-option", "ultrafast")!.click();
+  draw();
+  expect(control.fastMode).toBe("ultrafast");
+  expect(find("speed-option", "on")).toBeNull();
+  expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("true");
+  find("speed-option", "off")!.click();
+  expect(control.fastMode).toBe(false);
 });
 
 it("clears speed when switching to a provider without a wire mapping", async () => {

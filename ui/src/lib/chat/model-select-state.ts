@@ -53,6 +53,7 @@ export type ChatFastModeSelectState = {
   /** Saved session choice; an empty value still inherits the configured tier. */
   persistedOverride: ChatFastModeSelectValue;
   selectionUnavailable?: boolean;
+  fastUnavailable?: boolean;
   disabled: boolean;
   /** Resolved speed label, separate from the saved preference. */
   label: string;
@@ -574,16 +575,13 @@ export function resolveChatFastModeSelectState(input: {
   // inherited baseline is unknowable while an override exists, and clearing
   // could land on a fast default, turning the click into a visible no-op.
   // /fast default remains the way back to the inherited setting.
-  const nextValue: ChatFastModeSelectValue =
-    fastUnavailable && !standardOnly
+  const nextValue: ChatFastModeSelectValue = standardOnly
+    ? "off"
+    : !requestSupported
       ? ""
-      : standardOnly
+      : active || fastUnavailable
         ? "off"
-        : !requestSupported
-          ? ""
-          : active
-            ? "off"
-            : "on";
+        : "on";
   const requestedTier = runningMode === "ultrafast" ? "ultrafast" : active ? "priority" : undefined;
   const observation = selectedEntries
     .flatMap(({ runtime }) => runtime?.serviceTierObservations ?? [])
@@ -591,6 +589,7 @@ export function resolveChatFastModeSelectState(input: {
   return {
     active,
     currentOverride,
+    fastUnavailable,
     persistedOverride: configuredOverride,
     disabled: !supported || !input.connected || input.loading || !input.gatewayAvailable,
     label,

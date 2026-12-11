@@ -89,7 +89,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
         value: "off",
         label: t("chat.modelControls.standard"),
       },
-      ...(props.fastMode.nextValue === ""
+      ...(props.fastMode.fastUnavailable || props.fastMode.nextValue === ""
         ? []
         : [{ value: "on" as const, label: t("chat.modelControls.fast") }]),
       ...(props.fastMode.ultrafastSupported === true || ultrafast
