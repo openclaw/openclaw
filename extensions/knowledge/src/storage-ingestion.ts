@@ -512,14 +512,14 @@ export class StorageIngestion extends StorageLifecycle {
           withdrawnIds(db, this.retrievalBinding(access)),
         );
       const active = eligible(data, withdrawn, false);
-      const plan = planRemember(data, active, input, withdrawn);
-      const fingerprint = data.ontology?.fingerprint;
+      const decisions = planRemember(data, active, input, withdrawn);
+      const ontologyFingerprint = data.ontology?.fingerprint;
       if (!diaryImport) {
-        return { plan, fingerprint, support: undefined };
+        return { plan: decisions, fingerprint: ontologyFingerprint, support: undefined };
       }
       return {
-        fingerprint,
-        ...planDiaryObservation(data.records, active, input, plan[0]!, {
+        fingerprint: ontologyFingerprint,
+        ...planDiaryObservation(data.records, active, input, decisions[0]!, {
           root: path.join(this.config.root, scope),
           file: value.attribution,
           agentId: access.agentId,
