@@ -780,7 +780,7 @@ src/gateway/github-publication-defer.worker.ts	3
 src/gateway/github-publication-discovery.ts	4
 src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
-src/gateway/github-publication-store.worker.ts	6
+src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
 src/gateway/github-publication-transcript.ts	6
 src/gateway/github-publication-worktree-owner.ts	3
