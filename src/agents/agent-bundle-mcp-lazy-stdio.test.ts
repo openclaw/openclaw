@@ -1,12 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openFixtureReceiptChannel } from "../../test/helpers/fixture-receipts.js";
+import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { readLinuxProcessStat } from "../shared/pid-alive.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.test-support.js";
+import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.js";
+import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-tools.js";
 
 const tempDirs = createTempDirTracker();
 let scheduler: ReturnType<typeof createTestGatewayScheduler>;
@@ -158,6 +164,159 @@ it.skipIf(process.platform === "win32")(
     }
     // Stop reaps every tree, including grandchildren under the non-exec shell chain.
     expect(starts().flat().filter(isAlive)).toEqual([]);
+  },
+  60_000,
+);
+
+function readFixtureTree(pidPath: string) {
+  const pid = Number(fs.readFileSync(pidPath, "utf8"));
+  const server = readLinuxProcessStat(pid);
+  if (!server) {
+    throw new Error("fixture server disappeared at the list gate");
+  }
+  const parentPid = server.parentPid;
+  const parent = readLinuxProcessStat(parentPid);
+  if (!parent) {
+    throw new Error("fixture parent disappeared at the list gate");
+  }
+  const argument = fs
+    .readFileSync(`/proc/${parentPid}/cmdline`, "utf8")
+    .split("\0")
+    .find((arg) => path.isAbsolute(arg) && /^service-child-group-anchor\.(?:[cm]?js|ts)$/.test(path.basename(arg)));
+  const statOptions = { bigint: true, throwIfNoEntry: false } as const;
+  const selected = argument ? fs.statSync(argument, statOptions) : undefined;
+  const manifest = fs.statSync(
+    resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
+    statOptions,
+  );
+  const sameManifestEntry =
+    selected !== undefined &&
+    manifest !== undefined &&
+    selected.dev === manifest.dev &&
+    selected.ino === manifest.ino;
+  return {
+    server: { pid, start: server.startedAt },
+    parent: { pid: parentPid, start: parent.startedAt },
+    entry: argument && sameManifestEntry ? path.basename(argument) : null,
+    sameManifestEntry,
+  };
+}
+
+function sameProcesses(tree: ReturnType<typeof readFixtureTree>) {
+  return [tree.server, tree.parent].filter(
+    ({ pid, start }) => readLinuxProcessStat(pid)?.startedAt === start,
+  );
+}
+
+it.skipIf(process.platform !== "linux").each([false, true])(
+  "observes cancellation before the first tool dispatch with a surviving borrower=%s",
+  async (survives) => {
+    const dir = tempDirs.make("openclaw-mcp-first-use-");
+    const filePath = path.join(dir, "server.mjs");
+    const pidPath = path.join(dir, "server.pid");
+    const releasePath = path.join(dir, "answer-list");
+    const receipts = await openFixtureReceiptChannel();
+    const manager = createSessionMcpRuntimeManager({ scheduler });
+    const sessionId = "first-use";
+    const server = { command: process.execPath, args: [filePath] };
+    const stage = async (description: string) => {
+      const logPath = path.join(dir, description + ".log");
+      await writeListToolsMcpServer(
+        {
+          filePath,
+          pidPath,
+          logPath,
+          listToolsReleasePath: releasePath,
+          tools: [{ name: "probe", description, inputSchema: { type: "object", properties: {} } }],
+          callToolResult: { content: [{ type: "text", text: "probe answered" }] },
+        },
+        receipts.endpoint,
+      );
+      return logPath;
+    };
+    const answerList = () => fs.writeFileSync(releasePath, "");
+    try {
+      const coldLog = await stage("discovery");
+      const runtime = await manager.getOrCreate({
+        sessionId,
+        workspaceDir: dir,
+        cfg: { plugins: { enabled: false }, mcp: { servers: { fixture: server } } },
+      });
+      const materializing = materializeBundleMcpToolsForRun({ runtime });
+      await awaitGateBeforeSettlement(
+        receipts.waitFor(coldLog, "delay tools/list"),
+        materializing,
+        "catalog returned before listing",
+      );
+      const cold = readFixtureTree(pidPath);
+      answerList();
+      const materialized = await materializing;
+      try {
+        await runtime.joinCleanup?.();
+        await vi.waitFor(() => expect(sameProcesses(cold)).toEqual([]), { timeout: 15_000 });
+        const tool = materialized.tools.find((item) => item.name === "fixture__probe");
+        if (!tool) {
+          throw new Error("materialization did not expose the probe");
+        }
+        fs.unlinkSync(releasePath);
+        const log = await stage("issued");
+        const discarded = new Error("first caller left");
+        await expect(tool.execute("pre-aborted", {}, AbortSignal.abort(discarded))).rejects.toBe(
+          discarded,
+        );
+        expect(fs.existsSync(log)).toBe(false);
+        const controller = new AbortController();
+        const pending = tool.execute("first", {}, controller.signal);
+        await awaitGateBeforeSettlement(
+          receipts.waitFor(log, "delay tools/list"),
+          pending,
+          "first call returned before listing",
+        );
+        const issued = readFixtureTree(pidPath);
+        const survivor = survives ? tool.execute("sibling", {}) : undefined;
+        await nextEventLoopTurn();
+        controller.abort(discarded);
+        await expect(pending).rejects.toMatchObject({ name: "AbortError", cause: discarded });
+        expect(fs.readFileSync(log, "utf8")).not.toContain("recv tools/call");
+        answerList();
+        await vi.waitFor(() => expect(runtime.peekCatalog()?.tools[0]?.description).toBe("issued"), {
+          timeout: 15_000,
+        });
+        if (survivor) {
+          expect((await survivor).content).toEqual([{ type: "text", text: "probe answered" }]);
+        }
+        await runtime.joinCleanup?.();
+        const requests = fs.readFileSync(log, "utf8").trim().split("\n");
+        const count = (method: string) => requests.filter((line) => line === "recv " + method).length;
+        expect([count("initialize"), count("tools/list"), count("tools/call")]).toEqual([
+          1,
+          1,
+          survives ? 1 : 0,
+        ]);
+        const open = sameProcesses(issued);
+        expect(manager.totalActiveLeasesForSession(sessionId)).toBeGreaterThan(0);
+        if (survives) {
+          expect(Number(fs.readFileSync(pidPath, "utf8"))).toBe(issued.server.pid);
+          expect(open).toEqual([issued.server, issued.parent]);
+        }
+        await manager.disposeSession(sessionId);
+        await vi.waitFor(() => expect(sameProcesses(issued)).toEqual([]), { timeout: 15_000 });
+        console.info(
+          "MCP_FIRST_USE",
+          JSON.stringify({ survives, cold, issued, open, calls: count("tools/call"), retired: sameProcesses(issued) }),
+        );
+      } finally {
+        answerList();
+        await materialized.dispose();
+      }
+    } finally {
+      answerList();
+      try {
+        await manager.disposeAll();
+      } finally {
+        await receipts.close();
+      }
+    }
   },
   60_000,
 );
