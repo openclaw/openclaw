@@ -254,7 +254,6 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
       return transport.cleanupResult;
     },
     async request(method, requestParams, options) {
-      // Startup is shared; canceling one caller must only end its wait.
       await racePromiseWithAbortSignal(startup, options.signal, () =>
         errors.unavailable("request was cancelled", options.signal?.reason),
       );
