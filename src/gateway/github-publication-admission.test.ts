@@ -155,7 +155,7 @@ describe("GitHub publication selection admission", () => {
 
       expect(result).toBeInstanceOf(Error);
       expect(result).toMatchObject({
-        message: "GitHub publication lost the live session turn claim after verification.",
+        message: "GitHub publication turn ended. Retry the publication.",
       });
       expect(read("publish-stale")).toBeUndefined();
       expect(commands).toEqual([]);

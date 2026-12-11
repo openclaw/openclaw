@@ -16,12 +16,12 @@ import {
   GitHubPublicationBranchChangedError,
   GitHubPublicationCreditChangedError,
   GitHubPublicationKnownFailure,
+  GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
+  gitHubPublicationWorkerReadFailure,
   GitHubPublicationWorkspaceChangedError,
   recordGitHubPublicationFailure,
-  gitHubPublicationWorkerReadFailure,
 } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
 import {
   githubPublicationApiArgs,
   gitHubPublicationObjectSha as objectSha,
@@ -342,7 +342,6 @@ export async function executeRepositoryGitHubPublication(params: {
     if (snapshot.workspaceTree === objectSha(comparison.tree)) {
       throw new GitHubPublicationKnownFailure("GitHub publication has no changes to publish.", {
         code: "no_changes",
-        nextAction: "Make or restore a repository change, then retry.",
       });
     }
     const pushOwner = pushRepository.split("/")[0]!;
@@ -703,7 +702,7 @@ export async function executeRepositoryGitHubPublication(params: {
       }
       return projectGitHubPublicationResult(interrupted);
     }
-    const failure = recordGitHubPublicationFailure(error, row);
+    const failure = recordGitHubPublicationFailure(error);
     return projectGitHubPublicationResult(
       await execution.complete({
         requestId: row.request_id,

@@ -331,6 +331,8 @@ public final class OpenClawChatViewModel {
     let transcriptCache: (any OpenClawChatTranscriptCache)?
     @ObservationIgnored
     var transcriptCacheReadTask: Task<Void, Never>?
+    @ObservationIgnored
+    var pendingCachedSelection: (key: String, task: Task<Void, Never>)?
     let outbox: (any OpenClawChatCommandOutbox)?
     /// The client-state store owns drafts when it is also the outbox.
     let composerDraftStore: OpenClawChatSQLiteTranscriptCache?
@@ -603,11 +605,13 @@ public final class OpenClawChatViewModel {
     var historyRequiresCanonicalReplacement = false
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
+    @ObservationIgnored var provisionalOlderHistoryIDs: Set<UUID> = []
     var isLoadingOlderHistory = false
     /// Only a failed older read offers a manual retry; auto-loading stays off until it succeeds.
     var olderHistoryLoadFailed = false
     /// Rows prepended from older pages. A newest-page refresh does not contain them, so it keeps them.
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
+    @ObservationIgnored var olderHistoryDepth = 0
     /// Source identities of the loaded rows, seeded only when paging needs them.
     @ObservationIgnored var olderHistorySourceCounts: [String: Int]?
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
@@ -616,6 +620,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var olderHistoryCanPublish: (@MainActor () -> Bool)?
     /// Runs synchronously just before older rows are published, so a view can record its reading position.
     @ObservationIgnored var olderHistoryWillPrepend: (@MainActor () -> Void)?
+    @ObservationIgnored var olderHistoryWillFinishCachedPage: (@MainActor () -> Void)?
     @ObservationIgnored
     var historyRefresh: (
         request: HistoryRequest,
@@ -767,6 +772,8 @@ public final class OpenClawChatViewModel {
         self.presentationModelCatalogRequest?.task.cancel()
         self.presentationModelCatalogRequest = nil
         self.cancelTranscriptCacheRead()
+        self.pendingCachedSelection?.task.cancel()
+        self.pendingCachedSelection = nil
         self.swarmRefreshTask?.cancel()
         self.outboxRetryTask?.cancel()
         self.outboxChangesTask?.cancel()
@@ -1018,7 +1025,8 @@ extension OpenClawChatViewModel {
 
     private func startBootstrap(
         sessionKey requestedSessionKey: String? = nil,
-        paintCachedTranscript: Bool = true)
+        paintCachedTranscript: Bool = true,
+        transcriptAlreadyRead: Bool = false)
     {
         if self.usesWebConversation {
             self.loadWebConversationChrome()
@@ -1061,7 +1069,7 @@ extension OpenClawChatViewModel {
             task: captureTask)
         self.pauseOutboxBranchScope(context.session)
         if paintCachedTranscript {
-            paintFromCacheIfNeeded(session: context.session)
+            paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
         }
         restoreOutboxMessages(session: context.session)
         self.bootstrapTask = Task { [weak self] in
@@ -1281,10 +1289,16 @@ extension OpenClawChatViewModel {
     private func applySessionSwitch(
         to sessionKey: String,
         intent: SessionSwitchIntent,
-        agentID: String? = nil)
+        agentID: String? = nil,
+        cachedMessages: [OpenClawChatMessage]? = nil)
     {
         let next = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !next.isEmpty else { return }
+        if let pending = self.pendingCachedSelection {
+            if cachedMessages == nil, intent == .externalSync, next == pending.key { return }
+            self.pendingCachedSelection = nil
+            if cachedMessages == nil { pending.task.cancel() }
+        }
         let encodedAgentID = OpenClawChatSessionKey.agentID(from: next)?.lowercased()
         let requestedAgentID = agentID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let nextAgentID = encodedAgentID == nil && requestedAgentID?.isEmpty == false ? requestedAgentID : nil
@@ -1318,6 +1332,25 @@ extension OpenClawChatViewModel {
             sessionKey: next,
             agentID: nextAgentID ?? encodedAgentID ?? self.activeAgentId,
             routingContract: self.sessionRoutingContract)
+        #if os(iOS)
+        let deliveryAgentID = nextAgentID ?? encodedAgentID ?? self.activeAgentId
+        if cachedMessages == nil, intent == .externalSync, !preservesTranscript, !self.usesWebConversation,
+           self.currentSessionSnapshot().deliveryAgentID == deliveryAgentID, let transcriptCache
+        {
+            let source = self.currentSessionSnapshot()
+            let cacheAgentID = Self.transcriptCacheAgentID(sessionKey: next, agentID: deliveryAgentID)
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let rows = await transcriptCache.loadTranscript(sessionKey: next, agentID: cacheAgentID)
+                await MainActor.run { [weak self] in
+                    guard !Task.isCancelled, let self, self.isCurrentSession(source) else { return }
+                    self.applySessionSwitch(to: next, intent: .externalSync, cachedMessages: rows)
+                }
+            }
+            self.pendingCachedSelection = (next, task)
+            return
+        }
+        #endif
         self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID)
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)
@@ -1337,7 +1370,10 @@ extension OpenClawChatViewModel {
         if !self.isApplyingWebSession, let context = self.webConversationContext {
             self.webConversation?.navigate?(context, intent == .userInitiated ? .user : .synchronization)
         }
-        self.startBootstrap(sessionKey: next)
+        if let cachedMessages, !cachedMessages.isEmpty {
+            self.paintCachedTranscript(cachedMessages, session: self.currentSessionSnapshot())
+        }
+        self.startBootstrap(sessionKey: next, transcriptAlreadyRead: cachedMessages != nil)
     }
 
     func applyDeferredExternalStateIfReady() {

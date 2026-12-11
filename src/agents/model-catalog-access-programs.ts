@@ -1,10 +1,25 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { resolveConfiguredCyberAccessProgram } from "./model-extra-params.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "./operator-access-program.js";
 import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
+
+export function resolveOperatorCompatibleCyberAccessProgram(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  programs: readonly CyberAccessProgram[] | undefined,
+  selected: CyberAccessProgram | undefined,
+): CyberAccessProgram | undefined {
+  return resolveCompatibleCyberAccessProgram(
+    programs,
+    selected,
+    resolvePermittedOperatorCyberAccessPrograms(authority),
+  );
+}
 
 /** Missing metadata is unknown. Neither model presence nor auth type grants a program. */
 export function resolveModelCatalogAccessPrograms(params: {
@@ -107,11 +122,6 @@ export function consumesCyberAccessPrograms(params: {
   );
 }
 
-/**
- * One default selection for catalog presentation and physical runtime requests. Configuration
- * wins; otherwise a model whose advertised programs exclude Standard (cyber models advertise
- * only Daybreak Red) uses its one program, and unknown or Standard-capable models use Standard.
- */
 export function resolveModelCyberAccessProgramDefault(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -121,17 +131,22 @@ export function resolveModelCyberAccessProgramDefault(params: {
   route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
   /** The selected account's programs for this model, route, and runtime; undefined when unknown. */
   advertised?: readonly CyberAccessProgram[];
+  permitted?: readonly CyberAccessProgram[];
 }): CyberAccessProgram | undefined {
   const { advertised } = params;
   return consumesCyberAccessPrograms(params)
-    ? resolveConfiguredCyberAccessProgram(
-        {
-          config: params.config,
-          agentId: params.agentId,
-          provider: params.provider,
-          modelId: params.modelId,
-        },
-        advertised?.length === 1 ? advertised[0] : "standard",
+    ? resolveCompatibleCyberAccessProgram(
+        advertised,
+        resolveConfiguredCyberAccessProgram(
+          {
+            config: params.config,
+            agentId: params.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+          },
+          "standard",
+        ),
+        params.permitted,
       )
     : undefined;
 }

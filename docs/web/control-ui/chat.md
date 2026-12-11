@@ -412,6 +412,15 @@ compaction command and appears only with the required permissions; it is
 disabled while a run is active. Latest input/output token counts appear in the
 same panel. Compaction preserves the composer draft.
 
+When the provider reports how long the session's prompt cache lives, the
+popover that the context ring opens shows a **Prompt cache** row in its Usage
+table: `warm for 2:30` counts down, `expired` follows once it runs out, and `—`
+stands in while a run is active. With more than five minutes left, as with
+hour-long caches, the row shows the clock time it expires (`warm until 2:31 PM`)
+and counts down only in the last five minutes. The row is absent when the lifetime is unknown, including after
+compaction or a model switch. Idle keep-warm pushes it forward with each
+prewarm. `/usage` reports the same countdown, or that the cache has expired.
+
 ## Math rendering
 
 The Control UI renders inline LaTeX written as `\(x^2\)`. Single-dollar
@@ -544,8 +553,7 @@ Saving keeps your existing draft and does not send a message.
 **Ask in side chat** asks about the passage in Side chat. While the Home agent
 sidebar is open alongside another chat, that action becomes **Add to Home
 agent**. Choosing it attaches the passage to Home's work context and focuses
-the Home composer. Closing the sidebar or switching to **Ask OpenClaw**
-restores **Ask in side chat**. **New session**
+the Home composer. Closing the sidebar restores **Ask in side chat**. **New session**
 opens the new-session launcher with the passage attached as a
 comment; starting the session sends it as a quote ahead of your prompt,
 followed by a link to the session it came from. The launcher's comment preview can delete the passage but not edit it, and your
@@ -621,6 +629,8 @@ In Chat, New session, and the command palette composer, an exact model name, ID,
 On desktop, hover a model row to reveal its favorite star in the trailing column. On the selected row, the star replaces the check while hovered. Arrow-key navigation does not reveal stars. Favorites become available in the provider rail immediately, without closing the picker; model order within each provider stays stable until reopening. Removing the last favorite removes **Favorites** and returns to the selected model’s provider without changing the model. To reorder models in **Favorites**, drag a model row, or focus the row and press **Alt+Up Arrow** or **Alt+Down Arrow**. The new order is saved with your favorites for that agent.
 
 Drag provider icons to reorder the rail, or focus an icon and press **Alt+Arrow**. The order is saved in this browser and survives reloading. While the picker is open and search is not focused, **/** focuses search and **1–9** selects the corresponding available option. The number labels stay hidden; context-window values remain visible.
+
+Inside a provider, drag a model row or focus it and press **Alt+Up Arrow** or **Alt+Down Arrow**. Expand **All models** to move a model into the initial list. The order is saved in this browser for that provider, separately from **Favorites**. **Default** stays at the top, and reordering is unavailable while searching.
 
 While composing text with an input method in model search, Enter, Escape, and arrow keys stay with the input method. They do not select a model, clear the search, or move the highlighted model until composition finishes. Open tooltips also leave Escape to the input method.
 
@@ -928,6 +938,8 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 ## Chat behavior
 
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
+Search matches displayed session titles together with the words around them.
+The original session reference remains searchable too.
 If a match is inside a closed Markdown section, Find opens it to show the matching
 line. A match in the section heading alone leaves the section closed. If the
 first match is out of view inside a wide table, an unwrapped code block, or a JSON
@@ -1076,6 +1088,8 @@ Filesystem paths and credential-shaped values remain readable in tool activity a
 
 Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** explains recognized failures and offers recovery guidance when available, including after reload. Unrecognized failures show a generic notice instead of raw provider diagnostics. Opening **Details** does not start another request.
 
+If the provider gives a future reset time, select **Try at [time]** to retry once. Keep the chat open. The notice shows the time, then counts down in the last minute. **Cancel**, **Stop**, or `/stop` in the pane where you set the retry cancels the wait. Editing the draft, changing models, leaving the chat, disconnecting, or receiving newer input also cancels it. Returning to the chat or reconnecting does not restart the timer. When the time arrives, the chat sends the same continuation as **Try again**. After that, you can stop the reply from any client with permission to stop the session.
+
 Failed and timed-out turns also show the available failure reason in the sidebar's compact summary and run-error tooltip, including while a session refresh is still catching up. A run-error banner remains available when its durable thread notice has not loaded; once that notice is present, the duplicate banner is hidden.
 
 Other chat error banners, including cloud runner startup failures, show short messages in full. Use **Copy error** beside **Details** in the header to copy the complete diagnostic received by the UI, even while collapsed. **Details** appears only when the complete diagnostic adds information beyond the preview, such as additional lines or text shortened for the preview; repeated lines and whitespace-only differences do not add details. Open it to read and select the complete diagnostic. The disclosure works with Enter or Space; the expanded text wraps long lines and can be scrolled with the keyboard. Copying does not open or close the details, and neither copying nor expanding an error retries the failed operation. Retry and other recovery actions remain separate from the disclosure.
@@ -1160,6 +1174,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     On mobile, tap the microphone to dictate, even when a reply is running. With an empty composer, **Stop generating** is at the end of the row, separate from the microphone. While you dictate, the microphone becomes **Stop and keep text**. Choose **+ → Microphone options** to select an input. If Talk is available, the same menu offers **Tap to talk**.
 
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
+
+    If the connection drops or you close the browser while dictating in an existing chat, the Gateway can finish transcribing audio it already received. Reopen the same conversation in the same browser and account to recover the text into the composer. If the draft has changed, you can insert the recovered text without replacing your edits. Recovery never sends a message. The browser remembers the recording locally; if browser draft storage is unavailable or cleared, reopening cannot recover it. The Gateway can hold the finished text in memory for up to 30 minutes after transcription; it does not survive a Gateway restart. Cancelled and Incognito dictation are not restored this way.
 
   </Accordion>
   <Accordion title="Talk mode (browser realtime)">
@@ -1511,14 +1527,22 @@ the diagram. Diagram source cannot run scripts or click handlers, load external
 images, or add custom CSS to the Control UI.
 
 Renderer loading or timeout errors instead suggest reloading the dashboard and
-checking proxy authentication. The renderer runs in an isolated frame, so its
-`assets/pele.min-*.js` and `assets/frame-*.js` requests do not send `SameSite=Lax`
-or `SameSite=Strict` cookies. Behind a cookie-authenticated reverse proxy, those
-static asset URLs must be reachable without those cookies, including under any
-configured `gateway.controlUi.basePath`. Check the browser Network panel for
-blocked requests or redirects to a login page. Keep authentication on the
+checking proxy authentication. The dashboard page fetches the renderer's
+`assets/pele.min-*.js` and `assets/frame-*.js` itself, with the same cookies and
+transport as its other assets, including over OpenClaw ID remote access. It then
+runs them inside an isolated frame that makes no network requests. The Gateway's
+Content-Security-Policy allows exactly these two scripts by hash. Check the
+browser Network panel for those two requests being blocked or redirected to a
+login page, including under any configured `gateway.controlUi.basePath`, and
+reload after correcting the access rules.
+
+A custom `gateway.controlUi.root` or development server whose `index.html` does
+not declare the renderer script hashes loads these scripts from the isolated
+frame instead. Those requests do not send `SameSite=Lax` or `SameSite=Strict`
+cookies, so behind a cookie-authenticated reverse proxy the two static asset
+URLs must be reachable without those cookies. Keep authentication on the
 dashboard and Gateway APIs; any proxy exception should cover only these static
-renderer assets. Reload after correcting the asset access rules.
+renderer assets.
 
 ## Hosted embeds
 

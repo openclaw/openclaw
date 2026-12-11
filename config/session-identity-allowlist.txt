@@ -335,7 +335,7 @@ src/agents/embedded-agent-runner/run/compaction-runtime.ts	19
 src/agents/embedded-agent-runner/run/lane-controller.ts	2
 src/agents/embedded-agent-runner/run/model-setup.ts	7
 src/agents/embedded-agent-runner/run/permission-change.ts	1
-src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	17
+src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	14
 src/agents/embedded-agent-runner/run/provider-review-run.ts	1
 src/agents/embedded-agent-runner/run/run-attempt-dispatch.ts	2
 src/agents/embedded-agent-runner/run/run-settlement.ts	1
@@ -717,7 +717,6 @@ src/daemon/launchd-foreign-jobs.ts	1
 src/daemon/runtime-pin-state.ts	1
 src/daemon/schtasks-control.ts	2
 src/daemon/schtasks-install.ts	1
-src/daemon/schtasks-process.ts	1
 src/daemon/service-rebind.ts	2
 src/daemon/service-stage.ts	1
 src/gateway/agent-runtime-execution-lineage.ts	4
@@ -776,18 +775,16 @@ src/gateway/github-personal-publication.ts	8
 src/gateway/github-pr-workspace-preparation.ts	7
 src/gateway/github-publication-availability.ts	11
 src/gateway/github-publication-content.ts	2
-src/gateway/github-publication-coordinator-methods.ts	5
+src/gateway/github-publication-coordinator-methods.ts	2
 src/gateway/github-publication-defer.worker.ts	3
 src/gateway/github-publication-discovery.ts	4
-src/gateway/github-publication-git-index.ts	2
 src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
-src/gateway/github-publication-store.worker.ts	6
+src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
 src/gateway/github-publication-transcript.ts	6
-src/gateway/github-publication-workspace.ts	1
 src/gateway/github-publication-worktree-owner.ts	3
-src/gateway/github-publication.ts	3
+src/gateway/github-publication.ts	2
 src/gateway/github-repository-publication-workspace.ts	1
 src/gateway/github-repository-publication.kernel.ts	2
 src/gateway/github-repository-publication.ts	7
@@ -924,7 +921,6 @@ src/gateway/server-methods/sessions-delete.ts	19
 src/gateway/server-methods/sessions-dispatch.ts	2
 src/gateway/server-methods/sessions-fork-runtime-guard.ts	4
 src/gateway/server-methods/sessions-github.ts	2
-src/gateway/server-methods/sessions-goal-replace.ts	15
 src/gateway/server-methods/sessions-goal.ts	9
 src/gateway/server-methods/sessions-mutations.ts	18
 src/gateway/server-methods/sessions-patch-archive.ts	10
@@ -1196,7 +1192,7 @@ src/infra/deferred-plugin-session-source-recovery.worker.ts	1
 src/infra/deferred-plugin-session-verification.ts	1
 src/infra/device-pairing-node-state.ts	4
 src/infra/device-pairing-store-readonly.ts	2
-src/infra/device-pairing-token-policy.ts	3
+src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2

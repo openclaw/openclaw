@@ -143,7 +143,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       enabled: z.boolean().optional(),
       /**
        * Precompute a summary while an idle session's prompt cache is still warm and apply it
-       * only if the session returns after the cache expired. Default: false.
+       * only if the session returns after the cache expired. Default: true.
        */
       idle: z.boolean().optional(),
       /** Embedded OpenClaw keepRecentTokens budget used for cut-point selection. */

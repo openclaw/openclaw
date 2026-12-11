@@ -636,19 +636,6 @@ export function hasGitHubPublicationMessageFooter(
   return actual.length === expected.size && [...expected].every((line) => actual.includes(line));
 }
 
-export async function assertGitHubPublicationBranchRef(
-  branch: string,
-  run: (argv: string[]) => Promise<number>,
-): Promise<void> {
-  const code = await run(["git", "symbolic-ref", "--quiet", `refs/heads/${branch}`]);
-  if (code === 0) {
-    throw new Error("GitHub publication workspace branch ref became symbolic.");
-  }
-  if (code !== 1) {
-    throw new Error("GitHub publication workspace branch ref could not be verified.");
-  }
-}
-
 export function githubPublicationPushArgs(
   remote: string,
   headCommit: string,
@@ -681,11 +668,8 @@ export function githubPublicationRemoteHeadArgs(remote: string, branch: string):
   return [...GITHUB_CREDENTIAL_ARGS, "ls-remote", "--refs", remote, `refs/heads/${branch}`];
 }
 
-export function githubPublicationUpdateRefArgs(
-  branch: string,
-  commit: string,
-  previousHead: string,
-): string[] {
+/** Advances whatever HEAD names (a renamed branch or a detached HEAD), never a branch by name. */
+export function githubPublicationUpdateRefArgs(commit: string, previousHead: string): string[] {
   return [
     "git",
     "-c",
@@ -693,7 +677,7 @@ export function githubPublicationUpdateRefArgs(
     "-c",
     "core.fsmonitor=false",
     "update-ref",
-    `refs/heads/${branch}`,
+    "HEAD",
     commit,
     previousHead,
   ];

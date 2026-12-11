@@ -161,7 +161,7 @@ export function Agents(props: AgentsProps) {
           ? "agents.unpinFromSwitcher"
           : "agents.pinToSwitcher",
       )}
-      deleteDisabled={!props.access.canDeleteAgent}
+      deletingAgent={props.deletingAgent}
       onDelete={props.onDeleteAgent}
       showPhoneActions={phone()}
       createLabel={t("custodian.newAgent")}

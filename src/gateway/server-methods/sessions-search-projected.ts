@@ -111,11 +111,7 @@ export async function searchProjectedSessionTranscripts(params: {
       do {
         await projection.prepareSelection(selection);
         if (params.scope.search?.trim()) {
-          searchIdentities = await prepareSessionSearchIdentityNames(
-            projection,
-            params.scope,
-            true,
-          );
+          searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
         }
       } while (
         projection.needsSelectionPreparation(selection) ||

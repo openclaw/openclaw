@@ -4,12 +4,15 @@ import { syncBuiltinESMExports } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanupEmbeddedAttemptSessionPhase } from "../agents/embedded-agent-runner/run/attempt-session-settle.js";
 import { createEmbeddedAttemptDeferredLifecycleOwner } from "../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import * as databaseEngineContext from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import type { SqliteWorkerOperationSettlement } from "../infra/sqlite-worker-operation-settlement.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -27,7 +30,11 @@ import {
   loadSqliteTrajectoryRuntimeEvents,
   loadSqliteTrajectoryRuntimeEventRowsSync,
 } from "./runtime-store.sqlite.js";
-import { createTrajectoryEvent, trajectoryEventBytes } from "./runtime-store.test-support.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+  trajectoryEventBytes,
+} from "./runtime-store.test-support.js";
 import { createTrajectoryRuntimeRecorder } from "./runtime.js";
 
 // Real native writes run unchanged; tests control commit admission and result delivery.
@@ -190,7 +197,7 @@ function withTrajectoryState(
       agentId: "main",
       sessionId,
       sessionKey: `agent:main:${sessionId}`,
-      storePath: state.statePath("agents", "main", "agent.sqlite"),
+      storePath: state.statePath("agents", "main", "agent", "openclaw-agent.sqlite"),
     };
     await replaceSessionEntry(target, { sessionId, updatedAt: 1, ...initial });
     return run({ state, target });
@@ -222,7 +229,7 @@ async function createRecorder(
   target: Target,
   options: Pick<
     Parameters<typeof createTrajectoryRuntimeRecorder>[0],
-    "maxRuntimeFileBytes" | "assertCommitAllowed"
+    "maxRuntimeFileBytes" | "assertCommitAllowed" | "runId"
   > = {},
 ) {
   const recorder = await createTrajectoryRuntimeRecorder({
@@ -461,6 +468,103 @@ it("rolls back the successful attempt's diagnostic prefix with its terminal even
     },
     { activeWriterRunId: "trajectory-run" },
   );
+});
+
+it.each(["sqlite", "postgres"] as const)(
+  "uses a reloaded trajectory byte budget for an existing recorder’s durable sweep (%s policy)",
+  async (engine) => {
+    await withTrajectoryState("trajectory-budget", async ({ target }) => {
+      const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+      await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+      appendSqliteTrajectoryRuntimeEvents(history, [
+        createTrajectoryEvent({
+          type: "historical",
+          sessionId: history.sessionId,
+          ts: new Date().toISOString(),
+          payloadSize: 2048,
+        }),
+      ]);
+      expect(await eventTypes(history)).toEqual(["historical"]);
+
+      const selection = vi
+        .spyOn(databaseEngineContext, "getDatabaseEngineSelection")
+        .mockReturnValue({
+          effectiveEngines: resolveDatabaseFamilyEngines({
+            database: { families: { agent: { engine } } },
+          }),
+        });
+      const recorder = await createRecorder(target).finally(() => selection.mockRestore());
+      const cfg = {
+        session: {
+          maintenance: { trajectoryMaxBytes: "1kb", trajectoryArchiveGuard: engine === "postgres" },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      recorder.recordEvent("current");
+      await recorder.flush();
+      assert(retention.accepted);
+      await retention.accepted;
+      expect(await eventTypes(history)).toEqual([]);
+      expect(await eventTypes(target)).toEqual(["current"]);
+    });
+  },
+);
+
+it("protects old runs from rolling and global trim after enabling the guard on an existing recorder", async () => {
+  await withTrajectoryState("trajectory-reload-guard", async ({ target }) => {
+    const old = createTrajectoryEvent({
+      type: "session.ended",
+      runId: "older-run",
+      sessionId: target.sessionId,
+      ts: new Date(Date.now() - 16 * 86_400_000).toISOString(),
+      payloadSize: 800,
+    });
+    const cap = trajectoryEventBytes([old]) + 16;
+    const recorder = await createRecorder(target, { maxRuntimeFileBytes: cap, runId: "new-run" });
+    const database = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+    database.db
+      .prepare(
+        "INSERT INTO trajectory_runtime_events(session_id, seq, run_id, event_json, created_at) VALUES (?, 0, ?, ?, ?)",
+      )
+      .run(target.sessionId, old.runId ?? null, JSON.stringify(old), Date.parse(old.ts));
+    setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
+    recorder.recordEvent("current", { text: "x".repeat(440) });
+    await recorder.flush();
+    expect(await eventTypes(target)).toEqual(["session.ended", "current"]);
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(await eventTypes(target)).toEqual(["session.ended", "current"]);
+  });
+});
+
+it("does not delete from a global sweep planned before the guard reload", async () => {
+  await withTrajectoryState("trajectory-reload-sweep", async ({ target }) => {
+    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+    await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+    const database = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+    const old = createTrajectoryEvent({
+      sessionId: history.sessionId,
+      runId: "old-run",
+      type: "session.ended",
+      ts: new Date(Date.now() - 16 * 86_400_000).toISOString(),
+    });
+    database.db
+      .prepare(
+        "INSERT INTO trajectory_runtime_events(session_id, seq, run_id, event_json, created_at) VALUES (?, 0, ?, ?, ?)",
+      )
+      .run(history.sessionId, old.runId ?? null, JSON.stringify(old), Date.parse(old.ts));
+    const recorder = await createRecorder(target);
+    retention.beforeRead = async () => {
+      retention.beforeRead = undefined;
+      setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
+    };
+    recorder.recordEvent("current");
+    await recorder.flush();
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(retention.reads).toBe(1);
+    expect(await eventTypes(history)).toEqual(["session.ended"]);
+  });
 });
 
 it("settles retention during concurrent appends and worker session patches", async () => {
