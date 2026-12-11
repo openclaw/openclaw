@@ -497,6 +497,25 @@ it.each([
     "The Orchard committee met.",
   ],
   [
+    "It was on March 2, 2022 that the Orchard committee met.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+  ],
+  [
+    "It was on March 2, 2022 that the Orchard committee met.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+    false,
+  ],
+  [
+    "It was not on March 2, 2022 that the Orchard committee met.",
+    "2022-03-02",
+    undefined,
+    "The Orchard committee met.",
+  ],
+  [
     "March 2, 2022 was not when the Orchard committee met.",
     "2022-03-02",
     undefined,
@@ -511,10 +530,12 @@ it.each([
   ["The Orchard committee met on the last Friday of March 2022.", undefined, undefined],
 ] as const)(
   "retains the cited words and reports an unresolved date when needed: %s / %s",
-  async (quote, proposed, expected, shortened?: string) => {
+  async (quote, proposed, expected, shortened?: string, includeClause = true) => {
     const statement = shortened ?? quote;
     const { f, work, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
-    const excerpt = `A separate event took place on March 2, 2022.\n${quote}`;
+    const excerpt = includeClause
+      ? `A separate event took place on March 2, 2022.\n${quote}`
+      : quote;
     await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
     const [file] = (await check("workspace")).files;
     const input = {
@@ -526,7 +547,7 @@ it.each([
           {
             kind: "event",
             text: statement,
-            date_clause: quote,
+            ...(includeClause && { date_clause: quote }),
             ...(proposed && { occurred_at: proposed }),
           },
         ],

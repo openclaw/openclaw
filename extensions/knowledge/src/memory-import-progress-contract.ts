@@ -263,10 +263,15 @@ function dateMentions(text: string, calendar?: CalendarWords): DateMention[] {
   for (const match of text.matchAll(new RegExp(datePattern(calendar?.alternatives), "giu"))) {
     const g = match.groups!;
     const qualifier = g.qualifier?.toLowerCase();
-    if (qualifier === "after" || qualifier === "before") {
+    const preceding = text.slice(0, match.index);
+    if (
+      qualifier === "after" ||
+      qualifier === "before" ||
+      /(?:\b(?:not|never)|n['’]t)\s*$/iu.test(preceding)
+    ) {
       continue;
     }
-    const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
+    const prefix = preceding + (g.qualifier ?? "");
     const role = (["due_at", "valid_from", "expires_at"] as const).find((key) =>
       dateRoles[key].test(prefix),
     );
@@ -332,6 +337,8 @@ function validClaimDate(field: ClaimDateField, value: unknown, kind: unknown): v
   );
 }
 
+const separatesEvents =
+  /[,;\n|]|\b(?:and|or|but|whereas|while|although|unless|if|before|after|not|never)\b|n['’]t\b/iu;
 const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 function workspaceDateEvidence(
@@ -345,6 +352,27 @@ function workspaceDateEvidence(
   const assertion = eventWords(statement, body);
   const literalEvent =
     assertion && (" " + words(clause ?? excerpt) + " ").includes(" " + assertion + " ");
+  const separator = String.raw`[\s,.;:!?|]`;
+  const eventPattern = assertion
+    .split(" ")
+    .map(escapeRegExp)
+    .join(separator + "+");
+  const sourceAssertion = new RegExp(`(?<=^|${separator})${eventPattern}(?=$|${separator})`, "gu");
+  function binds(side: string, dateFirst: boolean) {
+    const text = side.normalize("NFKC").toLowerCase();
+    for (const match of text.matchAll(sourceAssertion)) {
+      const gap = dateFirst
+        ? text.slice(0, match.index).trimStart().replace(/^,/u, "")
+        : text
+            .slice(match.index + match[0].length)
+            .trimEnd()
+            .replace(/,$/u, "");
+      if (!words(gap) || (!separatesEvents.test(gap) && !dateMentions(gap, calendar).length)) {
+        return true;
+      }
+    }
+    return false;
+  }
   const spans: { start: number; end: number }[] = [];
   const sentences = sentenceBoundaries.segment(excerpt);
   if (clause) {
@@ -395,19 +423,12 @@ function workspaceDateEvidence(
         event === assertion ||
         local.some((date) => {
           const sentence = sentences.containing(date.start)!;
-          const before = words(excerpt.slice(Math.max(start, sentence.index), date.start));
-          const after = words(
-            excerpt.slice(date.end, Math.min(end, sentence.index + sentence.segment.length)),
-          );
           return (
-            (" " + before).endsWith(" " + assertion) ||
-            (after + " ").startsWith(assertion + " ") ||
-            (field === "occurred_at" &&
-              date.start === sentence.index &&
-              after.replace(
-                /^(?:is|was) (?:when |the (?:day|date) (?:when |that |on which )?)/u,
-                "",
-              ) === assertion)
+            binds(excerpt.slice(Math.max(start, sentence.index), date.start), false) ||
+            binds(
+              excerpt.slice(date.end, Math.min(end, sentence.index + sentence.segment.length)),
+              true,
+            )
           );
         });
       if (bound) {

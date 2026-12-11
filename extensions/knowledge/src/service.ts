@@ -569,7 +569,7 @@ export function createKnowledgeService(
                   hasMemorySourceSelection(selection)
                 ) {
                   throw new Error(
-                    `Cannot complete ${path} without a source outcome. Use the displayed passage to save its facts or supply a specific reason for finding none.`,
+                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
                 for (const [index, claim] of (learning ?? []).entries()) {
