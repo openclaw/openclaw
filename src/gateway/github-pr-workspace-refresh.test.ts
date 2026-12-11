@@ -212,7 +212,7 @@ describe("imported PR source refresh", () => {
     },
   );
   // GitHub serves the session's earlier publication as a PR authored by its managed publisher.
-  async function ownBotPublishedPr(linked = true, fork = false) {
+  async function ownBotPublishedPr(linked: boolean, fork = false) {
     const f = await fixture({ priorPublication: true, linked, fork });
     const published = f.priorPublication;
     if (published?.status !== "published") {
@@ -229,6 +229,55 @@ describe("imported PR source refresh", () => {
     f.pr.head.sha = f.branch.commit.sha = published.headCommit;
     return { f, published, upstreamGit };
   }
+  it.each([
+    { row: "own publication, no linked account", allowed: true },
+    { row: "other PR, linked reader", allowed: false },
+    { row: "other PR, linked writer", allowed: true },
+    { row: "own private publication, no linked reader", allowed: false },
+  ])("decides every PR action the same way: $row", async ({ row, allowed }) => {
+    const own = row.startsWith("own");
+    const f = own ? (await ownBotPublishedPr(false)).f : await fixture();
+    if (!own) {
+      f.pr.user = { id: 999, login: "someone" };
+    }
+    Object.assign(f.pr, {
+      node_id: "PR_node",
+      mergeable: true,
+      mergeable_state: "clean",
+      title: "Existing PR",
+      body: null,
+      merge_commit_sha: null,
+    });
+    f.pr.base.repo.private = row.includes("private");
+    if (row.endsWith("writer")) {
+      overrideCommands((argv) =>
+        argv.at(-1) === "repos/openclaw/openclaw/collaborators/contributor/permission"
+          ? commandResult(JSON.stringify({ permission: "write", user: { id: 101 } }))
+          : undefined,
+      );
+    }
+    const results: PromiseSettledResult<unknown>[] = [];
+    for (const action of ["inspect_pr", "edit", "rebase"]) {
+      results.push(...(await Promise.allSettled([f.invoke({ action })])));
+    }
+    if (allowed) {
+      expect(
+        results.map((result) => (result.status === "fulfilled" ? "ok" : String(result.reason))),
+      ).toEqual(["ok", "ok", "ok"]);
+      expect(results[2]).toMatchObject({
+        value: { status: "inspected", headCommit: f.pr.head.sha },
+      });
+    } else {
+      const message = row.includes("private") ? "could not be verified as yours" : "write access";
+      for (const result of results) {
+        expect(result).toMatchObject({
+          status: "rejected",
+          reason: { message: expect.stringContaining(message) },
+        });
+      }
+    }
+    expect(f.writes).toEqual([]);
+  });
   it.each([false, true])(
     "refreshes the live target when PR metadata stays stale (own publication=%s)",
     async (ownPublication) => {
@@ -303,7 +352,7 @@ describe("imported PR source refresh", () => {
       );
     });
     await expect(f.invoke()).rejects.toThrow(
-      "no linked account was verified as a contributor to this publisher's PR. Continue in the original publication conversation or ask a full-write maintainer to assist.",
+      "no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
     );
     expect(f.readSession().worktree?.githubPullRequest).toBeUndefined();
     expect(f.writes).toEqual([]);
@@ -395,7 +444,7 @@ describe("imported PR source refresh", () => {
     },
   );
   // A maintainer appends to the PR branch outside the session, which holds an unpublished fix.
-  async function advancedOwnBotPublishedPr(linked = true) {
+  async function advancedOwnBotPublishedPr(linked: boolean) {
     const own = await ownBotPublishedPr(linked);
     const { f, published, upstreamGit } = own;
     await upstreamGit("checkout", published.branch);

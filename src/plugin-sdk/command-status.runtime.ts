@@ -154,6 +154,7 @@ export async function resolveDirectStatusReplyForSessionCore(
     contextTokens: statusEntry?.contextTokens ?? 0,
     thinkingCatalog,
     resolvedThinkLevel: currentThinkLevel,
+    thinkingExplicit: statusEntry?.thinkingLevel !== undefined,
     resolvedFastMode: currentFastMode,
     resolvedVerboseLevel: currentVerboseLevel ?? "off",
     resolvedReasoningLevel,

@@ -9,10 +9,10 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readConfiguredLogTail } from "../logging/log-tail.js";
-import { testApi as loggerTest } from "../logging/logger.test-support.js";
+import { flushLogger } from "../logging/logger.js";
 import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
@@ -199,7 +199,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
       gateway.client.request<{ reply: string }>("openclaw.chat", { sessionId, message: "yes" }),
     );
     stage("setup-replied");
-    await loggerTest.flushFileLogQueueForTests();
+    await flushLogger();
     const reloadLogs = await readConfiguredLogTail({ limit: 100, maxBytes: 128 * 1024 }, (line) =>
       /reload|plugin|config/i.test(line),
     );

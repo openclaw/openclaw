@@ -17,7 +17,8 @@ import {
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
 import { seedPluginStateEntriesForTests } from "../plugin-state/plugin-state-store.test-helpers.js";
-import type { PluginDoctorStateMigration } from "../plugins/doctor-contract-registry.js";
+import type { PluginDoctorStateMigration } from "../plugins/doctor-contract-module.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 
 const note = vi.hoisted(() => vi.fn());
@@ -25,7 +26,7 @@ const note = vi.hoisted(() => vi.fn());
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
   const { loadBundledPluginFacade } =
     await import("../test-utils/bundled-plugin-public-surface.js");
   const { stateMigrations } = await loadBundledPluginFacade<{
@@ -33,8 +34,12 @@ vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
   }>({ pluginId: "codex", artifactBasename: "doctor-contract-api.js" });
   return {
     ...actual,
-    listPluginDoctorStateMigrationEntries: () =>
-      stateMigrations.map((migration) => ({ pluginId: "codex", migration })),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? stateMigrations.map((migration) => ({ pluginId: "codex", migration }))
+        : actual.readPluginDoctorContracts(params),
   };
 });
 

@@ -104,8 +104,11 @@ export function createDiscordVoiceTestHelpers(updateVoiceStateMock: ReturnType<t
             ? voicePlugin()
             : undefined,
       ),
-      fetchMember: vi.fn() as Mock,
-      fetchUser: vi.fn() as Mock,
+      fetchMember: vi.fn(async (_guildId: string, userId: string) => ({
+        user: { id: userId, username: userId },
+        roles: [],
+      })) as Mock,
+      fetchUser: vi.fn(async (userId: string) => ({ id: userId, username: userId })) as Mock,
     };
   };
 

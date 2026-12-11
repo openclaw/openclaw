@@ -23,7 +23,6 @@ import type {
   CommandHandlerResult,
   HandleCommandsParams,
 } from "./commands-types.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const DEFAULT_LEARN_REQUEST = "Save the reusable workflow from what we just did as a skill.";
 const DEFAULT_MEMORY_LEARN_REQUEST = "Learn what is worth keeping from what we just did.";
@@ -140,7 +139,7 @@ async function resolveActiveContributors(
   const runtimeAllows = (name: string) =>
     toolsAllow === undefined || isToolAllowedByPolicyName(name, { allow: toolsAllow });
 
-  const policySessionKey = resolveRuntimePolicySessionKey(params);
+  const policySessionKey = params.runtimePolicySessionKey;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -243,9 +242,6 @@ async function runSubcommand(
     config: params.cfg,
     agentId: params.agentId,
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-    ...(params.command.assertOwnerCurrent
-      ? { assertOwnerCurrent: params.command.assertOwnerCurrent }
-      : {}),
   });
   if ("prompt" in result) {
     applyCommandTextToParams(params, result.prompt);

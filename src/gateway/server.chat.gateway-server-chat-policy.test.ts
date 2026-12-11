@@ -268,7 +268,7 @@ test("chat.send /reset on an idle session finishes post-commit cleanup and recor
       expect(
         stored?.messages?.filter((message) => message.role === "user"),
         `Reset input persistence failures: ${JSON.stringify(persistenceFailures)}`,
-      ).toMatchObject([{ content: "/reset" }]);
+      ).toMatchObject([{ content: [{ type: "text", text: "/reset" }] }]);
     });
   } finally {
     persistence.mockRestore();

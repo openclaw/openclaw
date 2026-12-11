@@ -1,11 +1,14 @@
 /** One-shot import of legacy Cron history into the released task_runs table. */
 import type { DatabaseSync } from "node:sqlite";
-import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core";
+import { safeParseJson } from "@openclaw/normalization-core";
 import {
   cronRunLogEntryToDetail,
   cronRunStorageStatus,
   parseCronRunLogEntryObject,
 } from "../cron/run-history-detail.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
+import { jsonPathValue, jsonType, jsonValid } from "./database-engine/json-values.js";
+import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { coerceRequiredSqliteNumber, normalizeSqliteNumber } from "./sqlite-number.js";
 import { hasLegacyCronRunLogs } from "./state-legacy-cron-presence.js";
 
@@ -42,7 +45,7 @@ type LegacyCronRunLogRow = {
 type MirroredTask = {
   source_id: string | null;
   ended_at: number | bigint | null;
-  detail_json: string | null;
+  run_id: unknown;
 };
 
 type MirroredIdentity = { endedAt: number | null; runId?: string };
@@ -55,23 +58,54 @@ type CronRunLogTaskImportResult = {
 };
 
 function collectMirroredTasks(db: DatabaseSync): Map<string, MirroredIdentity[]> {
-  const rows = db
-    .prepare(
-      `SELECT source_id, ended_at, detail_json
-       FROM task_runs
-       WHERE runtime = 'cron' AND source_id IS NOT NULL AND detail_json IS NOT NULL`,
+  const query = getNodeSqliteKysely<Pick<DB, "task_runs">>(db);
+  const safeTaskRuns = query
+    .selectFrom("task_runs")
+    .select(["runtime", "source_id", "ended_at"])
+    .select((eb) =>
+      eb
+        .case()
+        .when(jsonValid(db, eb.ref("detail_json")))
+        .then(eb.ref("detail_json"))
+        .else(eb.val(null))
+        .end()
+        .as("safe_detail_json"),
     )
-    .all() as MirroredTask[];
+    .as("safe_task_runs");
+  const rows = iterateSqliteQuerySync<MirroredTask>(
+    db,
+    query
+      .selectFrom(safeTaskRuns)
+      .select((eb) => [
+        "source_id",
+        "ended_at",
+        jsonPathValue(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.runId")).as(
+          "run_id",
+        ),
+      ])
+      .where("runtime", "=", "cron")
+      .where("source_id", "is not", null)
+      .where("safe_detail_json", "is not", null)
+      .where((eb) =>
+        eb(jsonType(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.kind")), "=", "text"),
+      )
+      .where((eb) =>
+        eb(
+          jsonPathValue(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.kind")),
+          "=",
+          "cron-run",
+        ),
+      ),
+  );
   const bySource = new Map<string, MirroredIdentity[]>();
   for (const row of rows) {
-    const detail = row.detail_json ? safeParseJsonRecord(row.detail_json) : undefined;
-    if (!row.source_id || detail?.kind !== "cron-run") {
+    if (!row.source_id) {
       continue;
     }
     const identities = bySource.get(row.source_id) ?? [];
     identities.push({
       endedAt: normalizeSqliteNumber(row.ended_at) ?? null,
-      ...(typeof detail.runId === "string" && detail.runId ? { runId: detail.runId } : {}),
+      ...(typeof row.run_id === "string" && row.run_id ? { runId: row.run_id } : {}),
     });
     bySource.set(row.source_id, identities);
   }

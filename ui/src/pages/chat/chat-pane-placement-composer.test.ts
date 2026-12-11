@@ -93,7 +93,7 @@ it.each([
 });
 
 it.each([
-  ["local", "This repository needs a device", "Choose device…"],
+  ["local", "This session needs a device", "Choose device…"],
   ["failed", "Couldn’t continue this session", "Stop cloud device…"],
 ] as const)("offers the matching composer action for %s placement", (state, title, actionLabel) => {
   const onRecover = vi.fn();
@@ -121,10 +121,15 @@ it.each([
   expect(state === "failed" ? onReclaim : onRecover).toHaveBeenCalledOnce();
 });
 
-it("requires recovery authority even when a failed worker retains its profile", () => {
+it("explains a pre-start placement failure without offering recovery", () => {
   const row = placementSession("failed", undefined, { profileId: "coding" });
 
-  expect(presentation(row).blocksSend).toBe(true);
+  expect(presentation(row)).toMatchObject({
+    state: { kind: "failed" },
+    blocksSend: true,
+    disabledBanner: undefined,
+    failedUnavailableMessage: "This session can’t accept messages.",
+  });
 });
 
 it("projects local restart work ahead of the stale failed placement", () => {

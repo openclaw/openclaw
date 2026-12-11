@@ -103,3 +103,43 @@ it("preserves child connections and follows only the current provider through re
   await h.focus();
   await expectText("Replacement gateway");
 });
+
+it("shows late progress for a focused session outside the sidebar list", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const h = createHovercard({ sessionKey: key, browser: true, holdProgress: true });
+  h.provider.lookupSidebarRow = null;
+  mountedProviders.push(h.provider);
+  await h.mount();
+  h.trigger.focus();
+  await drainTurn();
+  expect(portal()).toBeNull();
+  await h.releaseProgress();
+  await expectText("research progress");
+  expect(document.activeElement).toBe(h.trigger);
+});
+
+it("opens a person's activity from the portaled session preview", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const h = fixture("Original gateway");
+  const navigate = vi.fn();
+  Object.assign(h.provider.context!, { navigate });
+  h.updateRow({
+    createdActor: {
+      type: "human",
+      id: "alice",
+      identity: { type: "profile", id: "alice" },
+      label: "Alice",
+    },
+  });
+  await h.mount();
+  await h.focus();
+  await expectText("Alice");
+  const link = portal()!.querySelector<HTMLAnchorElement>("a.person-activity-link")!;
+  link.href = "#native-fallback";
+  link.click();
+  expect(navigate).toHaveBeenCalledWith(
+    "activity",
+    expect.objectContaining({ pathname: "/activity/alice" }),
+  );
+  expect(portal()).toBeNull();
+});

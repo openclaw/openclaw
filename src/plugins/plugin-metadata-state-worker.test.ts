@@ -10,12 +10,16 @@ import {
   resolveConfigWidePluginMetadataSnapshot,
   resolveConfigWidePluginMetadataSnapshotAsync,
 } from "../config/io.plugin-metadata.js";
+import { defaultPayload } from "../infra/gateway-state-owner-record.js";
+import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
+import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
 import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { migrateLegacyConfigMachineState } from "../infra/state-migrations.config-machine-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import * as machineState from "../state/config-machine-state.js";
 import { StateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -313,6 +317,34 @@ it("preserves database-family bytes during ambient artifact-preserving async ins
   await withoutMainThreadSql(() => withArtifactPreservingStateReads(inspect));
   await closeOpenClawStateDatabaseAsync();
   expect(familyHashes(databasePath)).toEqual(before);
+});
+
+it("reads newly committed plugin metadata in the owning Gateway without a startup inspection", async () => {
+  const env = environment();
+  const databasePath = await seed(env, index());
+  const owner = acquireGatewayStateOwner({
+    databasePath,
+    payload: { ...defaultPayload(databasePath), role: "gateway" },
+  });
+  const inspection = vi.spyOn(sqliteInspection, "runSqliteReadOnlyOperation");
+  try {
+    for (const message of ["first commit", "second commit"]) {
+      writeConfigMachineState(
+        "plugins.installedIndex",
+        { revision: 1, index: index(message) },
+        { env },
+      );
+      await withoutMainThreadSql(async () => {
+        const loaded = await withLiveStateReads(() =>
+          withPluginCache(createPluginCache(), () => readPersistedInstalledPluginIndex({ env })),
+        );
+        expect(loaded?.diagnostics).toEqual([{ level: "warn", message }]);
+      });
+    }
+    expect(inspection).not.toHaveBeenCalled();
+  } finally {
+    owner.release();
+  }
 });
 
 it("reads committed live startup metadata without space for a database snapshot", async () => {

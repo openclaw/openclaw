@@ -51,6 +51,7 @@ import {
   type RemoveWorktreeParams,
 } from "./removal.js";
 import {
+  resolveRegisteredRepository,
   resolveRepository,
   resolveRepositoryIdentity,
   type ResolvedRepository,
@@ -84,12 +85,9 @@ import {
   withWorktreeSources,
   type RepositoryCreationParams,
 } from "./service-preparation.js";
-import {
-  exactStateRetirementSchema,
-  type ExactStateRetirement,
-} from "./snapshot-exact-state-contract.js";
+import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
-import { restoreManagedWorktreeSnapshot } from "./snapshot-restore.js";
+import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
 import { collectWorktreeTemplates } from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
@@ -167,7 +165,7 @@ export class ManagedWorktreeService {
         { ...params, env: this.env, id: `prewarm:${request.template.cacheKey}` },
         (guard) =>
           withWorktreeSources(this.env, async (retainRepository) => {
-            const repository = await resolveRepository(request.template.repoRoot);
+            const repository = await resolveRegisteredRepository(request.template.repoRoot);
             if (repository.commonDir !== request.template.commonDir) {
               return;
             }
@@ -394,8 +392,11 @@ export class ManagedWorktreeService {
       if (collision.state === "pending" && worktreeOwnerMatches(collision.record, params)) {
         throw new WorktreePendingContentionError(collision.record.id);
       }
+      const conflict = params.gitInventory.branches.has(`refs/heads/${collision.record.branch}`)
+        ? `branch already exists: ${collision.record.branch}. `
+        : "";
       throw new Error(
-        `Interrupted worktree creation retained at ${collision.record.path}; inspect its Git registration and choose an unused name before retrying.`,
+        `${conflict}Interrupted worktree creation retained at ${collision.record.path}; inspect its Git registration and choose an unused name before retrying.`,
       );
     }
     const suppliedName = params.name === undefined ? undefined : validateName(params.name);
@@ -743,7 +744,7 @@ export class ManagedWorktreeService {
   }
 
   async restore(
-    params: { id: string; recoverExactState?: ExactStateRetirement } & WorktreeMutationGuard,
+    params: WorktreeRestoreRequest & WorktreeMutationGuard,
   ): Promise<ManagedWorktreeRecord> {
     return await withWorktreeRunEnd(this.env, async () => {
       return await withWorktreeMutationLease({ ...params, env: this.env }, async (guard) => {
@@ -766,7 +767,10 @@ export class ManagedWorktreeService {
     });
   }
 
-  async removeIfLossless(id: string, guard: WorktreeMutationGuard = {}): Promise<boolean> {
+  async removeIfLossless(
+    id: string,
+    guard: WorktreeMutationGuard & Pick<RemoveWorktreeParams, "onRemovalRecorded"> = {},
+  ): Promise<boolean> {
     return withWorktreeRunEnd(this.env, async () => {
       guard.signal?.throwIfAborted();
       guard.commitGuard?.();
@@ -940,4 +944,3 @@ export type {
   ManagedWorktreeRecord,
   RemoveManagedWorktreeResult,
 } from "./types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

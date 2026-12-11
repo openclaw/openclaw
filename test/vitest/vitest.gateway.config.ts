@@ -10,6 +10,7 @@ import {
 // Vitest gateway config wires the gateway test shard.
 import { createProjectShardVitestConfig } from "./vitest.project-shard-config.ts";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
+import { createUnitFastIsolatedVitestConfig } from "./vitest.unit-fast-isolated.config.ts";
 
 const gatewayProjectConfigs = [
   "test/vitest/vitest.gateway-database-workers.config.ts",
@@ -40,8 +41,24 @@ export function createGatewayProjectShardVitestConfig(
   env: Record<string, string | undefined> = process.env,
 ) {
   const aggregate = createProjectShardVitestConfig(gatewayProjectConfigs);
+  const isolated = createUnitFastIsolatedVitestConfig(env);
+  const isolatedProject = {
+    ...isolated,
+    extends: false as const,
+    test: {
+      ...isolated.test,
+      name: "gateway-unit-fast-isolated",
+      include: isolated.test.include.filter((file) => file.startsWith("src/gateway/")),
+    },
+  };
   if (env.OPENCLAW_GATEWAY_PROJECT_SHARDS !== "0") {
-    return aggregate;
+    return defineConfig({
+      ...aggregate,
+      test: {
+        ...aggregate.test,
+        projects: [...aggregate.test.projects, isolatedProject],
+      },
+    });
   }
   const ordinary = createGatewayVitestConfig(env);
   return defineConfig({
@@ -56,6 +73,7 @@ export function createGatewayProjectShardVitestConfig(
           test: { ...ordinary.test, pool: "forks" },
         },
         { ...createGatewayDatabaseWorkersVitestConfig(env), extends: false },
+        isolatedProject,
       ],
     },
   });

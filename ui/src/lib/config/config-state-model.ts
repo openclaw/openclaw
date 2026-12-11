@@ -16,8 +16,18 @@ export type ConfigAutoSaveStatus =
   | "deferred"
   | "rejected"
   | "error"
+  /** The field reported an unacknowledged write; only recovery controls remain. */
+  | "unconfirmed"
   | "conflict"
   | "paused";
+
+export type ConfigSaveFailureStatus = "error" | "rejected" | "recovery" | "deferred";
+
+export function isConfigSaveFailureStatus(
+  state: string | undefined,
+): state is ConfigSaveFailureStatus {
+  return state === "error" || state === "rejected" || state === "recovery" || state === "deferred";
+}
 
 type RuntimeConfigGatewaySnapshot = {
   client: GatewayBrowserClient | null;
@@ -41,6 +51,7 @@ export function createInitialConfigState(
     connected: snapshot?.phase === "connected",
     applySessionKey: snapshot?.sessionKey ?? "main",
     configLoading: false,
+    configReadFailed: false,
     configRaw: "{\n}\n",
     configRawOriginal: "",
     configRawOriginalParsed: initialConfigValue<Record<string, unknown> | null>(null),
@@ -220,13 +231,13 @@ export function currentConfigObject(
     : null;
 }
 
+export function currentSavedConfig(state: RuntimeConfigState): Record<string, unknown> | null {
+  return !staleConfigSnapshots.has(state) ? asConfigRecord(state.configSnapshot?.config) : null;
+}
+
 /** Read-only display facts cannot become an editor's base or write revision. */
 export function currentDisplayConfig(state: RuntimeConfigState): Record<string, unknown> | null {
-  return (
-    (!staleConfigSnapshots.has(state) ? asConfigRecord(state.configSnapshot?.config) : null) ??
-    state.bootstrapConfig ??
-    null
-  );
+  return currentSavedConfig(state) ?? state.bootstrapConfig ?? null;
 }
 
 export function currentDisplayRuntimeConfig(

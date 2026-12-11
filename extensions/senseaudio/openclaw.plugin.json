@@ -1,6 +1,9 @@
 {
   "id": "senseaudio",
   "categories": ["voice"],
+  "providerNames": {
+    "senseaudio": "SenseAudio"
+  },
   "activation": {
     "onStartup": false
   },

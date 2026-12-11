@@ -131,11 +131,9 @@ async function expectRestartWaiting(fixture: ReturnType<typeof startFixture>, at
   );
 }
 
-function readStabilityBundle(fixture: ReturnType<typeof startFixture>, reason?: string) {
+function readStabilityBundle(fixture: ReturnType<typeof startFixture>, reason: string) {
   const directory = path.join(fixture.stateDir, "logs", "stability");
-  const files = fs
-    .readdirSync(directory)
-    .filter((file) => !reason || file.endsWith(`-${reason}.json`));
+  const files = fs.readdirSync(directory).filter((file) => file.endsWith(`-${reason}.json`));
   expect(files).toHaveLength(1);
   return JSON.parse(fs.readFileSync(path.join(directory, files[0]!), "utf8"));
 }
@@ -210,6 +208,14 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
     }
   });
 
+  posixIt("closes the serving Gateway on terminal hangup", async () => {
+    const fixture = startFixture();
+    await fixture.waitForOutput("ready:1");
+    expect(fixture.child.kill("SIGHUP")).toBe(true);
+    expect(await fixture.closed, fixture.output()).toEqual([0, null]);
+    expect(fixture.output()).toContain("natural-exit");
+  });
+
   posixIt("releases process ownership when initial startup rejects", async () => {
     const fixture = startFixture(true);
     expect(await fixture.closed, fixture.output()).toEqual([1, null]);
@@ -244,7 +250,7 @@ const startupStopScript = `
 describe("gateway run stop before the run loop owns signals", { timeout: 60_000 }, () => {
   const posixIt = process.platform === "win32" ? it.skip : it;
 
-  posixIt.each(["SIGTERM", "SIGINT"] as const)(
+  posixIt.each(["SIGTERM", "SIGINT", "SIGHUP"] as const)(
     "releases startup custody and exits with the %s status",
     async (signal) => {
       const directory = fixtures.make("openclaw-startup-stop-");
@@ -294,7 +300,7 @@ describe("gateway run stop before the run loop owns signals", { timeout: 60_000 
       child.stdin.end("continue\n");
       const exit = await tracked.closed;
       expect({ exit, heldLocks: heldLocks() }, output()).toEqual({
-        exit: [signal === "SIGINT" ? 130 : 143, null],
+        exit: [{ SIGTERM: 143, SIGINT: 130, SIGHUP: 129 }[signal], null],
         heldLocks: [],
       });
       expect(output()).not.toContain("gateway startup continued after a stop");
