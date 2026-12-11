@@ -4,7 +4,6 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
-import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -151,21 +150,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       thinking: {
         ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),
         runtimeSessionEntry,
-        loadCatalog: async (provider, model, agentRuntime) => {
-          const { loadProviderScopedThinkingCatalog } =
-            await import("../../agents/model-catalog.runtime.js");
-          return normalizeThinkingCatalogProviders(
-            await loadProviderScopedThinkingCatalog({
-              config: params.runtimeConfig,
-              provider,
-              model,
-              agentRuntime,
-              agentId: queuedRun.agentId,
-              agentDir: queuedRun.agentDir,
-              workspaceDir: queuedRun.workspaceDir,
-            }),
-          );
-        },
       },
       identity: {
         runId: params.runId,

@@ -5,7 +5,12 @@ import {
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
-import type { PreparedModelThinkingCapability } from "../../agents/model-catalog-lookup.js";
+import {
+  findModelInCatalog,
+  prepareModelRunCapabilities,
+  type PreparedModelThinkingCapability,
+} from "../../agents/model-catalog-lookup.js";
+import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
@@ -436,7 +441,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
   hasRepliedRef: { value: boolean } | undefined;
   provider: string;
   model: string;
-  modelThinkingCapability?: PreparedModelThinkingCapability;
+  agentRuntime?: string;
   runId: string;
   promptCacheKey?: string;
   allowTransientCooldownProbe?: boolean;
@@ -450,6 +455,30 @@ export async function buildEmbeddedRunExecutionParams(params: {
   const scheduledToolPolicy = resolveReplyScheduledToolPolicy(params.run);
   const { modelFallbackAvailability, fallbacksOverride: modelFallbacksOverride } =
     resolveModelFallbackOptions(params.run);
+  let modelThinkingCapability: PreparedModelThinkingCapability | undefined;
+  if (params.agentRuntime) {
+    // Keep the lifecycle-owned catalog module lazy until this turn has a selected runtime.
+    const { loadProviderScopedThinkingCatalog } =
+      await import("../../agents/model-catalog.runtime.js");
+    const observedCatalog = normalizeThinkingCatalogProviders(
+      await loadProviderScopedThinkingCatalog({
+        config,
+        provider: params.provider,
+        model: params.model,
+        agentRuntime: params.agentRuntime,
+        agentId: params.run.agentId,
+        agentDir: params.run.agentDir,
+        workspaceDir: params.run.workspaceDir,
+      }),
+    );
+    const thinkingCatalog = findModelInCatalog(observedCatalog, params.provider, params.model)
+      ? observedCatalog
+      : params.run.thinkingCatalog;
+    modelThinkingCapability = prepareModelRunCapabilities(
+      [thinkingCatalog, []],
+      [params.provider, params.model, params.agentRuntime],
+    ).modelThinkingCapability;
+  }
   const enforceFinalTag =
     !params.run.skipProviderRuntimeHints &&
     (params.run.enforceFinalTag ||
@@ -492,9 +521,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     provider: params.provider,
     model: params.model,
     modelHasVision,
-    ...(params.modelThinkingCapability
-      ? { modelThinkingCapability: params.modelThinkingCapability }
-      : {}),
+    ...(modelThinkingCapability ? { modelThinkingCapability } : {}),
     requestedRouteResolution: "resolved" as const,
     modelSelectionLocked: params.run.modelSelectionLocked,
     modelFallbackAvailability,
