@@ -910,10 +910,15 @@ export function register(api) {
         await install(npmInstall("sha512-invalidation", "2026-10-20T00:00:00.000Z"));
         const inventory = publish();
         const prepareArtifact = preparation.preparePluginGenerationArtifact;
+        const realDisposals = new Map<object, () => Promise<void>>();
         const prepare = vi
           .spyOn(preparation, "preparePluginGenerationArtifact")
           .mockImplementation(async (...args) => {
             const prepared = await prepareArtifact(...args);
+            realDisposals.set(
+              prepared.artifact,
+              prepared.artifact.disposeAsync.bind(prepared.artifact),
+            );
             vi.spyOn(prepared.artifact, "disposeAsync");
             return prepared;
           });
@@ -956,6 +961,36 @@ export function register(api) {
         await fresh.release();
         await retirePluginCache(inventory);
         expect(oldArtifact.disposeAsync).toHaveBeenCalledTimes(1);
+
+        const successor = publish();
+        const prepared = prepare.mock.results.length;
+        const main = await inspect("main");
+        const neighbor = await inspect("research");
+        expect(prepare).toHaveBeenCalledTimes(prepared + 2);
+        const [failing, drained] = await Promise.all(
+          prepare.mock.results.slice(prepared).map(async (result) => (await result.value).artifact),
+        );
+        vi.mocked(failing!.disposeAsync).mockImplementationOnce(async () => {
+          await realDisposals.get(failing!)!();
+          throw new Error("fixture disposal failed");
+        });
+        await main.release();
+        await neighbor.release();
+        const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+        try {
+          invalidatePluginCacheMetadata(successor);
+          await settlePluginNativeAdmissions(successor);
+          expect(emitWarning).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("fixture disposal failed"),
+          );
+        } finally {
+          emitWarning.mockRestore();
+        }
+        expect(failing!.disposeAsync).toHaveBeenCalledTimes(1);
+        expect(drained!.disposeAsync).toHaveBeenCalledTimes(1);
+        await retirePluginCache(successor);
+        expect(failing!.disposeAsync).toHaveBeenCalledTimes(1);
+        expect(drained!.disposeAsync).toHaveBeenCalledTimes(1);
       },
     );
   }, 120_000);

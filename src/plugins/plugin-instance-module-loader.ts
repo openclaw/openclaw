@@ -94,8 +94,24 @@ function inspectionModulesFor(retention: InspectionNativeEsmRetention) {
     const disposeTargets = async (
       targets: Array<{ builds: SourceBuilds; artifact?: PluginGenerationArtifact }>,
     ) => {
+      const errors: unknown[] = [];
       for (const target of targets) {
-        await disposeModuleSources(target.builds, target.artifact);
+        try {
+          await disposeModuleSources(target.builds, target.artifact);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(
+          errors,
+          errors
+            .map((error) => (error instanceof Error ? error.message : String(error)))
+            .join("; "),
+        );
       }
     };
     retention.disposeIdle = () => {

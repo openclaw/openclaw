@@ -511,7 +511,9 @@ function evictIdleUnindexedReceipts(state: AdmissionState): NativeSnapshot[] {
 
 function trackBackgroundPromise(state: AdmissionState, promise: Promise<void>): Promise<void> {
   const tracked = promise
-    .catch(() => {})
+    .catch((error: unknown) => {
+      process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
+    })
     .finally(() => {
       state.retiring.delete(tracked);
     });
@@ -537,20 +539,23 @@ function trackScopeRetirement(cache: PluginCache | undefined, promise: Promise<v
 function disposeAdmissionState(state: AdmissionState): Promise<void> {
   return (state.disposal ??= (async () => {
     await Promise.all(state.pending);
-    await state.inspectionNativeEsm?.dispose?.();
-    await settlePendingPublications(state);
-    for (const release of state.pins.values()) {
-      release();
+    try {
+      await state.inspectionNativeEsm?.dispose?.();
+    } finally {
+      await settlePendingPublications(state);
+      for (const release of state.pins.values()) {
+        release();
+      }
+      state.pins.clear();
+      const released = [...state.roots].filter((root) => detachRootFromState(state, root));
+      await Promise.all(released.map((root) => root.disposeAsync()));
+      state.roots.clear();
+      state.receipts.clear();
+      state.files.clear();
+      state.namespaces.clear();
+      state.owners.clear();
+      state.managedRoots.clear();
     }
-    state.pins.clear();
-    const released = [...state.roots].filter((root) => detachRootFromState(state, root));
-    await Promise.all(released.map((root) => root.disposeAsync()));
-    state.roots.clear();
-    state.receipts.clear();
-    state.files.clear();
-    state.namespaces.clear();
-    state.owners.clear();
-    state.managedRoots.clear();
   })());
 }
 
@@ -573,12 +578,15 @@ function retireInvalidatedScopesIfIdle(state: AdmissionState): Promise<void> | u
       ? state.inspectionNativeEsm?.disposeIdle?.()
       : undefined;
     if (idleDisposal) {
-      const releaseIdle = idleDisposal
-        .then(async () => {
-          await retireInvalidatedScopesIfIdle(state);
-          await state.disposal;
-        })
-        .catch(() => {});
+      const releaseIdle = (async () => {
+        try {
+          await idleDisposal;
+        } catch (error: unknown) {
+          process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
+        }
+        await retireInvalidatedScopesIfIdle(state);
+        await state.disposal?.catch(() => {});
+      })();
       for (const scope of state.invalidatedScopes) {
         trackScopeRetirement(scopeCaches.get(scope), releaseIdle);
       }
