@@ -82,6 +82,21 @@ export function bindGroupHistoryRows(
   });
 }
 
+function matchesGroupHistoryEdit(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  sender: Parameters<typeof identitiesOverlap>[1],
+  authDir?: string,
+): boolean {
+  const matchesId = entry.batchedMessages
+    ? entry.batchedMessages.some((part) => part.id === messageId)
+    : entry.id === messageId;
+  return (
+    matchesId &&
+    identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, sender, authDir)
+  );
+}
+
 export function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -100,30 +115,25 @@ export function editGroupHistory(
   }
   let changed = false;
   for (const row of rows) {
-    if (identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)) {
-      changed = editGroupHistoryEntry(row, messageId, body) || changed;
+    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+      editGroupHistoryEntry(row, messageId, body);
+      changed = true;
     }
   }
   return changed;
 }
 
-function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): boolean {
-  if (entry.batchedMessages) {
-    const parts = entry.batchedMessages.filter((part) => part.id === messageId);
-    if (!parts.length) {
-      return false;
-    }
-    for (const part of parts) {
+function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): void {
+  if (!entry.batchedMessages) {
+    entry.body = body;
+    return;
+  }
+  for (const part of entry.batchedMessages) {
+    if (part.id === messageId) {
       part.body = body;
     }
-    entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
-  } else {
-    if (entry.id !== messageId) {
-      return false;
-    }
-    entry.body = body;
   }
-  return true;
+  entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
 }
 
 export function snapshotGroupHistory(
@@ -138,18 +148,19 @@ export function snapshotGroupHistory(
   }
   let contextEntries = entries;
   if (edit) {
-    const rowIndex = entries.findIndex(
-      (entry) =>
-        (entry.id === edit.event.id ||
-          entry.batchedMessages?.some((part) => part.id === edit.event.id)) &&
-        identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, edit.platform.sender),
-    );
-    const row = entries[rowIndex];
-    if (!reserve || !row) {
+    const messageId = edit.event.id;
+    if (!reserve || !messageId) {
       return undefined;
     }
-    editGroupHistoryEntry(row, edit.event.id!, edit.payload.body);
-    const siblings = row.batchedMessages?.filter((part) => part.id !== edit.event.id) ?? [];
+    const rowIndex = entries.findIndex((entry) =>
+      matchesGroupHistoryEdit(entry, messageId, edit.platform.sender),
+    );
+    const row = entries[rowIndex];
+    if (!row) {
+      return undefined;
+    }
+    editGroupHistoryEntry(row, messageId, edit.payload.body);
+    const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling
       ? entries.with(rowIndex, {

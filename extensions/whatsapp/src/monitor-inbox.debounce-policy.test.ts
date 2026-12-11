@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { proto } from "baileys";
@@ -321,6 +322,9 @@ it("applies only admitted corrections from the author to pending and retained ro
     });
     expect(captured.map((entry) => entry.body)).toEqual(["Thursday"]);
     expect(histories.get(key)).toHaveLength(0);
+    const unrelated = groupMessage("other", "Another note", 3);
+    await emit({ ...unrelated, key: { ...unrelated.key, participant: "88000000002@lid" } });
+    using reads = vi.spyOn(fsSync, "readFileSync");
     await edit("Wrong member", "15550101002");
     expect(
       editGroupHistory(
@@ -336,6 +340,12 @@ it("applies only admitted corrections from the author to pending and retained ro
     await edit("Friday");
     expect(captured.map((entry) => entry.body)).toEqual(["Friday"]);
     expect(turns).toEqual(["question"]);
+    expect(
+      reads.mock.calls.filter(([file]) =>
+        String(file).endsWith("lid-mapping-88000000002_reverse.json"),
+      ),
+      "unrelated sender mapping reads",
+    ).toHaveLength(0);
     expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "123@g.us", "original")?.body).toBe(
       "Friday",
     );
