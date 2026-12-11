@@ -45,6 +45,7 @@ import {
   readTrial,
   readUpdateLock,
   resolvePrefix,
+  switchLink,
   writeTrial,
 } from "./store.js";
 
@@ -111,6 +112,23 @@ it("resumes a pending handoff with the serving Gateway as its rollback target", 
     path.join(prefix, "openclaw-launcher.mjs"),
   );
   expect(mocks.check).not.toHaveBeenCalled();
+});
+
+it("keeps the recorded rollback release across an interrupted launcher switch", async () => {
+  const { env, prefix, serving } = await seedPublication(true);
+  mocks.attach.mockImplementation(
+    (await vi.importActual<typeof AttachLauncherModule>("./attach-launcher.js")).attachLauncher,
+  );
+  const pending = await publishAppRelease(env);
+  const slot = path.join(prefix, "openclaw");
+  await switchLink(pending.target, prefix);
+  await publishAppRelease(env);
+  expect(await readTrial(prefix)).toEqual(pending);
+  expect(await fs.realpath(slot)).toBe(await fs.realpath(path.resolve(prefix, pending.target)));
+  await fs.unlink(slot);
+  await publishAppRelease(env);
+  expect(await readTrial(prefix)).toEqual(pending);
+  expect(await fs.realpath(slot)).toBe(await fs.realpath(serving));
 });
 
 it("keeps the selected release when staging the direct service refuses", async () => {

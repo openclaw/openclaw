@@ -238,14 +238,14 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     const { readServiceStartupState } = await import("./service-start-maintenance.js");
     return await readServiceStartupState(read, "repair", snapshotOf);
   };
+  const runtimeExplicit = opts.runtime !== undefined || opts.runtimePath !== undefined;
   let pinSnapshot;
   try {
-    const explicit = opts.runtime !== undefined || opts.runtimePath !== undefined;
     let restoreLauncher: string | undefined;
     if (
       process.platform === "darwin" &&
       opts.force &&
-      !explicit &&
+      !runtimeExplicit &&
       !opts.wrapper &&
       !installEnv[OPENCLAW_WRAPPER_ENV_KEY]
     ) {
@@ -269,7 +269,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         readDaemonRuntimePinForInstall(
           { kind: "gateway", env: installEnv },
           existingServiceCommand,
-          explicit,
+          runtimeExplicit,
           restoreLauncher,
         ),
       ),
@@ -510,7 +510,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     async function getGatewayServiceAutoRefreshMessage(): Promise<string | undefined> {
       const allowUnconfigured = opts.allowUnconfigured;
       const autoRefreshEnv = process.env;
-      const pinChanged = opts.runtime !== undefined || opts.runtimePath !== undefined;
       try {
         const currentCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
         if (!currentCommand) {
@@ -518,7 +517,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
             ? undefined
             : "Gateway service definition is missing; refreshing the install.";
         }
-        if (pinChanged) {
+        if (runtimeExplicit) {
           return "Gateway runtime selection changed; refreshing the install.";
         }
         const currentEntrypoint = resolveServiceEntrypoint(currentCommand);
@@ -618,6 +617,18 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     warn(autoRefreshMessage);
   }
 
+  const getInstallPlan = createLazyPromise(() =>
+    buildInstallPlan({ runtimeExplicit, installDurableCli: true, warn }),
+  );
+  if (
+    pinSnapshot.recoveredDefinition &&
+    !matchesRecoveredDaemonRuntimePin(pinSnapshot.recoveredDefinition, await getInstallPlan())
+  ) {
+    fail(
+      "Reinstalling would change the saved command. Select the intended runtime with --runtime or --runtime-path.",
+    );
+    return;
+  }
   if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
     const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
     await replaceConfigFile({
@@ -679,17 +690,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     environment,
     environmentValueSources,
     durableCliReplacement,
-  } = await buildInstallPlan({
-    runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
-    installDurableCli: true,
-    warn,
-  });
-  if (!matchesRecoveredDaemonRuntimePin(pinSnapshot, { programArguments, workingDirectory })) {
-    fail(
-      "Reinstalling would change the saved command. Select the intended runtime with --runtime or --runtime-path.",
-    );
-    return;
-  }
+  } = await getInstallPlan();
   // The hooks carry the durable-copy swap into the service's own mutation boundary and put
   // the previous copy back before a failed install's native recovery restarts the old service.
   const install =

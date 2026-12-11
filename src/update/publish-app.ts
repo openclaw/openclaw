@@ -87,6 +87,17 @@ export async function publishAppRelease(
         serving = await rootFor(loaded.command);
       }
     }
+    let recordedPrevious: string | undefined;
+    if (
+      inFlight?.phase === "pending" &&
+      (!serving ||
+        serving ===
+          (await fs.realpath(path.resolve(prefix, inFlight.target)).catch(ignoreMissingPath)))
+    ) {
+      recordedPrevious = inFlight.previous;
+      const fallback = await fs.realpath(path.resolve(prefix, recordedPrevious));
+      serving ??= fallback;
+    }
     if (!serving) {
       throw new Error("The serving Gateway release could not be found.");
     }
@@ -103,13 +114,14 @@ export async function publishAppRelease(
         throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
       }
     }
-    const { previous } = await attachLauncher({
+    const attachment = await attachLauncher({
       prefix,
       runningRoot: serving,
       serviceRoot,
       serviceRuntime,
       env,
     });
+    const previous = recordedPrevious ?? attachment.previous;
     if (pending && path.resolve(prefix, pending.previous) === path.resolve(prefix, previous)) {
       return pending;
     }

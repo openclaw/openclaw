@@ -150,10 +150,10 @@ export function readDaemonRuntimePinForInstall(
 }
 
 export function matchesRecoveredDaemonRuntimePin(
-  expected: DaemonRuntimePinSnapshot,
-  planned: GatewayServiceCommandConfig,
+  recoveredDefinition: string,
+  planned: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
 ): boolean {
-  return !expected.recoveredDefinition || expected.recoveredDefinition === definition(planned);
+  return recoveredDefinition === definition(planned);
 }
 
 /** Called while holding the native service operation lock, before any service side effect. */

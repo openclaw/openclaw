@@ -564,6 +564,36 @@ describe("runDaemonInstall integration", () => {
     },
   );
 
+  it("preserves settings when the reinstall plan differs from the recovered command", async () => {
+    const launcher = path.join(tempHome, "git-install", "openclaw-launcher.mjs");
+    const entry = path.join(tempHome, "dist", "index.js");
+    const programArguments = [process.execPath, entry, "gateway", "--port", "18789"];
+    serviceMock.readCommand.mockResolvedValue({
+      ...(await createInstalledServiceCommand()),
+      programArguments,
+    });
+    const scope = { kind: "gateway" as const, env: process.env };
+    await runtimePinState.withDaemonRuntimePinMigration(process.env, () =>
+      runtimePinState.commitDaemonRuntimePin(
+        scope,
+        {
+          expected: runtimePinState.readDaemonRuntimePin(scope, null),
+          pin: { runtime: "node", path: process.execPath },
+        },
+        { programArguments: programArguments.with(1, launcher) },
+      ),
+    );
+    const readPin = runtimePinState.readDaemonRuntimePinForInstall;
+    vi.spyOn(runtimePinState, "readDaemonRuntimePinForInstall").mockImplementation(
+      (currentScope, current, explicit) => readPin(currentScope, current, explicit, launcher),
+    );
+    await expectPreservedConfig(await snapshotConfig(), "would change the saved command", {
+      json: true,
+      force: true,
+      port: "19999",
+    });
+  });
+
   it("auto-mints token when no source exists without embedding it into service env", async () => {
     await writeConfig(tokenConfig(), 2);
     serviceMock.isLoaded.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
