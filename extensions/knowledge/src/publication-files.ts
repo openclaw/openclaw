@@ -203,7 +203,7 @@ export class PublicationFiles {
       this.sync(path.dirname(this.guard(change.path)));
     }
   }
-  private moveCreate(stage: string, destination: string) {
+  private installStage(stage: string, destination: string) {
     const parent = (file: string) => {
       const dir = path.dirname(file);
       return { path: dir, identity: fs.statSync(dir, { bigint: true }) };
@@ -238,7 +238,7 @@ export class PublicationFiles {
   }
 
   /** Exercise each planned destination before a mount boundary can strand the journal. */
-  checkBulkCreate(scope: string, changes: FileChange[]) {
+  checkBulkInstall(scope: string, changes: FileChange[]) {
     const parents = new Set(changes.map((change) => path.dirname(this.guard(change.path, true))));
     const staging = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
     try {
@@ -247,7 +247,7 @@ export class PublicationFiles {
         const target = fs.mkdtempSync(path.join(parent, ".knowledge-probe-"));
         try {
           fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
-          this.moveCreate(source, path.join(target, "installed"));
+          this.installStage(source, path.join(target, "installed"));
         } finally {
           fs.rmSync(target, { recursive: true, force: true });
         }
@@ -261,23 +261,22 @@ export class PublicationFiles {
     this.sync(path.dirname(this.guard(change.path)));
     this.sync(path.dirname(this.guard(change.stage)));
   }
-  publish(change: FileChange, checkpoint: (stage: string) => void, protectCreate = false) {
+  publish(change: FileChange, checkpoint: (stage: string) => void, grouped = false) {
     this.repairStageLink(change);
     let current = this.read(change.path),
       retained = this.read(change.backup, true, publicationRole(change.path));
-    const create = protectCreate && change.before === null;
-    const ready = create ? this.read(`${change.stage}.ready`) : null;
+    const ready = grouped ? this.read(`${change.stage}.ready`) : null;
     if (current === change.after && (change.before === null || retained === change.before)) {
-      // A create by this protocol consumes the stage. Preserve a racing identical
-      // file rather than treating its private, still-unused stage as permission to reinstall it.
+      // A grouped install consumes its stage, including a replacement installed
+      // after displacement. A private unused stage cannot prove installation.
       if (
-        create &&
-        retained === null &&
+        grouped &&
+        (ready !== null || retained === null) &&
         (ready !== "" || this.read(change.stage, true, publicationRole(change.path)) !== null)
       ) {
         throw new Error("conflict");
       }
-      if (protectCreate) {
+      if (grouped) {
         // The move can be visible after a failed directory sync. Finish the
         // durability fence on resume before any member can report publication.
         this.syncInstall(change);
@@ -317,7 +316,7 @@ export class PublicationFiles {
     if (current !== null) {
       throw new Error("conflict");
     }
-    if (create && ready === null) {
+    if (grouped && ready === null) {
       // Without a ready witness no move has started. A crash or ENOSPC can
       // leave a partial private stage; rebuild it from the immutable plan.
       fs.rmSync(this.guard(change.stage, true), { force: true });
@@ -325,20 +324,20 @@ export class PublicationFiles {
       this.sync(path.dirname(this.guard(change.stage)));
       checkpoint("before-install");
       this.exclusive(`${change.stage}.ready`, "");
-      this.sync(path.dirname(this.guard(change.stage)));
     } else {
       const staged = this.read(change.stage, true, publicationRole(change.path));
-      if (staged === null && !create) {
+      if (staged === null && !grouped) {
         this.exclusive(change.stage, change.after, publicationRole(change.path));
-      } else if (staged !== change.after || (create && ready !== "")) {
+      } else if (staged !== change.after || (grouped && ready !== "")) {
         throw new Error("conflict");
       }
       checkpoint("before-install");
     }
-    if (create) {
+    if (grouped) {
+      this.sync(path.dirname(this.guard(change.stage)));
       // A failed no-replace move leaves its source. A completed move consumes
       // it, even if the user subsequently removes the destination.
-      this.moveCreate(this.guard(change.stage), this.guard(change.path, true));
+      this.installStage(this.guard(change.stage), this.guard(change.path, true));
     } else {
       try {
         fs.linkSync(this.guard(change.stage), this.guard(change.path, true));

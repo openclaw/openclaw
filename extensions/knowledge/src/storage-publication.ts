@@ -654,7 +654,7 @@ export class StoragePublication extends StorageJournal {
           : {}),
       };
       if (prepared.claims) {
-        files.checkBulkCreate(scope, changes);
+        files.checkBulkInstall(scope, changes);
       }
       const bulk = prepared.claims && claimPublication(plan, receipt, prepared.claims, memberFiles);
       const storedPlan = bulk?.plan ?? JSON.stringify(plan);

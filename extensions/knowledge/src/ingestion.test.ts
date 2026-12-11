@@ -711,6 +711,26 @@ it("resumes a bulk create stopped after its durable marker and before installati
   expect(await reopened.run(access, async (v) => (await v.scan()).records.length)).toBe(2);
 });
 
+it("rebuilds an incomplete stage after displacing the vault manifest", async () => {
+  const f = await batchFixture();
+  const access = f.access();
+  const input = literalClaim(f, "First", "First", "First");
+  const journal = path.join(f.root, "private/.knowledge-history", input.requestId);
+  const writer = new KnowledgeStorage(f.config, f.store, (step) => {
+    if (step === "after-displace:vault.json") {
+      const before = readdirSync(journal).find((name) => name.endsWith(".before"))!;
+      writeFileSync(path.join(journal, before.replace(/\.before$/, ".stage")), '{"format"');
+      throw new Error("Manifest stage write interrupted");
+    }
+  });
+  await expect(writer.createClaims([input], access, "agent")).rejects.toThrow(
+    "Manifest stage write interrupted",
+  );
+  const reopened = new KnowledgeStorage(f.config, f.store);
+  expect(reopened.resume(access, input.requestId).state).toBe("published");
+  expect(await reopened.run(access, async (vault) => (await vault.scan()).records.length)).toBe(1);
+});
+
 it("keeps original bytes for offline bulk checkpoints and drains the following job", async () => {
   const f = await batchFixture();
   const access = f.access();
