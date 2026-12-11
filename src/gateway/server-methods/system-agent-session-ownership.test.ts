@@ -370,7 +370,15 @@ describe("openclaw.chat session ownership", () => {
       withGatewayToolCallerIdentity(caller, () =>
         callChat(
           context,
-          { sessionId: "delegated", message: "continue", delegation },
+          {
+            sessionId: "delegated",
+            message: "continue",
+            delegation,
+            context: {
+              page: "chat",
+              workContext: { page: "chat", sessionKey: "agent:other:private" },
+            },
+          },
           makeClient({
             connId: "conn-other",
             deviceId: "device-other",
