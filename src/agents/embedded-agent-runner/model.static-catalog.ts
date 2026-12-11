@@ -660,20 +660,31 @@ export async function resolveBundledProviderStaticCatalogModel(
 }
 
 /**
- * Lists bundled first-party rows: rows of a provider whose manifest family names the provider
- * itself (the model's vendor). Other routes look up model facts here by canonical model key.
+ * Lists bundled catalog rows. A vendor row belongs to a provider whose manifest family names the
+ * provider itself; other routes look up model facts here by canonical model key.
  */
-export function listBundledVendorCatalogRows(): Array<{ provider: string; id: string }> {
+export function listBundledCatalogRows(): Array<{
+  provider: string;
+  id: string;
+  vendor: boolean;
+  reasoning: boolean | undefined;
+}> {
   const params = { env: process.env };
   const plugins = resolveBundledStaticCatalogState(
     params,
     resolveBundledStaticCatalogMetadataSnapshot(params),
   ).plugins;
   return plugins.flatMap((plugin) =>
-    Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) =>
-      catalog.family && normalizeProviderId(catalog.family) === normalizeProviderId(provider)
-        ? (catalog.models ?? []).map((model) => ({ provider, id: model.id }))
-        : [],
-    ),
+    Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) => {
+      const vendor =
+        catalog.family !== undefined &&
+        normalizeProviderId(catalog.family) === normalizeProviderId(provider);
+      return (catalog.models ?? []).map((model) => ({
+        provider,
+        id: model.id,
+        vendor,
+        reasoning: typeof model.reasoning === "boolean" ? model.reasoning : undefined,
+      }));
+    }),
   );
 }
