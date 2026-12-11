@@ -852,12 +852,25 @@ export function wrapReadSourceCapture(
       if (!changed && source && (details.kind === "text" || details.kind === "truncated")) {
         const params = getToolParamsRecord(args[1]);
         const next = details.kind === "truncated" ? details.continuation : undefined;
-        await observe({
+        const receipt = await observe({
           ...source,
           offset: typeof params?.offset === "number" ? params.offset : 1,
           cursor: typeof params?.cursor === "number" ? params.cursor : 0,
           next,
         });
+        if (typeof receipt === "string") {
+          return {
+            ...result,
+            content: result.content.map((part) =>
+              part.type === "text"
+                ? {
+                    ...part,
+                    text: `${part.text}\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`,
+                  }
+                : part,
+            ),
+          };
+        }
       }
       return result;
     },

@@ -382,16 +382,20 @@ export function createKnowledgeService(
           tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
         const sourceRoot = hostRoot ? resolve(hostRoot) : tool.sandbox?.workspaceDir;
         const workspaceReader = tool.sandbox || hostRoot;
-        const readThrough = async (file: { path: string; sha256?: string }): Promise<unknown> =>
+        const readThrough = async (
+          file: { path: string; sha256?: string },
+          completion?: { readReceipt?: string },
+        ): Promise<unknown> =>
           typeof observe === "function" &&
-          (await observe({ completed: [], requireRead: file, sourceRoot }));
+          (await observe({ completed: [], requireRead: file, sourceRoot, completion }));
         const alreadyRead = async (
           file: { path: string; sha256?: string },
           stored: string | undefined,
         ) =>
           file.sha256 !== undefined &&
-          stored === `read:${file.sha256}` &&
-          (workspaceReader || (await readThrough(file)) === true);
+          ((file.path === "DREAMS.md" && stored === file.sha256) ||
+            (stored === `read:${file.sha256}` &&
+              (workspaceReader || (await readThrough(file)) === true)));
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
@@ -483,7 +487,9 @@ export function createKnowledgeService(
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
                 }
-                const read = await readThrough(finishing.file);
+                const read = await readThrough(finishing.file, {
+                  readReceipt: finishing.readReceipt,
+                });
                 if (read !== true) {
                   return {
                     completed: [],

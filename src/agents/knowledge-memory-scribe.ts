@@ -1,8 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { posix, resolve } from "node:path";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 import type { SourceReadPage } from "./sessions/tools/read.js";
 
 type ImportFile = { path: string; sha256?: string };
+type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
 type ImportProgress = {
   sourceRoot?: string;
@@ -12,6 +14,7 @@ type ImportProgress = {
   unchanged?: true;
   readPage?: SourceReadPage;
   requireRead?: ImportFile;
+  completion?: Completion;
 };
 
 function compareReadPositions(left: ReadPosition, right: ReadPosition): number {
@@ -31,7 +34,7 @@ export class MemoryScribeWork {
     string,
     { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
-  private readonly reads = new Map<string, SourceReadPage>();
+  private readonly reads = new Map<string, SourceReadPage & Completion>();
   private sourceRoot?: string;
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
@@ -66,6 +69,14 @@ export class MemoryScribeWork {
         this.reads.delete(page.path);
         previous = undefined;
       }
+      if (
+        previous?.readReceipt &&
+        !page.next &&
+        page.sha256 === previous.sha256 &&
+        compareReadPositions(page, previous) === 0
+      ) {
+        return previous.readReceipt;
+      }
       const next = previous?.next;
       const contiguous =
         (page.offset === 1 && page.cursor === 0) ||
@@ -74,12 +85,16 @@ export class MemoryScribeWork {
         ? !previous || (next !== undefined && compareReadPositions(page.next, next) > 0)
         : page.sha256 !== undefined;
       if (contiguous && advances) {
-        this.reads.set(page.path, page);
+        const readReceipt = page.next
+          ? undefined
+          : (previous?.readReceipt ?? randomBytes(12).toString("base64url"));
+        this.reads.set(page.path, { ...page, readReceipt });
+        return readReceipt;
       }
       return undefined;
     }
     if (progress.requireRead) {
-      return this.remainingRead(progress.requireRead) ?? true;
+      return this.remainingRead(progress.requireRead, progress.completion) ?? true;
     }
     if (completedFile) {
       const checked = this.files.get(completedFile.path);
@@ -147,10 +162,18 @@ export class MemoryScribeWork {
       : resolve(this.sourceRoot, path);
   }
 
-  private remainingRead(file: ImportFile): string | undefined {
+  private remainingRead(file: ImportFile, completion?: Completion): string | undefined {
     const path = this.sourcePath(file.path);
     const page = this.reads.get(path);
-    if (page && !page.next && page.sha256 === file.sha256 && file.sha256) {
+    if (page?.readReceipt && page.sha256 === file.sha256 && file.sha256) {
+      if (completion && completion.readReceipt !== page.readReceipt) {
+        const lastPage = {
+          path,
+          offset: page.offset,
+          ...(page.cursor ? { cursor: page.cursor } : {}),
+        };
+        return `Include the readReceipt from the final page in the complete call. To see it again, call read with ${JSON.stringify(lastPage)}.`;
+      }
       return undefined;
     }
     const next = page?.next;
@@ -173,9 +196,9 @@ export class MemoryScribeWork {
         "Finish this source with its supported facts.";
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and the readReceipt from the final page.`;
       }
-      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
+      return `${read} After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

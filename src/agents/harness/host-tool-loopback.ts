@@ -164,8 +164,6 @@ export async function openHarnessToolLoopback(params: {
         cfg: params.config,
         ...(toolAuth && { authProfileStore: store, authProfileStoreAgentDir: toolAuth.agentDir }),
       },
-      sandbox: attempt.sandbox,
-      retainSandbox: (release) => releases.push(release),
       forGrant,
       resolvePolicyTools: resolveMcpLoopbackPolicyTools,
       resolveScopedTools: resolveMcpLoopbackScopedTools,
@@ -192,7 +190,6 @@ export async function openHarnessToolLoopback(params: {
       ...mcpGrant,
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
-      mediatedSandbox: projection.mediatedSandbox,
       ...(params.questionAnswerAuthority
         ? { bindQuestionAnswerAuthority: () => params.questionAnswerAuthority! }
         : {}),

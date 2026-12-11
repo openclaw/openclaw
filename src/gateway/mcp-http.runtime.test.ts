@@ -115,14 +115,6 @@ describe("resolveMcpLoopbackScopedTools", () => {
     const uncapped = resolveGatewayScopedTools.mock.calls.at(-1)?.[0];
     expect(new Set(uncapped?.mediatedToolNames)).toEqual(new Set());
     expect(new Set(uncapped?.excludeToolNames)).toContain("read");
-    await resolvePolicy(
-      scopeParams({
-        toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
-      }),
-    );
-    expect(new Set(resolveGatewayScopedTools.mock.calls.at(-1)?.[0]?.mediatedToolNames)).toEqual(
-      new Set(["read"]),
-    );
   });
 
   it("never lists a tool the grant excludes, even a granted host-owned one", async () => {

@@ -1,11 +1,12 @@
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mintCliMcpClientGrant } from "../agents/cli-runner/mcp-client-grant.js";
+import { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
@@ -60,6 +61,60 @@ afterEach(async () => {
     clearRuntimeConfigSnapshot();
     await rm(workspace, { recursive: true, force: true });
     createdServers.length = 0;
+  }
+});
+
+it("serves the selected Memory note and EOF receipt through a native CLI grant", async () => {
+  const file = "MEMORY.md";
+  await writeFile(path.join(workspace, file), "The last line of the Memory note.");
+  const cfg = { agents: { defaults: { workspace } }, plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(cfg);
+  await ensureMcpLoopbackServer();
+  const runtime = mcp.runtime();
+  const runId = "memory-import";
+  const admission = mcp.prepareAdmission(runId, runId, { cfg });
+  admissions.push(admission);
+  const work = new MemoryScribeWork(["memory-md"]);
+  const turn = await mintCliMcpClientGrant({ sessionId: runId }, "main", {
+    runtimeOwnerToken: runtime.ownerToken,
+    admittedRunContext: await admission.admit("gateway", runId),
+    context: {
+      sessionKey: "agent:main:memory-import",
+      runId,
+      senderIsOwner: true,
+      workspaceDir: workspace,
+      toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } },
+    },
+    observeMemoryImport: work.observe,
+    turnAudience: {},
+  });
+  try {
+    const captureKey = "memory-import-read";
+    const token = turn.grant.token;
+    activateMcpLoopbackClientGrantCapture({
+      token,
+      runtimeOwnerToken: runtime.ownerToken,
+      captureKey,
+    });
+    const response = await mcp.request(runtime, mcp.toolCall("read", { path: file }), {
+      token,
+      captureKey,
+    });
+    expect(await mcp.json(response)).toMatchObject({
+      result: {
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: expect.stringMatching(
+              /The last line of the Memory note\.[\s\S]*"readReceipt":"[^"]+"/,
+            ),
+          },
+        ],
+      },
+    });
+  } finally {
+    await turn.cleanup();
   }
 });
 

@@ -69,8 +69,7 @@ export async function prepareCliMcpToolProjection(
     context: McpScope["context"];
     runtimeToolsAllowPolicy?: string[];
     defaultMediatedToolNames?: readonly string[];
-    sandbox?: SandboxContext | null;
-    retainSandbox: (release: () => void) => void;
+    retainSandbox?: (release: () => void) => void;
     scope: Pick<
       McpScope,
       | "cfg"
@@ -99,10 +98,11 @@ export async function prepareCliMcpToolProjection(
   // The projected names become the grant's allowlist, so audience-gated tools are
   // built with the audience the grant will carry; the grant mints with this same value.
   const grantAudience = await options.forGrant(context.sessionKey);
+  const retainSandbox = options.retainSandbox;
   let preparedSandbox: Promise<SandboxContext | null> | undefined;
   const { tools } = await resolveTools({
     mediatedSandbox:
-      options.sandbox ??
+      retainSandbox &&
       ((runtime) => {
         if (!runtime.sandboxed || !admittedParams.admittedRunContext) {
           return Promise.resolve(null);
@@ -122,7 +122,7 @@ export async function prepareCliMcpToolProjection(
               abortSignal: admittedParams.abortSignal,
             });
             if (sandbox) {
-              options.retainSandbox(() => sandbox[Symbol.dispose]?.());
+              retainSandbox(() => sandbox[Symbol.dispose]?.());
             }
             return sandbox;
           },
@@ -139,7 +139,7 @@ export async function prepareCliMcpToolProjection(
     params: admittedParams,
     tools,
     grantAudience,
-    mediatedSandbox: options.sandbox ?? (await preparedSandbox) ?? undefined,
+    mediatedSandbox: (await preparedSandbox) ?? undefined,
   };
 }
 

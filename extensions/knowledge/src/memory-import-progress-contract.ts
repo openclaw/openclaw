@@ -28,6 +28,7 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Literal("complete"),
       file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
+      readReceipt: Type.Optional(Type.String()),
       result: Type.Optional(Type.Union([learning, reviewed])),
     },
     { additionalProperties: false },
