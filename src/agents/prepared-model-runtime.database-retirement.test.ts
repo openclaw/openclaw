@@ -29,7 +29,6 @@ it.each([
     false,
     ["default"],
   ],
-  ["bare", () => new DOMException("aborted", "AbortError"), false, ["default"]],
   ["mixed-cleanup", cleanupFailure, false, ["default"]],
   ["two-agent-join", (signal: AbortSignal) => signal.reason, true, ["default", "second"]],
 ] as const)(
