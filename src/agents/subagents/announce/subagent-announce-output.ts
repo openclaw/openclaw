@@ -19,6 +19,7 @@ import { sleep } from "../../../utils/sleep.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import type { LatestSubagentRunReadIndex } from "../registry/subagent-registry-queries.js";
 import type { SubagentRunReadRecord } from "../registry/subagent-registry-read.types.js";
 import { prepareSubagentRunsSnapshotForRunIds } from "../registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
@@ -26,7 +27,7 @@ import { isRequesterCompletionCohortCurrent } from "../registry/subagent-request
 import { recordLatestSubagentRun } from "../registry/subagent-run-generation.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import {
-  buildChildCompletionFindings,
+  prepareChildCompletionFindings,
   readSubagentRunAnnounceResultUsing,
   readSubagentRunFinalAnswerUsing,
   SubagentAnnouncePreparationConflictError,
@@ -408,47 +409,45 @@ export async function readChildCompletionFindings(
       "A child result changed while preparing the completion batch.",
     );
   }
-  return {
-    text: buildChildCompletionFindings(
-      results.map(({ child, text }) => Object.assign({}, child, { announceResult: text })),
+  const findings = prepareChildCompletionFindings(
+    results.map(({ child, text, turnTainted }) =>
+      Object.assign({}, child, { announceResult: text, turnTainted }),
     ),
-    isCurrent,
-  };
+  );
+  return { text: findings?.text, turnTainted: findings?.turnTainted, isCurrent };
 }
 
 export function dedupeLatestChildCompletionRows<
-  T extends ChildCompletionRow & { runId: string; generation?: number },
+  T extends ChildCompletionRow & { runId: string; taskRunId?: string; generation?: number },
 >(children: T[]): T[] {
   const latestByChildOwner = new Map<string, (typeof children)[number]>();
   for (const child of children) {
-    const key = JSON.stringify([resolveSubagentChildAgentId(child), child.childSessionKey]);
+    const key = JSON.stringify([
+      resolveSubagentChildAgentId(child),
+      child.childSessionKey,
+      child.taskRunId,
+    ]);
     recordLatestSubagentRun(latestByChildOwner, key, child);
   }
   return [...latestByChildOwner.values()];
 }
 
-export function filterCurrentDirectChildCompletionRows<
-  T extends ChildCompletionRow & {
-    runId: string;
-    childAgentId?: string;
-    requesterSessionKey: string;
-    requesterAgentId?: string;
-  },
->(
-  children: readonly T[],
+export function filterCurrentDirectChildCompletionRows(
+  children: readonly SubagentRunRecord[],
   params: {
     requesterSessionKey: string;
     requesterAgentId?: string;
-    getLatestSubagentRunByChildSessionKey: (
-      childSessionKey: string,
-      childAgentId?: string,
-    ) => SubagentRunReadRecord | null;
+    getLatestSubagentRunByChildSessionKey: LatestSubagentRunReadIndex<SubagentRunReadRecord>["getLatestSubagentRun"];
   },
-): T[] {
+): SubagentRunRecord[] {
   return children.filter((child) => {
+    if (child.killReconciliation?.supersededAt !== undefined) {
+      return false;
+    }
     const latest = params.getLatestSubagentRunByChildSessionKey(
       child.childSessionKey,
       child.childAgentId,
+      child.taskRunId ? child : undefined,
     );
     if (!latest) {
       return true;

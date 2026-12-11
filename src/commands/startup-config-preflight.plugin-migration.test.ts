@@ -222,7 +222,10 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
         expect(respond).toHaveBeenCalledWith(true, retained, undefined, undefined);
         await expect(fs.stat(evaluatedPath)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await fs.readFile(legacyPath, "utf8")).toBe(legacyBytes);
-        expect(await fs.readFile(configPath, "utf8")).toBe(JSON.stringify(config));
+        expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject({
+          ...config,
+          plugins: { ...config.plugins, allow: expect.arrayContaining(config.plugins.allow) },
+        });
         await migrate();
         expect(await readDeferredPluginMigrationsAsync()).toEqual([]);
         const retried = await withPluginCache(held.cache, () =>

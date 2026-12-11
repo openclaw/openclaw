@@ -3,10 +3,10 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
   embeddedAgentLog,
   formatErrorMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
@@ -230,7 +230,7 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
 }
 
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   authProfileId?: string;
   rateLimits?: JsonValue;
 }): Promise<void> {

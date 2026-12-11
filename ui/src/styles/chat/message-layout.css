@@ -279,7 +279,6 @@
   max-width: 100%;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-xl);
   background: transparent;
   cursor: zoom-in;
 }
@@ -300,7 +299,6 @@
   position: relative;
   display: inline-flex;
   max-width: min(100%, 400px);
-  border-radius: var(--radius-xl);
 }
 
 .chat-image-surface {
@@ -457,7 +455,6 @@
   max-width: min(100%, 400px);
   height: auto;
   max-height: 360px;
-  border-radius: var(--radius-xl);
   object-fit: contain;
   transition: transform 150ms ease-out;
 }
@@ -508,7 +505,32 @@
   fill: currentColor;
 }
 
-/* A failed poster retains its tile without squeezing the existing card actions. */
+.chat-video-preview__filename {
+  position: absolute;
+  inset-inline: 8px;
+  inset-block-end: 8px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-video-preview__download.chat-assistant-attachment-card__action {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+
+/* Keep the focus ring inside the preview's rounded clipping edge. */
+.chat-video-preview__download.chat-assistant-attachment-card__action:focus-visible {
+  outline-offset: -4px;
+}
+
+/* Keep compact status and conversion cards legible inside gallery tiles. */
 .chat-message-images--gallery .chat-video-preview:not(.chat-video-preview--active) {
   .chat-assistant-attachment-card {
     height: 100%;
@@ -537,20 +559,6 @@
     overflow: visible;
     white-space: normal;
     overflow-wrap: anywhere;
-  }
-}
-
-@supports (corner-shape: superellipse(1.5)) {
-  .chat-assistant-attachment-card.chat-assistant-attachment-card {
-    border-radius: calc(14px * var(--openclaw-corner-radius-scale));
-    corner-shape: superellipse(1.5);
-  }
-
-  .chat-image-frame.chat-image-frame,
-  .chat-message-image-button.chat-message-image-button,
-  .chat-message-image.chat-message-image {
-    border-radius: calc(20px * var(--openclaw-corner-radius-scale));
-    corner-shape: superellipse(1.5);
   }
 }
 
@@ -710,7 +718,6 @@
   max-width: 100%;
   overflow: hidden;
   border: 1px solid var(--chat-attachment-border);
-  border-radius: var(--radius-md);
   background: transparent;
   transition: background-color 120ms ease;
 }

@@ -465,11 +465,16 @@ const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-commands-status-tools", 64],
   ["agentic-commands-doctor", 64],
 ]);
+const COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES = new Map([
+  ["agentic-control-plane-runtime-state", 32],
+  ["agentic-control-plane-http-plugin-ws", 32],
+]);
 const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
 // Trusted forks can use the GitHub profile on Blacksmith. Every compact
 // profile must fit the same runner-registration allowance.
 const COMPACT_NODE_TEST_JOB_CAP = 90;
 const COMPACT_GITHUB_NODE_TEST_JOB_CAP = 96;
+const COMPACT_GITHUB_FULL_NODE_TEST_JOB_CAP = 112;
 const COMPACT_NODE_TEST_JOB_GROUPS = 10;
 const COMPACT_TOOLING_NODE_TEST_GROUPS = 16;
 const COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES = 120;
@@ -3727,6 +3732,9 @@ function splitOversizedCompactGroup(
     (usesHostedFileBounds && (fullInventory || group.shard_name === "agentic-gateway-methods"))
       ? COMPACT_HOSTED_MAIN_MAX_FILES.get(group.shard_name)
       : undefined) ??
+    (runnerBackend === "github" && fullInventory
+      ? COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES.get(group.shard_name)
+      : undefined) ??
     (usesHostedFileBounds && group.shard_name === "core-runtime-infra-storage-state"
       ? COMPACT_HOSTED_STORAGE_STATE_MAX_FILES
       : undefined);
@@ -4803,6 +4811,7 @@ export function packCompactNodeTestJobsToCapacity(
     runnerBackend: string;
     mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
+    canShare?: (groups: NodeTestShardGroup[], timeoutMinutes: number) => boolean;
   },
 ): CompactNodeTestShard[] {
   if (jobs.length <= options.compactJobCap) {
@@ -4838,6 +4847,7 @@ export function packCompactNodeTestJobsToCapacity(
           continue;
         }
         const groups = [...first.groups, ...second.groups];
+        const timeoutMinutes = Math.min(first.timeoutMinutes ?? 60, second.timeoutMinutes ?? 60);
         const parallel = first.planConcurrency === 2 && second.planConcurrency === 2;
         const families = groups.map(compactStripeFamily).filter((family) => family !== undefined);
         const seconds = Math.ceil(
@@ -4863,6 +4873,7 @@ export function packCompactNodeTestJobsToCapacity(
                   )
                 : COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS) ||
           (parallel && testSeconds > COMPACT_SERIAL_NODE_TEST_JOB_SECONDS) ||
+          (options.canShare && !options.canShare(groups, timeoutMinutes)) ||
           (best && seconds >= best.merged.predictedSeconds!)
         ) {
           continue;
@@ -4878,7 +4889,7 @@ export function packCompactNodeTestJobsToCapacity(
             planConcurrency: parallel ? 2 : 1,
             env: { ...first.env, ...PINNED_COMPACT_GROUP_ENV },
             // A merge must not extend either contributing job's deadline.
-            timeoutMinutes: Math.min(first.timeoutMinutes ?? 60, second.timeoutMinutes ?? 60),
+            timeoutMinutes,
           },
         };
       }
@@ -4996,8 +5007,11 @@ function createCompactNodeTestShardBundles(
       options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP,
     );
   }
-  const profileJobCap =
-    options.runnerBackend === "github"
+  const fullHostedInventory =
+    options.runnerBackend === "github" && options.includeReleaseOnlyRuntimeTests === true;
+  const profileJobCap = fullHostedInventory
+    ? COMPACT_GITHUB_FULL_NODE_TEST_JOB_CAP
+    : options.runnerBackend === "github"
       ? COMPACT_GITHUB_NODE_TEST_JOB_CAP
       : COMPACT_NODE_TEST_JOB_CAP;
   const hostedTimeScale = usesExpandedRunnerProfile(options.runnerBackend)
@@ -5233,6 +5247,10 @@ function createCompactNodeTestShardBundles(
         (((compactMode === "push" || !options.mainValidation) &&
           /^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
           (planned.group.includePatterns?.length ?? 0) > 32) ||
+          (fullHostedInventory &&
+            (COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES.has(group.shard_name) ||
+              group.shard_name === "agentic-control-plane-agent-chat" ||
+              group.shard_name === "agentic-commands-doctor-sessions-cron")) ||
           (compactMode === "push" &&
             (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
               planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST))));
@@ -5309,6 +5327,22 @@ function createCompactNodeTestShardBundles(
       compactPreparationSeconds(mode, options.runnerBackend)
     );
   };
+  const fitsRetryDeadline = (groups: NodeTestShardGroup[], timeoutMinutes?: number) => {
+    if (!priceRetry) {
+      return true;
+    }
+    const deadline =
+      timeoutMinutes ??
+      (groups.some((group) => !group.includePatterns)
+        ? COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES
+        : 60);
+    const mode = mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode));
+    // A hosted retry executes these children serially, even when native work overlaps.
+    const seconds =
+      groups.reduce((total, group) => total + prepareStripe(group).retrySeconds!, 0) +
+      compactPreparationSeconds(mode, "github");
+    return seconds <= deadline * 60;
+  };
   const isHostedToolingGroup = (group: NodeTestShardGroup) =>
     !group.requiresDist &&
     group.pretestBuildMode === undefined &&
@@ -5331,6 +5365,7 @@ function createCompactNodeTestShardBundles(
     (sharedFamily || hasDistinctStripeFamilies(groups)) &&
     (parallel || groups.length <= COMPACT_NODE_TEST_JOB_GROUPS) &&
     seconds(groups) <= secondsCap &&
+    fitsRetryDeadline(groups) &&
     (!parallel ||
       estimateParallelTestSeconds(groups, estimateStripeSeconds) <=
         COMPACT_SERIAL_NODE_TEST_JOB_SECONDS);
@@ -5883,7 +5918,9 @@ function createCompactNodeTestShardBundles(
                       ),
                   }),
               canShare: (groups) =>
-                groups.length <= COMPACT_NODE_TEST_JOB_GROUPS && hasDistinctStripeFamilies(groups),
+                groups.length <= COMPACT_NODE_TEST_JOB_GROUPS &&
+                hasDistinctStripeFamilies(groups) &&
+                fitsRetryDeadline(groups),
             }),
           finalJobs,
         )
@@ -5938,6 +5975,7 @@ function createCompactNodeTestShardBundles(
         runnerBackend: options.runnerBackend,
         mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
+        canShare: fitsRetryDeadline,
       });
     } else {
       throw new Error(
@@ -5960,16 +5998,8 @@ function createCompactNodeTestShardBundles(
   if (hostedTimeScale > 1) {
     const overdue = measuredJobs.find(
       (job) =>
-        Math.max(
-          job.predictedSeconds!,
-          priceRetry
-            ? job.groups.reduce(
-                (seconds, group) => seconds + prepareStripe(group).retrySeconds!,
-                0,
-              ) + compactPreparationSeconds(job.pretestBuildMode, "github")
-            : 0,
-        ) >
-        (job.timeoutMinutes ?? 60) * 60,
+        job.predictedSeconds! > (job.timeoutMinutes ?? 60) * 60 ||
+        !fitsRetryDeadline(job.groups, job.timeoutMinutes ?? 60),
     );
     if (overdue) {
       throw new Error(

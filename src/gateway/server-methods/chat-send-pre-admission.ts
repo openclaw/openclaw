@@ -434,6 +434,7 @@ export async function runChatSendPreAdmission(
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.
@@ -495,11 +496,13 @@ export async function runChatSendPreAdmission(
       respond(false, undefined, error);
       return false;
     }
-    respond(true, {
-      ok: true,
-      aborted: res.aborted,
-      runIds: res.runIds,
+    const payload = { ok: true, aborted: res.aborted, runIds: res.runIds };
+    setGatewayDedupeEntry({
+      dedupe: context.dedupe,
+      key: `chat:${clientRunId}`,
+      entry: { ts: Date.now(), ok: true, payload, requestIdentity: request.requestIdentity },
     });
+    respond(true, payload);
     return false;
   }
 

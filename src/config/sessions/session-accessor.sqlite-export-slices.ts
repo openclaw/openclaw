@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../../state/openclaw-agent-db-readonly-open.js";
@@ -166,19 +167,36 @@ function readTranscriptPayloadSlice(
     const slice: TranscriptPayloadSlice = { payloads: [] };
     let bytes = 0;
     const postgres = isPostgresSqlConnection(database.db);
-    // Leaving the loop early or by a throw closes the iterator; no live cursor escapes a read.
-    for (const row of iterateSqliteQuerySync(
-      database.db,
-      getSessionKysely(database.db)
-        .selectFrom("transcript_events")
-        .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-        .select(transcriptEventReadBytesSql().as("payload_bytes"))
-        .where("session_id", "=", sessionId)
-        .where("seq", "<=", throughSeq)
-        .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))
-        .orderBy("seq", "asc")
-        .$if(postgres, (query) => query.limit(POSTGRES_TRANSCRIPT_SLICE_ROWS)),
-    )) {
+    const db = getSessionKysely(database.db);
+    const range = db
+      .selectFrom("transcript_events")
+      .where("session_id", "=", sessionId)
+      .where("seq", "<=", throughSeq)
+      .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))
+      .orderBy("seq", "asc");
+    const payloadBytes = transcriptEventReadBytesSql();
+    let rows = range
+      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+      .select(payloadBytes.as("payload_bytes"));
+    if (postgres) {
+      // Size the page before fetching payloads. The row that crosses the budget still belongs to it.
+      const candidates = range
+        .select("seq")
+        .select(
+          /* kysely-allow-raw: the window frame excludes the current row from the slice budget. */
+          sql<number>`coalesce(sum(${payloadBytes}) over (order by seq rows between unbounded preceding and 1 preceding), 0)`.as(
+            "bytes_before",
+          ),
+        )
+        .limit(POSTGRES_TRANSCRIPT_SLICE_ROWS)
+        .as("candidates");
+      const lastSeq = db
+        .selectFrom(candidates)
+        .select((eb) => eb.fn.max("seq").as("last_seq"))
+        .where("bytes_before", "<", TRANSCRIPT_PAYLOAD_SLICE_BYTES);
+      rows = rows.where("seq", "<=", lastSeq);
+    }
+    for (const row of iterateSqliteQuerySync(database.db, rows)) {
       slice.payloads.push(readTranscriptPayload(row));
       bytes += row.payload_bytes;
       if (

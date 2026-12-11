@@ -219,6 +219,7 @@ const frozenAdmissionClosure = [
   "scripts/lib/frozen-target-compat.sh",
   "scripts/lib/trusted-native-typescript.mjs",
   "scripts/lib/native-typescript.mts",
+  "scripts/lib/local-check-runtime.mts",
   "scripts/resolve-frozen-codex-live-suite.mjs",
   "scripts/resolve-fs-safe-native-contract.mjs",
   "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -6660,6 +6661,46 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/heads/main");
   });
 
+  it("reports ENEEDAUTH-deferred plugins red without gating later release jobs", () => {
+    const publish = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    expect(publish.outputs?.auth_deferred_plugins).toBe(
+      "${{ steps.core_start.outputs.auth_deferred_plugins }}",
+    );
+    const report = workflowJob(RELEASE_PUBLISH_WORKFLOW, "report_auth_deferred_plugin_npm");
+    expect(report.needs).toEqual(["publish"]);
+    expect(report.if).toContain("needs.publish.outputs.auth_deferred_plugins != ''");
+    for (const [name, job] of Object.entries(readWorkflow(RELEASE_PUBLISH_WORKFLOW).jobs ?? {})) {
+      expect([job.needs ?? []].flat(), name).not.toContain("report_auth_deferred_plugin_npm");
+    }
+  });
+
+  it("collects ENEEDAUTH deferrals before resuming an already-published core", () => {
+    const fixture = createReleasePublishFixture({
+      CHILD_OPENCLAW_NPM_ALREADY_PUBLISHED: "true",
+      PREPARED_NPM_ARTIFACT: "prepared",
+    });
+    writeFileSync(
+      join(fixture.root, ".release-harness/scripts/plugin-npm-prepared-release.mjs"),
+      [
+        'import { appendFileSync } from "node:fs";',
+        "export async function main(args) {",
+        '  appendFileSync(process.env.PUBLISH_EVENTS, "load:" + args.join(" ") + "\\n");',
+        "  appendFileSync(process.env.GITHUB_OUTPUT, 'auth_deferred_plugins=[\"@openclaw/gbrain\"]\\n');",
+        "}",
+      ].join("\n"),
+    );
+    const job = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    const start = fixture.run(workflowStep(job, "Start core npm publication"));
+    expect(start.status, start.stderr).toBe(0);
+    const events = fixture.events();
+    expect(events.some((event) => event.startsWith("load:load "))).toBe(true);
+    expect(events.some((event) => event.startsWith("dispatch:openclaw-npm-release.yml"))).toBe(
+      false,
+    );
+    expect(fixture.outputs().auth_deferred_plugins).toBe('["@openclaw/gbrain"]');
+    expect(fixture.summary()).toContain("already on npm; resuming postpublish stages");
+  });
+
   it("keeps core evidence independent of failed ClawHub authorization and publication", () => {
     const env = {
       CLAWHUB_AUTHORIZATION_OUTCOME: "failure",
@@ -6862,10 +6903,22 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/tags/release-publish/aaaaaaaaaaaa-42");
   });
 
-  it.each(["success", "binding", "assets"] as const)(
+  const completionOutcomes = [
+    "success",
+    "binding",
+    "assets",
+    "recovery",
+    "recovery-run",
+    "recovery-attempt",
+    "recovery-target",
+  ] as const;
+
+  it.each(completionOutcomes)(
     "keeps verifier success separate from postpublish %s completion",
     (outcome) => {
       const version = "2026.9.1";
+      const recovery = outcome.startsWith("recovery");
+      const bindingFailed = outcome === "binding" || (recovery && outcome !== "recovery");
       const fixture = createReleasePublishFixture(
         {
           RELEASE_TAG: `v${version}`,
@@ -6909,12 +6962,28 @@ if (args[0] === "view") {
       }
       const manifest = join(fixture.root, "manifest");
       mkdirSync(manifest);
-      writeJson(join(manifest, "full-release-validation-manifest.json"), {
-        runId: "66",
-        runAttempt: outcome === "binding" ? "4" : "3",
+      symlinkSync(
+        resolve("scripts/lib/release-evidence-identity.mjs"),
+        join(fixture.root, ".release-harness/scripts/lib/release-evidence-identity.mjs"),
+        "file",
+      );
+      const manifestPath = join(manifest, "full-release-validation-manifest.json");
+      writeJson(manifestPath, {
+        runId: outcome === "recovery" ? "55" : "66",
+        runAttempt: outcome === "binding" ? "4" : outcome === "recovery" ? "1" : "3",
         workflowRef: "release-ci/tooling",
-        targetSha: "a".repeat(40),
+        targetSha: (outcome === "recovery-target" ? "b" : "a").repeat(40),
+        ...(recovery && {
+          recovery: {
+            producer: {
+              runId: outcome === "recovery-run" ? 77 : 66,
+              runAttempt: outcome === "recovery-attempt" ? 4 : 3,
+              workflowHeadBranch: "main",
+            },
+          },
+        }),
       });
+      const manifestBytes = readFileSync(manifestPath, "utf8");
       const job = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
       const env = {
         PATH: `${bin}:${process.env.PATH}`,
@@ -6925,12 +6994,17 @@ if (args[0] === "view") {
       expect(initialized.status, initialized.stderr).toBe(0);
       const completed = fixture.run(workflowStep(job, "Complete publish workflows"), env);
       expect(completed.status, completed.stderr).toBe(
-        outcome === "success" ? 0 : outcome === "assets" ? 17 : 1,
+        bindingFailed ? 1 : outcome === "assets" ? 17 : 0,
       );
+      if (bindingFailed) {
+        expect(completed.stderr).toContain(
+          "Release validation evidence changed after prepublish validation.",
+        );
+      }
       const terminal = fixture.run(workflowStep(job, "Record postpublish outcome"), {
         ...env,
-        COMPLETION_OUTCOME: outcome === "success" ? "success" : "failure",
-        PUBLISH_JOB_STATUS: outcome === "success" ? "success" : "failure",
+        COMPLETION_OUTCOME: completed.status === 0 ? "success" : "failure",
+        PUBLISH_JOB_STATUS: completed.status === 0 ? "success" : "failure",
       });
       expect(terminal.status, terminal.stderr).toBe(0);
       const diagnostic = readJson(
@@ -6941,17 +7015,17 @@ if (args[0] === "view") {
         stages: {
           coreNpm: { state: "success" },
           clawHub: { state: "skipped" },
-          binding: { state: outcome === "binding" ? "failure" : "success" },
+          binding: { state: bindingFailed ? "failure" : "success" },
           assets: {
-            state:
-              outcome === "binding" ? "unattempted" : outcome === "assets" ? "failure" : "success",
+            state: bindingFailed ? "unattempted" : outcome === "assets" ? "failure" : "success",
           },
         },
-        jobOutcomeBeforeArtifactUploads: outcome === "success" ? "success" : "failure",
+        jobOutcomeBeforeArtifactUploads: completed.status === 0 ? "success" : "failure",
       });
       const canonical = join(fixture.root, "evidence/release-postpublish-evidence.json");
-      expect(existsSync(canonical)).toBe(outcome !== "binding");
-      if (outcome !== "binding") {
+      expect(readFileSync(manifestPath, "utf8")).toBe(manifestBytes);
+      expect(existsSync(canonical)).toBe(!bindingFailed);
+      if (!bindingFailed) {
         const receipt = readJson(canonical);
         expect(receipt).toMatchObject({
           version: 1,
@@ -6961,11 +7035,15 @@ if (args[0] === "view") {
               id: "66",
               runAttempt: "3",
               targetSha: "a".repeat(40),
+              url: "https://github.com/openclaw/openclaw/actions/runs/66",
+              workflowRef: recovery ? "main" : "release-ci/tooling",
             }),
           ]),
         });
         expect(receipt.kind).toBeUndefined();
         expect(fixture.outputs().postpublish_evidence_ready).toBe("true");
+      } else {
+        expect(fixture.outputs().postpublish_evidence_ready).toBeUndefined();
       }
     },
   );
@@ -8205,7 +8283,7 @@ test "$package_manager" = "pnpm@12.1.0"
       'kill -KILL -- "-$pnpm_pid"',
     ]);
     expectTextToIncludeAll(workflowStep(hydrate, "Fetch main ref").run, [
-      "timeout --signal=TERM --kill-after=10s 30s git",
+      "timeout --signal=TERM --kill-after=10s 120s git",
       "fetch --no-tags --prune --no-recurse-submodules --depth=50 origin",
       '"+refs/heads/main:refs/remotes/origin/main"',
     ]);
@@ -8749,6 +8827,12 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(dockerAcceptanceRegistry.if).toBe(
       "inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'existing-only'",
     );
+    expect(parsedWorkflow).toHaveProperty("cache-mode", "read");
+    for (const job of Object.values(parsedWorkflow.jobs ?? {})) {
+      if ("cache-mode" in job) {
+        expect(["read", "none"]).toContain(job["cache-mode"]);
+      }
+    }
     expect(parsedWorkflow.permissions).toEqual({
       actions: "read",
       contents: "read",
@@ -12741,7 +12825,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const main = workflowJob(RELEASE_CHECKS_WORKFLOW, "windows_node_main_e2e");
     const reusableWorkflow =
       "openclaw/openclaw-windows-node/.github/workflows/release-candidate-e2e.yml";
-    const releaseWorkflowSha = "76a48a68607d8cb7cc0ae607dbc46c920f07495a";
+    const releaseWorkflowSha = "15b4276c7d2ce696918d5fa7a4cf5010db25c6a4";
     const mainWorkflowSha = "3ca6ac4b313cc4f8bf600f8f5466ccb11ce431d2";
 
     expect(resolver.outputs).toMatchObject({
@@ -13148,7 +13232,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       ["run_mock_parity", "Upload parity artifacts", "always()"],
       [
         "run_live_runtime_token_efficiency",
-        "Upload live runtime token-efficiency artifacts",
+        "Upload live runtime artifacts",
         "always() && steps.run_lane.outputs.output_dir != ''",
       ],
       ["run_live_matrix", "Upload Matrix QA artifacts", "always()"],
@@ -13167,16 +13251,35 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     }
   });
 
-  it("preserves the primary runtime token-efficiency failure", () => {
+  it("reports core results before independent restart checks without masking failures", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
-    const reportStep = workflowStep(job, "Generate live runtime token-efficiency report");
+    const restartStep = workflowStep(job, "Run pinned GPT-5.4 gateway restart runtime pair");
+    const fullAccessStep = workflowStep(job, "Run full-access gateway restart recovery");
+    const reportStep = workflowStep(job, "Generate live runtime report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
-    expect(runStep.run).toContain(
-      "printf 'Runtime token-efficiency lane started.\\n' > \"${output_dir}/runtime-lane-started.txt\"",
+    expect(runStep.run).toContain('> "${output_dir}/runtime-lane-started.txt"');
+    for (const step of [restartStep, fullAccessStep]) {
+      expect(step.if).toBe(
+        "${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}",
+      );
+      expect(step["continue-on-error"]).toBeUndefined();
+    }
+    expect(reportStep["continue-on-error"]).toBeUndefined();
+    const steps = job.steps ?? [];
+    expect(steps.indexOf(reportStep)).toBeGreaterThan(steps.indexOf(runStep));
+    expect(steps.indexOf(reportStep)).toBeLessThan(steps.indexOf(restartStep));
+    expect(steps.indexOf(reportStep)).toBeLessThan(steps.indexOf(fullAccessStep));
+    expect(reportStep.if).toBe("${{ !cancelled() && steps.run_lane.outcome == 'success' }}");
+    expect(job.strategy?.matrix).toMatchObject({ lane: ["parity", "token-efficiency"] });
+    expect(job.strategy?.["fail-fast"]).toBe(false);
+    expect(job.env?.TOKEN_EFFICIENCY_ARG).toContain(
+      "matrix.lane == 'token-efficiency' && '--token-efficiency'",
     );
-    expect(reportStep.if).toBe("steps.run_lane.outcome == 'success'");
+    for (const step of [runStep, reportStep]) {
+      expect(step.run).toContain('${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"}');
+    }
   });
 
   it("overlays only trusted Anthropic mock tooling for frozen-target QA parity", () => {
@@ -13333,7 +13436,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const credentialStep = workflowStep(job, "Validate required QA credential env");
     const runStep = workflowStep(job, "Run pinned GPT-5.4 gateway restart runtime pair");
-    const stepNames = job.steps?.map((step) => step.name) ?? [];
 
     expect(credentialStep.run).toContain('if [[ -z "${OPENAI_API_KEY:-}" ]]');
     expect(credentialStep.run).toContain("exit 1");
@@ -13346,9 +13448,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "steps.run_lane.outputs.output_dir }}/gateway-restart-gpt-5.4-runtime-pair",
     );
     expect(runStep.run).not.toContain("--allow-failures");
-    expect(stepNames.indexOf("Run pinned GPT-5.4 gateway restart runtime pair")).toBeLessThan(
-      stepNames.indexOf("Generate live runtime token-efficiency report"),
-    );
   });
 
   it("requires release-check QA evidence artifacts when lanes run", () => {
@@ -15099,9 +15198,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(npmTarget.run).not.toContain(
       "node scripts/openclaw-npm-extended-stable-release.mjs verify-manifest",
     );
-    expect(npmCheckout.with?.["fetch-depth"]).toBe(
-      "${{ (inputs.fast_track_request != '' || inputs.release_evidence_mode == 'authorized-beta-focused-v1') && '0' || (inputs.preflight_run_id != '' && '1' || '0') }}",
-    );
+    expect(npmCheckout.with?.["fetch-depth"]).toBe(1);
 
     const publishSteps = publishJob.steps ?? [];
     const setupIndex = publishSteps.findIndex((step) => step.name === "Setup Node environment");
@@ -15937,7 +16034,10 @@ promote_windows_release_assets
     expect(bootstrapDownload.run).toContain("clawhub-bootstrap-artifact.mjs download");
     expect(bootstrapDownload.run).toContain('--target-sha "${TARGET_SHA}"');
     expect(bootstrapDownload.run).toContain('--workflow-sha "${WORKFLOW_SHA}"');
-    expect(bootstrapTag.run).toContain('rev-parse "${RELEASE_TAG}^{commit}"');
+    expect(bootstrapTag.run).toContain("fetch --force --depth=1 --no-tags origin");
+    expect(bootstrapTag.run).toContain('"+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"');
+    expect(bootstrapTag.run).toContain('rev-parse "refs/tags/${RELEASE_TAG}^{commit}"');
+    expect(bootstrapTag.run).toContain('[[ "${tag_sha}" == "${TARGET_SHA}" ]]');
     expect(bootstrapSteps.indexOf(bootstrapDownload)).toBeLessThan(
       bootstrapSteps.indexOf(bootstrapRehash),
     );

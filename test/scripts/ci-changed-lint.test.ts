@@ -433,11 +433,7 @@ describe("CI changed lint", () => {
         "scripts/lib/arg-utils.mts",
         "test/scripts/ci-check-plan.test.ts",
       ];
-      const paths = [
-        ...lintPaths,
-        "docs/ci/scope-and-routing/selection.md",
-        "config/test-lines-allocations/ci-budget-selected-lint.txt",
-      ];
+      const paths = [...lintPaths, "docs/ci/scope-and-routing/selection.md"];
       const result = detectChangedLanes(paths);
       const plan = await createChangedCiLintPlan(result, { runnerProfile });
       expect(plan).not.toBeNull();
@@ -462,9 +458,6 @@ describe("CI changed lint", () => {
           ["lint", "lint:core", "lint:extensions", "lint:scripts"].includes(args[0] ?? ""),
         ),
       ).toBe(false);
-      expect(central.map(({ args }) => args[0])).toEqual(
-        expect.arrayContaining(["lint:docker-e2e", "lint:tmp:no-raw-http2-imports"]),
-      );
       const rootLint = central.find(
         ({ args }) => args[0] === "scripts/run-oxlint.mjs" && args.includes(rootTestConfig),
       );
@@ -477,6 +470,11 @@ describe("CI changed lint", () => {
         ),
       ];
       const selectedFiles = selections.flatMap(({ files }) => files).toSorted();
+      expect(
+        plan.core.find((row) =>
+          JSON.parse(row.lint_selection_json).files.includes("ui/src/app-navigation.ts"),
+        )?.stripe,
+      ).toBe(runnerProfile === "github" ? 4 : runnerProfile === "hybrid" ? 2 : undefined);
       expect(selectedFiles).toEqual(
         lintPaths.filter((file) => !file.startsWith("test/")).toSorted(),
       );
@@ -561,12 +559,9 @@ describe("CI changed lint", () => {
     "unowned/source.ts",
   ])("retains the original full lint layout for %s", async (file) =>
     expect(
-      await createChangedCiLintPlan(
-        detectChangedLanes([file, "config/test-lines-allocations/ci-budget-selected-lint.txt"]),
-        {
-          runnerProfile: "hybrid",
-        },
-      ),
+      await createChangedCiLintPlan(detectChangedLanes([file]), {
+        runnerProfile: "hybrid",
+      }),
     ).toBeNull(),
   );
 

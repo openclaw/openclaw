@@ -151,6 +151,8 @@ it("exchanges real candidate ready and stop frames with a pinned format-4 peer",
       "--input-type=module",
       "--eval",
       `import { announceReady } from ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
+       import { captureGatewayInstallationTrial } from ${JSON.stringify(new URL("../gateway/stale-install.ts", import.meta.url).href)};
+       await captureGatewayInstallationTrial(Object.assign(() => ({ ready: true }), { prepare: async () => ({}) }));
        process.stdin.resume();
        await announceReady("wire-build");
        process.send({ fixture: "returned" });`,

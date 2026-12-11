@@ -137,7 +137,7 @@ export async function startGatewayPostAttachRuntime(params: {
               params.resolveGatewayContext,
               () =>
                 runtime.initializeDurableProcesses({
-                  assertCurrent,
+                  observationSignal: signal,
                   crashWindows: params.resolveGatewayContext()?.restartResumeWindows,
                 }),
               { inheritRequestScope: false },

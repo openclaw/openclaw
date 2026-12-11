@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
@@ -95,6 +97,38 @@ export function resolveCronRequesterExecutionRevision(job: CronStoredJob): strin
 /** Runtime auto-disable writes enabled into job_json without rebinding the owner's source. */
 export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string {
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
+}
+
+/** A current grant for this exact job and recipient can survive a management-only handoff. */
+export function canRetainCronRecipientSource(
+  job: CronStoredJob,
+  recipient: string | undefined,
+  next = job,
+): boolean {
+  const sealed = job.operatorSource;
+  return Boolean(
+    recipient &&
+    !job.ownerTransferPending &&
+    !job.requiresOperatorSource &&
+    !job.runtimeAuthority &&
+    !job.runtimeAuthorityRecoveryRequired &&
+    !job.streamOperatorSource &&
+    job.schedule.kind !== "stream" &&
+    job.schedule.kind !== "on-exit" &&
+    job.payload.kind === "agentTurn" &&
+    !job.toolsAllowProvenance?.channelRequester &&
+    !job.inferenceBinding &&
+    [job.payload.model, ...(job.payload.fallbacks ?? [])].every((ref) => {
+      const pin = ref && splitTrailingAuthProfile(ref).profile;
+      return !pin || parseUserModelAuthProfileId(pin)?.ownerProfileId === recipient;
+    }) &&
+    (job.useTransferredOwnerAccount ||
+      (job.sessionTarget === "isolated" && !job.sourceConversation)) &&
+    sealed?.source.kind === "gateway" &&
+    sealed.source.snapshot.profileId === recipient &&
+    sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
+    sealed.executionRevision === resolveCronOperatorExecutionRevision(next),
+  );
 }
 
 /**
@@ -244,10 +278,11 @@ export function reconcileCronChannelRequesterAuthority(params: {
         ? previous
         : undefined;
 
+  // Pausing or resuming does not change what runs, so it keeps the recorded requester.
   const executionUnchanged =
     previousJob !== undefined &&
-    resolveCronRequesterExecutionRevision(previousJob) ===
-      resolveCronRequesterExecutionRevision(job) &&
+    resolveCronOperatorExecutionRevision(previousJob) ===
+      resolveCronOperatorExecutionRevision(job) &&
     isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState);
   const acceptsCapture = !executionUnchanged || params.reauthorize === true;
   const acceptsCallerOriginCapture = !executionUnchanged || params.reauthorizeCallerOrigin === true;

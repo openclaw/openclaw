@@ -307,7 +307,7 @@ it("uses the selected browser while retaining the connected-client proof", async
     openOptions,
     notice: "Opening Firefox for this session.",
   });
-  expect(await runHandoff()).toBe(true);
+  expect(await runHandoff({})).toBe(true);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl, openOptions);
   expect(displayedNotes()).toContain("Dashboard connected");
 });

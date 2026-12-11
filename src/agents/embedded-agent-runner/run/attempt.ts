@@ -26,6 +26,7 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
+import { waitForInFlightExec } from "../../bash-process-control.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
@@ -68,6 +69,7 @@ import { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import { resolveFinalMessageRawText } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { prepareMemoryFlushPrefix } from "./memory-flush-prefix.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import type {
   EmbeddedAttemptExecutionState,
@@ -277,10 +279,14 @@ async function runEmbeddedAttemptOwned(
       }
       return toolSearchCatalogExecutor(toolParams);
     };
+    const flush =
+      params.trigger === "memory" && !isRawModelRun
+        ? prepareMemoryFlushPrefix(params, sessionAgentId)
+        : undefined;
     const preparedToolBase = await prepare("attempt.tool-base", () =>
       prepareEmbeddedAttemptToolBase({
         agentDir,
-        attempt: params,
+        attempt: flush ? { ...params, ...flush } : params,
         setup,
         markCoreToolStage: (name) => corePluginToolStages.mark(name),
         onYield: (message, acknowledgment, messageWaitRegistered, options) => {
@@ -314,10 +320,21 @@ async function runEmbeddedAttemptOwned(
     const {
       codeModeControlsEnabledForRun,
       toolSearchControlsEnabledForRun,
+      toolSearchConfig,
       toolSearchRuntimeConfig,
       toolsEnabled,
       toolsRaw,
     } = preparedToolBase;
+    // A direct-only (or Code Mode) pin must list every surviving flush tool. Check
+    // the built tools: a write-only policy need not have a pinned read declaration.
+    if (
+      flush &&
+      (toolSearchControlsEnabledForRun ||
+        codeModeControlsEnabledForRun ||
+        toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
+    ) {
+      params = { ...params, ...flush };
+    }
     releasePreparedTools = preparedToolBase.releaseTools;
     prepStages.mark("core-plugin-tools");
     emitCorePluginToolStageSummary("core-plugin-tools", corePluginToolStages.snapshot());
@@ -385,10 +402,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
+      supportsTurnInstructionReferences: boolean | undefined,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
+          supportsTurnInstructionReferences,
           activeContextEngine,
           attempt: params,
           setup,
@@ -404,6 +423,7 @@ async function runEmbeddedAttemptOwned(
           toolSearchDirectoryEnabled:
             toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
+          toolSearchConfig,
           toolSearchRuntimeConfig,
         }),
       );
@@ -663,6 +683,9 @@ async function runEmbeddedAttemptOwned(
     const releaseTools = async () => {
       const cleanupReason = resolveCleanupReason();
       try {
+        if (params.oneShotCliRun && cleanupReason === "completion") {
+          await waitForInFlightExec(params.sessionKey?.trim() || params.sessionId);
+        }
         await cleanupStep("embedded-registered-resources", async () => {
           try {
             await releasePreparedTools?.(cleanupReason);

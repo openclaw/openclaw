@@ -46,7 +46,7 @@ export function extractStoredAssistantText(message: unknown): string | undefined
       : sanitizeAssistantVisibleTextWithProfile(preparedText, "history");
   const stopReason = entry.stopReason;
   // Gate on stopReason only — a non-error response with a stale/background errorMessage
-  // should not have its content rewritten with error templates (#13935).
+  // should not have its content rewritten with error templates.
   const errorContext = stopReason === "error";
 
   return joined

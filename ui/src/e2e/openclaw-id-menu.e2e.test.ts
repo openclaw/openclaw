@@ -151,7 +151,8 @@ suite.define(() => {
           expect.soft(glyphSizes.every((size) => size <= 32)).toBe(true);
           if (!published) {
             await page.clock.fastForward(30_000);
-            const warning = "Remote access is not connected yet. This claw will keep trying.";
+            const warning =
+              "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.";
             await dialog.getByRole("button", { name: warning, exact: true }).click();
             await dialog.getByText(warning, { exact: true }).waitFor();
           }
@@ -343,9 +344,7 @@ suite.define(() => {
                   .toBe(0);
                 if (await button.count()) {
                   // The menu owns arrow navigation; Enter activates the native button once.
-                  await menu
-                    .getByRole("menuitem", { name: "Connect a device", exact: true })
-                    .focus();
+                  await menu.getByRole("menuitem", { name: "Get the apps", exact: true }).focus();
                   await page.keyboard.press("ArrowUp");
                   const unlink = menu.getByRole("menuitem", {
                     name: "Unlink from OpenClaw ID",
@@ -415,7 +414,9 @@ suite.define(() => {
                 expect(await card.getAttribute("aria-label")).toBe("Copy claw link");
                 expect
                   .soft(
-                    await menu.getByRole("menuitem", { name: "Your devices", exact: true }).count(),
+                    await menu
+                      .getByRole("menuitem", { name: "Signed-in devices", exact: true })
+                      .count(),
                   )
                   .toBe(1);
                 await page.setViewportSize({ width, height: 900 });

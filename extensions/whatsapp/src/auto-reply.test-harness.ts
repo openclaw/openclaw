@@ -18,6 +18,7 @@ import {
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeAll, beforeEach, vi, type Mock } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
+import { createWhatsAppTestChannelRuntime } from "./auto-reply/channel-runtime.test-support.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
 import type { WhatsAppSendResult } from "./inbound/send-result.js";
 import { createAcceptedWhatsAppSendResult as createAcceptedWhatsAppSendResultForHarness } from "./inbound/send-result.test-helper.js";
@@ -375,6 +376,7 @@ export function startWebAutoReplyMonitor(params: {
     runtime as never,
     params.signal ?? controller.signal,
     {
+      channelRuntime: createWhatsAppTestChannelRuntime(),
       heartbeatSeconds: params.heartbeatSeconds ?? 1,
       transportTimeoutMs: params.transportTimeoutMs,
       messageTimeoutMs: params.messageTimeoutMs,

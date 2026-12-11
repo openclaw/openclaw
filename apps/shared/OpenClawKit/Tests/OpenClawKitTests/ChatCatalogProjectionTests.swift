@@ -176,12 +176,14 @@ struct ChatCatalogProjectionTests {
         #expect(request.params["includeDetails"]?.value as? Bool == true)
     }
 
-    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() throws {
+    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() async throws {
         let catalog = try OpenClawChatGatewayPayloadCodec.decodeModelCatalog(Data(
             #"{"models":[{"id":"choice","name":"Choice","provider":"fixture"}],"refreshFailed":true}"#.utf8))
         #expect(catalog.refreshFailed)
         #expect(catalog.choices.map(\.selectionID) == ["fixture/choice"])
-        #expect(catalog.message == nil)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: CatalogProjectionTransport(catalog: catalog))
+        await model.fetchModels()
+        #expect(model.modelCatalogMessage == nil)
     }
 
     @Test(arguments: [false, true])

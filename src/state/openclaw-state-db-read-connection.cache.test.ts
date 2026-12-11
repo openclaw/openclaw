@@ -36,6 +36,7 @@ import type {
 
 vi.hoisted(() => vi.resetModules());
 const worker = vi.hoisted(() => ({
+  releaseRetainedResources: vi.fn<() => void>(),
   read: vi.fn<(input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>>(),
   explicitSqliteCloseReleasesNativeResources: true,
   decided: true,
@@ -48,12 +49,15 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
     reason: "test policy",
   }),
 }));
+// mock-isolation: expose the real worker handler and its endpoint retirement callback in this isolate.
 vi.mock("../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/worker-task-server.js")>()),
   serveOwnedWorkerTasks(
     handler: (input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>,
+    options: { releaseRetainedResources: () => void },
   ) {
     worker.read.mockImplementation(handler);
+    worker.releaseRetainedResources.mockImplementation(options.releaseRetainedResources);
   },
 }));
 import "./openclaw-state-read.worker.js";
@@ -271,6 +275,19 @@ it.skipIf(typeof sqlite.requireNodeSqlite().DatabaseSync.prototype.setAuthorizer
     expect(value()).toBe(1);
   },
 );
+
+it("releases only idle state readers when a shared endpoint retires", () => {
+  const held = fixture();
+  const idleReader = fixture().read(({ db }) => db);
+  const heldReader = held.read(({ db }) => {
+    worker.releaseRetainedResources();
+    expect(idleReader.isOpen).toBe(false);
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe(1);
+    return db;
+  });
+  worker.releaseRetainedResources();
+  expect(heldReader.isOpen).toBe(false);
+});
 
 it("retries idle reader disposal while other databases remain active", () => {
   const first = fixture();

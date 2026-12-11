@@ -139,7 +139,10 @@ extension OpenClawSnapshotUITests {
         try VNImageRequestHandler(cgImage: XCTUnwrap(named.screenshot().image.cgImage)).perform([recognition])
         let visible = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }
         XCTAssertEqual(visible.count, 1, "The long target stays on one painted line")
-        XCTAssertTrue(visible.first?.contains("Sent message to iOS R3") == true)
+        // Vision may recase text; the exact title is asserted above.
+        XCTAssertTrue(
+            visible.first?.range(of: "Sent message to iOS R3", options: .caseInsensitive) != nil,
+            "Recognized text: \(visible)")
         XCTAssertFalse(visible.first?.contains("two rows") == true, "Truncate at the tail")
         named.tap()
         XCTAssertFalse(app.buttons["chat-tool-step-named-send"].exists)

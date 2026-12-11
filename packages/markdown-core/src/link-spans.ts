@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 type PositionedMarkdownNode = {
@@ -48,13 +49,18 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
   const links: Array<{ start: number; end: number; destination: string }> = [];
   const pending = [tree];
   while (pending.length > 0) {
-    const node = pending.pop();
-    if (!node) {
+    const span = pending.pop();
+    if (!span) {
       continue;
     }
+    let node = span;
+    // Emphasis with no other content belongs to the attachment, not the surrounding prose.
+    while ((node.type === "strong" || node.type === "emphasis") && node.children?.length === 1) {
+      node = expectDefined(node.children[0], "Sole emphasis child");
+    }
     if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
-      const start = node.position?.start?.offset;
-      const end = node.position?.end?.offset;
+      const start = span.position?.start?.offset;
+      const end = span.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
         links.push({ start, end, destination: node.url });
       }

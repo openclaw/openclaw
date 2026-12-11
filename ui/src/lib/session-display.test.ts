@@ -270,7 +270,7 @@ describe("resolveChannelSessionInfo", () => {
       channel: "slack",
       channelSession: true,
     });
-    // Shipped pre-#11881 keys spell direct chats `dm`; they are still channel sessions.
+    // Legacy keys spell direct chats `dm`; they are still channel sessions.
     expect(resolveChannelSessionInfo("agent:main:telegram:cards:dm:42")).toEqual({
       channel: "telegram",
       channelSession: true,

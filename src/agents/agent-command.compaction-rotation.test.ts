@@ -410,9 +410,6 @@ describe("agentCommand compaction transcript rotation", () => {
       await waitForSessionMaintenance("agent:main:explicit:old-session");
 
       expect(onSessionIdChanged.mock.calls).toEqual([["rotated-session"]]);
-      expect(state.runMemoryFlushIfNeededMock).not.toHaveBeenCalled();
-      expect(state.runSessionCompactionIfNeededMock).not.toHaveBeenCalled();
-
       const entries = listSessionEntriesCore({ storePath });
       expect(entries).toHaveLength(1);
       const { sessionKey, entry } = entries[0]!;

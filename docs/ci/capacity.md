@@ -138,7 +138,7 @@ bucket before further increases.
 
 The three Mac Node parts add two hosted jobs per run on `github` and `hybrid`, with no added Blacksmith registrations there. Normal Blacksmith routing adds two registrations per qualifying attempt-1 push or PR; manual runs and retries remain hosted. The matrix concurrency cap is three. GitHub's documented Enterprise macOS concurrency allowance is 50, shared with other hosted Mac workflows; it does not guarantee immediate runner admission. No runner class or repository capacity setting changes with this split.
 
-`Release npm Cache Warm` (`release-npm-cache-warm.yml`) runs a hosted Linux job on scheduled and manual triggers to prepare an npm download seed from the latest published OpenClaw package with lifecycle scripts disabled. Its concurrency group is separate from push-triggered Vitest warming, so newer pushes cannot cancel a pending seed. Scheduled runs publish from `main`, so new release branches can restore that seed through GitHub's default-branch cache scope. Each seed starts empty and contains only the current baseline dependency graph. Cross-OS release checks first restore their candidate-specific cache, then a matching runtime/suite cache, then this shared seed. Only npm's content-addressed `_cacache` directory is archived; install prefixes, OpenClaw state, npm logs, and executable `npx` caches remain fresh. The producer and consumers use the same relative archive path and enable cross-OS archives. npm retains normal freshness and integrity checks and downloads missing platform-specific packages. This adds one hosted Linux job per scheduled or manual warmer run, no jobs on pushes, and no Blacksmith registrations.
+`Release npm Cache Warm` (`release-npm-cache-warm.yml`) runs a hosted Linux job on scheduled and manual triggers to prepare an npm download seed from the latest published OpenClaw package with lifecycle scripts disabled. Its concurrency group is separate from push-triggered Vitest warming, so newer pushes cannot cancel a pending seed. Scheduled runs publish from `main`, so new release branches can restore that seed through GitHub's default-branch cache scope. Each seed starts empty and contains only the current baseline dependency graph. Cross-OS release checks first restore their candidate-specific cache, then a matching runtime/suite cache, then this shared seed. Only successful manual checks on `main` save candidate-specific downloads; disposable release branches restore without publishing branch-local copies, including on reruns. Only npm's content-addressed `_cacache` directory is archived; install prefixes, OpenClaw state, npm logs, and executable `npx` caches remain fresh. The producer and consumers use the same relative archive path and enable cross-OS archives. npm retains normal freshness and integrity checks and downloads missing platform-specific packages. This adds one hosted Linux job per scheduled or manual warmer run, no jobs on pushes, and no Blacksmith registrations.
 
 Upstream PRs use the bounded changed-owner Node plan, including protected transitive consumers and fixed smoke tests. Broad inputs retain their owner coverage; missing or unresolved selection fails preflight. Upstream pushes use the integration compact. Native compact profiles are capped at 90 rows and GitHub-hosted at 96 rows, and plugin fallback packing is capped at 50. The final standard Node matrix also enforces 70 push rows, 77 main-tier validation rows, or 130 PR rows, including precise plans. Missing changed paths, missing current planner capabilities and planner errors fail preflight instead of emitting an incomplete successful matrix. Approved historical dispatches retain their full named plans. Count every emitted matrix row and nonmatrix job, including the conservative six-row Android inventory, independently of concurrency.
 
@@ -166,6 +166,10 @@ Hybrid recovery changes only the split targets: native bin budgets stay fixed.
 The same split owner retains a separate hosted retry estimate, including complete
 timing generations and worker-specific observations. Each recovered hybrid job
 must also fit its existing deadline after adding hosted preparation once.
+Packing checks that combined retry cost before joining groups, including runtime
+placement, measured rebalancing, and final row-cap compaction. Native overlap
+does not discount the serial hosted retry. Whole-config jobs retain their existing
+120-minute allowance; a merge retains the shorter contributing job deadline.
 
 Hosted tooling packing searches exchanges only for incoming tooling units.
 Other owner groups remain separate anchors that can receive tooling; moving an
@@ -599,7 +603,8 @@ Oversized CLI and Blacksmith agent-support families use the existing file
 splitter, preserving complete inventories and their serial resource policy.
 Precisely selected, source-only CLI, Gateway client/server, and embedded-agent
 jobs use the 16-class when every serial group has one qualified config, one or
-two explicit files, and a two-worker pin or fallback. An explicit wider worker
+two explicit files, and a two-worker pin or fallback. A job-level two-worker cap
+also qualifies when the group has no explicit pin. An explicit wider worker
 pin keeps the planned capacity. Apply this choice after packing; keep complete
 families, unqualified configs, builds, memory floors, and explicit large-runner
 anchors at their planned capacity. Resource-gated tooling tests remain outside
@@ -799,6 +804,13 @@ for the entire file; stale keys cannot change the discovered test inventory.
 
 With an authenticated `gh` CLI, run `pnpm ci:timings:refit` to regenerate the file.
 Each invocation freezes one UTC upper bound and a lower bound seven days earlier.
+The scheduled refit first captures complete raw observations in the job's temporary
+directory. It then checks out current `main`, prepares that checkout's dependencies,
+and replays the capture without GitHub requests. Replay uses the fresh timing
+baseline and recomputes changed UI files before the existing planner admission and
+publication checks. The report records both collector and replay revisions. A
+source change after replay can still invalidate publication; capture does not
+relax that guard. The temporary capture is not a published timing artifact.
 Every run-list page uses both bounds. Returned run creation timestamps outside
 that window fail validation. Before downloading logs for a run, the collector
 validates all captured attempts' job metadata. Successful jobs with missing
@@ -905,8 +917,9 @@ measured source.
 Use `--runs <n>` to change the run quota, not the seven-day window.
 Use `--repo <owner/repo>` to select a repository, `--out <path>` to write elsewhere,
 or `--dry-run` to report changes without writing. The report separates main and
-release observations, including run IDs, attempts, workflow SHAs, creation dates,
-workflow conclusions, parsed profiles and timing-job counts.
+release observations, with one row per run showing its attempt range, workflow
+SHA, creation date, conclusion, combined profiles and timing-job count. Reporting
+and sample selection share that run's reduction; retries remain one observation.
 
 For a scoped repair using already downloaded main-job logs, use the same
 `refitTestTimings` reducer with verified successful job metadata and the current

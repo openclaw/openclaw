@@ -367,7 +367,13 @@ suite.define(() => {
               expect(firstTurn.isAborted()).toBe(false);
               // The run outlives the call: Stop response and a way back into Talk remain.
               await expect.poll(() => stop.isVisible()).toBe(true);
-              await expect.poll(() => startVoice.first().isEnabled()).toBe(true);
+              expect(await startVoice.count()).toBe(0);
+              await pane.getByRole("button", { name: "Dictation", exact: true }).hover();
+              await pane.getByRole("button", { name: "Microphone input", exact: true }).click();
+              const rejoin = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
+              await rejoin.waitFor();
+              expect(await rejoin.isEnabled()).toBe(true);
+              await page.keyboard.press("Escape");
 
               const bubbleCount = (text: string) =>
                 pane.locator(".chat-bubble").filter({ hasText: text }).count();

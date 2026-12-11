@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
+import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
@@ -10,6 +12,15 @@ import {
   type FallbackAttempt,
   type ModelFallbackRouteOrigin,
 } from "../../agents/model-fallback.types.js";
+import {
+  apiKey,
+  authProvider,
+  authStore,
+  platformModel,
+  profilePlan,
+  setProfileCooldown,
+} from "../../agents/runtime-plan/auth-fixtures.test-support.js";
+import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
@@ -18,6 +29,7 @@ import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
   buildPreflightCompactionFailureText,
+  resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 
 const genericFailure = { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isGenericRunnerFailure: true };
@@ -30,6 +42,24 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
+  const error = createCliExitFailoverError({
+    context: { provider: "claude-cli", model: "claude-opus-5-5" },
+    candidates: [
+      "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+    ],
+    retryEmptyFailure: false,
+  });
+
+  expect(
+    knownReply(error, { Provider: "telegram", Surface: "telegram", ChatType: "group" }),
+  ).toMatchObject({
+    text: "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.",
+    isError: true,
+  });
+  expect(error).toMatchObject({ reason: "auth", status: 401 });
+});
 
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
   const reason =
@@ -356,3 +386,150 @@ it("describes a requested route that was only skipped by its rate-limit reason",
   expect(text).not.toContain("Shared model token");
   expect(text).not.toContain("fallback-authored");
 });
+
+it("names billing when the next turn finds the profile still in billing cooldown", async () => {
+  const profileId = "openai:private-profile";
+  const store = authStore({ [profileId]: apiKey("unused-key") });
+  setProfileCooldown(store, profileId, { cooldownReason: "billing" });
+  const plan = profilePlan(profileId);
+  const err = await resolvePreparedRuntimeAuthAttempts({
+    attempts: [
+      { kind: "profile", plan, profileId },
+      {
+        kind: "direct",
+        plan: authProvider,
+        allowAuthProfileFallback: false,
+        requiresPriorProfileAttempt: true,
+      },
+    ],
+    store,
+    model: platformModel,
+    modelId: platformModel.id,
+    errorMessage: "prepared auth failed",
+    materializeModel: async () => platformModel,
+    resolveAuth: async () => ({ plan: authProvider, auth: "unused" }),
+  }).catch((error: unknown) => error);
+
+  const text = knownReply(err)?.text;
+  expect(text).toBe(
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  );
+  expect(text).not.toContain(profileId);
+});
+
+it.each(["billing route requested", "provider-authored route requested"] as const)(
+  "keeps billing guidance when a chain ends on provider-authored copy (%s)",
+  (shape) => {
+    const billing: FallbackAttempt = {
+      provider: "openai",
+      model: "gpt-5.4-mini",
+      reason: "billing",
+      error: "402 You exceeded your current quota, please check your plan and billing details.",
+      status: 402,
+    };
+    const planLimit: FallbackAttempt = {
+      provider: "google",
+      model: "gemini-4-argon",
+      reason: "rate_limit",
+      error: "429 Monthly plan allowance exhausted",
+      status: 429,
+      rateLimitResetAt: Date.now() + 1_051_200_000,
+    };
+    const origin = (attempt: FallbackAttempt) =>
+      (shape === "billing route requested") === (attempt === billing)
+        ? ("requested" as const)
+        : ("configured-fallback" as const);
+    let err: unknown;
+    try {
+      throwFallbackFailureSummary({
+        attempts: [billing, planLimit],
+        candidates: [billing, planLimit].map((attempt) => ({
+          provider: attempt.provider,
+          model: attempt.model,
+          routeOrigin: origin(attempt),
+          routeResolution: "resolved" as const,
+        })),
+        lastError: new FailoverError(planLimit.error, {
+          ...planLimit,
+          reason: "rate_limit",
+          userMessage:
+            "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.",
+          providerAuthoredUserMessage: true,
+        }),
+        label: "models",
+        formatAttempt: ({ provider, model, error, reason }) =>
+          `${provider}/${model}: ${error} (${reason})`,
+      });
+    } catch (error) {
+      err = error;
+    }
+
+    expect(knownReply(err)?.text).toContain("billing");
+    // The chat error handler resolves the same facts and passes them in.
+    const message = err instanceof Error ? err.message : String(err);
+    const failoverFacts = resolveReplyFailoverFacts(err, message);
+    const failureSummary = resolveReplyFailureSummary({
+      error: err,
+      message,
+      facts: failoverFacts,
+      attempts: err instanceof FailoverError ? err.attempts : undefined,
+    });
+    expect(
+      buildExternalRunFailureReply({ message, error: err }, { failoverFacts, failureSummary }).text,
+    ).toContain("billing");
+  },
+);
+
+it("keeps a single provider's own billing copy", () => {
+  const copy = "⚠️ Your Google AI plan has no credit left. Add credit in AI Studio.";
+  const err = new FailoverError("402 payment required", {
+    reason: "billing",
+    provider: "google",
+    model: "gemini-4-argon",
+    status: 402,
+    userMessage: copy,
+    providerAuthoredUserMessage: true,
+  });
+  const failoverFacts = resolveReplyFailoverFacts(err, err.message);
+  const failureSummary = resolveReplyFailureSummary({
+    error: err,
+    message: err.message,
+    facts: failoverFacts,
+  });
+  expect(failureSummary?.kind).toBe("billing");
+  expect(
+    buildExternalRunFailureReply(
+      { message: err.message, error: err },
+      { failoverFacts, failureSummary },
+    ).text,
+  ).toBe(copy);
+});
+
+it.each([1_000, 1_051_200_000])(
+  "keeps provider allowance copy ahead of a generic reset summary (%i ms)",
+  (retryAfterMs) => {
+    const copy =
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.";
+    const err = new FailoverError("429 Request cannot be served", {
+      reason: "rate_limit",
+      provider: "google",
+      model: "gemini-4-carbon",
+      status: 429,
+      rateLimitResetAt: Date.now() + retryAfterMs,
+      userMessage: copy,
+      providerAuthoredUserMessage: true,
+    });
+    const failoverFacts = resolveReplyFailoverFacts(err, err.message);
+    const failureSummary = resolveReplyFailureSummary({
+      error: err,
+      message: err.message,
+      facts: failoverFacts,
+    });
+    expect(
+      buildExternalRunFailureReply(
+        { message: err.message, error: err },
+        { failoverFacts, failureSummary },
+      ),
+    ).toEqual({ text: copy, isGenericRunnerFailure: false, summaryAsTitle: true });
+  },
+);

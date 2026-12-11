@@ -18,7 +18,7 @@ import { placeComposerDictation } from "./composer-dictation-session.ts";
 
 afterEach(() => resetComposerFixture());
 
-function renderComposer(overrides: Partial<ChatComposerProps> = {}) {
+function renderComposer(overrides: Partial<ChatComposerProps>) {
   const view = renderComposerFixture(overrides);
   return { ...view, onSend: view.props.onSend, onDraftChange: view.props.onDraftChange };
 }
@@ -172,7 +172,7 @@ describe("renderChatComposer controls", () => {
 
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
-    expect(query(container, ".chat-mobile-primary-action > openclaw-tooltip > button")).toBe(stop);
+    expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
     expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
     stop.click();
     expect(onAbort).toHaveBeenCalledOnce();
@@ -185,7 +185,10 @@ describe("renderChatComposer controls", () => {
   function renderDictatingComposer({
     submitDisabledReason,
     finalizing = false,
-  }: { submitDisabledReason?: string; finalizing?: boolean } = {}) {
+  }: {
+    submitDisabledReason?: string;
+    finalizing?: boolean;
+  }) {
     let draft = "Typed beginning";
     const onSend = vi.fn();
     const { container, props } = renderComposer({
@@ -205,7 +208,7 @@ describe("renderChatComposer controls", () => {
     const active = vi.spyOn(dictation, "active", "get").mockReturnValue(true);
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
-    const finishActive = vi.spyOn(dictation, "finishActive").mockResolvedValue(true);
+    const finishForSend = vi.spyOn(dictation, "finishForSend").mockResolvedValue(true);
     // Commits arrive only after the capture module, which places transcripts, has loaded.
     vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
@@ -214,19 +217,19 @@ describe("renderChatComposer controls", () => {
     if (!commit) {
       throw new Error("expected the composer transcript callback");
     }
-    return { container, active, locked, finishActive, onSend, commit };
+    return { container, active, locked, finishForSend, onSend, commit };
   }
 
   it("finishes locked dictation before submitting the complete draft with history held", async () => {
-    const { container, active, locked, finishActive, onSend, commit } = renderDictatingComposer({
+    const { container, active, locked, finishForSend, onSend, commit } = renderDictatingComposer({
       submitDisabledReason: "Loading conversation…",
     });
     const finalTranscript = createDeferred<string>();
-    finishActive.mockImplementation(async () => {
+    finishForSend.mockImplementation(async () => {
       const transcript = await finalTranscript.promise;
       active.mockReturnValue(false);
       locked.mockReturnValue(false);
-      commit(transcript);
+      await commit(transcript);
       return true;
     });
     const input = textarea(container);
@@ -240,7 +243,7 @@ describe("renderChatComposer controls", () => {
     const action = new MouseEvent("click", { bubbles: true, cancelable: true });
     send.dispatchEvent(action);
 
-    expect(finishActive).toHaveBeenCalledOnce();
+    expect(finishForSend).toHaveBeenCalledOnce();
     expect(onSend).not.toHaveBeenCalled();
     finalTranscript.resolve("dictated ending");
     await vi.waitFor(() =>
@@ -258,14 +261,13 @@ describe("renderChatComposer controls", () => {
     }
   });
 
-  it("toggles Talk separately from dictation without submitting the draft", async () => {
+  it("toggles Talk separately from dictation without submitting a message", async () => {
     const request = vi.fn().mockResolvedValue({
       realtime: { ready: true, providers: [] },
       transcription: { ready: true, providers: [] },
     });
     const onToggleRealtimeTalk = vi.fn();
     const view = renderComposer({
-      draft: "keep this",
       gatewayClient: createTestGatewayClient(request),
       onToggleRealtimeTalk,
     });
@@ -283,7 +285,7 @@ describe("renderChatComposer controls", () => {
     expect(onToggleRealtimeTalk).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps Talk available beside Stop so a detached run can be rejoined", async () => {
+  it("keeps Stop primary instead of showing the idle Talk button during a run", async () => {
     const request = vi.fn().mockResolvedValue({
       realtime: { ready: true },
       transcription: { ready: true },
@@ -296,13 +298,8 @@ describe("renderChatComposer controls", () => {
       expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
     );
 
-    expect(query(container, ".chat-send-btn--stop")).not.toBeNull();
-    await vi.waitFor(() => {
-      const talk = button(container, t("chat.composer.realtimeTalkCapability"));
-      expect(talk.disabled).toBe(false);
-      talk.click();
-      expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
-    });
+    expect(primaryButton(container)).toBe(query(container, ".chat-send-btn--stop"));
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
   });
 
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
@@ -319,12 +316,8 @@ describe("renderChatComposer controls", () => {
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
     );
-    const talk = await vi.waitFor(() =>
-      button(container, t("chat.composer.realtimeTalkCapability")),
-    );
-    talk.click();
-    expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
-    expect(talk.disabled).toBe(true);
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    expect(primaryButton(container).disabled).toBe(true);
     expect(button(container, t("chat.composer.dictationCapability")).disabled).toBe(false);
     expect(textarea(container).disabled).toBe(false);
   });

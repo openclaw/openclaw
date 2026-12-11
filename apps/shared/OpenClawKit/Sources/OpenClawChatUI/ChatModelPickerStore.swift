@@ -94,12 +94,27 @@ public final class ChatModelPickerStore {
         defaultProvider: String? = nil) -> ChatModelPickerSections
     {
         let choices = choices.filter { $0.manualSelectionAllowed != false }
+        var included = Set<String>()
+        let (pinned, recent) = self.pinnedAndRecent(
+            choices: choices, favorites: favorites, recents: recents, included: &included)
+        let remaining = choices.filter { included.insert($0.selectionID).inserted }
+        return ChatModelPickerSections(
+            pinned: pinned,
+            recent: recent,
+            providers: self.providerSections(remaining, defaultProvider: defaultProvider))
+    }
+
+    private static func pinnedAndRecent(
+        choices: [OpenClawChatModelChoice],
+        favorites: [String],
+        recents: [String],
+        included: inout Set<String>) -> (pinned: [OpenClawChatModelChoice], recent: [OpenClawChatModelChoice])
+    {
         var choicesByID: [String: OpenClawChatModelChoice] = [:]
         for choice in choices where choicesByID[choice.selectionID] == nil {
             choicesByID[choice.selectionID] = choice
         }
 
-        var included = Set<String>()
         let pinned = favorites.compactMap { selectionID -> OpenClawChatModelChoice? in
             guard included.insert(selectionID).inserted else { return nil }
             return choicesByID[selectionID]
@@ -108,11 +123,7 @@ public final class ChatModelPickerStore {
             guard included.insert(selectionID).inserted else { return nil }
             return choicesByID[selectionID]
         }
-        let remaining = choices.filter { included.insert($0.selectionID).inserted }
-        return ChatModelPickerSections(
-            pinned: pinned,
-            recent: recent,
-            providers: self.providerSections(remaining, defaultProvider: defaultProvider))
+        return (pinned, recent)
     }
 
     /// Models used lately, most recent first: each chat's model as the chat list reports it, from any device,
@@ -143,22 +154,19 @@ public final class ChatModelPickerStore {
         current: String? = nil,
         defaultProvider: String? = nil) -> ChatModelPickerCatalog
     {
-        let providers = self.providerSections(
-            choices.filter { $0.manualSelectionAllowed != false },
-            defaultProvider: defaultProvider)
+        let choices = choices.filter { $0.manualSelectionAllowed != false }
+        let providers = self.providerSections(choices, defaultProvider: defaultProvider)
         let recents: [String] = if let current {
             providers.count > 1 ? [current] + recents.filter { $0 != current } : recents.filter { $0 != current }
         } else {
             recents
         }
-        let sections = self.sections(
-            choices: choices,
-            favorites: favorites,
-            recents: recents,
-            defaultProvider: defaultProvider)
+        var included = Set<String>()
+        let (pinned, recent) = self.pinnedAndRecent(
+            choices: choices, favorites: favorites, recents: recents, included: &included)
         return ChatModelPickerCatalog(
-            favorites: sections.pinned,
-            recents: Array(sections.recent
+            favorites: pinned,
+            recents: Array(recent
                 .filter { $0.selectionID == current || $0.available != false }
                 .prefix(ChatModelPickerCatalog.maxRecents)),
             providers: providers)

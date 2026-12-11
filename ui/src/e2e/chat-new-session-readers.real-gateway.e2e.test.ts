@@ -174,6 +174,7 @@ suite.define(() => {
               .poll(
                 () =>
                   succeeded("sessions.processes.list") &&
+                  succeeded("artifacts.list") &&
                   succeeded("mcp.app.discover") &&
                   succeeded("sessions.diff"),
               )

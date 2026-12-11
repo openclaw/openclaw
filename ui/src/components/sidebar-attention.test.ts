@@ -102,9 +102,14 @@ async function openPanel(element: ParentNode, trigger: HTMLButtonElement) {
 }
 
 describe("model auth attention", () => {
-  it.each([undefined, "expired"] as const)(
-    "does not require sign-in for routine OAuth expiry (%s)",
-    (reasonCode) => {
+  it.each([
+    [undefined, undefined, true],
+    ["expired", undefined, false],
+    ["expired", Date.now() + 3_600_000, false],
+    ["expired", 1, true],
+  ] as const)(
+    "requires sign-in for nonrenewable OAuth expiry but not a pending refresh (%s)",
+    (reasonCode, refreshExpiresAt, requiresSignIn) => {
       const items = authItems("main", {
         ts: 1,
         providers: [
@@ -113,12 +118,25 @@ describe("model auth attention", () => {
             displayName: "OpenAI",
             status: "expired",
             profiles: [
-              { profileId: "openai:account", type: "oauth", status: "expired", reasonCode },
+              {
+                profileId: "openai:account",
+                type: "oauth",
+                status: "expired",
+                reasonCode,
+                refreshExpiresAt,
+              },
             ],
           },
         ],
       });
-      expect(items).toEqual([]);
+      if (requiresSignIn) {
+        expect(items[0]).toMatchObject({
+          kind: "modelAuthExpired",
+          inlineAction: { label: "Sign in", routeId: "model-providers" },
+        });
+      } else {
+        expect(items).toEqual([]);
+      }
     },
   );
   it.each([
@@ -589,7 +607,7 @@ describe("sidebar attention refresh ownership", () => {
   ])("restores approval focus only within the initiating panel ($name)", async ({ reopen }) => {
     const resolution = deferred<unknown>();
     const request = respond({
-      "exec.approval.resolve": () => resolution.promise,
+      "approval.resolve": () => resolution.promise,
       "update.status": { sentinel: null, updateAvailable: null },
       "cron.list": cronResponse(),
       "exec.approval.list": [],
@@ -610,8 +628,9 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
       expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
-      expect(request).toHaveBeenCalledWith("exec.approval.resolve", {
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
         id: "selected",
+        kind: "exec",
         decision: "allow-once",
       });
       await waitForFast(() =>

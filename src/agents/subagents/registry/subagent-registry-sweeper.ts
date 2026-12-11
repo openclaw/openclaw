@@ -15,6 +15,7 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
   reconcileDurableSubagentKillIntent,
@@ -270,6 +271,12 @@ export function createSubagentRegistrySweeper(params: {
           params.warn("subagent sweep skipped a run; retrying next sweep", { runId, error });
         }
       }
+      await noticeStalledSubagentRuns({
+        runs: runs.values(),
+        now,
+        runDetached: runCleanupTail,
+        warn: params.warn,
+      });
       if (!(await readScope.sweepCollectorGroups())) {
         return;
       }
