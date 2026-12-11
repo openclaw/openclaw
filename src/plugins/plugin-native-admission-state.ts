@@ -169,8 +169,10 @@ export function acquirePluginNativeAdmissionConsumer(
       if (!candidates) {
         return;
       }
-      pruneObsoleteAdmissionStateSync(state, candidates, true);
-      evictIdleUnindexedReceiptsSync(state);
+      disposeRoots([
+        ...pruneObsoleteAdmissionState(state, candidates, true),
+        ...evictIdleUnindexedReceipts(state),
+      ]);
       void retireInvalidatedScopesIfIdle(state);
     },
     async releaseAsync() {
@@ -178,8 +180,10 @@ export function acquirePluginNativeAdmissionConsumer(
       if (!candidates) {
         return;
       }
-      await pruneObsoleteAdmissionStateAsync(state, candidates, true);
-      await evictIdleUnindexedReceiptsAsync(state);
+      await disposeRootsAsync([
+        ...pruneObsoleteAdmissionState(state, candidates, true),
+        ...evictIdleUnindexedReceipts(state),
+      ]);
       await retireInvalidatedScopesIfIdle(state);
     },
   };
@@ -221,7 +225,7 @@ export function adoptPluginNativeAdmissions(
       consumer?.trackPath(contentPath);
     }
     if (replaced) {
-      pruneObsoleteAdmissionStateSync(state, collectReceiptCandidates(replaced), false);
+      disposeRoots(pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false));
     }
   }
   if (publish) {
@@ -229,7 +233,7 @@ export function adoptPluginNativeAdmissions(
       queuePluginNativeAdmissionPublication(state, publication, publish);
     }
   }
-  evictIdleUnindexedReceiptsSync(state);
+  disposeRoots(evictIdleUnindexedReceipts(state));
 }
 
 /** Return a detached receipt only when the live generation has new facts to publish. */
@@ -254,10 +258,12 @@ export function updatePluginNativeAdmissionReceipt(
   }
   state.receipts.delete(key);
   state.receipts.set(key, next);
-  if (replaced) {
-    pruneObsoleteAdmissionStateSync(state, collectReceiptCandidates(replaced), false);
-  }
-  evictIdleUnindexedReceiptsSync(state);
+  disposeRoots([
+    ...(replaced
+      ? pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false)
+      : []),
+    ...evictIdleUnindexedReceipts(state),
+  ]);
   return next;
 }
 
@@ -269,22 +275,32 @@ type PruneCandidates = {
 };
 
 function collectReceiptCandidates(
-  receipt: PluginSourceAdmissionReceipt | undefined,
+  receipts: Iterable<PluginSourceAdmissionReceipt>,
 ): PruneCandidates {
-  if (!receipt) {
-    return {};
-  }
-  const files = Object.keys(receipt.nativeArtifacts);
-  const namespaces = new Set(Object.keys(receipt.nativeNamespaces));
+  const files = new Set<string>();
+  const namespaces = new Set<string>();
   const paths = new Set<string>();
-  for (const fact of Object.values(receipt.nativeArtifacts)) {
-    paths.add(fact.capturedPath);
-    namespaces.add(fact.namespace);
-  }
-  for (const id of namespaces) {
-    paths.add(path.join(id, "content"));
+  for (const receipt of receipts) {
+    for (const [source, fact] of Object.entries(receipt.nativeArtifacts)) {
+      files.add(source);
+      paths.add(fact.capturedPath);
+      namespaces.add(fact.namespace);
+    }
+    for (const id of Object.keys(receipt.nativeNamespaces)) {
+      namespaces.add(id);
+    }
   }
   return { files, namespaces, paths };
+}
+
+function disposeRoots(roots: NativeSnapshot[]): void {
+  for (const root of roots) {
+    root.dispose();
+  }
+}
+
+async function disposeRootsAsync(roots: NativeSnapshot[]): Promise<void> {
+  await Promise.all(roots.map((root) => root.disposeAsync()));
 }
 
 function detachRootFromState(state: AdmissionState, root: NativeSnapshot): boolean {
@@ -295,10 +311,6 @@ function detachRootFromState(state: AdmissionState, root: NativeSnapshot): boole
   }
   owners.delete(state);
   return owners.size === 0;
-}
-
-function receiptRetainsNamespace(receipt: PluginSourceAdmissionReceipt, id: string): boolean {
-  return id in receipt.nativeNamespaces;
 }
 
 function receiptRetainsPath(receipt: PluginSourceAdmissionReceipt, filename: string): boolean {
@@ -315,26 +327,13 @@ function receiptRetainsPath(receipt: PluginSourceAdmissionReceipt, filename: str
   return false;
 }
 
-function receiptRetainsFile(receipt: PluginSourceAdmissionReceipt, source: string): boolean {
-  return source in receipt.nativeArtifacts;
-}
-
-function isFileRetained(state: AdmissionState, source: string): boolean {
-  for (const receipt of state.receipts.values()) {
-    if (receiptRetainsFile(receipt, source)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function isNamespaceRetained(
   state: AdmissionState,
   id: string,
   preserveConsumerNamespaces: boolean,
 ): boolean {
   for (const receipt of state.receipts.values()) {
-    if (receiptRetainsNamespace(receipt, id)) {
+    if (id in receipt.nativeNamespaces) {
       return true;
     }
   }
@@ -400,12 +399,12 @@ function isRootRetained(state: AdmissionState, root: NativeSnapshot): boolean {
     return true;
   }
   for (const publication of state.publications.values()) {
-    if (receiptRetainsNamespace(publication.data.receipt, root.directory)) {
+    if (root.directory in publication.data.receipt.nativeNamespaces) {
       return true;
     }
   }
   for (const receipt of state.inFlightPublications) {
-    if (receiptRetainsNamespace(receipt, root.directory)) {
+    if (root.directory in receipt.nativeNamespaces) {
       return true;
     }
   }
@@ -418,7 +417,7 @@ function isRootRetained(state: AdmissionState, root: NativeSnapshot): boolean {
 }
 
 /** Prune obsolete files, namespace maps, pins, and capture roots while preserving live consumers. */
-function collectObsoleteRootsToDispose(
+function pruneObsoleteAdmissionState(
   state: AdmissionState,
   candidates: PruneCandidates,
   preserveConsumerNamespaces: boolean,
@@ -429,7 +428,7 @@ function collectObsoleteRootsToDispose(
 
   if (state.receiptInventoryComplete && candidates.files) {
     for (const source of candidates.files) {
-      if (!isFileRetained(state, source)) {
+      if (![...state.receipts.values()].some((receipt) => source in receipt.nativeArtifacts)) {
         const removed = state.files.get(source);
         state.files.delete(source);
         if (removed) {
@@ -472,44 +471,15 @@ function collectObsoleteRootsToDispose(
   return disposableRoots;
 }
 
-function pruneObsoleteAdmissionStateSync(
-  state: AdmissionState,
-  candidates: PruneCandidates,
-  preserveConsumerNamespaces: boolean,
-): void {
-  const disposableRoots = collectObsoleteRootsToDispose(
-    state,
-    candidates,
-    preserveConsumerNamespaces,
-  );
-  for (const root of disposableRoots) {
-    root.dispose();
-  }
-}
-
-async function pruneObsoleteAdmissionStateAsync(
-  state: AdmissionState,
-  candidates: PruneCandidates,
-  preserveConsumerNamespaces: boolean,
-): Promise<void> {
-  const disposableRoots = collectObsoleteRootsToDispose(
-    state,
-    candidates,
-    preserveConsumerNamespaces,
-  );
-  if (disposableRoots.length > 0) {
-    await Promise.all(disposableRoots.map((root) => root.disposeAsync()));
-  }
-}
-
 function receiptRootDir(key: string): string {
   const separator = key.indexOf("\0");
   return separator >= 0 ? key.slice(0, separator) : key;
 }
 
-function collectEvictedIdleUnindexedCandidates(state: AdmissionState): PruneCandidates | undefined {
+/** Keep at most one idle receipt for roots outside the installed index and live consumers. */
+function evictIdleUnindexedReceipts(state: AdmissionState): NativeSnapshot[] {
   if (!state.receiptInventoryComplete) {
-    return undefined;
+    return [];
   }
   const idleKeys: string[] = [];
   for (const key of state.receipts.keys()) {
@@ -529,44 +499,14 @@ function collectEvictedIdleUnindexedCandidates(state: AdmissionState): PruneCand
   }
   const overflow = idleKeys.length - MAX_IDLE_UNINDEXED_RECEIPTS;
   if (overflow <= 0) {
-    return undefined;
+    return [];
   }
-  const files = new Set<string>();
-  const namespaces = new Set<string>();
-  const paths = new Set<string>();
+  const evicted: PluginSourceAdmissionReceipt[] = [];
   for (const key of idleKeys.slice(0, overflow)) {
-    const receipt = state.receipts.get(key);
+    evicted.push(state.receipts.get(key)!);
     state.receipts.delete(key);
-    if (!receipt) {
-      continue;
-    }
-    for (const source of Object.keys(receipt.nativeArtifacts)) {
-      files.add(source);
-    }
-    for (const fact of Object.values(receipt.nativeArtifacts)) {
-      paths.add(fact.capturedPath);
-      namespaces.add(fact.namespace);
-    }
-    for (const id of Object.keys(receipt.nativeNamespaces)) {
-      namespaces.add(id);
-      paths.add(path.join(id, "content"));
-    }
   }
-  return { files, namespaces, paths };
-}
-
-function evictIdleUnindexedReceiptsSync(state: AdmissionState): void {
-  const candidates = collectEvictedIdleUnindexedCandidates(state);
-  if (candidates) {
-    pruneObsoleteAdmissionStateSync(state, candidates, true);
-  }
-}
-
-async function evictIdleUnindexedReceiptsAsync(state: AdmissionState): Promise<void> {
-  const candidates = collectEvictedIdleUnindexedCandidates(state);
-  if (candidates) {
-    await pruneObsoleteAdmissionStateAsync(state, candidates, true);
-  }
+  return pruneObsoleteAdmissionState(state, collectReceiptCandidates(evicted), true);
 }
 
 function trackBackgroundPromise(state: AdmissionState, promise: Promise<void>): Promise<void> {
@@ -732,15 +672,19 @@ export function queuePluginNativeAdmissionPublication(
         process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
       } finally {
         state.inFlightPublications.delete(data.receipt);
-        await pruneObsoleteAdmissionStateAsync(state, collectReceiptCandidates(data.receipt), true);
-        await evictIdleUnindexedReceiptsAsync(state);
+        await disposeRootsAsync([
+          ...pruneObsoleteAdmissionState(state, collectReceiptCandidates([data.receipt]), true),
+          ...evictIdleUnindexedReceipts(state),
+        ]);
       }
     },
   };
   const replaced = state.publications.get(data.key);
   state.publications.set(data.key, publication);
   if (replaced) {
-    pruneObsoleteAdmissionStateSync(state, collectReceiptCandidates(replaced.data.receipt), false);
+    disposeRoots(
+      pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced.data.receipt]), false),
+    );
   }
   startNativeAdmissionPublication(state, data.key);
 }
