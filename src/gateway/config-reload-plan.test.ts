@@ -296,10 +296,11 @@ it.each([{ mcp: { apps: {} } }, {}] satisfies OpenClawConfig[])(
     const before: OpenClawConfig = {
       mcp: { apps: { sandboxOrigin: "https://sandbox.example.test" } },
     };
-    for (const [previous, next] of [
+    const transitions: Array<[OpenClawConfig, OpenClawConfig]> = [
       [before, after],
       [after, before],
-    ]) {
+    ];
+    for (const [previous, next] of transitions) {
       const plan = buildGatewayReloadPlan(
         diffGatewayReloadPaths(previous, next, listConfigReloadRefinementPrefixes()),
       );
