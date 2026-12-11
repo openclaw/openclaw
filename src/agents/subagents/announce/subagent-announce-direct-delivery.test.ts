@@ -35,6 +35,7 @@ import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { SubagentAnnounceDeadlineError } from "./subagent-announce-completion-delivery.js";
 import { deliverSubagentAnnouncement, testing } from "./subagent-announce-delivery.test-support.js";
 import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
 
@@ -682,3 +683,56 @@ it("reports queue custody for a pending settle response without replay", async (
   expect(await fixture.startDelivery()).toMatchObject({ ...queued, path: "queued" });
   expectNoReplay(fixture);
 });
+
+it.each(["public", "redirected", "private", "other timeout", "ineligible"] as const)(
+  "reports a %s announce deadline without marking the result delivered",
+  async (kind) => {
+    const fixture = setup();
+    fixture.params.notifyOnAnnounceDeadline = kind !== "ineligible";
+    fixture.params.requesterSessionOrigin = {
+      channel: "slack",
+      accountId: "acct-1",
+      to: "channel:C123",
+      threadId: "thread-A",
+    };
+    fixture.params.directOrigin = {
+      ...fixture.params.requesterSessionOrigin,
+      threadId: kind === "redirected" ? "thread-B" : "thread-A",
+    };
+    if (kind === "private") {
+      fixture.params.completionTarget = "parent";
+    }
+    const error =
+      kind === "other timeout"
+        ? new Error("gateway request timeout for agent")
+        : new SubagentAnnounceDeadlineError();
+    fixture.dispatch.mockRejectedValueOnce(error);
+    fixture.send.mockResolvedValue({
+      channel: "slack",
+      to: "channel:C123",
+      via: "direct",
+      mediaUrl: null,
+    });
+    expect(await fixture.startDelivery()).toMatchObject({
+      delivered: false,
+      error: "gateway request timeout for agent",
+    });
+    expect(fixture.dispatch).toHaveBeenCalledOnce();
+    if (kind !== "public") {
+      expect(fixture.send).not.toHaveBeenCalled();
+      return;
+    }
+    expect(fixture.send).toHaveBeenCalledTimes(1);
+    const sent = fixture.send.mock.calls[0]![0];
+    expect(sent).toMatchObject({
+      channel: "slack",
+      accountId: "acct-1",
+      to: "channel:C123",
+      threadId: "thread-A",
+      content: "A helper finished, but its automatic follow-up timed out. Ask me for the result.",
+      idempotencyKey: sourceRunId + ":timeout-notice",
+    });
+    fixture.state.allowed = false;
+    expect(() => sent.assertDirectAdapterHandoff?.()).toThrow();
+  },
+);

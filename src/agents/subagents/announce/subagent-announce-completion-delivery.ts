@@ -36,6 +36,12 @@ import type { SubagentCompletionToolHandoffRegistration } from "./subagent-annou
 import { isDirectMessageDeliveryTarget } from "./subagent-announce-obligation.js";
 import { dispatchGatewayMethodInProcess } from "./subagent-announce.runtime.js";
 
+export class SubagentAnnounceDeadlineError extends Error {
+  constructor() {
+    super("gateway request timeout for agent");
+  }
+}
+
 export async function runAnnounceAgentCall(params: {
   agentParams: Record<string, unknown>;
   controllerInput?: SessionControllerInput;
@@ -81,7 +87,7 @@ export async function runAnnounceAgentCall(params: {
     params.timeoutMs === undefined
       ? undefined
       : setTimeout(() => {
-          const reason = new Error("gateway request timeout for agent");
+          const reason = new SubagentAnnounceDeadlineError();
           materializeErrorStack(reason);
           deadline.abort(reason);
         }, params.timeoutMs);

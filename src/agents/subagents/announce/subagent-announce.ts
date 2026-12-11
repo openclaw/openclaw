@@ -514,6 +514,11 @@ async function runSubagentAnnounceFlowBound(
               workerStatus,
             ),
           ].filter((completion) => completion !== undefined),
+          notifyOnAnnounceDeadline:
+            expectsCompletionMessage &&
+            workerStatus === "ok" &&
+            Boolean(childResultText) &&
+            targetRequesterSessionKey === params.requesterSessionKey,
           requesterSessionOrigin: targetRequesterOrigin,
           completionDirectOrigin,
           directOrigin,

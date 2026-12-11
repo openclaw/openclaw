@@ -61,6 +61,7 @@ export type SubagentAnnounceDirectParams = {
   inputAttachments?: AgentRunRequest["attachments"];
   expectsCompletionMessage: boolean;
   completionTarget?: "parent";
+  notifyOnAnnounceDeadline?: boolean;
   requireVisibleReply?: boolean;
   requireDirectDelivery?: boolean;
   bestEffortDeliver?: boolean;

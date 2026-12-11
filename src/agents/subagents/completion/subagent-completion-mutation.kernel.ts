@@ -160,6 +160,9 @@ function prepareHistorySettledCompletion(
   markDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
+  if (expected.cleanupHandled) {
+    subagent.cleanupHandled = true;
+  }
   return { subagent };
 }
 

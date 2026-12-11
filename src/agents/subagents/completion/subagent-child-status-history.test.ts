@@ -13,6 +13,7 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
 import { settleSubagentCompletionInHistory } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -125,8 +126,11 @@ it("gives the announce give-up's provider failure as a plain reason, never the r
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
     child.delivery = { ...child.delivery, status: "pending", lastError: usageLimit };
+    child.cleanupHandled = true;
     seedSubagentCompletionOwner({ subagent: child });
     await settleSubagentCompletionInHistory({ subagent: child });
+    expect(subagentRuns.get(child.runId)?.cleanupHandled).toBe(true);
+    expect(loadSubagentRegistryFromSqlite().get(child.runId)?.cleanupHandled).toBe(false);
     await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
   }));
 

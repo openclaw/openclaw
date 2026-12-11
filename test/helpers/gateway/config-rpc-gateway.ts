@@ -44,14 +44,14 @@ export async function rpcReq<T extends Record<string, unknown>>(
   gatewayClient: GatewayClient,
   method: string,
   params?: unknown,
-  requestLimit: number | { signal: AbortSignal } = 10_000,
+  requestLimit: number | null | { signal: AbortSignal } = 10_000,
 ): Promise<{
   ok: boolean;
   payload?: T;
   error?: { message?: string; code?: string; details?: unknown };
 }> {
   const options =
-    typeof requestLimit === "number"
+    requestLimit === null || typeof requestLimit === "number"
       ? { timeoutMs: requestLimit }
       : { timeoutMs: null, signal: requestLimit.signal };
   try {
@@ -246,7 +246,7 @@ export async function writeJsonFile(filePath: string, value: unknown) {
 }
 
 export async function getConfigHash() {
-  const current = await rpcReq(requireClient(), "config.get", {});
+  const current = await rpcReq(requireClient(), "config.get", {}, null);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   return String(current.payload?.hash);
@@ -274,7 +274,7 @@ export async function getCurrentConfigObject(signal?: AbortSignal) {
     path?: string;
     config?: Record<string, unknown>;
     sourceConfig?: Record<string, unknown>;
-  }>(requireClient(), "config.get", {}, signal && { signal });
+  }>(requireClient(), "config.get", {}, signal ? { signal } : null);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   expect(typeof current.payload?.path).toBe("string");

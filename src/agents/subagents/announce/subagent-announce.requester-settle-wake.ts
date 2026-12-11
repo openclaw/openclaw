@@ -17,10 +17,12 @@ import {
   withFollowupSuccessor,
 } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
+import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import {
   hasConsumedRequesterInput,
   resolveRequesterDeliveryOutcome,
 } from "../registry/subagent-delivery-state.js";
+import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { withSubagentProgressDraft } from "../registry/subagent-progress-draft.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { selectConnectedSettledSubagentWave } from "../registry/subagent-registry-queries.js";
@@ -593,6 +595,22 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             requesterAgentId,
             ...(requesterCwd ? { requesterCwd } : {}),
             triggerMessage: wakeMessage,
+            notifyOnAnnounceDeadline:
+              !pauseNotice &&
+              privateRows.length === 0 &&
+              completionRows.every(
+                (row) =>
+                  subagentWorkerOutcomeStatus(row.endedReason, row.execution.outcome) === "ok" &&
+                  isDeepStrictEqual(
+                    normalizeDeliveryContext(row.requesterOrigin),
+                    requesterSessionOrigin,
+                  ),
+              ) &&
+              completionRows.some(
+                (row) =>
+                  needsRequesterSettleFindings(row) &&
+                  Boolean(resolveSubagentCompletionResultText(row)),
+              ),
             subagentCompletions: pauseNotice ? undefined : settledCompletions(completionRows),
             requesterSessionOrigin,
             directOrigin,
