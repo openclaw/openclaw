@@ -13,7 +13,7 @@ import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 
 const PRIVATE_ON_REPLY =
-  "Started a private session. I can still use what I remember, but nothing said here will be saved to memory or be searchable from other sessions.";
+  "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions";
 const PRIVATE_OFF_REPLY = "Private session closed and sealed. Started a fresh normal session.";
 const SHARED_MAIN_REPLY =
   "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.";
@@ -49,7 +49,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
     if (mode === "" || mode === "status") {
       return commandReply(
         params.sessionEntry?.privateSession
-          ? "This session is private: nothing said here is saved to memory. Send /private off to leave it."
+          ? "This session is private: OpenClaw won't save it to memory or let other sessions search it. Send /private off to leave it."
           : "This session is not private. Send /private on to start a private session.",
       );
     }
