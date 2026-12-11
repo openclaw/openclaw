@@ -43,63 +43,106 @@ const normalize = (value: string) =>
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((v) => b.includes(v));
 
+function citationContains(
+  inspector: EvidenceInspector,
+  citation: Evidence,
+  passage: ReturnType<EvidenceInspector["inspect"]>,
+  text: string,
+) {
+  if (citation.quote) {
+    return citation.quote.includes(text);
+  }
+  if (passage.excerpt.includes(text)) {
+    return true;
+  }
+  if (!passage.excerptTruncated) {
+    return false;
+  }
+  try {
+    inspector.inspect({ ...citation, quote: text });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message === "Evidence locator does not match") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export function claimsCitingImport(
   data: Snapshot,
   input: { attribution: string; excerpt: string; items: readonly RetainedRememberItem[] },
   root: string,
   file: string,
-  agentId: string,
+  sameCreationAgent: (id: string) => boolean,
 ) {
   const texts = new Set(input.items.map((item) => normalize(item.text)));
   const inspector = new EvidenceInspector(root);
   const quote = input.excerpt.replaceAll("\r\n", "\n");
-  return data.records.filter(
-    (record) =>
-      record.kind === "claim" &&
-      record.valid &&
-      record.metadata.record_class !== "fixture" &&
-      texts.has(normalize(record.body)) &&
-      record.metadata.evidence?.some((citation) => {
-        const legacy =
-          (!record.writtenByAgentId || record.writtenByAgentId === agentId) &&
-          (citation.attribution === file ||
-            citation.filename === file ||
-            citation.path.endsWith(`/${file}`));
-        if (citation.attribution !== input.attribution && !legacy) {
-          return false;
-        }
-        const passage = inspector.inspect(citation, quote.length);
-        const occurrence = readClaimOccurrence(record.metadata);
+  const cited = new Set<LoadedRecord>();
+  const supported = new Set<string>();
+  for (const record of data.records) {
+    if (
+      record.kind !== "claim" ||
+      !record.valid ||
+      record.metadata.record_class === "fixture" ||
+      !texts.has(normalize(record.body))
+    ) {
+      continue;
+    }
+    const occurrence = readClaimOccurrence(record.metadata);
+    const partial =
+      occurrence?.originalPeriod ||
+      isOccurrencePeriod(recordOccurrence(record.metadata, occurrence));
+    let legacyAgent: boolean | undefined;
+    for (const citation of record.metadata.evidence ?? []) {
+      const attributed = citation.attribution === input.attribution;
+      if (!attributed) {
         if (
-          occurrence?.originalPeriod ||
-          isOccurrencePeriod(recordOccurrence(record.metadata, occurrence))
+          citation.attribution !== file &&
+          citation.filename !== file &&
+          !citation.path.endsWith(`/${file}`)
         ) {
-          return (
-            citation === occurrenceEvidence(record.metadata, occurrence?.citation) &&
-            !passage.excerptTruncated &&
-            Boolean(passage.excerpt.trim()) &&
-            quote.includes(passage.excerpt)
-          );
+          continue;
         }
+        legacyAgent ??= sameCreationAgent(record.id);
+        if (!legacyAgent) {
+          continue;
+        }
+      }
+      const passage = inspector.inspect(citation, quote.length);
+      const covers = citationContains(inspector, citation, passage, quote);
+      if (covers) {
+        supported.add(record.id);
+      }
+      if (partial) {
+        if (
+          (attributed || citation === occurrenceEvidence(record.metadata, occurrence?.citation)) &&
+          !passage.excerptTruncated &&
+          passage.excerpt.trim() &&
+          quote.includes(passage.excerpt)
+        ) {
+          cited.add(record);
+        }
+      } else {
+        const retained = citation.quote ?? (!passage.excerptTruncated ? passage.excerpt : "");
         const observation = record.body.trim();
-        const anchor = observation && quote.includes(observation) ? observation : quote;
-        const retained = citation.quote ?? passage.excerpt;
-        if (citation.quote || !passage.excerptTruncated) {
-          return (
-            Boolean(retained.trim()) && (retained.includes(anchor) || quote.includes(retained))
-          );
+        if (
+          covers ||
+          (retained.trim() && quote.includes(retained)) ||
+          (observation &&
+            quote.includes(observation) &&
+            citationContains(inspector, citation, passage, observation))
+        ) {
+          cited.add(record);
         }
-        try {
-          inspector.inspect({ ...citation, quote: anchor });
-          return true;
-        } catch (error) {
-          if (error instanceof Error && error.message === "Evidence locator does not match") {
-            return false;
-          }
-          throw error;
-        }
-      }),
-  );
+      }
+      if (cited.has(record) && supported.has(record.id)) {
+        break;
+      }
+    }
+  }
+  return { cited: [...cited], supported };
 }
 
 /** Preserve source precision and assertion scope instead of treating equal words as equal facts. */
@@ -362,18 +405,22 @@ export function planRemember(
     let correction: LoadedRecord | null | undefined;
     const matches = (record: LoadedRecord) =>
       normalize(record.body) === text && sameSet(record.metadata.entities ?? [], entities);
-    const fromSource = cited.filter(
-      (record) =>
+    const fromSource = cited.filter((record) => {
+      const occurrence = recordOccurrence(record.metadata);
+      return (
         normalize(record.body) === text &&
-        assertionKey(
-          { ...record.metadata, assertion_origin: item.origin },
-          recordOccurrence(record.metadata, readClaimOccurrence(record.metadata)),
-        ) === assertion,
-    );
+        assertionKey({ ...record.metadata, assertion_origin: item.origin }, occurrence) ===
+          assertionKey({ ...item, assertion_origin: item.origin }, item.occurred_at ?? occurrence)
+      );
+    });
     const unique = fromSource.length === 1 ? fromSource[0] : undefined;
     const retained =
-      fromSource.find((record) => sameSet(record.metadata.entities ?? [], entities)) ??
-      (unique && (unique.lifecycle !== "active" || !item.subject?.trim()) ? unique : undefined);
+      fromSource.find(
+        (record) => matches(record) && recordOccurrence(record.metadata) === item.occurred_at,
+      ) ??
+      (unique && (unique.lifecycle !== "active" || !item.subject?.trim() || matches(unique))
+        ? unique
+        : undefined);
     if (retained) {
       keys.push(undefined);
       planned.push({ ...resolution, duplicateOf: retained.id });

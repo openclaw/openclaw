@@ -361,12 +361,15 @@ it.each([
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
   const text = "Orchidglass release notes require two signatures.";
+  const passages =
+    scenario.source === "dreams" ? [`First shift: ${text}`, `Second shift: ${text}`] : [text];
+  const contents = passages.join("\n");
   const file = {
     path: scenario.path,
-    sha256: createHash("sha256").update(text).digest("hex"),
+    sha256: createHash("sha256").update(contents).digest("hex"),
   };
   await mkdir(path.join(workspace, "memory"));
-  await writeFile(path.join(workspace, file.path), text);
+  await writeFile(path.join(workspace, file.path), contents);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
   const checkpoints = new Map<string, string>();
   Object.assign(f.api.runtime.state, {
@@ -394,7 +397,7 @@ it.each([
     ),
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
-  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  const result = { excerpt: passages.at(-1)!, items: [{ kind: "fact" as const, text }] };
   if (scenario.source === "dreams") {
     await expect(
       f.service.memory_import_progress(
@@ -406,7 +409,10 @@ it.each([
       {
         operation: "save",
         file,
-        result: { excerpt: text, items: [{ kind: "preference", origin: "user_belief", text }] },
+        result: {
+          excerpt: passages[0]!,
+          items: [{ kind: "preference", origin: "user_belief", text }],
+        },
       },
       f.tool,
     );
@@ -436,7 +442,7 @@ it.each([
       assertionOrigin: scenario.origin,
       attribution: scenario.source === "dreams" ? "DREAMS.md (imported by main)" : file.path,
     },
-    evidence: [{ excerpt: text }],
+    evidence: passages.map((excerpt) => ({ excerpt })),
   });
 });
 

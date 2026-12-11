@@ -513,21 +513,37 @@ export class StorageIngestion extends StorageLifecycle {
           withdrawnIds(db, this.retrievalBinding(access)),
         );
       const active = eligible(data, withdrawn, false);
-      const cited = assertion
+      const evidence = assertion
         ? claimsCitingImport(
             data,
             input,
             path.join(this.config.root, scope),
             value.attribution,
-            access.agentId,
+            (id) => {
+              const creator = this.store.withDatabase(
+                (db) =>
+                  executeSqliteQueryTakeFirstSync(
+                    db,
+                    getNodeSqliteKysely<StorageTables>(db)
+                      .selectFrom("history")
+                      .select("agent_id")
+                      .where("scope", "=", scope)
+                      .where("id", "=", id)
+                      .where("revision", "=", 1)
+                      .orderBy("sequence", "asc")
+                      .limit(1),
+                  )?.agent_id,
+              );
+              return !creator || creator === access.agentId;
+            },
           )
-        : [];
-      const decisions = planRemember(data, active, input, withdrawn, cited);
-      const needsEvidence = assertion
+        : undefined;
+      const decisions = planRemember(data, active, input, withdrawn, evidence?.cited);
+      const needsEvidence = evidence
         ? active.filter(
             (record) =>
               decisions.some((item) => item.duplicateOf === record.id) &&
-              !cited.some((source) => source.id === record.id),
+              !evidence.supported.has(record.id),
           )
         : [];
       return { plan: decisions, fingerprint: data.ontology?.fingerprint, support: needsEvidence };
