@@ -589,6 +589,7 @@ export default definePluginEntry({
               storePath,
               messageProvider: ctx.messageProvider,
               channelId: ctx.channelId,
+              senderId: ctx.senderId,
               query,
               requestKey,
               searchQuery,
