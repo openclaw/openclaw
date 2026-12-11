@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { consumeQueuedGroupHistory } from "../../../auto-reply/reply/queue/group-history.js";
+import {
+  consumeQueuedGroupHistory,
+  readQueuedGroupHistory,
+} from "../../../auto-reply/reply/queue/group-history.js";
 import {
   setRuntimeContextDataRanges,
   type RuntimeContextDataRange,
@@ -78,7 +81,7 @@ export function buildCurrentInboundPrompt(params: {
   prompt: string;
   preferResumableText?: boolean;
 }): string {
-  const context = consumeQueuedGroupHistory(params.context);
+  const context = readQueuedGroupHistory(params.context);
   const contextText =
     params.preferResumableText === true ? (context?.resumableText ?? context?.text) : context?.text;
   const prefix = contextText?.trim() ?? "";

@@ -17,8 +17,8 @@ import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import { formatContextJsonBlock, selectInboundHistoryContext } from "./channel-prompt-context.js";
 import { resolvePromptHistoryLimit } from "./history-limit.js";
-import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
+import { projectActiveGoalContext } from "./inbound-context-projection.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import {
   MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
@@ -31,8 +31,7 @@ import {
 import type { QueuedGroupHistory } from "./queue/types.js";
 
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
-export const OPTIONAL_CURRENT_MESSAGE_MARKER =
-  "[Current message - only respond if you have something useful to add]";
+export { OPTIONAL_CURRENT_MESSAGE_MARKER } from "./inbound-context-projection.js";
 
 const ACTIVE_GOAL_CONTEXT_PREFIX = "Active goal: ";
 const ACTIVE_GOAL_CONTEXT_SUFFIX =
@@ -52,92 +51,12 @@ export function formatActiveGoalContext(sessionEntry?: SessionEntry): string | u
   return `${ACTIVE_GOAL_CONTEXT_PREFIX}${boundedObjective}${ACTIVE_GOAL_CONTEXT_SUFFIX}`;
 }
 
-function isQueuedGoalOnlyBlock(block: string, injectedGoals: ReadonlySet<string>): boolean {
-  const [label, goal, ...rest] = block.split("\n");
-  return (
-    rest.length === 0 &&
-    /^Queued #\d+ context:$/u.test(label ?? "") &&
-    injectedGoals.has(goal ?? "")
-  );
-}
-
-function refreshActiveGoalContextText(
-  text: string,
-  injectedGoals: ReadonlySet<string>,
-  activeGoalContext: string | undefined,
-): string {
-  const blocks = text.split(/\n{2,}/u);
-  let insertionIndex: number | undefined;
-  const retained: string[] = [];
-  for (const block of blocks) {
-    if (injectedGoals.has(block) || isQueuedGoalOnlyBlock(block, injectedGoals)) {
-      insertionIndex ??= retained.length;
-    } else {
-      retained.push(block);
-    }
-  }
-  if (!activeGoalContext) {
-    return retained.join("\n\n");
-  }
-  const markerIndex = retained.findLastIndex(
-    (block) => block === CURRENT_MESSAGE_MARKER || block === OPTIONAL_CURRENT_MESSAGE_MARKER,
-  );
-  // A thread marker can precede a separate inline current-message header.
-  const anchorIndex =
-    markerIndex >= 0
-      ? markerIndex
-      : retained.findLastIndex((block) => block.startsWith("Current message:"));
-  insertionIndex = Math.min(
-    insertionIndex ?? retained.length,
-    anchorIndex >= 0 ? anchorIndex : retained.length,
-  );
-  retained.splice(insertionIndex, 0, activeGoalContext);
-  return retained.join("\n\n");
-}
-
 /** Refreshes the captured goal when a queued turn is admitted. */
 export function refreshActiveGoalContext(
   context: CurrentInboundPromptContext | undefined,
   sessionEntry: SessionEntry | undefined,
 ): CurrentInboundPromptContext | undefined {
-  const activeGoalContext = formatActiveGoalContext(sessionEntry);
-  if (!context) {
-    return activeGoalContext
-      ? { text: activeGoalContext, injectedGoalContexts: [activeGoalContext] }
-      : undefined;
-  }
-  const injectedGoals = new Set(context.injectedGoalContexts ?? []);
-  const refreshedText = refreshActiveGoalContextText(
-    context.text,
-    injectedGoals,
-    activeGoalContext,
-  );
-  const refreshedResumableText = context.resumableText
-    ? refreshActiveGoalContextText(context.resumableText, injectedGoals, activeGoalContext)
-    : undefined;
-  if (!refreshedText) {
-    return undefined;
-  }
-  return {
-    ...context,
-    text: refreshedText,
-    ...(context.participationAssessed
-      ? {
-          participationAssessed: {
-            ...context.participationAssessed,
-            text: refreshActiveGoalContextText(
-              context.participationAssessed.text,
-              injectedGoals,
-              activeGoalContext,
-            ),
-          },
-        }
-      : {}),
-    ...(refreshedResumableText !== undefined
-      ? { resumableText: refreshedResumableText || undefined }
-      : {}),
-    injectedGoalContexts: activeGoalContext ? [activeGoalContext] : undefined,
-  };
+  return projectActiveGoalContext(context, formatActiveGoalContext(sessionEntry));
 }
 
 function normalizePromptMediaPath(value: unknown): string | undefined {

@@ -1,6 +1,5 @@
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
 import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
@@ -11,6 +10,7 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
+import { collectCurrentInboundContext } from "../inbound-context-projection.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
@@ -282,58 +282,6 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   // still need the message id so collect groups cannot cross independent roots.
   // A routed thread already owns that boundary and remains collectable across turns.
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
-}
-
-function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
-  const contexts = items.flatMap((item, index) =>
-    item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
-  );
-  if (items.length <= 1) {
-    return contexts[0]?.context;
-  }
-  const renderField = (field: "text" | "resumableText", assessed = false) => {
-    const blocks = contexts.flatMap(({ context, index }) => {
-      const value = assessed
-        ? (context.participationAssessed?.text ?? context.text)
-        : context[field];
-      return value ? [`Queued #${index + 1} context:\n${value}`] : [];
-    });
-    return blocks.length > 0 ? blocks.join("\n\n") : undefined;
-  };
-  const text = renderField("text");
-  if (!text) {
-    return undefined;
-  }
-  const resumableText = renderField("resumableText");
-  const injectedGoalContexts = [
-    ...new Set(contexts.flatMap(({ context }) => context.injectedGoalContexts ?? [])),
-  ];
-  return {
-    text,
-    ...(resumableText ? { resumableText } : {}),
-    ...(contexts.some(({ context }) => context.participationAssessed)
-      ? {
-          participationAssessed: {
-            text: renderField("text", true)!,
-            fragments: contexts.flatMap(({ context, index }) => [
-              { kind: "runtime-instruction" as const, text: `Queued #${index + 1} context:` },
-              ...(context.participationAssessed?.fragments ??
-                context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]),
-            ]),
-          },
-        }
-      : {}),
-    fragments: contexts.flatMap(({ context, index }) => {
-      const fragments: RuntimeContextFragment[] = [
-        { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
-      ];
-      return fragments.concat(
-        context.fragments ?? [{ kind: "conversation-data", text: context.text }],
-      );
-    }),
-    promptJoiner: "\n\n",
-    ...(injectedGoalContexts.length > 0 ? { injectedGoalContexts } : {}),
-  };
 }
 
 function collectReplyDisposition(

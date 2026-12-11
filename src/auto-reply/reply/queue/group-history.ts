@@ -1,16 +1,18 @@
-import type {
-  CurrentInboundPromptContext,
-  RuntimeContextFragment,
-} from "../../../agents/internal-runtime-context.js";
-import { sessionControllers } from "../../../sessions/session-controller.storage.js";
+import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
 import { markInboundContextLabel } from "../inbound-context-marker.js";
-import type { InternalFollowupRun, QueuedGroupHistory } from "./types.js";
+import {
+  collectCurrentInboundContext,
+  projectActiveGoalContext,
+} from "../inbound-context-projection.js";
+import {
+  isFollowupRunAborted,
+  type InternalFollowupRun,
+  type QueuedGroupHistory,
+} from "./types.js";
 
-function renderGroupHistory(
-  current: CurrentInboundPromptContext,
-  history: QueuedGroupHistory,
-  scope?: Set<RuntimeContextFragment>,
-) {
+const sourceByContext = new WeakMap<CurrentInboundPromptContext, InternalFollowupRun>();
+
+function renderGroupHistory(current: CurrentInboundPromptContext, history: QueuedGroupHistory) {
   const ownText = history.ownText;
   const refreshed =
     ownText && history.own.length
@@ -38,18 +40,14 @@ function renderGroupHistory(
       ? refreshedText.replace(previousCarried, () => carried ?? "")
       : [carried, refreshedText].filter(Boolean).join("\n\n");
   };
-  const fragments = (values: RuntimeContextFragment[]) => [
+  const fragments = (values: NonNullable<CurrentInboundPromptContext["fragments"]>) => [
     ...(carried && !previousCarried ? [{ kind: "conversation-data" as const, text: carried }] : []),
-    ...values.map((fragment) =>
-      scope && !scope.has(fragment)
-        ? fragment
-        : {
-            ...fragment,
-            text: previousCarried
-              ? replaceOwn(fragment.text).replace(previousCarried, () => carried ?? "")
-              : replaceOwn(fragment.text),
-          },
-    ),
+    ...values.map((fragment) => ({
+      ...fragment,
+      text: previousCarried
+        ? replaceOwn(fragment.text).replace(previousCarried, () => carried ?? "")
+        : replaceOwn(fragment.text),
+    })),
   ];
   return {
     ownText: refreshed,
@@ -82,59 +80,130 @@ export function attachPendingGroupHistory(run: InternalFollowupRun): void {
     return;
   }
   const rendered = renderGroupHistory(current, history);
-  Object.assign(current, rendered.context);
+  run.currentInboundContext = rendered.context;
+  sourceByContext.set(rendered.context, run);
   history.ownText = rendered.ownText;
   history.carriedText = rendered.carriedText;
 }
 
-function* retainedSources(): Generator<InternalFollowupRun> {
-  for (const owner of sessionControllers.values()) {
-    const mailbox = owner.mailbox;
-    if (mailbox) {
-      for (const input of mailbox.entries) {
-        if (input.source && !input.retirementRequested) {
-          yield input.source;
-        }
-      }
-      yield* mailbox.claim?.sources ?? [];
-      yield* mailbox.summarySources;
-    }
-  }
+export function readQueuedGroupHistory(
+  context: CurrentInboundPromptContext | undefined,
+): CurrentInboundPromptContext | undefined {
+  const source = context && sourceByContext.get(context);
+  const history = source?.pendingGroupHistory;
+  return context &&
+    source &&
+    history &&
+    !history.consumed &&
+    !source.controllerInput?.retirementRequested &&
+    !isFollowupRunAborted(source)
+    ? renderGroupHistory(context, history).context
+    : context;
 }
 
 export function consumeQueuedGroupHistory(
   context: CurrentInboundPromptContext | undefined,
-  sources: Iterable<InternalFollowupRun> = retainedSources(),
+  sources?: Iterable<InternalFollowupRun>,
 ): CurrentInboundPromptContext | undefined {
   if (!context) {
     return context;
   }
-  const references = new Set([
-    ...(context.fragments ?? []),
-    ...(context.participationAssessed?.fragments ?? []),
-  ]);
-  let rendered = context;
-  for (const source of new Set(sources)) {
+  const bound = sourceByContext.get(context);
+  const owned = [...new Set(sources ?? (bound ? [bound] : []))];
+  const updates = owned.flatMap((source) => {
     const current = source.currentInboundContext;
     const history = source.pendingGroupHistory;
-    if (!current || !history || history.consumed) {
-      continue;
+    if (
+      !current ||
+      !history ||
+      history.consumed ||
+      source.controllerInput?.retirementRequested ||
+      isFollowupRunAborted(source)
+    ) {
+      return [];
     }
-    const scope = new Set([
-      ...(current.fragments ?? []),
-      ...(current.participationAssessed?.fragments ?? []),
-    ]);
-    if (current !== context && ![...scope].some((fragment) => references.has(fragment))) {
-      continue;
-    }
-    rendered = renderGroupHistory(rendered, history, scope).context;
-    Object.assign(current, renderGroupHistory(current, history).context);
+    return [{ source, current, history, rendered: renderGroupHistory(current, history).context }];
+  });
+  if (!updates.length) {
+    return context;
+  }
+  const rendered =
+    owned.length > 1
+      ? renderCollectedHistory(
+          context,
+          owned,
+          new Map(updates.map((update) => [update.source, update.rendered])),
+        )
+      : renderGroupHistory(context, updates[0]!.history).context;
+  for (const { current, history, rendered: sourceContext } of updates) {
+    Object.assign(current, sourceContext);
+    sourceByContext.delete(current);
     history.consumed = true;
     history.own = [];
     history.carried = [];
   }
-  if (rendered !== context) {
-    Object.assign(context, rendered);
-  }
+  Object.assign(context, rendered);
   return context;
+}
+
+function renderCollectedHistory(
+  context: CurrentInboundPromptContext,
+  sources: InternalFollowupRun[],
+  updates: Map<InternalFollowupRun, CurrentInboundPromptContext>,
+): CurrentInboundPromptContext {
+  const project = (items: InternalFollowupRun[]): CurrentInboundPromptContext =>
+    projectActiveGoalContext(
+      collectCurrentInboundContext(items),
+      context.injectedGoalContexts?.[0],
+    ) ?? { text: "", fragments: [] };
+  const previous = project(sources);
+  const next = project(
+    sources.map((source) => ({
+      ...source,
+      currentInboundContext: updates.get(source) ?? source.currentInboundContext,
+    })),
+  );
+  const assessed = !context.participationAssessed && previous.participationAssessed;
+  const before = assessed || previous;
+  const after = assessed ? next.participationAssessed! : next;
+  const replace = (text: string, oldText: string, newText: string) => {
+    if (!text.startsWith(oldText)) {
+      throw new Error("Collected history no longer matches its prepared context");
+    }
+    return newText + text.slice(oldText.length);
+  };
+  return {
+    ...context,
+    text: replace(context.text, before.text, after.text),
+    fragments: [
+      ...(after.fragments ?? []),
+      ...(context.fragments?.slice(before.fragments?.length ?? 0) ?? []),
+    ],
+    ...(context.resumableText !== undefined
+      ? {
+          resumableText: replace(
+            context.resumableText,
+            previous.resumableText ?? "",
+            next.resumableText ?? "",
+          ),
+        }
+      : {}),
+    ...(context.participationAssessed
+      ? {
+          participationAssessed: {
+            text: replace(
+              context.participationAssessed.text,
+              previous.participationAssessed!.text,
+              next.participationAssessed!.text,
+            ),
+            fragments: [
+              ...next.participationAssessed!.fragments,
+              ...context.participationAssessed.fragments.slice(
+                previous.participationAssessed!.fragments.length,
+              ),
+            ],
+          },
+        }
+      : {}),
+  };
 }
