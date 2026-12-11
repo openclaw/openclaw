@@ -104,10 +104,9 @@ export function planSessionStateDeleteIfUnreferenced(params: {
     return null;
   }
   const cold = readSessionColdTranscript(params.database.db, params.sessionId);
-  const archiveTranscript =
-    params.archiveTranscript !== false &&
-    typeof readOpenClawAgentDatabaseIdentity(params.database).identity === "string";
-  const reclaimCold = params.reclaimCold && archiveTranscript;
+  const durable = typeof readOpenClawAgentDatabaseIdentity(params.database).identity === "string";
+  const archiveTranscript = params.archiveTranscript !== false && durable;
+  const reclaimCold = params.reclaimCold && durable;
   if (cold && !reclaimCold) {
     return null;
   }

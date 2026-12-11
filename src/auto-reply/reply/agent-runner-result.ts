@@ -7,6 +7,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -38,6 +39,7 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
   const initialGoal = context.activeSessionEntry?.goal;
   // A completed predecessor must not fence a new goal created by this user turn.
   const initialGoalId =
@@ -61,7 +63,9 @@ export async function finalizeReplyAgentRun(
     },
     async (completion) => {
       const current = { ...context, completion };
+      markReplyRunStep(context.replyOperation, "terminal-accounting");
       const accounting = await accountAgentTurn(current);
+      markReplyRunStep(context.replyOperation, "terminal-payloads");
       const prepared = await prepareReplyAgentPayloads({ context: current, accounting });
       if (prepared.kind === "return") {
         const diagnostics = await buildReplyDiagnosticsPayload({
@@ -390,6 +394,7 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
+  markReplyRunStep(context.replyOperation, "turn-successor");
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
