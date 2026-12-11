@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
+import { Socket } from "node:net";
 import type { Writable } from "node:stream";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
   spawnWindowsJobChild,
   WindowsJobSetupError,
@@ -119,6 +121,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   windowsVerbatimArguments?: boolean;
   input?: string;
   prepareInput?: () => void | Promise<void>;
+  onInputSubmitted?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
   stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
@@ -197,6 +200,7 @@ export async function createChildAdapter(
       stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
       input: params.input,
       prepareInput: params.prepareInput,
+      onInputSubmitted: params.onInputSubmitted,
       secretInput: params.secretInput,
       oomScoreWrapperSelected: preparedSpawn.wrapped,
       abortSignal: params.abortSignal,
@@ -714,6 +718,9 @@ export async function createChildAdapter(
       if (windowsJob) {
         await windowsJob.ready;
       }
+      if (!params.input) {
+        params.onInputSubmitted?.();
+      }
       // Construction may outlive admission; publish cleanup before any private input.
       assertCurrent();
       if (params.ownedWorker !== undefined && (!child.connected || !child.channel)) {
@@ -724,7 +731,15 @@ export async function createChildAdapter(
           await params.prepareInput();
           assertCurrent();
         }
+        const firstWrite = childStdin instanceof Socket && childStdin.bytesWritten === 0;
         childStdin?.write(params.input);
+        if (params.input && params.onInputSubmitted) {
+          const failure = childStdin?.errored;
+          if (firstWrite && failure && extractErrorCode(failure) === "EPIPE") {
+            throw failure;
+          }
+          params.onInputSubmitted();
+        }
         stdin?.end();
       } else if (stdinMode === "pipe-closed") {
         stdin?.end();

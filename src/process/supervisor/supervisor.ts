@@ -388,6 +388,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 windowsVerbatimArguments: input.windowsVerbatimArguments,
                 input: input.input,
                 prepareInput: input.prepareInput,
+                onInputSubmitted: input.onInputSubmitted,
                 stdinMode: input.stdinMode,
                 secretInput: input.secretInput,
               });

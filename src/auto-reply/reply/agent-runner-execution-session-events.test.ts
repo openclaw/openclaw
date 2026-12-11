@@ -349,6 +349,21 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it("keeps a scheduled event pending when CLI admission succeeds but launch fails", async () => {
+    const followupRun = createFollowupRun();
+    const event = createEventExecution();
+    followupRun.run.internalEventExecution = event;
+    followupRun.run.scheduledAutomation = createScheduledAutomation();
+    useCliFallback(followupRun);
+    state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+      await params.onExecutionStarted?.();
+      throw new Error("spawn failed");
+    });
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+    expect(event.onStarted).not.toHaveBeenCalled();
+  });
+
   it.for([
     { runtime: "embedded", outcome: "start" },
     { runtime: "embedded", outcome: "retired" },

@@ -39,6 +39,7 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   input?: string;
   prepareInput?: () => void | Promise<void>;
+  onInputSubmitted?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
@@ -134,6 +135,9 @@ export function startServiceChildRelayInput(options: {
           options.cleanup,
         );
       }
+      if (!params.input) {
+        params.onInputSubmitted?.();
+      }
       if (secretDeliveryResult.status === "rejected") {
         throw secretDeliveryResult.reason;
       }
@@ -147,6 +151,9 @@ export function startServiceChildRelayInput(options: {
       params.assertCurrent?.();
       if (params.input !== undefined) {
         stdin?.write(params.input);
+        if (params.input) {
+          params.onInputSubmitted?.();
+        }
         stdin?.end();
       } else if (params.stdinMode === "pipe-closed") {
         stdin?.end();
