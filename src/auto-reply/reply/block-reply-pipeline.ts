@@ -4,6 +4,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
+import { blockReplySourceTextKey } from "../../infra/outbound/reply-payload-parts.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
@@ -543,9 +544,8 @@ export function createBlockReplyPipeline(params: {
       }
     }
   };
-  const normalizeSource = (text: string) => text.replace(/\s+/g, "");
   const combinedSource = (attempts: BlockAttempt[]) =>
-    normalizeSource(attempts.map((attempt) => attempt.sourceText).join(""));
+    blockReplySourceTextKey(attempts.map((attempt) => attempt.sourceText).join(""));
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
@@ -577,7 +577,7 @@ export function createBlockReplyPipeline(params: {
     hasSentExactPayload: (payload) =>
       sentContentKeys.has(createIndexedBlockReplyContentKey(payload)),
     getSourceRecovery: (payload) => {
-      const text = normalizeSource(resolveSendableOutboundReplyParts(payload).trimmedText);
+      const text = blockReplySourceTextKey(resolveSendableOutboundReplyParts(payload).trimmedText);
       for (const attempts of matchingTerminalAttempts(payload)) {
         if (
           text &&
@@ -592,7 +592,7 @@ export function createBlockReplyPipeline(params: {
     isFinalPayloadRetryBlocked: (payload) => {
       const contentKey = createBlockReplyContentKey(payload);
       const reply = resolveSendableOutboundReplyParts(payload);
-      const text = normalizeSource(reply.trimmedText);
+      const text = blockReplySourceTextKey(reply.trimmedText);
       const textOnly = !hasOutboundReplyContent({ ...payload, text: undefined });
       for (const attempts of matchingTerminalAttempts(payload)) {
         const blocked = attempts.filter(hasBlockReplyDeliveryCustody);
@@ -621,7 +621,7 @@ export function createBlockReplyPipeline(params: {
       if (reply.hasMedia || !reply.trimmedText) {
         return false;
       }
-      const sourceText = normalizeSource(reply.trimmedText);
+      const sourceText = blockReplySourceTextKey(reply.trimmedText);
       for (const group of matchingTerminalAttempts(payload)) {
         const attempts = group.filter(
           (attempt) =>

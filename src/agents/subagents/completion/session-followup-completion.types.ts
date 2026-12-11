@@ -12,6 +12,13 @@ export type FollowupReplyPart = {
   delivery?: FinalDelivery;
 };
 
+export type FollowupStreamedPart = {
+  sourceText: string;
+  assistantMessageIndex?: number;
+  mediaUrls: string[];
+  delivery: FinalDelivery;
+};
+
 export type FollowupReply = AgentWaitResult & {
   replyText?: string;
   preparedReply?: {
@@ -21,6 +28,7 @@ export type FollowupReply = AgentWaitResult & {
     payloads: ReplyPayload[];
   };
   finalParts?: readonly FollowupReplyPart[];
+  streamedParts?: readonly FollowupStreamedPart[];
 };
 export type FollowupExecWake = {
   ready: Promise<void>;

@@ -25,6 +25,10 @@ export function resolveOutboundMediaUrls(payload: {
   return payload.mediaUrl ? [payload.mediaUrl] : [];
 }
 
+export function blockReplySourceTextKey(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
 export function countOutboundMedia(payload: { mediaUrls?: string[]; mediaUrl?: string }): number {
   return resolveOutboundMediaUrls(payload).length;
 }

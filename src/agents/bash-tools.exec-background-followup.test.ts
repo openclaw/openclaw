@@ -976,7 +976,7 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
 
-test.for(["rejected", "suppressed", "confirmed", "pending"] as const)(
+test.for(["rejected", "suppressed", "confirmed", "pending", "streamed"] as const)(
   "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
   async (mode, { signal }) => {
     const key = "agent:main:retained-command";
@@ -1007,27 +1007,55 @@ test.for(["rejected", "suppressed", "confirmed", "pending"] as const)(
     try {
       owner.markAccepted(runId);
       const multipart = mode === "confirmed" || mode === "pending";
+      const blocks: string[] = [];
+      if (mode === "streamed") {
+        setRuntimeConfigSnapshot({
+          ...config,
+          agents: {
+            ...config.agents,
+            defaults: { ...config.agents?.defaults, blockStreamingDefault: "on" },
+          },
+        });
+        vi.spyOn(routedReplies, "routeReply").mockImplementation(async (params) => {
+          if (params.replyKind === "block" && params.payload.text) {
+            blocks.push(params.payload.text);
+            params.onFinalDelivery?.({
+              status: "confirmed",
+              route: { channel: params.channel, to: params.to },
+            });
+          }
+          return { ok: true, delivered: true };
+        });
+      }
       const mediaUrl = "https://example.org/result.png";
       const answer = multipart ? `Command finished\nMEDIA:${mediaUrl}` : "Command finished";
-      const sendError = mode === "rejected" ? "Channel refused the answer" : undefined;
+      const sendError =
+        mode === "rejected" || mode === "pending" ? "Channel refused this answer part" : undefined;
       vi.spyOn(routedReplies, "routePreparedReply").mockImplementation(
         async ({ plan, onFinalDelivery, channel, to }) => {
           if (plan.payload.text === "Status update") {
             onFinalDelivery?.({ status: "confirmed", route: { channel, to } });
             return { ok: true, delivered: true };
           }
+          if (mode === "streamed" && plan.payload.text === answer) {
+            throw new Error("The dispatch owner should have removed the identical streamed final");
+          }
           if (multipart && plan.payload.text === "Command finished") {
             onFinalDelivery?.({ status: mode, route: { channel, to } });
             return { ok: true, delivered: mode === "confirmed", ambiguous: mode === "pending" };
           }
           return sendError
-            ? { ok: false, delivered: false, error: sendError }
+            ? { ok: false, delivered: false, error: sendError, queueCustody: "released" }
             : { ok: true, delivered: false, suppressed: true };
         },
       );
       model.mockImplementationOnce(async (params) => {
         await admitModelTurn(params);
         expect(params.prompt).toContain("WAITER_DONE");
+        if (mode === "streamed") {
+          await params.onBlockReply?.({ text: answer });
+          await params.onBlockReplyFlush?.();
+        }
         return {
           payloads: [
             { text: "Status update", isStatusNotice: true },
@@ -1077,12 +1105,17 @@ test.for(["rejected", "suppressed", "confirmed", "pending"] as const)(
         replyTimeoutMs: 1_000,
         reply,
       });
-      expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
-        {
-          method: "send",
-          params: multipart ? { message: "", mediaUrls: [mediaUrl] } : { message: answer },
-        },
-      ]);
+      if (mode === "streamed") {
+        expect(blocks).toContain(answer);
+        expect(callGateway).not.toHaveBeenCalled();
+      } else {
+        expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
+          {
+            method: "send",
+            params: multipart ? { message: "", mediaUrls: [mediaUrl] } : { message: answer },
+          },
+        ]);
+      }
       await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
         status: sendError ? "failed" : "completed",
         delivered: true,

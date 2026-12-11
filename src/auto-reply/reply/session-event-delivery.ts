@@ -1,5 +1,9 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { FollowupReplyPart } from "../../agents/subagents/completion/session-followup-completion.types.js";
+import type {
+  FollowupReplyPart,
+  FollowupStreamedPart,
+} from "../../agents/subagents/completion/session-followup-completion.types.js";
+import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -28,10 +32,19 @@ type SessionEventDeliveryParams = Pick<
   | "assertCurrent"
 >;
 
+function isRetainedAnswerContent(payload: ReplyPayload): boolean {
+  return (
+    isReplyPayloadTerminalContent(payload) &&
+    !isHostNoticePayload(payload) &&
+    !getReplyPayloadMetadata(payload)?.precedingInputAnswer
+  );
+}
+
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
   assertCurrent: () => void,
   retainedParts?: FollowupReplyPart[],
+  streamedParts?: FollowupStreamedPart[],
 ): Promise<
   (params: SessionEventDeliveryParams) => ReturnType<typeof import("./route-reply.js").routeReply>
 > {
@@ -47,7 +60,23 @@ async function prepareSessionEventDelivery(
     const { payload, ...delivery } = params;
     const destination = { channel, to, accountId, threadId, mirror: false };
     if (params.replyKind !== "final") {
-      return routeReply({ ...params, ...destination });
+      if (params.replyKind !== "block" || !streamedParts || !isRetainedAnswerContent(payload)) {
+        return routeReply({ ...params, ...destination });
+      }
+      return routeReply({
+        ...params,
+        ...destination,
+        onFinalDelivery: (outcome) => {
+          const parts = resolveSendableOutboundReplyParts(payload);
+          const metadata = getReplyPayloadMetadata(payload);
+          streamedParts.push({
+            sourceText: metadata?.blockSourceText ?? parts.text,
+            assistantMessageIndex: metadata?.assistantMessageIndex,
+            mediaUrls: parts.mediaUrls,
+            delivery: outcome,
+          });
+        },
+      });
     }
     // Dispatch already applied final lane policy and normalized this payload.
     // Preserve admitted reasoning without enabling raw tool or block reasoning.
@@ -57,12 +86,7 @@ async function prepareSessionEventDelivery(
     if (!plan) {
       return { ok: true, delivered: false, suppressed: true };
     }
-    if (
-      !retainedParts ||
-      !isReplyPayloadTerminalContent(plan.payload) ||
-      isHostNoticePayload(plan.payload) ||
-      getReplyPayloadMetadata(plan.payload)?.precedingInputAnswer
-    ) {
+    if (!retainedParts || !isRetainedAnswerContent(plan.payload)) {
       return routePreparedReply({ ...delivery, ...destination, plan });
     }
     const part: FollowupReplyPart = {
@@ -98,9 +122,11 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   const finalParts: FollowupReplyPart[] | undefined = params.options.followupWake ? [] : undefined;
+  const streamedParts: FollowupStreamedPart[] | undefined = finalParts ? [] : undefined;
   const state: {
     delivered: boolean;
     finalParts?: readonly FollowupReplyPart[];
+    streamedParts?: readonly FollowupStreamedPart[];
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
@@ -110,6 +136,7 @@ export function createSessionEventReplyDelivery(params: {
   } = {
     delivered: false,
     finalParts,
+    streamedParts,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -139,6 +166,7 @@ export function createSessionEventReplyDelivery(params: {
         route,
         params.assertCurrent,
         finalParts,
+        streamedParts,
       );
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {

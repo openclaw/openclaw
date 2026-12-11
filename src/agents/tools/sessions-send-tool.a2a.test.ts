@@ -135,6 +135,41 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     });
   });
 
+  it("keeps unstreamed media and text sent to a different topic in the delayed answer", async () => {
+    const flow = deliveryTarget("agent:main:telegram:group:-100123:topic:554");
+    const mediaUrl = "https://example.org/result.png";
+    const route = { channel: "telegram", to: "-100123", threadId: 554 };
+    const reply = visibleReply(`Command finished\nMEDIA:${mediaUrl}`);
+    const first = {
+      sourceText: "Command ",
+      mediaUrls: [],
+      delivery: { status: "confirmed" as const, route },
+    };
+    const second = {
+      sourceText: "finished",
+      mediaUrls: [],
+      delivery: { status: "pending" as const, route },
+    };
+    await runFlow({ ...flow, reply: { ...reply, streamedParts: [first, second] } });
+    expect(requireGatewayCall("send").params).toMatchObject({ message: "", mediaUrls: [mediaUrl] });
+    gatewayCalls.length = 0;
+    await runFlow({
+      ...flow,
+      reply: {
+        ...reply,
+        streamedParts: [
+          first,
+          { ...second, delivery: { status: "pending", route: { ...route, threadId: 555 } } },
+        ],
+      },
+    });
+    expect(requireGatewayCall("send").params).toMatchObject({
+      message: "finished",
+      mediaUrls: [mediaUrl],
+      threadId: "554",
+    });
+  });
+
   it("posts a failed self-send's notice to its own channel without starting a turn", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),

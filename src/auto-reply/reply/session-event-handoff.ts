@@ -389,6 +389,7 @@ export function enqueueSessionEventForHost(
                 ...result.terminalOutcome,
                 ...followupReply,
                 finalParts: delivery.finalParts,
+                streamedParts: delivery.streamedParts,
               }
             : {
                 ...result.terminalOutcome,

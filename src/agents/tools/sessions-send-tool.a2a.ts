@@ -2,20 +2,23 @@ import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { blockReplySourceTextKey } from "../../infra/outbound/reply-payload-parts.js";
 import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
-import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { DeliveryContext, FinalDelivery } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import type {
   FollowupReply,
   FollowupReplyPart,
+  FollowupStreamedPart,
 } from "../subagents/completion/session-followup-completion.types.js";
 import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../subagents/completion/subagent-completion-instructions.js";
 import {
@@ -30,6 +33,75 @@ import {
 import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
+
+type SourceTarget = Parameters<typeof sourceDeliveryTargetsMatch>[1];
+
+function coversDestination(delivery: FinalDelivery | undefined, target: SourceTarget): boolean {
+  const route = delivery?.route;
+  return Boolean(
+    route &&
+    route.accountId === target.accountId &&
+    sourceDeliveryTargetsMatch(
+      { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
+      target,
+    ),
+  );
+}
+
+function unstreamedReply(
+  text: string,
+  blocks: FollowupReply["streamedParts"],
+  target: SourceTarget,
+): FollowupReplyPart {
+  const reply = splitMediaFromOutput(text.trim());
+  if (!blocks?.length) {
+    return reply;
+  }
+  const messages = new Map<number | undefined, FollowupStreamedPart[]>();
+  const covered = new Set<FollowupStreamedPart>();
+  const coveredMedia = new Set<string>();
+  const sourceText = blockReplySourceTextKey(reply.text);
+  let textOwed = reply.text;
+  for (const block of blocks) {
+    const group = messages.get(block.assistantMessageIndex);
+    if (group) {
+      group.push(block);
+    } else {
+      messages.set(block.assistantMessageIndex, [block]);
+    }
+    if (coversDestination(block.delivery, target)) {
+      covered.add(block);
+      for (const url of block.mediaUrls) {
+        coveredMedia.add(normalizeMediaReferenceForComparison(url));
+      }
+      if (sourceText && blockReplySourceTextKey(block.sourceText) === sourceText) {
+        textOwed = "";
+      }
+    }
+  }
+  for (const group of messages.values()) {
+    if (!textOwed) {
+      break;
+    }
+    const joined = group.map((block) => block.sourceText).join("");
+    if (blockReplySourceTextKey(joined) !== sourceText) {
+      continue;
+    }
+    const missing = group.filter((block) => !covered.has(block));
+    if (!missing.length) {
+      textOwed = "";
+    } else if (missing.length < group.length && joined === reply.text) {
+      textOwed = missing.map((block) => block.sourceText).join("");
+    }
+  }
+  return {
+    ...reply,
+    text: textOwed,
+    mediaUrls: reply.mediaUrls?.filter(
+      (url) => !coveredMedia.has(normalizeMediaReferenceForComparison(url)),
+    ),
+  };
+}
 
 /**
  * Observe one accepted send's reply. A self-send posts it to its own chat; a child's
@@ -145,21 +217,15 @@ export async function runSessionsSendA2AFlow(params: {
         const retainedParts = failure ? undefined : params.reply?.finalParts;
         const parts: readonly FollowupReplyPart[] = retainedParts?.length
           ? retainedParts
-          : [splitMediaFromOutput(reply.trim())];
+          : [
+              unstreamedReply(
+                reply,
+                failure ? undefined : params.reply?.streamedParts,
+                deliveryTarget,
+              ),
+            ];
         for (const [index, part] of parts.entries()) {
-          const route = part.delivery?.route;
-          if (
-            route &&
-            route.accountId === deliveryTarget.accountId &&
-            sourceDeliveryTargetsMatch(
-              {
-                provider: route.channel,
-                to: route.to,
-                threadId: stringifyRouteThreadId(route.threadId),
-              },
-              deliveryTarget,
-            )
-          ) {
+          if (coversDestination(part.delivery, deliveryTarget)) {
             continue;
           }
           if (!part.text && !part.mediaUrls?.length) {

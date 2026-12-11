@@ -601,7 +601,8 @@ conflict reports from device-hosted workers. The requesting session keeps its ow
 Replies come from the completed run's terminal result. A same-session follow-up
 posts its answer once. A confirmed final from `message` or a background command's
 completion turn counts when it reaches the original channel, account, recipient,
-and thread. For a multipart answer, the follow-up sends only the parts still owed
+and thread. A complete answer sent as streamed blocks counts for the same
+destination. For a multipart answer, the follow-up sends only the parts still owed
 to that destination. If the channel may already have posted a part or its delivery
 queue still owns the send, that channel handles recovery. The follow-up still
 returns the answer to its requester. Progress messages and replies stored only in
