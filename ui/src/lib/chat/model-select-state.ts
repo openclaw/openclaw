@@ -74,7 +74,7 @@ export type ChatFastModeTarget = Pick<
 >;
 
 // Preserve existing controls only when the selected request's applicability is unknown.
-const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "minimax", "minimax-portal", "openai", "xai"]);
+const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "openai", "xai"]);
 
 export function isChatFastModeProviderSupported(provider: string | null | undefined): boolean {
   return FAST_MODE_PROVIDER_IDS.has(normalizeChatModelProviderId(provider ?? ""));

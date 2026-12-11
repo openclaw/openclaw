@@ -399,15 +399,16 @@ export async function preflightDiscordMessage(
   if (params.isPolicyCurrent?.() === false) {
     return null;
   }
-  const { transcript: preflightTranscript, attachmentIndex: preflightAudioAttachmentIndex } =
-    await resolveDiscordPreflightAudioMentionContext({
-      message: messages.length === 1 ? message : { content: baseText },
-      isDirectMessage,
-      shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
-      mentionRegexes,
-      cfg: params.cfg,
-      abortSignal: params.abortSignal,
-    });
+  const preflightAudio = await resolveDiscordPreflightAudioMentionContext({
+    message: messages.length === 1 ? message : { content: baseText },
+    chatType: isGroupDm ? "group" : isDirectMessage ? "direct" : "channel",
+    sessionKey: boundSessionKey || effectiveRoute.sessionKey,
+    shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
+    mentionRegexes,
+    cfg: params.cfg,
+    abortSignal: params.abortSignal,
+  });
+  const preflightTranscript = preflightAudio.transcript;
   if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
@@ -614,7 +615,9 @@ export async function preflightDiscordMessage(
     ...(preflightTranscript !== undefined
       ? {
           preflightAudioTranscript: preflightTranscript,
-          ...(preflightAudioAttachmentIndex !== undefined ? { preflightAudioAttachmentIndex } : {}),
+          ...(preflightAudio.attachmentIndex !== undefined
+            ? { preflightAudioAttachmentIndex: preflightAudio.attachmentIndex }
+            : {}),
         }
       : {}),
     preparedMedia,

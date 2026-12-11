@@ -379,16 +379,15 @@ describe("preflightDiscordMessage", () => {
       }),
     });
 
-    expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
-    expect(transcribeFirstAudioMock).toHaveBeenCalledWith(
-      expect.objectContaining({
+    expect(transcribeFirstAudioMock.mock.calls.flat()).toMatchObject([
+      {
         ctx: {
-          media: [
-            { url: "https://cdn.discordapp.com/attachments/voice.ogg", contentType: "audio/ogg" },
-          ],
+          media: [{ url: VOICE_ATTACHMENT.url, contentType: "audio/ogg" }],
+          ChatType: "direct",
+          SessionKey: result?.route.sessionKey,
         },
-      }),
-    );
+      },
+    ]);
     const preflight = expectPreflightResult(result);
     expect(preflight.isDirectMessage).toBe(true);
     expect(preflight.preflightAudioTranscript).toBe("hello openclaw from dm audio");
@@ -879,6 +878,7 @@ describe("preflightDiscordMessage", () => {
         expect(result).toBeNull();
       }
       expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
+      expect(transcribeFirstAudioMock.mock.calls[0]?.[0].ctx.ChatType).toBe("channel");
     },
   );
 
@@ -1279,28 +1279,23 @@ describe("preflightDiscordMessage", () => {
   it.each([
     ["hey openclaw", true],
     ["hello everyone", false],
-  ] as const)(
-    "defers guild audio echo during mention preflight (%s)",
-    async (transcript, admitted) => {
-      transcribeFirstAudioMock.mockResolvedValue(transcript);
-      const echoCfg = { ...MENTION_CFG, tools: { media: { audio: { echoTranscript: true } } } };
-      const result = await runGuildPreflight({
-        cfg: echoCfg,
-        channelId: "channel-guild-audio-echo",
-        guildId: "guild-audio-echo",
-        message: makeMessage("m-guild-audio-echo", "channel-guild-audio-echo", "", {
-          attachments: [VOICE_ATTACHMENT],
-        }),
-        guildEntries: allowedChannel("guild-audio-echo", "channel-guild-audio-echo", true),
-      });
-      expect(
-        transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
-      ).toBe(false);
-      expect(echoCfg.tools.media.audio.echoTranscript).toBe(true);
-      expect(result?.preflightAudioTranscript ?? null).toBe(admitted ? transcript : null);
-      expect(result?.preflightAudioAttachmentIndex ?? null).toBe(admitted ? 0 : null);
-    },
-  );
+  ] as const)("defers guild audio echo during mention preflight (%s)", async (transcript, ok) => {
+    transcribeFirstAudioMock.mockResolvedValue(transcript);
+    const cfg = { ...MENTION_CFG, tools: { media: { audio: { echoTranscript: true } } } };
+    const res = await runGuildPreflight({
+      cfg,
+      channelId: "ch-audio-echo",
+      guildId: "g-audio-echo",
+      message: makeMessage("m-echo", "ch-audio-echo", "", { attachments: [VOICE_ATTACHMENT] }),
+      guildEntries: allowedChannel("g-audio-echo", "ch-audio-echo", true),
+    });
+    expect([
+      transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
+      cfg.tools.media.audio.echoTranscript,
+      res?.preflightAudioTranscript ?? null,
+      res?.preflightAudioAttachmentIndex ?? null,
+    ]).toEqual([false, true, ok ? transcript : null, ok ? 0 : null]);
+  });
 });
 
 describe("shouldIgnoreBoundThreadWebhookMessage", () => {

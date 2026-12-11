@@ -58,7 +58,8 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
     attachments?: DiscordAudioAttachment[];
     content?: string;
   };
-  isDirectMessage: boolean;
+  chatType: "direct" | "group" | "channel";
+  sessionKey: string;
   shouldRequireMention: boolean;
   mentionRegexes: RegExp[];
   cfg: OpenClawConfig;
@@ -82,7 +83,8 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
     hasAudioAttachment &&
     // Caption text suppresses preflight; media-only messages remain eligible.
     !hasTypedText &&
-    (params.isDirectMessage || (params.shouldRequireMention && params.mentionRegexes.length > 0));
+    (params.chatType === "direct" ||
+      (params.shouldRequireMention && params.mentionRegexes.length > 0));
 
   let transcript: string | undefined;
   let attachmentIndex: number | undefined;
@@ -92,24 +94,25 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
         hasTypedText,
       };
     }
-    const preflightCtx: {
-      media: Array<{ url: string; contentType?: string; transcribed?: boolean }>;
-    } = {
-      media: audioEntries.map(({ url, contentType }) => ({ url, contentType })),
-    };
-    if (preflightCtx.media.length > 0) {
+    const media: Array<{ url: string; contentType?: string; transcribed?: boolean }> =
+      audioEntries.map(({ url, contentType }) => ({ url, contentType }));
+    if (media.length > 0) {
       transcript = await discordPreflightAudio.resolve({
         request: {
-          ctx: preflightCtx,
+          ctx: {
+            media,
+            Provider: "discord",
+            Surface: "discord",
+            ChatType: params.chatType,
+            SessionKey: params.sessionKey,
+          },
           cfg: params.cfg,
           agentDir: undefined,
         },
         abortSignal: params.abortSignal,
       });
       if (transcript !== undefined) {
-        const transcribedIndex = preflightCtx.media.findIndex(
-          (entry) => entry.transcribed === true,
-        );
+        const transcribedIndex = media.findIndex((entry) => entry.transcribed === true);
         attachmentIndex = audioEntries[Math.max(transcribedIndex, 0)]?.attachmentIndex;
       }
     }

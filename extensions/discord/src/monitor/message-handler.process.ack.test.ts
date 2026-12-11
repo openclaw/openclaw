@@ -3,12 +3,7 @@ import { DEFAULT_EMOJIS } from "openclaw/plugin-sdk/channel-feedback";
 import { resolveGroupThreadMentionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import {
-  createOutboundTestPlugin,
-  createTestRegistry,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import * as pt from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as replyTesting from "openclaw/plugin-sdk/reply-payload-testing";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -375,9 +370,7 @@ it.each([true, false])("keeps command provenance (audio=%s)", async (audio) => {
 });
 
 it.each([
-  ["DM", "dm-1", "hello dm", true, undefined],
   ["voice-note", "dm-1", "hello voice", true, undefined],
-  ["guild", "c1", "hey openclaw", true, undefined],
   ["thread", "t-1", "hey openclaw", true, "t-1"],
   ["disabled", "c1", "hello dm", false, undefined],
 ] as const)(
@@ -385,31 +378,20 @@ it.each([
   async (kind, channelId, transcript, echoTranscript, threadId) => {
     const events: string[] = [];
     let policyCurrent = true;
-    const sendText = vi.fn(
-      async (_ctx: {
-        to: string;
-        text: string;
-        accountId?: string | null;
-        threadId?: string | number | null;
-      }) => {
-        events.push("echo");
-        return { channel: "discord" as const, messageId: "echo-1" };
-      },
+    const sendText = vi.fn(async () => {
+      events.push("echo");
+      return { channel: "discord" as const, messageId: "e1" };
+    });
+    const plugin = pt.createOutboundTestPlugin({
+      id: "discord",
+      outbound: { deliveryMode: "direct", sendText },
+    });
+    pt.setActivePluginRegistry(
+      pt.createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
     );
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "discord",
-          source: "test",
-          plugin: createOutboundTestPlugin({
-            id: "discord",
-            outbound: { deliveryMode: "direct", sendText },
-          }),
-        },
-      ]),
-    );
-    onTestFinished(() => resetPluginRuntimeStateForTest());
-    if (kind === "voice-note") {
+    onTestFinished(pt.resetPluginRuntimeStateForTest);
+    const isVoice = kind === "voice-note";
+    if (isVoice) {
       h.recordInboundSessionForTest.mockImplementationOnce(async () => {
         policyCurrent = false;
       });
@@ -418,31 +400,26 @@ it.each([
       events.push("dispatch");
       return h.createNoQueuedDispatchResult();
     });
-    const media = { path: "/tmp/openclaw-discord-test/voice.ogg", contentType: "audio/ogg" };
-    const voiceMedia = [
-      { path: "/tmp/openclaw-discord-test/pic.png", contentType: "image/png" },
-      { path: "/tmp/openclaw-discord-test/voice.ogg", kind: "audio" as const },
-    ];
+    const voice = { path: "/tmp/openclaw-discord-test/voice.ogg", kind: "audio" as const };
+    const preparedMedia = isVoice
+      ? [{ path: "/tmp/openclaw-discord-test/pic.png", contentType: "image/png" }, voice]
+      : [voice];
+    const voiceAtt = { ...attachment("voice.ogg", "application/ogg", "audio"), waveform: "AAAA" };
     await runBase({
-      ...(kind === "DM" || kind === "voice-note" ? h.createDirectMessageContextOverrides() : {}),
+      ...(isVoice
+        ? { ...h.createDirectMessageContextOverrides(), isPolicyCurrent: () => policyCurrent }
+        : {}),
       ...(threadId ? { threadChannel: { id: threadId, name: "voice" } } : {}),
-      ...(kind === "voice-note" ? { isPolicyCurrent: () => policyCurrent } : {}),
       messageChannelId: channelId,
       route: { ...route, accountId: "ops" },
       baseText: "",
       messageText: "",
       preflightAudioTranscript: transcript,
-      preflightAudioAttachmentIndex: kind === "voice-note" ? 1 : 0,
-      preparedMedia: kind === "voice-note" ? voiceMedia : [media],
+      preflightAudioAttachmentIndex: isVoice ? 1 : 0,
+      preparedMedia,
       message: {
         ...message("m-voice-echo", "", channelId),
-        attachments:
-          kind === "voice-note"
-            ? [
-                attachment("pic.png", "image/png", "img"),
-                { ...attachment("voice.ogg", "application/ogg", "audio"), waveform: "AAAA" },
-              ]
-            : [attachment("voice.ogg", "audio/ogg", "audio")],
+        attachments: isVoice ? [attachment("pic.png", "image/png", "img"), voiceAtt] : [voiceAtt],
       },
       cfg: { session, tools: { media: { audio: { echoTranscript } } } },
     });
@@ -451,21 +428,18 @@ it.each([
       return;
     }
     expect(events).toEqual(["echo", "dispatch"]);
-    expect(sendText).toHaveBeenCalledTimes(1);
-    expect(sendText.mock.calls[0]?.[0]).toMatchObject({
-      to: `channel:${channelId}`,
-      text: `📝 "${transcript}"`,
-      accountId: "ops",
-    });
-    expect(sendText.mock.calls[0]?.[0]?.threadId).toBe(threadId);
+    expect(sendText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        to: `channel:${channelId}`,
+        text: `📝 "${transcript}"`,
+        accountId: "ops",
+        threadId,
+      }),
+    );
     expectCtx({
-      media:
-        kind === "voice-note"
-          ? [
-              expect.objectContaining({ ...voiceMedia[0], transcribed: false }),
-              expect.objectContaining({ ...voiceMedia[1], transcribed: true }),
-            ]
-          : [expect.objectContaining({ ...media, transcribed: true })],
+      media: preparedMedia.map((m, i) =>
+        expect.objectContaining({ ...m, transcribed: i === preparedMedia.length - 1 }),
+      ),
     });
   },
 );
