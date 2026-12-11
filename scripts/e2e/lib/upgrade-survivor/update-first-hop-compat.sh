@@ -84,10 +84,12 @@ run_update() {
     update_args+=("$arg")
   done < <(update_channel_args)
   cp "$(package_root)/package.json" "$output-source-package.json"
-  printf '%q ' env "PATH=$PATH" "npm_config_prefix=$npm_config_prefix" openclaw \
+  printf '%q ' env "PATH=$PATH" "npm_config_prefix=$npm_config_prefix" \
+    "OPENCLAW_UPDATE_PACKAGE_SPEC=$target" openclaw \
     update "${update_args[@]}" "--tag=$target" --json >"$output-command.txt"
   printf '\n' >>"$output-command.txt"
-  openclaw update "${update_args[@]}" "--tag=$target" --json \
+  OPENCLAW_UPDATE_PACKAGE_SPEC="$target" \
+    openclaw update "${update_args[@]}" "--tag=$target" --json \
     >"$output.stdout" 2>"$output.stderr" || update_status="$?"
   printf '%s\n' "$update_status" >"$output.exit"
   node - "$output.stdout" <<'TIMINGS'
@@ -334,10 +336,10 @@ PLUGIN_CONFIG
   wait_service_active
   cp "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE" "$ARTIFACT_DIR/$lane-before.pid"
   record_service_state "$ARTIFACT_DIR/$lane-service-before.txt"
+  openclaw_e2e_wait_gateway_ready \
+    "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" \
+    "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG" 300 "$port"
   if [ "$missing_path" = "1" ]; then
-    openclaw_e2e_wait_gateway_ready \
-      "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" \
-      "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG" 300 "$port"
     node scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path unavailable
   fi
   first_hop_timing "$lane setup" "$started"

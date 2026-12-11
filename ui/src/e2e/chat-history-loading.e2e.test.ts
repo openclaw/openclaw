@@ -6,6 +6,7 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { newChatPage } from "./chat-flow.test-support.ts";
 import { expectHistoryBoundaryState } from "./chat-history-boundary.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { expectTranscriptLayoutCommitted } from "./claude-sessions.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { captureFrame } from "./sidebar-assertions.test-support.ts";
@@ -138,6 +139,112 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.history")).toEqual([]);
   });
 
+  it.each([false, true])(
+    "keeps keyboard focus in chat after a cold history retry (empty: %s)",
+    (empty) =>
+      suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+        const recent = {
+          role: "assistant",
+          content: "The observatory summary has loaded.",
+          __openclaw: { id: "recent", seq: 22 },
+        };
+        const gateway = await installMockGateway(page, {
+          subscriptionInitialHistory: false,
+          awaitInitialRoster: false,
+          methodResponses: {
+            "chat.startup": {
+              __mockError: {
+                code: "GATEWAY_ERROR",
+                message: "Synthetic history read failed.",
+                retryable: false,
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat/main");
+        const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+        const retry = pane.getByRole("button", { name: "Retry", exact: true });
+        await retry.waitFor();
+        const before = await gateway.getRequests("chat.startup");
+        await gateway.deferNext("chat.startup");
+        await retry.press("Enter");
+        const read = await gateway.waitForRequest("chat.startup", { after: before.length });
+        expect(read.params).toEqual(before[0]?.params);
+        const interim = pane.locator(".chat-main__conversation-frame");
+        await expect
+          .poll(() => interim.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        await gateway.resolveDeferred("chat.startup", historyPage(empty ? [] : [recent], false));
+        await pane.getByText(empty ? "No messages yet" : recent.content, { exact: true }).waitFor();
+        const conversation = pane.getByRole("log");
+        await expect
+          .poll(() => conversation.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press("Tab");
+        await expect
+          .poll(() => pane.evaluate((element) => element.contains(document.activeElement)))
+          .toBe(true);
+        expect(await conversation.evaluate((element) => element === document.activeElement)).toBe(
+          false,
+        );
+      }),
+  );
+
+  it.each([false, true])("keeps the cached-history retry in chat (move to draft: %s)", (move) =>
+    suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const message = {
+        role: "assistant",
+        content: "The retained observatory summary.",
+        __openclaw: { id: "recent", seq: 22 },
+      };
+      const gateway = await installMockGateway(page, {
+        subscriptionInitialHistory: false,
+        methodResponses: { "chat.startup": historyPage([message], false) },
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+      const retained = pane.getByText(message.content, { exact: true });
+      await retained.waitFor();
+      const before = await gateway.getRequests("chat.startup");
+      await gateway.deferNext("chat.startup");
+      await gateway.setOnline(false);
+      await gateway.setOnline(true);
+      await gateway.waitForRequest("chat.startup", { after: before.length });
+      await gateway.rejectDeferred("chat.startup", {
+        code: "GATEWAY_ERROR",
+        message: "Synthetic history refresh failed.",
+        retryable: false,
+      });
+      const retry = pane
+        .locator(".chat-history-error--inline")
+        .getByRole("button", { name: "Retry", exact: true });
+      const conversation = pane.getByRole("log");
+      const draft = pane.locator(".agent-chat__composer-combobox textarea");
+      await retry.waitFor();
+      await draft.fill("Keep this draft.");
+      await gateway.deferNext("chat.startup");
+      await retry.press("Enter");
+      await gateway.waitForRequest("chat.startup", { after: before.length + 1 });
+      const focused = (target: typeof retry) =>
+        target.evaluate((element) => element === document.activeElement);
+      await expect.poll(() => focused(conversation)).toBe(true);
+      if (move) {
+        await draft.click();
+      }
+      const refreshed = {
+        role: "user",
+        content: "The refreshed transcript is ready to read.",
+        __openclaw: { id: "refreshed", seq: 23 },
+      };
+      await gateway.resolveDeferred("chat.startup", historyPage([message, refreshed], false));
+      await pane.getByText(refreshed.content, { exact: true }).waitFor();
+      await retained.waitFor();
+      await twoFrames(page);
+      expect(await draft.inputValue()).toBe("Keep this draft.");
+      expect(await focused(move ? draft : conversation)).toBe(true);
+    }),
+  );
+
   it("shows an inline retry after earlier history fails on mobile and recovers in place", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
@@ -176,12 +283,17 @@ suite.define(() => {
         );
         const retry = pane.getByRole("button", { name: "Retry earlier messages", exact: true });
         await expect.poll(() => retry.count()).toBe(1);
-        await retry.click();
+        await retry.tap();
         await pane
           .getByText("Please check the report and compare the available options.", { exact: true })
           .waitFor();
         expect(await pane.locator(".chat-history-boundary").count()).toBe(0);
         expect(await pane.getByText(recent.content, { exact: true }).count()).toBe(1);
+        await expect
+          .poll(() =>
+            pane.getByRole("log").evaluate((element) => element === document.activeElement),
+          )
+          .toBe(true);
         expect(await gateway.getRequests("chat.history")).toMatchObject([
           { params: { cursor: "older-1" } },
           { params: { cursor: "older-1" } },

@@ -79,7 +79,9 @@ it.each(["desktop", "mobile"] as const)(
     );
     first.reject(new Error("Clipboard permission denied"));
     await waitForSolid(() => {
-      expect(view.getByRole("alert").textContent).toBe("Couldn’t copy the PR link. Try again.");
+      expect(view.getByRole("alert").textContent).toBe(
+        "Couldn’t copy the PR link. Try Copy PR link again, or choose Open on GitHub.",
+      );
       expect(copy()).toBe(control);
       expect(copy().getAttribute("aria-disabled")).not.toBe("true");
       expect(copy().hasAttribute("disabled")).toBe(false);

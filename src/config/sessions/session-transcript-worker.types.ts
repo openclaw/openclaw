@@ -651,6 +651,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       params: SessionTranscriptSearchWorkerInput["params"],
       readIndexStatus: (signal: AbortSignal) => Promise<boolean>,
       filterCandidates?: import("./session-transcript-search.types.js").SessionTranscriptSearchFilter,
+      onDispatch?: () => void,
     ) => Promise<SessionTranscriptSearchResult>;
     assertCurrent: () => void;
     run: (
@@ -672,7 +673,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
     readStoreProjection: SessionHistoryReader<"session-store-projection">;
-    readEntries: (
+    readEntryPage: (
       scope: SessionEntryListWorkerInput["scope"],
       continuation?: CanonicalSessionReaderContinuation,
       expectedIdentity?: SessionEntryListWorkerInput["expectedIdentity"],

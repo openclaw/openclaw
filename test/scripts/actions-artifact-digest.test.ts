@@ -64,6 +64,8 @@ describe("exact artifact streaming digest verification", () => {
     { archiveTimeoutMs: undefined, delayMs: 70_000, succeeds: false, elapsedMs: 60_000 },
     { archiveTimeoutMs: 240_000, delayMs: 70_000, succeeds: true, elapsedMs: 70_000 },
     { archiveTimeoutMs: 240_000, delayMs: 250_000, succeeds: false, elapsedMs: 240_000 },
+    { archiveTimeoutMs: 600_000, delayMs: 250_000, succeeds: true, elapsedMs: 250_000 },
+    { archiveTimeoutMs: 600_000, delayMs: 610_000, succeeds: false, elapsedMs: 600_000 },
   ])("bounds delayed archive bodies: $archiveTimeoutMs / $delayMs", async (scenario) => {
     vi.useFakeTimers();
     const timeouts: number[] = [];
@@ -114,9 +116,12 @@ describe("exact artifact streaming digest verification", () => {
     expect(timeouts).toEqual([60_000, scenario.archiveTimeoutMs ?? 60_000]);
   });
 
-  it("rejects archive request budgets beyond the existing four-minute ceiling", async () => {
+  it("caps digest-only budgets without raising the buffered archive ceiling", async () => {
     await expect(
-      verifyExactActionsArtifactDigest({ ...fixture(), archiveTimeoutMs: 240_001 }),
+      verifyExactActionsArtifactDigest({ ...fixture(), archiveTimeoutMs: 600_001 }),
+    ).rejects.toThrow("no larger than 600000");
+    await expect(
+      downloadExactActionsArtifactArchive({ ...fixture(), archiveTimeoutMs: 240_001 }),
     ).rejects.toThrow("no larger than 240000");
   });
 

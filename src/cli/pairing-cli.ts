@@ -16,6 +16,7 @@ import {
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import { listPairingChannels, notifyPairingApproved } from "../channels/plugins/pairing.js";
+import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { bootstrapCommandOwnerFromPairing } from "../pairing/command-owner.js";
 import { resolvePairingIdLabel } from "../pairing/pairing-labels.js";
@@ -154,6 +155,7 @@ export function registerPairingCli(program: Command) {
     .argument("<codeOrChannel>", "Pairing code (or channel when using 2 args)")
     .argument("[code]", "Pairing code (when channel is passed as the 1st arg)")
     .option("--notify", "Notify the requester on the same channel", false)
+    .option("--owner", "Also set the first command owner if none is configured", false)
     .action(async (codeOrChannel, code, opts) => {
       const defaultChannel = channels.length === 1 ? channels[0] : "";
       const usingPositionalChannel = !opts.channel && code != null;
@@ -190,14 +192,20 @@ export function registerPairingCli(program: Command) {
       defaultRuntime.log(
         `${theme.success("Approved")} ${theme.muted(terminalText`${channel}`)} sender ${theme.command(terminalText`${approved.entry.meta?.senderId ?? approved.id}`)}.`,
       );
-      const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
-        channel,
-        accountId: approved.entry.meta?.accountId ?? accountId,
-        id: approved.id,
-      });
-      if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {
+      if (opts.owner) {
+        const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
+          channel,
+          accountId: approved.entry.meta?.accountId ?? accountId,
+          id: approved.id,
+        });
+        if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {
+          defaultRuntime.log(
+            `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          );
+        }
+      } else if (!hasConfiguredCommandOwners(await captureRuntimeConfigAsyncReader()())) {
         defaultRuntime.log(
-          `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          "Sender is not a command owner. Use --owner when approving to also set the first command owner.",
         );
       }
 

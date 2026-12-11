@@ -467,7 +467,7 @@ export class SqliteDatabaseAdmissionRegistry {
     return () => this.forIdentity(this.locations.get(pathname));
   }
 
-  private forIdentity(identity: string | undefined): Admission | undefined {
+  forIdentity(identity: string | undefined): Admission | undefined {
     const record = identity === undefined ? undefined : this.records.get(identity);
     return record && !isSqliteDatabaseAdmissionRetired(record) ? record : undefined;
   }
@@ -587,26 +587,37 @@ export class SqliteDatabaseAdmissionRegistry {
     return true;
   }
 
-  publish(selected?: Admission | AdmissionPublications, scopeKeys?: readonly string[]): void {
+  publish(
+    selected?: Admission | AdmissionPublications,
+    scopeKeys?: readonly string[],
+    source?: "parent" | "bootstrap",
+  ): void {
     const isBatch = selected instanceof Map;
-    if (selected && !isBatch && this.records.get(selected.identity) !== selected) {
-      return;
-    }
-    // A logical row can retire before another isolate closes its shared custody.
-    // Reclaim closed physical owners even when no logical row remains to point to them.
-    for (const [identity, retained] of this.descriptors) {
-      if (Atomics.load(retained.racingDescriptor, 0) === CLOSED_DESCRIPTOR) {
-        this.descriptors.delete(identity);
+    const scanAll = !selected || source === "bootstrap";
+    if (scanAll) {
+      for (const [identity, custody] of this.descriptors) {
+        if (Atomics.load(custody.racingDescriptor, 0) === CLOSED_DESCRIPTOR) {
+          this.descriptors.delete(identity);
+        }
       }
     }
     let changed = false;
-    for (const current of this.records.values()) {
+    const records =
+      selected && source !== "bootstrap"
+        ? isBatch
+          ? selected.keys()
+          : [selected]
+        : this.records.values();
+    for (const current of records) {
+      if (!scanAll && this.records.get(current.identity) !== current) {
+        continue;
+      }
       const generation = new Int32Array(current.generation);
       if (isSqliteDatabaseAdmissionRetired(current, generation)) {
         this.forget(current.identity);
         continue;
       }
-      if (selected && selected !== current && !(isBatch && selected.has(current))) {
+      if (scanAll && isBatch && !selected.has(current)) {
         continue;
       }
       let liveReferences: Map<number, SharedArrayBuffer> | undefined;
@@ -663,7 +674,14 @@ export class SqliteDatabaseAdmissionRegistry {
             ? previous.snapshot.writeScopes
             : writeScopes.filter((bucket) => bucket.size > 0),
       };
-      this.published.set(current.identity, { owner: current, writeScopes, snapshot });
+      const publication = { owner: current, writeScopes, snapshot };
+      this.published.set(current.identity, publication);
+      if (
+        source === "parent" &&
+        (!previous || this.exchangeCursor.records.get(current) === previous)
+      ) {
+        this.exchangeCursor.records.set(current, publication);
+      }
       changed = true;
     }
     if (changed || this.bootstrap.length !== this.published.size) {
@@ -748,11 +766,15 @@ export class SqliteDatabaseAdmissionRegistry {
     this.exchangeCursor = createSqliteDatabaseAdmissionCursor();
   }
 
-  install(admissions: SqliteDatabaseAdmissions): boolean {
+  install(admissions: SqliteDatabaseAdmissions, source?: "parent" | "bootstrap"): boolean {
     let changedRecords: AdmissionPublications | undefined;
     for (const incoming of admissions) {
       let record = this.records.get(incoming.identity);
       if (incoming.descriptorOwner !== 0 || isSqliteDatabaseAdmissionRetired(incoming)) {
+        const custody = this.descriptors.get(incoming.identity);
+        if (custody && Atomics.load(custody.racingDescriptor, 0) === CLOSED_DESCRIPTOR) {
+          this.descriptors.delete(incoming.identity);
+        }
         if (record && isSqliteDatabaseAdmissionRetired(record)) {
           (changedRecords ??= new Map()).set(record, undefined);
         }
@@ -848,8 +870,8 @@ export class SqliteDatabaseAdmissionRegistry {
         (changedRecords ??= new Map()).set(record, scopeKeys);
       }
     }
-    if (changedRecords) {
-      this.publish(changedRecords);
+    if (changedRecords || source === "bootstrap") {
+      this.publish(changedRecords, undefined, source);
     }
     return changedRecords !== undefined;
   }

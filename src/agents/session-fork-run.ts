@@ -57,7 +57,7 @@ import {
   type SessionForkRequester,
 } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
-import { resolveSessionModelRef } from "./session-model-ref.js";
+import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 
@@ -339,8 +339,10 @@ export async function readSessionForkPin(
   return {
     prefix: data.prefix,
     tools,
+    ...(typeof route.personalProfile === "string"
+      ? { personalProfile: route.personalProfile }
+      : {}),
     sessionId: scope.sessionId,
-    boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
   };
 }
 
@@ -631,6 +633,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     model: params.model.model,
     agentId,
     sessionEntry: entry,
+    sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
   });
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt

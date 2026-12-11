@@ -13,6 +13,7 @@ import {
 import {
   authorizeHttpGatewayConnect,
   authorizeWsControlUiGatewayConnect,
+  resolveConnectSecret,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../../auth.js";
@@ -28,6 +29,7 @@ type ConnectAuthState = {
   authMethod: GatewayAuthResult["method"];
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
+  sharedSecretMatchesDeviceToken: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
@@ -135,6 +137,11 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    sharedSecretMatchesDeviceToken: Boolean(
+      deviceCredential &&
+      (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
+      resolveConnectSecret(params.resolvedAuth.mode, sharedConnectAuth) === deviceCredential,
+    ),
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
     deviceTokenCandidateSource: explicitDeviceToken
@@ -174,9 +181,14 @@ async function resolveConnectAuthDecisionCore(
   let authMethod = params.state.authMethod;
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
+  let genuineDeviceToken = false;
 
   async function finish(): Promise<ConnectAuthDecision> {
-    if (params.state.pendingSharedAuthFailure && !authOk) {
+    if (
+      params.state.pendingSharedAuthFailure &&
+      !authOk &&
+      !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
+    ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,
         AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
@@ -289,6 +301,12 @@ async function resolveConnectAuthDecisionCore(
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
     params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+  } else if (
+    tokenCheck.reason === "issuer-generation-stale" ||
+    tokenCheck.reason === "legacy-browser-token"
+  ) {
+    genuineDeviceToken = true;
+    authResult = { ok: false, reason: tokenCheck.reason };
   } else {
     authResult = {
       ok: false,

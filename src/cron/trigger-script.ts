@@ -68,7 +68,7 @@ import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
-import { authorizeCronScriptTools } from "./script-activation.js";
+import { assertCronScriptToolScopes, authorizeCronScriptTools } from "./script-activation.js";
 import {
   DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
   DEFAULT_CRON_SCRIPT_TOOL_BUDGET,
@@ -517,6 +517,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         params.deliveryAttemptFence,
       );
       const { job } = params;
+      if (operator && !job.requiresOperatorSource) {
+        assertCronScriptToolScopes(operator.authority, job.payload.toolsAllow);
+      }
       const activation = job.requiresOperatorSource
         ? authorizeCronScriptTools(operator?.authority, job.payload.toolsAllow)
         : undefined;

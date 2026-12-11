@@ -531,6 +531,10 @@ nothing to stop. It does not start a new reply. If the acknowledgment is lost
 while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
 targets only that reply, not a newer turn. This also applies if the reply already
 shows **Interrupted** when you first type `/stop` after reconnecting.
+In a fresh Quick Chat window with no known reply, an unchanged stop retry reuses
+the original receipt while the same Gateway retains it, rather than stopping a
+newer dashboard reply. This recovery does not survive a Gateway restart or
+receipt-cache expiry.
 If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
@@ -554,7 +558,9 @@ reports that the reply failed, Quick Chat shows the error and keeps your next dr
 The CLI remains the simplest option for a headless server or VPS. Use a manual
 SSH tunnel when connecting without the Linux desktop companion:
 
-1. Install Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+.
+1. Install [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
+   WAL-reset-safe linked SQLite library. Node 26 is recommended. For security,
+   Node 24.22.1+ on 24.x or Node 26.12.1+ is strongly recommended.
 2. On npm 12 or npm 11.16+, run `npm i -g openclaw@latest --allow-scripts=openclaw`. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 3. `openclaw onboard --install-daemon`
 4. From your laptop: `ssh -N -L 18789:127.0.0.1:18789 <user>@<host>`

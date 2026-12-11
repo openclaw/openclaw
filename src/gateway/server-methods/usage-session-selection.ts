@@ -28,16 +28,13 @@ import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   buildUsageSessionOwners,
+  usageCreatorKey,
   usageSessionIdentity,
 } from "../../sessions/usage-session-owners.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { UNKNOWN_USAGE_CREATOR_KEY } from "../../shared/usage-aggregates.js";
 import type { SessionUsageCreator } from "../../shared/usage-types.js";
-import {
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
-import { projectSessionActor } from "../session-identity-projection.js";
+import { projectSessionActor, resolveSessionProfileId } from "../session-identity-projection.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
@@ -121,44 +118,23 @@ export type UsageSessionSelection = UsageSessionSummaryTarget & {
 
 export function projectUsageCreator(
   session: UsageSessionSelection,
-  profiles: Parameters<typeof projectSessionActor>[1],
+  profiles: Parameters<typeof resolveSessionProfileId>[1],
   config: OpenClawConfig,
 ): SessionUsageCreator {
   const entry = session.storeEntry ?? session.creatorEntry;
-  const actor = resolveSessionCreatorActor(entry?.createdActor);
-  if (!actor) {
-    return { key: UNKNOWN_USAGE_CREATOR_KEY };
+  const key = usageCreatorKey(entry, session.agentId, (id) =>
+    resolveSessionProfileId(id, profiles),
+  );
+  if (key === UNKNOWN_USAGE_CREATOR_KEY) {
+    return { key };
   }
+  const actor = resolveSessionCreatorActor(entry?.createdActor);
   const projected = projectSessionActor(
     actor,
     profiles,
     config,
     Boolean(sessionCreatorProfileId(actor)),
   );
-  if (!projected?.id && actor.type !== "system") {
-    return { key: UNKNOWN_USAGE_CREATOR_KEY };
-  }
-  const identity = projected?.identity;
-  const origin = sessionDeliveryOrigin(entry);
-  const channel = sessionDeliveryChannel(entry);
-  if (actor.type === "human" && actor.source !== "profile" && !channel) {
-    return { key: UNKNOWN_USAGE_CREATOR_KEY };
-  }
-  const key =
-    identity?.type === "profile"
-      ? JSON.stringify(["profile", identity.id])
-      : actor.type === "human"
-        ? JSON.stringify([
-            "human",
-            actor.source,
-            session.agentId,
-            channel ?? null,
-            origin?.accountId ?? null,
-            projected?.id,
-          ])
-        : actor.type === "agent"
-          ? JSON.stringify([identity?.type ?? "agent", identity?.id ?? projected?.id])
-          : JSON.stringify(["system", projected?.id ?? null]);
   return { key, ...(projected ? { actor: projected } : {}) };
 }
 
@@ -168,45 +144,6 @@ type UsageSessionVisibility = (
   entry: SessionEntry,
   target?: UsageSessionTarget,
 ) => boolean;
-
-/** Whether private sessions of `agentId` (or any agent) live in process memory. */
-export function hasIncognitoUsageSessions(agentId?: string): boolean {
-  return listMemorySessionStoreTargets().some(
-    (target) =>
-      (!agentId || target.agentId === agentId) &&
-      (captureMemoryExactSessionReader(target)?.entries("list") ?? []).some(
-        ({ sessionKey, entry }) => isIncognitoSessionKey(sessionKey) && entry.incognito === true,
-      ),
-  );
-}
-
-/** Keys of the stored sessions the operator's boundary shows, by agent. */
-export async function listVisibleUsageSessionKeys(params: {
-  projection: SessionRowProjection;
-  agentId?: string;
-  visibilityFilter: UsageSessionVisibility;
-}): Promise<Map<string, string[]>> {
-  await params.projection.prepareSelection({ metadataOnly: true });
-  await params.projection.prepareMembership();
-  const selection = prepareSessionRowSelection(
-    params.projection,
-    params.agentId ? { agentId: params.agentId } : {},
-    { metadataPrepared: true },
-  );
-  const visible = new Map<string, string[]>();
-  for (const [key, entry] of selection.entries("all")) {
-    const target = selection.getTarget(key)!;
-    if (params.visibilityFilter(key, entry, target)) {
-      const keys = visible.get(target.agentId);
-      if (keys) {
-        keys.push(key);
-      } else {
-        visible.set(target.agentId, [key]);
-      }
-    }
-  }
-  return visible;
-}
 
 export async function selectUsageSessions(params: {
   config: OpenClawConfig;
@@ -218,9 +155,9 @@ export async function selectUsageSessions(params: {
   endMs: number;
   visibilityFilter?: UsageSessionVisibility;
   /**
-   * Transcripts to select instead of the agents' whole discovery, each with the key of the
-   * stored session that owns it (a retained file names its `sessionFile`, a SQLite
-   * transcript none): selection then reads only those keys and no private sessions.
+   * Transcripts to select instead of the agents' whole discovery, each with the key of its
+   * row (a retained or ownerless transcript names its `sessionFile`, an owned SQLite
+   * transcript none): selection then reads only `keys` and no private sessions.
    */
   page?: {
     sessions: Array<{
@@ -288,18 +225,19 @@ export async function selectUsageSessions(params: {
   // historical sources, including retained JSONL artifacts beside SQLite windows.
   const discoveredSessions = params.page
     ? params.page.sessions.flatMap(({ key, ...session }) => {
+        if (session.sessionFile) {
+          return [{ ...session, sessionFile: session.sessionFile }];
+        }
         const target = targetsBySessionKey.get(key);
         return target
           ? [
               {
                 ...session,
-                sessionFile:
-                  session.sessionFile ??
-                  formatSqliteSessionFileMarker({
-                    agentId: session.agentId,
-                    sessionId: session.sessionId,
-                    storePath: target.storeTarget.storePath,
-                  }),
+                sessionFile: formatSqliteSessionFileMarker({
+                  agentId: session.agentId,
+                  sessionId: session.sessionId,
+                  storePath: target.storeTarget.storePath,
+                }),
               },
             ]
           : [];

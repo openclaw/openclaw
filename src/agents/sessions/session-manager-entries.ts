@@ -62,6 +62,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
     metadata?: CompactionEntry["__openclaw"],
     tokensAfter?: number,
+    entryId?: string,
   ): Promise<string> {
     const entry = createSessionCompactionEntry(
       this.appendParentId,
@@ -72,6 +73,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
       fromHook,
       metadata,
       tokensAfter,
+      entryId,
     );
     await this.appendEntryAsync(entry, {
       invalidateSerializedPrefixCache: fromHook === true || details !== undefined,
