@@ -390,7 +390,7 @@ async function integrate(
           if ((await probe(["merge-base", "--is-ancestor", source, "HEAD"])).code === 0) {
             return { status: "current", changedPaths: [], conflictPaths: [] };
           }
-          if (guest.partiallyStaged) {
+          if (guest.partiallyStaged.length) {
             throw new Error(STAGED_ERROR);
           }
           const workspaceTree = await snapshot();
@@ -424,6 +424,11 @@ async function integrate(
       )
         .split("\0")
         .filter(Boolean);
+      // Completing a pending integration restages the workspace. Its own changed paths
+      // were staged at their pre-integration entries; any other index-only version is guest work.
+      if (pending && guest.partiallyStaged.some((file) => !changedPaths.includes(file))) {
+        throw new Error(STAGED_ERROR);
+      }
       if (!pending) {
         await applyTree(owner, state, policy, {
           head,
@@ -607,11 +612,10 @@ export async function writeBinding(
   const { owner, storePath } = workspace;
   const written = await patchSessionEntryCore(
     { agentId: owner.agentId, sessionKey: owner.sessionKey, storePath },
+    // Authority was checked when the request started; a reset during it applies to the next request.
     (entry) => {
-      if (entry.sessionId !== owner.sessionId || entry.worktree?.id !== owner.worktree.id) {
-        throw new Error(
-          "The conversation's workspace changed; retry preparation in its current workspace.",
-        );
+      if (!entry.worktree) {
+        throw new Error("This conversation has no managed workspace; retry prepare_pr.");
       }
       return { worktree: { ...entry.worktree, githubPullRequest: binding } };
     },
@@ -639,15 +643,16 @@ async function readSandboxGitState(workspace: PreparationWorkspace) {
     .slice(head.length + 1)
     .split("\0")
     .filter(Boolean);
-  return {
-    head,
-    dirty: records.length > 0,
-    // A file whose index differs from both HEAD and the working file; restaging would lose it.
-    partiallyStaged: records.some((record) => {
-      const [kind, xy] = record.split(" ");
-      return kind === "u" || ((kind === "1" || kind === "2") && xy?.[0] !== "." && xy?.[1] !== ".");
-    }),
-  };
+  // Files whose index differs from both HEAD and the working file; restaging would lose them.
+  const partiallyStaged: string[] = [];
+  for (const record of records) {
+    const fields = record.split(" ");
+    const [kind, xy] = fields;
+    if (kind === "u" || ((kind === "1" || kind === "2") && xy?.[0] !== "." && xy?.[1] !== ".")) {
+      partiallyStaged.push(fields.slice(kind === "1" ? 8 : kind === "2" ? 9 : 10).join(" "));
+    }
+  }
+  return { head, dirty: records.length > 0, partiallyStaged };
 }
 
 /**

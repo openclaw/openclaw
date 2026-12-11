@@ -298,9 +298,9 @@ an explicit refresh with `prepare_pr` integrates that head and preserves subsequ
 guest work. Resolve returned `conflictPaths`, then repeat with
 `conflictsResolved: true` and `expectedHeadCommit` set to the returned `headCommit`.
 If a file has both staged and unstaged changes, commit its staged changes first;
-refresh refuses that case so its index-only version is not lost. Completing a
-conflicted integration restages the workspace, so a version staged only while
-resolving conflicts is replaced by its working file. The returned review base is the common ancestor of the accepted PR
+refresh refuses that case so its index-only version is not lost. The same applies
+when you complete a conflicted integration, except for files the integration
+itself changed: completing restages those from their working files. The returned review base is the common ancestor of the accepted PR
 head and its base, so an older PR head does not make newer base work appear to be
 deleted.
 

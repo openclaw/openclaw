@@ -163,8 +163,15 @@ describe("imported PR source refresh", () => {
         path.join(f.projection, "artifact.txt"),
         "remote PR change\nguest saved conflict\n",
       );
-      // Accepted edge case: completing the integration restages the workspace, so a version
-      // the guest staged only while resolving conflicts is replaced by its working file.
+      // A version the guest staged only while resolving conflicts is guest work, not refresh output.
+      await fs.writeFile(path.join(f.projection, "untracked.txt"), "staged-only guest work\n");
+      await f.guestGit("add", "untracked.txt");
+      await fs.writeFile(path.join(f.projection, "untracked.txt"), "retained through recovery\n");
+      await expect(
+        f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
+      ).rejects.toThrow("Commit the staged changes");
+      expect(await f.guestGit("show", ":untracked.txt")).toBe("staged-only guest work");
+      await f.guestGit("rm", "--cached", "-f", "--quiet", "untracked.txt");
       expect(
         await f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
       ).toMatchObject({
