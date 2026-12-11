@@ -56,6 +56,7 @@ for (const [name, exportName, sourcePath] of [
     "../extensions/google/model-profiles/gemini-3-5-flash.yml",
   ],
   ["openai-gpt-5", "OPENAI_GPT5_MODEL_PROFILE", "../extensions/openai/model-profiles/gpt-5.yml"],
+  ["openai", "OPENAI_MODEL_PROFILE", "../extensions/openai/model-profiles/openai.yml"],
   [
     "anthropic-opus-5-5",
     "ANTHROPIC_OPUS_55_MODEL_PROFILE",

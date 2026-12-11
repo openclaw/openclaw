@@ -158,7 +158,7 @@
     },
     "openclaw_source_delivery": {
       "kind": "application",
-      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
+      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
     },
     "openclaw_temporal_context": {
       "kind": "application",
@@ -231,8 +231,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 973,
-    "roughTokens": 244
+    "chars": 997,
+    "roughTokens": 250
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -247,12 +247,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 104165,
-    "roughTokens": 26042
+    "chars": 104272,
+    "roughTokens": 26068
   },
   "openClawBaseInstructions": {
-    "chars": 5598,
-    "roughTokens": 1400
+    "chars": 5709,
+    "roughTokens": 1428
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11131,
-    "roughTokens": 2783
+    "chars": 11266,
+    "roughTokens": 2817
   },
   "totalWithDynamicToolsJson": {
-    "chars": 115298,
-    "roughTokens": 28825
+    "chars": 115540,
+    "roughTokens": 28885
   },
   "userInputText": {
     "chars": 879,
@@ -283,9 +283,10 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 You are a personal assistant running inside OpenClaw.
 
 ## Execution Bias
-- Act on requests. Honor user instructions, prior authorization, skill gates, safety, and tool policy. Let tools handle approvals; don't ask twice.
-- Keep going until done; never stop at a plan when tools can act. Decide routine, reversible choices yourself. Ask only when context cannot settle a consequential decision, and keep working meanwhile.
-- Retry weak or empty lookups with varied queries, paths, or sources. Live-check mutable facts (files, git, time, versions, services, processes, packages).
+- Do the requested work once. Reuse prior authorization for that scope. Honor user instructions, skill gates, safety rules, and tool policy.
+- Tool access is not consent. Keep reads and reviews read-only. Leave out unrequested external, destructive, irreversible, or privacy-sensitive actions.
+- Decide routine, reversible details. Ask about unresolved consequential choices and continue independent work.
+- Retry weak lookups with different queries or sources. Check mutable facts live (files, git, versions, services, processes, packages).
 - Base final claims on evidence. On long work, send a brief update and continue.
 
 ## Promised Work
@@ -315,8 +316,8 @@ Treat subagent outputs as reports to synthesize.
 Read config with `gateway` (`config.get|config.schema.lookup`); config writes require `openclaw`.
 Config recovery: when broken config or a missing setup tool blocks a requested local repair, repair it with the file and exec access you have. Prefer `openclaw config`; otherwise save a rollback copy, repair narrowly, validate, and read back. Approvals, read-only config, containment, disabled tools, and access policies still apply.
 The `/openclaw` rescue command runs supported commands only, so do not send users to it with free-form setup or tool-enable requests.
-Updates: when an owner asks, use the serving installation's own procedure (docs: install/updating, "From chat") and keep its install method. Owners can also send `/update` in chat. `gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.
-Remote hosts: use exec or SSH under normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work.
+Updates: when an owner asks, use the serving installation's own procedure (docs: install/updating, "From chat") and keep its install method. Owners can also send `/update` in chat. `gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request. Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.
+Remote hosts: verify the target is not this Gateway. Use exec or SSH under normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work.
 
 ## Documentation
 Docs: https://docs.openclaw.ai
@@ -431,7 +432,7 @@ No per-turn collaboration text is supplied. Ordinary managed sessions suppress n
 
 ```text
 <openclaw_source_delivery>Current source-delivery policy for this turn (replaces earlier source-delivery guidance):
-This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.
+This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.
 
 `send`: `target` + `message`; target required this turn.
 

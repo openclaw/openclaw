@@ -428,6 +428,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         () =>
           prepareEmbeddedAttemptAgentSession({
             ...sessionPreparation,
+            preserveSignedThinkingBeforeCompaction:
+              transcriptPolicy.preserveSignedThinkingBeforeCompaction,
             ...(input.activeContextEngine
               ? { activeContextEngineInfo: input.activeContextEngine.info }
               : {}),
@@ -480,6 +482,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       sessionLock.withOwnedTranscriptWrite(() =>
         prepareEmbeddedAttemptSessionBoundary({
           supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
+          preserveSignedThinkingBeforeCompaction:
+            transcriptPolicy.preserveSignedThinkingBeforeCompaction,
           abortSignal: runAbortSignal,
           activeSession,
           attempt,
@@ -652,6 +656,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     }
   }
   resources.trajectoryRecorder = trajectoryRecorder;
+  if (process.env.OPENCLAW_BUILD_PRIVATE_QA === "1" && trajectoryRecorder && toolSearchCatalogRef) {
+    const recorder = trajectoryRecorder;
+    const catalogRef = toolSearchCatalogRef;
+    catalogRef.recordSearchDiscovery = (data) => recorder.recordEvent("tool.search.result", data);
+    (catalogRef.onDispose ??= new Set()).add(() => {
+      delete catalogRef.recordSearchDiscovery;
+    });
+  }
 
   const transport = await prepareEmbeddedAttemptTransport({
     attempt,
@@ -669,6 +681,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     sandboxSessionKey,
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
+    preparedRequesterPolicy: toolBase.runtimeCapabilityProfile.policy,
     // Names the model may call without a declaration; history calls to them stay native.
     getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {

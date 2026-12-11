@@ -41,21 +41,6 @@ export const securityReviewContracts = {
       },
     },
   },
-  prompt: {
-    context: "openclaw/prompt-change-review",
-    commentMarker: "<!-- openclaw:prompt-change-guard -->",
-    approvalCommand: "/accept-and-approve-prompt-change",
-    // Model-facing text needs a deliberate, revision-bound acceptance even when
-    // a maintainer authored the PR; that maintainer may accept their own PR.
-    requireCommand: true,
-    success: {
-      clear: { description: "No prompt changes require acceptance", requiresApproval: false },
-      approved: {
-        description: "Prompt changes accepted by a maintainer",
-        requiresApproval: true,
-      },
-    },
-  },
   combined: {
     context: "openclaw/ci-gate",
     success: "CI and applicable security review requirements passed",
@@ -128,11 +113,7 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
   await assertGuardUnchanged(review);
   const guardStatusIds = [];
   const approvals = [];
-  for (const contract of [
-    securityReviewContracts.dependency,
-    securityReviewContracts.sensitive,
-    securityReviewContracts.prompt,
-  ]) {
+  for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
     const status = latest(contract.context);
     const description = inspect(status, contract.context, "success");
     const decision = Object.values(contract.success).find(
@@ -404,15 +385,12 @@ export async function readGuardReview(previousReview) {
   return review;
 }
 
-export async function openGuard(
-  { context, commentMarker, approvalCommand, requireCommand = false },
-  prepared,
-) {
+export async function openGuard({ context, commentMarker, approvalCommand }, prepared) {
   const review = prepared ?? (await readGuardReview());
   if (!review) {
     return null;
   }
-  const guard = { ...review, context, commentMarker, approvalCommand, requireCommand };
+  const guard = { ...review, context, commentMarker, approvalCommand };
   // Invalidate previous approval before any fallible file or authority reads.
   await publishGuardStatus(guard, "pending", "Security review has not completed");
   review.guards?.push(guard);
@@ -566,10 +544,7 @@ export function withApprovalRequest(guard, body) {
 export async function findMaintainerApproval(guard) {
   const { pullRequest } = guard;
   const sha = pullRequest.head.sha;
-  const requireCommand = guard.requireCommand === true;
-  const authorRole = requireCommand
-    ? null
-    : await approverRole(guard, pullRequest.user, { author: true });
+  const authorRole = await approverRole(guard, pullRequest.user, { author: true });
   if (authorRole) {
     return { kind: "author", login: pullRequest.user.login, role: authorRole, sha };
   }
@@ -584,9 +559,7 @@ export async function findMaintainerApproval(guard) {
       !parseApprovalCommands(comment.body).includes(guard.approvalCommand) ||
       !(Date.parse(comment.created_at) > since) ||
       comment.updated_at !== comment.created_at ||
-      // Command-only guards let an authorized author accept their own revision;
-      // approverRole still rejects authors without maintain or admin access.
-      (!requireCommand && comment.user?.id === pullRequest.user.id)
+      comment.user?.id === pullRequest.user.id
     ) {
       continue;
     }

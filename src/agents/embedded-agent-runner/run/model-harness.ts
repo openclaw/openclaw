@@ -42,7 +42,7 @@ export function resolveEmbeddedRunEffectiveModel(
     nativeModelOwned: boolean;
   },
 ) {
-  const { defaultParams, modelParams, agentModelParams, agentParams } =
+  const { defaultParams, modelParams, agentModelParams, agentParams, continueAfterRepetition } =
     resolveModelExtraParamSources({
       config: params.runParams.config,
       provider: params.modelConfigProvider,
@@ -116,6 +116,7 @@ export function resolveEmbeddedRunEffectiveModel(
   });
   return {
     ...resolved,
+    ...(continueAfterRepetition ? { continueAfterRepetition: true } : {}),
     ...(authoredContextTokenCap === undefined ? {} : { authoredContextTokenCap }),
   };
 }

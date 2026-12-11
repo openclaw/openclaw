@@ -172,6 +172,18 @@ export class SessionLinkTitler {
     return Promise.resolve(this.decorateEntry(element));
   }
 
+  readTitle(sessionKey: string, href: string): string | undefined {
+    this.currentScope();
+    const parsed = !href && parseAgentSessionKey(sessionKey);
+    const path = !parsed && this.sessionPath(href);
+    const target = parsed
+      ? { sessionKey, agentId: parsed.agentId, namespace: "chat" as const }
+      : path && this.targetForPath(path);
+    return target && "sessionKey" in target
+      ? this.cachedOrSeededEntry(target)?.value?.title
+      : undefined;
+  }
+
   private decorateEntry(
     element: HTMLElement,
     targets?: Map<string, SessionTitleTarget | SessionReference | null>,
@@ -320,14 +332,7 @@ export class SessionLinkTitler {
       const parsed = parseAgentSessionKey(rawKey);
       return parsed ? { sessionKey: rawKey, agentId: parsed.agentId, namespace: "chat" } : null;
     }
-    const path = parseLocalMarkdownSessionUrl(
-      anchor.dataset.sessionHref ?? anchor.getAttribute("href") ?? "",
-      {
-        basePath: this.context?.basePath,
-        mainKey: this.mainKey(),
-        publicOrigin: markdownSessionPublicOrigin(this.context),
-      },
-    );
+    const path = this.sessionPath(anchor.dataset.sessionHref ?? anchor.getAttribute("href") ?? "");
     if (!path) {
       return null;
     }
@@ -341,6 +346,25 @@ export class SessionLinkTitler {
     }
     anchor.removeAttribute("target");
     anchor.removeAttribute("rel");
+    const target = this.targetForPath(path, targets);
+    if (!target || !("sessionKey" in target)) {
+      anchor.removeAttribute("data-session-key");
+    }
+    return target;
+  }
+
+  private sessionPath(href: string) {
+    return parseLocalMarkdownSessionUrl(href, {
+      basePath: this.context?.basePath,
+      mainKey: this.mainKey(),
+      publicOrigin: markdownSessionPublicOrigin(this.context),
+    });
+  }
+
+  private targetForPath(
+    path: NonNullable<ReturnType<typeof parseLocalMarkdownSessionUrl>>,
+    targets?: Map<string, SessionTitleTarget | SessionReference | null>,
+  ): SessionTitleTarget | SessionReference | null {
     let target = targets?.get(path.url.pathname);
     if (target === undefined) {
       const row = findLocalSessionReference(
@@ -352,9 +376,6 @@ export class SessionLinkTitler {
         ? { sessionKey: row.key, agentId: path.target.agentId, namespace: path.target.namespace }
         : this.cachedReference(this.sessionReference(path.target));
       targets?.set(path.url.pathname, target);
-    }
-    if (!target || !("sessionKey" in target)) {
-      anchor.removeAttribute("data-session-key");
     }
     return target;
   }

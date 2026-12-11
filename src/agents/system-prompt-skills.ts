@@ -16,10 +16,7 @@ const CATALOG_ENTRY =
 const prose = (value: string) => decodeSkillXml(value).replace(/\s+/gu, " ").trim();
 
 /** Idempotent: an already-compact catalog has no XML entries to rewrite. */
-export function compactCatalogForSkillRead(
-  skillsPrompt: string,
-  withDescriptions: boolean,
-): string {
+export function compactCatalogForSkillRead(skillsPrompt: string, withDescriptions = true): string {
   return skillsPrompt
     .replace(CATALOG_INTRO, "")
     .replace(
@@ -62,8 +59,8 @@ export function buildSkillsSection(params: {
     !params.deferredToolsDirectlyCallable && visibleTools.has(TOOL_CALL_RAW_TOOL_NAME);
   const readCall =
     dispatchDeferredSkills && !visibleTools.has("skills_read")
-      ? `calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"skills_read","args":{"name":"<name>"}}\``
-      : "calling `skills_read` with its exact name";
+      ? `call \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"skills_read","args":{"name":"<name>"}}\``
+      : "use `skills_read` with its exact name";
   const searchCall = params.codeModeActive
     ? "with `skills.search(query)` inside `exec`"
     : dispatchDeferredSkills && !visibleTools.has("skills_search")
@@ -76,26 +73,26 @@ export function buildSkillsSection(params: {
       ...(hasListedSkills
         ? [
             params.codeModeActive && installedSkillRead
-              ? 'Before acting, check `<available_skills>` for a matching workflow and load a known name or clear match with `skills.read("<name>")` inside `exec`.'
+              ? 'Scan `<available_skills>` for a matching workflow; load a known name or clear match with `skills.read("<name>")` inside `exec` before acting.'
               : installedSkillRead && installedSkillSearch
-                ? `\`<available_skills>\` lists names only. Before acting, load a name that clearly fits by ${readCall}.`
+                ? `\`<available_skills>\` lists names only; load an exact name that clearly fits by ${readCall} before acting.`
                 : installedSkillRead
-                  ? `Before acting, check \`<available_skills>\` for a matching workflow and load a known name or clear match by ${readCall}.`
-                  : `Before acting, check \`<available_skills>\` for a matching workflow and read its exact \`<location>\` with \`${params.readToolName}\`.`,
+                  ? `Scan \`<available_skills>\` for a matching workflow; load a known name or clear match by ${readCall} before acting.`
+                  : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with \`${params.readToolName}\` before acting.`,
           ]
         : [
             params.codeModeActive && installedSkillRead
-              ? 'No skills are listed here. Load a known skill with `skills.read("<name>")` inside `exec`.'
+              ? 'No skills listed here; load a known skill with `skills.read("<name>")` inside `exec`.'
               : installedSkillRead
-                ? `No skills are listed here. Load a known skill by ${readCall}.`
-                : "No skills are listed here.",
+                ? `No skills listed here; load a known skill by ${readCall}.`
+                : "No skills listed here.",
           ]),
       ...(installedSkillSearch
         ? [
-            `For specialized, unfamiliar, or reusable workflows, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} by goal or terms. Search matches descriptions of installed skills only. Skip it for simple local file work and self-contained answers.`,
+            `Only when the task needs workflow instructions or domain knowledge you lack, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} (it matches installed skill descriptions). When the task names local files or data, read them first.`,
           ]
         : []),
-      "Load at most one skill up front, the most specific, and none when nothing fits. Do not guess skill names or paths.",
+      "Pick at most one up front; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",
     ],

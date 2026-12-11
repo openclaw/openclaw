@@ -66,7 +66,7 @@ describe("model profile prompt projection", () => {
       [
         GPT5_BEHAVIOR_CONTRACT,
         1352,
-        "7a9d6dbbc05c32ba83f47a4ca49cc09bf306ecdc16d33da5f9b454895f9200e6",
+        "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800",
       ],
       [
         GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,

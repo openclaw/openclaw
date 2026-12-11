@@ -38,14 +38,14 @@ export function buildOpenClawControlSection({
       'Updates: when an owner asks, use the serving installation\'s own procedure (docs: install/updating, "From chat") and keep its install method.',
       ...(restartCommandsEnabled ? ["Owners can also send `/update` in chat."] : []),
       hasGateway
-        ? "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews)."
+        ? "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request."
         : "",
       "Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.",
     ]
       .filter(Boolean)
       .join(" "),
     hasExec
-      ? "Remote hosts: use exec or SSH under normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work."
+      ? "Remote hosts: verify the target is not this Gateway. Use exec or SSH under normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work."
       : "",
     "",
   ];
@@ -61,8 +61,7 @@ export function buildExecApprovalPromptGuidance(params: {
     params.inlineButtonsEnabled ||
     hasNativeApprovalPromptRuntimeCapability(params.runtimeCapabilities) ||
     isKnownNativeApprovalPromptChannel(runtimeChannel);
-  const policyGuidance =
-    "Run the commands the task needs through the tool and let policy decide approval; do not ask first.";
+  const policyGuidance = "Submit authorized commands through the tool. Let policy decide approval.";
   if (usesNativeApprovalUi) {
     return `${policyGuidance} When a result says approval is pending, rely on the native card or buttons; give a plain \`/approve\` only when approval is manual, copying \`Reply with:\` exactly.`;
   }

@@ -74,11 +74,10 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       skillsPrompt:
         "<available_skills>\n  <skill>\n    <name>publish</name>\n    <location>/skills/publish/SKILL.md</location>\n  </skill>\n</available_skills>",
     });
-    expect(prompt).toContain("`<location>` with `read`");
+    expect(prompt).toContain("read exact `<location>`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    const authorityLine = executionBias
-      ?.split("\n")
-      .find((line) => /honor|authoritative/i.test(line));
+    expect(executionBias).toContain("Do the requested work once");
+    expect(executionBias).toContain("Keep reads and reviews read-only");
     for (const boundary of [
       "user instructions",
       "prior authorization",
@@ -86,7 +85,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       "safety",
       "tool policy",
     ]) {
-      expect(authorityLine?.toLowerCase()).toContain(boundary);
+      expect(executionBias).toContain(boundary);
     }
   });
 

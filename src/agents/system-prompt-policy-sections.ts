@@ -18,9 +18,10 @@ export function normalizeProviderPromptBlock(value: unknown): string | undefined
 export function buildExecutionBiasSection(): string[] {
   return [
     "## Execution Bias",
-    "- Act on requests. Honor user instructions, prior authorization, skill gates, safety, and tool policy. Let tools handle approvals; don't ask twice.",
-    "- Keep going until done; never stop at a plan when tools can act. Decide routine, reversible choices yourself. Ask only when context cannot settle a consequential decision, and keep working meanwhile.",
-    "- Retry weak or empty lookups with varied queries, paths, or sources. Live-check mutable facts (files, git, time, versions, services, processes, packages).",
+    "- Do the requested work once. Reuse prior authorization for that scope. Honor user instructions, skill gates, safety rules, and tool policy.",
+    "- Tool access is not consent. Keep reads and reviews read-only. Leave out unrequested external, destructive, irreversible, or privacy-sensitive actions.",
+    "- Decide routine, reversible details. Ask about unresolved consequential choices and continue independent work.",
+    "- Retry weak lookups with different queries or sources. Check mutable facts live (files, git, versions, services, processes, packages).",
     "- Base final claims on evidence. On long work, send a brief update and continue.",
     "",
   ];

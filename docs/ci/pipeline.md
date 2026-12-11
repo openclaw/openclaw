@@ -692,11 +692,9 @@ small set of security policy and enforcement files that require SecOps approval.
 | ------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Sensitive product code                     | Informational notice; no extra security approval                           | `/allow-security-sensitive-change` from a user with `maintain` or `admin` access                    |
 | Dependency changes requiring review        | Admin authors exempt; Maintain authors qualify for release alignment below | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
-| Model-facing prompt text                   | `/accept-and-approve-prompt-change`; the author may post it                | `/accept-and-approve-prompt-change` from a user with `maintain` or `admin` access                   |
 | SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval                                     | Independent SecOps code-owner approval                                                              |
 
-The **Security Review** workflow runs the dependency, sensitive-change, and
-prompt-change guards from trusted repository code.
+The **Security Review** workflow runs both guards from trusted repository code.
 It publishes a commit status named `openclaw/ci-gate` that requires both the
 applicable approvals and a successful native CI gate from the latest applicable
 CI run for the current PR head. Completed, wholly skipped pull-request runs do
@@ -884,36 +882,10 @@ dependency notice explains how to remove the remaining changes or request
 admin or SecOps approval. These expected access limitations do not fail the Actions
 job or satisfy dependency review. Unexpected cleanup errors remain failures.
 
-The **Prompt Change Guard** publishes `openclaw/prompt-change-review`. Prompt text
-changes agent behavior for every user, so a matching PR needs an explicit
-`/accept-and-approve-prompt-change` command from a user with `maintain` or `admin`
-access on the current head. Unlike the sensitive-change guard, a maintainer author
-is not exempt: the author may post the command on their own PR, but the command is
-always required. The `prompts` section of `.github/security-review-policy.yml`
-lists its triggers:
-
-- Committed rendered prompt and tool-catalog snapshots under
-  `test/fixtures/agents/prompt-snapshots/`. The `check-prompt-snapshots` CI job
-  fails when rendered prompt bytes drift from these files, so any change to the
-  snapshotted prompt layers or tool catalog reaches this guard through the
-  snapshot diff, whichever source file caused it.
-- Prompt source owners whose text is not fully snapshotted: the system prompt
-  section owners, runtime and subagent prompts, shared tool descriptions, model
-  profile prompt overlays, workspace bootstrap templates in
-  `docs/reference/templates/`, and named bundled channel and plugin prompt files.
-
-The guard does not cover tool descriptions written inline in individual tool
-implementations outside the snapshotted catalog, prompt text contributed inline
-by channel plugin entry points, bundled skill files, or prompt text that only
-renders in scenarios the snapshots do not exercise and that lives outside the
-listed source files. Tests and test support are excluded; product exclusions
-such as documentation do not apply to this section.
-
 Edit `.github/security-review-policy.yml` to change path classification. Its
 `categories` group product paths with descriptions and review guidance;
-`exclude` names the product-only exclusions; `dependencies` lists manifests,
-release manifests, lockfiles, and other dependency files; and `prompts` lists the
-prompt-change categories with their own exclusions. Paths are quoted, repository-relative
+`exclude` names the product-only exclusions; and `dependencies` lists manifests,
+release manifests, lockfiles, and other dependency files. Paths are quoted, repository-relative
 globs: `*` stays within a path segment, `**` crosses directories, and `{a,b}`
 matches either alternative. Hidden paths are included. Matching is
 case-sensitive unless an exclusion explicitly sets `case-insensitive: true`.
@@ -949,11 +921,10 @@ commit, then post the command on its own line in a new PR comment:
 ```text
 /allow-security-sensitive-change
 /allow-dependencies-change
-/accept-and-approve-prompt-change
 ```
 
-Each command approves only its own guard. When several guards require approval,
-each applicable command is required and can appear on separate lines in one comment. Use only
+Each command approves only its own guard. When both guards require approval, both
+commands are required and can appear on separate lines in one comment. Use only
 command lines in that comment, without prose, quotes, or code fences. Normal
 GitHub **Approve** reviews and labels do not replace these commands.
 
@@ -1038,7 +1009,7 @@ automation account, and SecOps-owned-path cases before declaring enforcement act
 
 1. `preflight` decides which lanes exist at all. Mobile protocol event coverage runs in the existing required `security-fast` job, so a correctness failure cannot suppress the manifest fanout. The `docs-scope` and `changed-scope` logic are steps inside this job, not standalone jobs. Upstream `main` starts immediately in one of two parity slots; each slot admits one complete run and coalesces later pushes into its newest pending tip. Downstream jobs wait for the manifest, then eligible Blacksmith jobs restore exact dependencies from the trusted warmer or fall back to the ordinary pnpm-store cache on a miss. Pushes, pull requests, and manual runs targeting the workflow revision run preflight with native Node and skip dependency setup. Manual runs targeting a different revision install dependencies and retain that target's `tsx` tooling.
 2. `security-fast`, `check-*`, `check-additional-*`, `check-docs`, and `skills-python` fail quickly without waiting on the heavier artifact and platform matrix jobs. Additional checks start directly after preflight. Narrow PRs with additional checks also place the existing `check-guards` and `check-dependencies` rows there: their complete guard, dependency, unused-file, and export scans do not consume the installed compiler/lint plan. Guards use the same commands and fetch the exact comparison base during checkout. Full selections and runs without that family retain the central rows, and the aggregate requires each selected owner. Extension-only compiler inputs can be planned from the four noncore graphs when an already selected additional boundary row owns the full core graph check. This requires existing regular source files without symlink aliases; mixed source changes retain complete discovery, and missing or uncertain inputs retain full checking. Known full selections skip discovery and retain boundary proof in an already selected additional boundary row or the required planner. No extra boundary row is admitted for that optimization. Ordinary pull-request, push, and scheduled CI skip the production dependency audit. Only `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-` run it. The audit sends one complete graph with up to four attempts and a four-minute total request budget, including retries and response reading. Every non-zero audit exit produces a warning and exits 0, including findings, unavailable advisories, and invalid data. An unavailable audit is incomplete coverage, not a clean result. The optional pre-commit audit hook uses the same warn-only wrapper. The separate daily [Dependency Audit](/ci/scheduled-workflows#dependency-audit) remains strict for triage, is not a required PR check, and points to a dependency-bump follow-up. Release dependency evidence retains its separate known-malware gate; vulnerability advisories remain warnings.
-3. `build-artifacts` and the locale checks overlap with the fast Linux lanes. Control UI and native app source PRs exclude generated locale snapshots/resources; their serialized refresh workflows repair and auto-merge isolated generated PRs in the background. Source CI still blocks stale source inventories and unsafe localization calls. Generated PRs, manual CI, and release prep enforce full translated/platform-generated parity. Upstream `release/YYYY.M.PATCH` branches may include release-prep locale repairs with the other generated release output.
+3. `build-artifacts` and the locale checks overlap with the fast Linux lanes. Control UI and native app source PRs exclude generated locale snapshots/resources; their serialized refresh workflows repair and auto-merge isolated generated PRs in the background. Control UI refreshes run daily at 04:23 UTC, after a release is published, or on manual dispatch. Relevant pushes to `main` check whether to disarm auto-merge on an outdated translation PR. Translations on `main` can lag behind English until a generated PR merges. The exact release candidate must pass the generated-artifact checks in npm preflight before publication. Source CI still blocks stale source inventories and unsafe localization calls. Generated PRs, manual CI, and release prep enforce full translated/platform-generated parity. Upstream `release/YYYY.M.PATCH` branches may include release-prep locale repairs with the other generated release output.
 4. Baseline ratchets and selected Node test shards start independently after preflight. Node rows consume the manifest, not ratchet outputs. `ci-gate` still requires every selected ratchet to pass; a failed ratchet leaves sibling jobs running. Frozen targets retain their existing ratchet selection.
 5. Current plans with guards run `check:coercion-helpers` there once; fast-only plans retain its standalone row. Other platform and runtime lanes fan out independently: `checks-fast-core` (including startup corpus), `checks-fast-contracts-plugins`, `checks-fast-contracts-channels`, `checks-windows`, `macos-node`, `macos-swift`, `ios-build`, `ios-screenshot-capture`, and `android`.
 6. PR jobs and independent check steps keep running after failures, including forks and reruns. `check-plan` materializes its outputs before running required global guards; consumers need those outputs rather than a green guard result. Prepared SDK and candidate-package consumers likewise need the uploaded artifact, rather than every check in the producer job passing. Independent shell checks collect every exit and then fail together. Node projects, static compiler groups, lint, documentation checks, and Docker seed lanes finish their selected inventory. Setup/build/plan failures still prevent consumers of missing data, and contract envelopes stop after failure to avoid admitting another envelope before safe cleanup. Cancellation, watchdogs, and timeouts remain deliberate stops. Failing runs take longer and consume more runner time; selection, names, runner counts, and concurrency stay unchanged. `pr-failure-report` waits for the planned jobs, then uses `ci-known-main-red.mjs` to compare every failed or timed-out job with the same name/shard in the newest completed scheduled `ci.yml` run on main. A matching failed job is **pre-existing**, with matching signatures required wherever the existing Node or static evidence helpers support comparison. Other jobs identify their job-name-only match in the reason; check the failing tests against main before attributing those failures. A main pass or different failure signature is **new**. A missing, canceled, unplanned, or otherwise incomparable main job is **unknown**; unavailable supported evidence never implies a match. Detected build-verifier or lint-mode scope differences are **unknown**; the reason notes when selected scope was not compared. The compact summary links the main run and job and is copied into `openclaw/ci-gate`'s summary and log. JSON output exposes `job`, `conclusion`, `class`, `mainRunId`, `mainJobId`, and `reason` for scripts and agents. Reporting keeps the existing runner routes and fanout budget; it never cancels work.
@@ -1235,12 +1206,13 @@ and raw sizes describe the bytes on the wire, including identity fallback when
 a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
-Every production UI build checks generated protocol validators before building
-or reusing cached output. After changing a schema used by the Control UI, run
-`pnpm ui:validators:gen` and commit the generated
-JavaScript and declarations. The generator compiles the canonical Gateway schemas
-without shipping their compiler or schema builders to the browser;
-`pnpm ui:validators:check` verifies that the output is current.
+Source installation and production builds prepare protocol validators before
+consuming them. The Control UI build also prepares them before looking up its
+bundle cache. Commit the canonical schemas and generator changes, not the
+generated JavaScript and declarations. `pnpm protocol:validators:prepare` refreshes
+them explicitly, and `pnpm ui:validators:check` verifies that the generated files
+are current. The browser still receives standalone validators, not the compiler
+or schema builders.
 
 Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
 1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest

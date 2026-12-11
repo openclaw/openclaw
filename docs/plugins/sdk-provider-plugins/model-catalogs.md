@@ -452,6 +452,33 @@ earlier matching entry. Cache rates absent from the base default to zero.
 Invalid effective token rates return `undefined`. Entries with time-based or
 unknown conditions are skipped; other known charge dimensions are ignored.
 
+## Reading the vendor's row for a hosted model
+
+A provider that serves another vendor's model under its own deployment name or
+id (Azure Foundry deployments, gateway routes) can read the vendor's bundled
+row instead of keeping its own model-name tables, using
+`openclaw/plugin-sdk/vendor-model-row-runtime`:
+
+```ts
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
+
+const row = resolveVendorModelRow({ provider: "my-gateway", modelId: "openai/gpt-6.2-sol" });
+// row?.reasoning, row?.input, row?.contextWindow, row?.maxTokens,
+// row?.compat?.supportedReasoningEfforts, row?.thinkingLevelMap
+```
+
+The lookup matches by canonical model key, so vendor-prefixed, dated and
+tagged ids find their base model. It returns `undefined` on the vendor's own
+provider, when the key matches more than one vendor, and for models no bundled
+vendor publishes; keep a conservative default for those. The row describes the
+model at its vendor; translate it into your own wire contract (field names,
+effort names, endpoint limits) before using it. The lookup is synchronous; the
+bundled catalog index is built on the first call and shared by lookups in the same
+metadata scope and generation.
+
+The subpath is new in this release. A plugin that imports it must raise its
+`openclaw.compat.pluginApi` floor to the first host version that ships it.
+
 ## Selecting catalog augmentation hooks
 
 `augmentModelCatalogWithProviderPlugins` is exported from

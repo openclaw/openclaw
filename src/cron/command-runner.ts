@@ -142,6 +142,7 @@ export async function runCronCommandJob(params: {
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
+          hostBoundTree: releaseCustody ? "require-extinction" : "release-on-success",
         });
         return produced.result;
       });

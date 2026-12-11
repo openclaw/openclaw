@@ -202,7 +202,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
           );
         }
         expect(prompt).toContain("do not send users to it with free-form setup");
-        expect(prompt).toContain("Remote hosts: use exec or SSH under normal approvals");
+        expect(prompt).toContain(
+          "verify the target is not this Gateway. Use exec or SSH under normal approvals",
+        );
         expect(prompt).toContain("its setup state never blocks remote work");
       }
     },
