@@ -254,6 +254,7 @@ $previousProfile = $env:OPENCLAW_PROFILE
 $previousTaskName = $env:OPENCLAW_WINDOWS_TASK_NAME
 try {
     foreach ($scenario in $scenarios) {
+        $script:InstallExitCode = 0
         $env:OPENCLAW_PROFILE = $scenario.profile
         $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
         $script:ExpectedTask = $scenario.expectedTask
@@ -266,6 +267,7 @@ try {
         $output = Main 6>&1 | Out-String
         if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
         if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
+        if ($script:InstallExitCode -ne 0) { throw 'Best-effort service refresh failed the installation' }
         if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
