@@ -1048,7 +1048,6 @@ describe("ingress listing access", () => {
         const claim = await queue.claim("evt-meta");
         expect(claim).not.toBeNull();
 
-        // Stale token is rejected; active claim token persists metadata.
         expect(
           await queue.updateMetadata?.(
             { id: claim!.id, claim: { token: "stale-token" } },
@@ -1059,12 +1058,10 @@ describe("ingress listing access", () => {
           true,
         );
 
-        // Release preserves metadata for restart recovery.
         expect(await queue.release(claim!, { recordAttempt: false })).toBe(true);
         const replayed = await queue.claim("evt-meta");
         expect(replayed?.metadata).toEqual({ notes: ["Thursday"] });
 
-        // Completion clears active metadata.
         expect(await queue.complete(replayed!)).toBe(true);
         expect(await queue.updateMetadata?.(replayed!, { metadata: { notes: ["late"] } })).toBe(
           false,

@@ -387,8 +387,14 @@ export async function processMessage(params: {
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   let turnDeferred = false;
-  let turnAdopted = false;
+  let historyAdmitted = false;
   let carriedGroupHistory: GroupHistoryEntry[] = [];
+  const checkpointGroupHistory = async () => {
+    const admittedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
+    if (admittedGroupHistory.length > 0) {
+      await ingressLifecycle?.updateMetadata?.({ admittedGroupHistory });
+    }
+  };
   const baseTurnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
     : undefined;
@@ -398,10 +404,6 @@ export async function processMessage(params: {
         onDeferred: () => {
           turnDeferred = true;
           return baseTurnAdoptionLifecycle.onDeferred();
-        },
-        onAdopted: async () => {
-          turnAdopted = true;
-          return await baseTurnAdoptionLifecycle.onAdopted();
         },
       }
     : undefined;
@@ -473,15 +475,14 @@ export async function processMessage(params: {
       onFinalize: (result) => {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
-        if (
-          historySnapshot &&
+        historyAdmitted =
           result.dispatched &&
           turnAdmission.kind === "dispatch" &&
           !result.dispatchResult.commandReply &&
           !result.dispatchResult.queueCapRejected &&
           !result.dispatchResult.collaborativeSteeringRefused &&
-          !result.dispatchResult.beforeAgentRunBlocked
-        ) {
+          !result.dispatchResult.beforeAgentRunBlocked;
+        if (historySnapshot && historyAdmitted) {
           historySnapshot.markConsumed();
         }
       },
@@ -556,13 +557,8 @@ export async function processMessage(params: {
                     ),
                     onCarried: (entries) => {
                       carriedGroupHistory = entries as GroupHistoryEntry[];
-                      if (turnDeferred && !turnAdopted) {
-                        const combined = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
-                        if (combined.length > 0) {
-                          void ingressLifecycle?.updateMetadata?.({
-                            admittedGroupHistory: combined,
-                          });
-                        }
+                      if (turnDeferred) {
+                        void checkpointGroupHistory();
                       }
                     },
                   },
@@ -576,20 +572,8 @@ export async function processMessage(params: {
   if (!turnResult.dispatched) {
     return false;
   }
-  const checkpointedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
-  if (
-    turnDeferred &&
-    !turnAdopted &&
-    turnAdmission.kind === "dispatch" &&
-    checkpointedGroupHistory.length > 0 &&
-    !turnResult.dispatchResult.commandReply &&
-    !turnResult.dispatchResult.queueCapRejected &&
-    !turnResult.dispatchResult.collaborativeSteeringRefused &&
-    !turnResult.dispatchResult.beforeAgentRunBlocked
-  ) {
-    await ingressLifecycle?.updateMetadata?.({
-      admittedGroupHistory: checkpointedGroupHistory,
-    });
+  if (turnDeferred && historyAdmitted) {
+    await checkpointGroupHistory();
   }
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
     params.onDirectDispatch?.();

@@ -41,25 +41,6 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
   admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
 };
 
-function readAdmittedGroupHistory(metadata: unknown): WhatsAppGroupHistoryEntry[] | undefined {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return undefined;
-  }
-  const raw = (metadata as { admittedGroupHistory?: unknown }).admittedGroupHistory;
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return undefined;
-  }
-  const entries = raw.filter(
-    (entry): entry is WhatsAppGroupHistoryEntry =>
-      Boolean(entry) &&
-      typeof entry === "object" &&
-      !Array.isArray(entry) &&
-      typeof (entry as { sender?: unknown }).sender === "string" &&
-      typeof (entry as { body?: unknown }).body === "string",
-  );
-  return entries.length > 0 ? entries : undefined;
-}
-
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
 
 type WhatsAppIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
@@ -162,13 +143,11 @@ export function createWhatsAppIngressMonitor(params: {
     },
     // WhatsApp can retain adoption for its debounce/reply lane. Require an explicit
     // outcome so a retained callback cannot fall through to the monitor's terminal default.
-    deliver: (admission, lifecycle, claim) => {
-      const admittedGroupHistory = readAdmittedGroupHistory(claim.metadata);
-      return params.dispatch(
-        admittedGroupHistory ? { ...admission, admittedGroupHistory } : admission,
+    deliver: (admission, lifecycle, claim) =>
+      params.dispatch(
+        { ...admission, admittedGroupHistory: claim.metadata?.admittedGroupHistory },
         lifecycle,
-      );
-    },
+      ),
     pollIntervalMs: params.pollIntervalMs,
     retention: {
       completedTtlMs: 7 * 24 * 60 * 60 * 1_000,

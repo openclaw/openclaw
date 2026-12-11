@@ -137,7 +137,6 @@ export type WebInboundCallbackMessage = {
     wasMentioned: boolean;
     requireMention: boolean;
   };
-  /** Bounded admitted group history restored from a held durable ingress claim after restart. */
   admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
 };
 

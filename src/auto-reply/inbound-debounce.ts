@@ -96,9 +96,7 @@ function createInboundDebounceFlush(params: {
     },
     onDeferredHeartbeat: () => source?.onDeferredHeartbeat?.(),
     deferredHeartbeatIntervalMs: source?.deferredHeartbeatIntervalMs,
-    ...(source?.updateMetadata
-      ? { updateMetadata: (metadata: unknown) => source.updateMetadata!(metadata) }
-      : {}),
+    updateMetadata: source?.updateMetadata,
     onAdoptionFinalizing: () => source?.onAdoptionFinalizing?.(),
     onFailed: source?.onFailed
       ? async (error) => {

@@ -23,7 +23,6 @@ export type ChannelIngressDispatchLifecycle = {
   /** Pre-adoption liveness while waiting for reply-lane admission or preflight compaction. */
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
-  /** Claim-fenced metadata update persisted on the held durable row before adoption. */
   updateMetadata?: (metadata: unknown) => Promise<boolean>;
   /**
    * Durable adoption finalization is in progress (e.g. settlement hold while
