@@ -20,11 +20,9 @@ import {
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { delegatedWorker } from "../../test-helpers/delegated-worker.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  replaceWithEffectiveToolAllowlist,
-} from "../../tool-policy.js";
+import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import { listPersistedRuntimeToolSchemaQuarantines } from "../../tool-schema-quarantine-health.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
 
@@ -97,12 +95,8 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         messageToolAvailable: true,
         cronCreatorToolAllowlist: [],
         cronCreatorToolAllowlistCaptureRef: {},
-        childToolPolicyCapture: {
-          refresh: inheritedToolAllowlist.length
-            ? (tools: Array<{ name: string }>) =>
-                replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, tools)
-            : undefined,
-        },
+        inheritedToolAllowlist,
+        childToolPolicyCapture: {},
         additionalInheritedToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
@@ -496,50 +490,18 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   });
 
   function delegatedWorkerInput(
-    workerAllow: string[],
+    workerAllow: string[] | undefined,
     tools: ReturnType<typeof createStubTool>[] = [],
   ) {
     const input = createInput([], tools);
-    const requester = "agent:front:main";
-    const child = "agent:worker:dashboard:delegation-snapshot";
-    const ordinary = ["sessions_spawn", "write"];
-    const config = {
-      ...input.attempt.config,
-      agents: {
-        entries: {
-          front: {
-            tools: { allow: ordinary },
-            subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] },
-          },
-          worker: { tools: { allow: workerAllow } },
-        },
-      },
-    };
+    const worker = delegatedWorker(["sessions_spawn", "write"], workerAllow);
+    const config = { ...input.attempt.config, ...worker.config };
     input.attempt.config = config;
-    input.attempt.sessionKey = child;
-    input.setup.sessionAgentId = "worker";
+    input.attempt.sessionKey = worker.sessionKey;
+    input.setup.sessionAgentId = worker.agentId;
     input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+      ...worker,
       config,
-      agentId: "worker",
-      sessionKey: child,
-      preparedSessionCapabilityStore: {
-        [child]: {
-          sessionId: "delegation-snapshot",
-          spawnedBy: requester,
-          spawnDepth: 1,
-          inheritedToolPolicyVersion: 1,
-          inheritedToolAllow: ordinary,
-          inheritedToolDeny: ["apply_patch"],
-          delegatedToolPolicy: {
-            requesterSessionKey: requester,
-            targetAgentId: "worker",
-            allow: [],
-            requesterAllow: ordinary,
-            deny: [],
-            requesterDeny: [],
-          },
-        },
-      },
     });
     return { config, input };
   }
@@ -548,9 +510,6 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     return withStateDirEnv("openclaw-delegation-snapshot-delegation-", async () => {
       const { clearRuntimeConfigSnapshot, setAppliedRuntimeConfigSnapshot } =
         await import("../../../config/runtime-snapshot.js");
-      const { createCodingToolsGatewayCaller } = await import("../../agent-tools.caller.js");
-      const { wrapToolWithBeforeToolCallHook } =
-        await import("../../agent-tools.before-tool-call.wrapper.js");
       const { config, input } = delegatedWorkerInput(["sessions_spawn", "server__effect", "write"]);
       await setAppliedRuntimeConfigSnapshot(config, config);
       try {
@@ -566,64 +525,54 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         const result = await prepare(input);
         const retained = result.uncompactedEffectiveTools.find((tool) => tool.name === source.name);
         await retained!.execute("before-revoke", {});
-        const bind = createCodingToolsGatewayCaller({
-          options: { config },
-          agentId: "worker",
-          sessionKey: input.attempt.sessionKey,
-          capabilityProfile: input.preparedToolBase.runtimeCapabilityProfile,
-          tools: [source],
-        });
-        const patchControl = bind(
-          wrapToolWithBeforeToolCallHook({
-            ...createStubTool("apply_patch"),
-            execute: source.execute,
-          }),
-        );
-        await patchControl.execute("patch-before-revoke", {});
         const revoked = structuredClone(config);
         revoked.agents.entries.front.subagents.delegateToolsTo = [];
         await setAppliedRuntimeConfigSnapshot(revoked, revoked);
         await expect(retained!.execute("after-revoke", {})).rejects.toThrow(
           "authorization changed",
         );
-        await expect(patchControl.execute("patch-after-revoke", {})).rejects.toThrow(
-          "authorization changed",
-        );
-        expect(execute.mock.calls.map(([id]) => id)).toEqual([
-          "before-revoke",
-          "patch-before-revoke",
-        ]);
+        expect(execute.mock.calls.map(([id]) => id)).toEqual(["before-revoke"]);
       } finally {
         clearRuntimeConfigSnapshot();
       }
     });
   });
 
-  it("removes a quarantined operation from both native handoff inventories", async () => {
-    const ordinary = ["sessions_spawn", "write"];
-    const active = [...ordinary, "read"];
-    const names = [...active, "apply_patch"];
-    const { input } = delegatedWorkerInput(active, names.map(createStubTool));
-    const profile = input.preparedToolBase.runtimeCapabilityProfile;
-    const floor = prepareDelegatedToolDenyFloor(profile);
-    const allow: string[] = [];
-    const deny: string[] = [];
-    input.preparedToolBase.childToolPolicyCapture.refresh = captureChildToolAllowlist({
-      capabilityProfile: profile,
-      tools: input.preparedToolBase.toolsRaw,
-      delegatedToolDenyFloor: floor,
-      inheritedToolAllowlist: allow,
-      inheritedToolDenylist: deny,
-      includeOpenClawTools: true,
-      isMemoryFlushRun: false,
-    });
-    expect(floor?.requesterAllow).toContain("apply_patch");
-    mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
-      tools: tools.filter((tool) => tool.name !== "apply_patch"),
-      diagnostics: [],
-    }));
-    await prepare(input);
-    expect(floor?.requesterAllow).toEqual(active);
-    expect(names.filter(createToolPolicyMatcher({ allow, deny }))).toEqual(ordinary);
-  });
+  it.each([
+    {
+      workerAllow: ["sessions_spawn", "write", "read"],
+      expectedFallback: ["sessions_spawn", "write"],
+    },
+    { workerAllow: ["read"], expectedFallback: [] },
+    { workerAllow: undefined, expectedFallback: ["sessions_spawn", "write"] },
+  ])(
+    "captures the final worker tools and their ordinary fallback: $workerAllow",
+    async ({ workerAllow, expectedFallback }) => {
+      const ordinary = ["sessions_spawn", "write"];
+      const active = workerAllow ?? [...ordinary, "read"];
+      const names = [...active, "apply_patch"];
+      const { input } = delegatedWorkerInput(workerAllow, names.map(createStubTool));
+      const profile = input.preparedToolBase.runtimeCapabilityProfile;
+      const floor = prepareDelegatedToolDenyFloor(profile);
+      const allow: string[] = [];
+      const deny: string[] = [];
+      input.preparedToolBase.childToolPolicyCapture.refresh = captureChildToolAllowlist({
+        capabilityProfile: profile,
+        tools: input.preparedToolBase.toolsRaw,
+        delegatedToolDenyFloor: floor,
+        inheritedToolAllowlist: allow,
+        inheritedToolDenylist: deny,
+        includeOpenClawTools: true,
+        isMemoryFlushRun: false,
+      });
+      expect(floor?.requesterAllow).toContain("apply_patch");
+      mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
+        tools: tools.filter((tool) => tool.name !== "apply_patch"),
+        diagnostics: [],
+      }));
+      await prepare(input);
+      expect(floor?.requesterAllow).toEqual(active);
+      expect(names.filter(createToolPolicyMatcher({ allow, deny }))).toEqual(expectedFallback);
+    },
+  );
 });

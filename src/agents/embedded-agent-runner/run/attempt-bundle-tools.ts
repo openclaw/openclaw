@@ -23,6 +23,7 @@ import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
   readToolAllowlistIntersection,
+  replaceWithEffectiveToolAllowlist,
 } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
 import {
@@ -57,6 +58,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cronCreatorToolAllowlistCaptureRef,
     effectiveToolsAllow,
     fixedListing,
+    inheritedToolAllowlist,
     childToolPolicyCapture,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
@@ -301,13 +303,20 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         executable,
         (tool) => getPluginToolMeta(tool),
       );
-      childToolPolicyCapture.refresh?.([
-        ...executable,
-        ...applyEmbeddedAttemptToolsAllow(
-          toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
-          effectiveToolsAllow,
-        ),
-      ]);
+      if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
+        const finalTools = [
+          ...executable,
+          ...applyEmbeddedAttemptToolsAllow(
+            toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
+            effectiveToolsAllow,
+          ),
+        ];
+        if (childToolPolicyCapture?.refresh) {
+          childToolPolicyCapture.refresh(finalTools);
+        } else {
+          replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, finalTools);
+        }
+      }
       recordQuarantine({
         diagnostics: schemaProjection.diagnostics,
         tools: projectedTools,

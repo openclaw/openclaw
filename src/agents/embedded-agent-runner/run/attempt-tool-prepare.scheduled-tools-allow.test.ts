@@ -173,6 +173,9 @@ async function prepareTools(
       .flat()
       .toSorted(),
     refusals,
+    inherited: result.inheritedToolAllowlist
+      ? [...result.inheritedToolAllowlist].toSorted()
+      : undefined,
     cronCreator: result.cronCreatorToolAllowlist
       ? result.cronCreatorToolAllowlist
           .map((entry) => (typeof entry === "string" ? entry : entry.name))
@@ -511,25 +514,18 @@ it("refuses what a sender allow policy removed", async () => {
 });
 
 it("never delegates or captures a tool the guest sender is refused", async () => {
-  using spawn = vi.spyOn(
-    await import("../../tools/sessions-spawn-tool.js"),
-    "createSessionsSpawnTool",
-  );
   const run = await prepareTools(
     { ...guestGroup, trigger: "user" },
     withSenderPolicy({ deny: ["exec", "world__calendar_list"] }),
   );
-  const inherited = spawn.mock.calls.find(
-    ([options]) => options?.agentSessionKey === guestGroup.sessionKey,
-  )?.[0]?.inheritedToolAllowlist;
   const owner = await prepareTools({ ...guestGroup, senderId: "owner", senderIsOwner: true });
   // A guest's deny refuses a plugin tool without dropping it from the owner's list.
   expect(run.listed).toEqual(owner.listed);
   expect(run.callable).not.toContain("world__calendar_list");
-  expect(inherited).toContain("read");
+  expect(run.inherited?.length).toBeGreaterThan(0);
   expect(run.cronCreator?.length).toBeGreaterThan(0);
   for (const name of ["exec", "world__calendar_list"]) {
-    expect(inherited).not.toContain(name);
+    expect(run.inherited ?? []).not.toContain(name);
     expect(run.cronCreator ?? []).not.toContain(name);
   }
 });

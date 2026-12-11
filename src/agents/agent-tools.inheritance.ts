@@ -25,7 +25,7 @@ export function captureChildToolAllowlist(params: {
   tools: AnyAgentTool[];
   inheritedToolAllowlist: string[];
   delegatedToolDenyFloor?: DelegatedToolDenyFloor;
-  inheritedToolDenylist?: string[];
+  inheritedToolDenylist: string[];
   includeOpenClawTools: boolean;
   isMemoryFlushRun: boolean;
 }) {
@@ -50,26 +50,25 @@ export function captureChildToolAllowlist(params: {
     extraNames.push(...applyGatewayToolPolicy(permitted, options?.config).map((tool) => tool.name));
   }
   const grant = params.delegatedToolDenyFloor;
-  if (!captureAllowlist && !grant?.requesterAllow) {
+  if (!captureAllowlist && !grant?.allow) {
     return undefined;
   }
   const ordinary = params.inheritedToolAllowlist;
+  const initial = [...params.tools, ...extraNames.map((name) => ({ name }))];
+  if (!grant?.allow) {
+    replaceWithEffectiveToolAllowlist(ordinary, initial);
+    return undefined;
+  }
   const deny = params.inheritedToolDenylist;
-  const baseDenyCount = deny?.length ?? 0;
+  const baseDenyCount = deny.length;
   const refresh = (tools: Array<{ name: string }>) => {
-    if (grant?.requesterAllow) {
+    if (grant.requesterAllow) {
       replaceWithEffectiveToolAllowlist(grant.requesterAllow, tools);
     }
     if (!captureAllowlist) {
       return;
     }
-    if (!grant?.allow) {
-      replaceWithEffectiveToolAllowlist(ordinary, tools);
-      return;
-    }
-    if (deny) {
-      deny.length = baseDenyCount;
-    }
+    deny.length = baseDenyCount;
     const groups = buildPluginToolGroups({ tools, toolMeta: getPluginToolMeta });
     const fallback = grant.continuation
       ? capabilityProfile.policy.inheritedToolPolicyForSpawn
@@ -78,9 +77,6 @@ export function captureChildToolAllowlist(params: {
       ordinary,
       filterToolsByPolicy(tools, expandPolicyWithPluginGroups(fallback, groups)),
     );
-    if (!deny) {
-      return;
-    }
     if (!ordinary.length) {
       deny.push("*");
       return;
@@ -95,6 +91,6 @@ export function captureChildToolAllowlist(params: {
       }
     }
   };
-  refresh([...params.tools, ...extraNames.map((name) => ({ name }))]);
+  refresh(initial);
   return refresh;
 }

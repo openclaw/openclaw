@@ -71,8 +71,8 @@ By default, sub-agents below depth `5` receive `sessions_spawn`, `subagents`,
 ### Delegate tools to a coding agent
 
 A front-door agent can remain unable to execute commands or edit files while
-handing implementation to a separately configured coding agent. Give the
-requesting agent a tool delegation grant in its configuration.
+handing implementation to a separately configured coding agent. Opt in for each
+target on the requesting agent:
 
 ```json5
 {
@@ -91,21 +91,32 @@ requesting agent a tool delegation grant in its configuration.
 }
 ```
 
-`allowAgents` controls which agents the requester can start. By default, they
-inherit the requester's tool limits. List a target in `delegateToolsTo` to let
-it use its own tools beyond the requester's local `tools.allow` and `tools.deny`.
-Use `sessions_create` with its `agentId` for a standalone session or
-`sessions_spawn` for a supervised helper. The requester keeps its local limits.
+`delegateToolsTo` is an operator-owned permission, not a `sessions_spawn`
+argument. By default it names exact configured target agents; it does not replace
+`allowAgents` or permit arbitrary targets. Without this grant, the existing
+caller tool ceiling is unchanged. The intake agent remains locally restricted.
 
-`delegateToolsTo: ["*"]` grants this permission to every other configured agent
-the requester may start under `allowAgents`. If both lists contain `"*"`,
-the grant also covers agents you configure in the future. When the requester
-has no local tool limits to waive, the session inherits its ordinary limits.
+The grant applies to native cross-agent handoffs and relaxes only the requesting
+agent's own `tools.deny` layer. Global, provider, sender, conversation, sandbox,
+and inherited restrictions are not delegation grants. Duplicate denials at
+those layers remain denied, and the target still applies its own current tool
+policy and the hard sub-agent restrictions. A restrictive inherited allowlist
+cannot be discarded to make a handoff work. An explicit grant that cannot be
+projected safely fails before creation instead of starting an unusable child.
+ACP retains its original inheritance and admission checks.
 
-The tool profiles and global, provider, sender, conversation, sandbox, Gateway,
-runtime, inherited, and target-agent restrictions still apply. A handoff that
-cannot preserve those restrictions fails before the session is created.
-ACP retains its existing inheritance and admission checks.
+To let a listed worker use tools outside the requester’s own allowed list, set
+`agents.entries.<requester>.subagents.delegateToolsWithoutOwnAllowlist: true` in the
+configuration file. The worker keeps its own limits and all independent restrictions.
+Both native tools use this rule: `sessions_create` for an independent session and
+`sessions_spawn` for a supervised worker. A requester with no local tool list uses
+ordinary inheritance with this option enabled. A deny-only requester under a
+restrictive profile still cannot start a granted worker.
+
+With the option enabled, `delegateToolsTo: ["*"]` includes every other configured
+worker the requester may start, including workers added later. Leave the option
+unset or set it to `false` to keep the original named-grant behavior. Disabling it
+also withdraws existing workers’ access to tools that required it.
 
 The initial handoff requires a Gateway-side native tool surface and local
 placement. Cloud-worker and CLI-mediated spawn surfaces cannot originate or
@@ -124,7 +135,8 @@ Removing the target grant or its `allowAgents` admission restores the original
 ceiling on subsequent preparation and rejects retained actions that depended on
 the grant before their effects. Already-started effects are not rolled back.
 
-Existing sessions keep the restrictions recorded when they were created.
+Existing sessions keep their recorded policy; adding this setting does not
+retroactively upgrade a previously created child.
 
 ### Override via config
 

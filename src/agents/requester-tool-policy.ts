@@ -144,22 +144,20 @@ function policyFromEnvelope(
     : undefined;
 }
 
-function intersectCompletionPolicy(
-  requester?: SandboxToolPolicy,
-  worker?: SandboxToolPolicy,
+function capCompletionAllowlist(
+  policy: SandboxToolPolicy | undefined,
+  workerAllow?: string[],
 ): SandboxToolPolicy | undefined {
-  if (!requester || !worker) {
-    return requester ?? worker;
+  if (!workerAllow) {
+    return policy;
   }
-  const constraints = [requester.allow, worker.allow].flatMap((allow) =>
-    allow ? (readToolAllowlistIntersection(allow) ?? [allow]) : [],
+  if (!policy?.allow) {
+    return { ...policy, allow: workerAllow };
+  }
+  const limits = [policy.allow, workerAllow].flatMap(
+    (allow) => readToolAllowlistIntersection(allow) ?? [allow],
   );
-  return {
-    ...(constraints.length
-      ? { allow: attachToolAllowlistIntersection(constraints.flat(), constraints) }
-      : {}),
-    deny: [...(requester.deny ?? []), ...(worker.deny ?? [])],
-  };
+  return { ...policy, allow: attachToolAllowlistIntersection(limits.flat(), limits) };
 }
 
 function resolveDelegatedPolicy(
@@ -254,9 +252,6 @@ function resolveDelegatedPolicy(
         return { delegated: false };
       }
     }
-    if (!envelope) {
-      return { delegated: false };
-    }
     const targetEnvelope = resolvePersistedSubagentToolPolicyEnvelope(params.sessionKey, {
       cfg: config,
       store: subagentStore,
@@ -265,22 +260,39 @@ function resolveDelegatedPolicy(
       ? resolveDelegatedExecutionToolPolicy({ config, ...targetEnvelope })
       : undefined;
     const completionPolicy = policyFromEnvelope(envelope, true);
-    const targetOrdinaryPolicy = policyFromEnvelope(targetEnvelope);
-    const sessionPolicy = targetExecutionPolicy ?? targetOrdinaryPolicy;
-    const targetGrant = targetEnvelope?.delegatedToolPolicy;
-    return {
-      delegated: true,
-      source: "completion-handoff",
-      sessionPolicy,
-      policy: intersectCompletionPolicy(completionPolicy, targetGrant ? sessionPolicy : undefined),
-      ...(targetGrant
-        ? {
-            policyForSpawn: intersectCompletionPolicy(completionPolicy, targetOrdinaryPolicy) ?? {},
-            delegatedToolPolicy: targetExecutionPolicy ? targetGrant : undefined,
-          }
-        : {}),
-      inheritedToolPolicySource: envelope.inheritedToolPolicySource,
-    };
+    const ordinary = policyFromEnvelope(targetEnvelope);
+    const extended = targetEnvelope?.delegatedToolPolicy?.allow !== undefined;
+    const targetFloor = targetEnvelope?.delegatedToolPolicy
+      ? (targetExecutionPolicy ?? ordinary)
+      : undefined;
+    const completionDeny = [...(completionPolicy?.deny ?? []), ...(targetFloor?.deny ?? [])];
+    const effective = capCompletionAllowlist(
+      completionPolicy,
+      extended ? targetFloor?.allow : undefined,
+    );
+    return envelope
+      ? {
+          delegated: true,
+          source: "completion-handoff",
+          sessionPolicy: targetExecutionPolicy ?? ordinary,
+          policy: completionDeny.length ? { ...effective, deny: completionDeny } : effective,
+          ...(targetEnvelope?.delegatedToolPolicy
+            ? {
+                policyForSpawn: {
+                  ...capCompletionAllowlist(
+                    completionPolicy,
+                    extended ? ordinary?.allow : undefined,
+                  ),
+                  deny: [...(completionPolicy?.deny ?? []), ...targetEnvelope.inheritedToolDeny],
+                },
+                delegatedToolPolicy: targetExecutionPolicy
+                  ? targetEnvelope.delegatedToolPolicy
+                  : undefined,
+              }
+            : {}),
+          inheritedToolPolicySource: envelope.inheritedToolPolicySource,
+        }
+      : { delegated: false };
   }
   if (!hasExternalRequester) {
     const ownEnvelope = resolvePersistedSubagentToolPolicyEnvelope(params.subagentSessionKey, {

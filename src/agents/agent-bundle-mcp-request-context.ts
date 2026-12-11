@@ -25,14 +25,16 @@ export function runWithSessionMcpRequestSignal<T>(
 }
 
 const CALL_AUTHORITY_KEY = Symbol.for("openclaw.sessionMcpToolCallAuthority");
-const callAuthorities = resolveGlobalSingleton<AsyncLocalStorage<() => void>>(
+type CallAuthority = (() => void) | { delegated: () => void };
+const callAuthorities = resolveGlobalSingleton<AsyncLocalStorage<CallAuthority>>(
   CALL_AUTHORITY_KEY,
   () => new AsyncLocalStorage(),
 );
 
 /** Caller-owned liveness check that MCP tools/call re-runs immediately before server I/O. */
 function getSessionMcpToolCallAuthority(): (() => void) | undefined {
-  return callAuthorities.getStore();
+  const current = callAuthorities.getStore();
+  return typeof current === "function" ? current : current?.delegated;
 }
 
 export function runWithSessionMcpToolCallAuthority<T>(
@@ -42,14 +44,24 @@ export function runWithSessionMcpToolCallAuthority<T>(
   if (!assertCurrent) {
     return run();
   }
-  const outer = callAuthorities.getStore();
-  if (!outer || outer === assertCurrent) {
-    return callAuthorities.run(assertCurrent, run);
-  }
-  return callAuthorities.run(() => {
-    outer();
-    assertCurrent();
-  }, run);
+  return typeof callAuthorities.getStore() === "object"
+    ? runWithDelegatedMcpToolCallAuthority(assertCurrent, run)
+    : callAuthorities.run(assertCurrent, run);
+}
+
+export function runWithDelegatedMcpToolCallAuthority<T>(
+  assertCurrent: () => void,
+  run: () => T,
+): T {
+  const outer = getSessionMcpToolCallAuthority();
+  const delegated =
+    !outer || outer === assertCurrent
+      ? assertCurrent
+      : () => {
+          outer();
+          assertCurrent();
+        };
+  return callAuthorities.run({ delegated }, run);
 }
 
 /** Process-owned work must not inherit the launching tool call's liveness check. */

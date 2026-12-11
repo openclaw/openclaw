@@ -56,9 +56,9 @@ export function attachToolAllowlistIntersection(
 
 /** Reads independent restrictions attached by a modifying-hook merger. */
 export function readToolAllowlistIntersection(
-  toolsAllow: ToolAllowlistWithIntersection,
+  toolsAllow: readonly string[],
 ): readonly string[][] | undefined {
-  return toolsAllow[TOOL_ALLOWLIST_INTERSECTION];
+  return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
 }
 
 /**

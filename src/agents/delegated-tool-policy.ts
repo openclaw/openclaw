@@ -39,15 +39,24 @@ export type DelegatedToolDenyFloor = null | {
 
 function hasCurrentDelegationGrant(
   config: OpenClawConfig,
-  requesterSessionKey: string,
-  targetAgentId: string,
+  {
+    requesterSessionKey,
+    targetAgentId,
+    allow,
+  }: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId" | "allow">,
 ): boolean {
   const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
   if (!requesterAgentId || requesterAgentId === targetAgentId) {
     return false;
   }
   const requester = resolveAgentConfig(config, requesterAgentId)?.subagents;
-  if (!requester?.delegateToolsTo?.some((target) => target === "*" || target === targetAgentId)) {
+  const optedIn = requester?.delegateToolsWithoutOwnAllowlist === true;
+  if (
+    (allow !== undefined && !optedIn) ||
+    !requester?.delegateToolsTo?.some(
+      (target) => target === targetAgentId || (optedIn && target === "*"),
+    )
+  ) {
     return false;
   }
   return resolveSubagentTargetPolicy({
@@ -69,9 +78,7 @@ export function captureDelegatedToolPolicyAssertion(
     return undefined;
   }
   return () => {
-    if (
-      !hasCurrentDelegationGrant(readConfig(), policy.requesterSessionKey, policy.targetAgentId)
-    ) {
+    if (!hasCurrentDelegationGrant(readConfig(), policy)) {
       throw new Error("Delegated tool target authorization changed.");
     }
   };
@@ -96,7 +103,11 @@ export function selectDelegatedToolPolicy(params: {
     (continuation &&
       (params.requesterAgentId !== continuation.targetAgentId ||
         params.targetAgentId !== continuation.targetAgentId)) ||
-    !hasCurrentDelegationGrant(params.config, requesterSessionKey, params.targetAgentId)
+    !hasCurrentDelegationGrant(params.config, {
+      requesterSessionKey,
+      targetAgentId: params.targetAgentId,
+      allow: params.floor?.allow,
+    })
   ) {
     return undefined;
   }
@@ -107,7 +118,7 @@ export function selectDelegatedToolPolicy(params: {
       hasRestrictiveAllowPolicy({ allow: [...(params.inheritedToolAllowlist ?? [])] }))
   ) {
     throw new Error(
-      "Delegated tool target requires a host-prepared deny-only policy or a native snapshot of the independent tool limits. To pass on the requester’s tools, narrow or remove its delegateToolsTo grant.",
+      "Delegated tool target requires a host-prepared deny-only policy. Restrictive profiles, allowlists, and this transport’s unavailable delegation projection cannot be widened; use a deny-only native requester or remove delegateToolsTo for ordinary capped helpers.",
     );
   }
   if (params.floor.policyAgentId !== params.requesterAgentId) {
@@ -220,7 +231,7 @@ export function resolveDelegatedExecutionToolPolicy(params: {
     !child ||
     !(child.rest.startsWith("subagent:") || child.rest.startsWith("dashboard:")) ||
     child.agentId !== floor.targetAgentId ||
-    !hasCurrentDelegationGrant(params.config, floor.requesterSessionKey, floor.targetAgentId)
+    !hasCurrentDelegationGrant(params.config, floor)
   ) {
     return undefined;
   }

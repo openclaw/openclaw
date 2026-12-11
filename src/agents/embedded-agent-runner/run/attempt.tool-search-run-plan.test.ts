@@ -131,6 +131,7 @@ async function plan(
       effectiveToolsAllow: options.effectiveToolsAllow,
       forceDirectMessageTool: false,
       requireExplicitMessageTarget: false,
+      inheritedToolAllowlist: [],
       childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,

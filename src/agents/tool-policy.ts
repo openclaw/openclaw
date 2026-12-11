@@ -9,7 +9,6 @@ import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
-  attachToolExecutionAllowlist,
   isToolExecutionAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
@@ -324,29 +323,17 @@ export function analyzeAllowlistByToolType(
 
 export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   policy: TPolicy | undefined,
-  alsoAllow?: readonly string[] | "source-bound-message",
+  alsoAllow?: readonly string[],
 ): TPolicy | undefined {
-  const additions = alsoAllow === "source-bound-message" ? ["message"] : alsoAllow;
-  if (!policy?.allow?.length || !additions?.length) {
+  // An empty allowlist already permits every tool; extras would turn it into a restriction.
+  if (!policy?.allow?.length || !alsoAllow?.length) {
     return policy;
   }
-  const extend = (allow: string[]) => {
-    if (isToolExecutionAllowlist(allow)) {
-      return alsoAllow === "source-bound-message"
-        ? attachToolExecutionAllowlist(uniqueStrings([...allow, "message"]))
-        : allow;
-    }
-    return uniqueStrings([...allow, ...additions]);
-  };
-  const allow = extend(policy.allow);
-  const restrictions = readToolAllowlistIntersection(policy.allow);
-  return {
-    ...policy,
-    allow: restrictions
-      ? attachToolAllowlistIntersection(
-          allow,
-          restrictions.map((restriction) => (restriction.length ? extend(restriction) : [])),
-        )
-      : allow,
-  };
+  if (
+    isToolExecutionAllowlist(policy.allow) ||
+    readToolAllowlistIntersection(policy.allow)?.some(isToolExecutionAllowlist)
+  ) {
+    return policy;
+  }
+  return { ...policy, allow: uniqueStrings([...policy.allow, ...alsoAllow]) };
 }

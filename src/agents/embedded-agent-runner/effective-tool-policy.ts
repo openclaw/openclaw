@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import { runWithSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
+import { runWithDelegatedMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agent-tools.turn-authority.js";
@@ -83,10 +83,12 @@ export function applyFinalEffectiveToolPolicy(
         ownerOnlyDenied: new Set(),
       }).tools
     : turnTools;
-  const assertionFor = createDelegatedToolExecutionAssertion({
-    config: params.config,
-    capabilityProfile,
-  });
+  const assertionFor =
+    capabilityProfile.policy.delegatedToolPolicy?.allow &&
+    createDelegatedToolExecutionAssertion({
+      config: params.config,
+      capabilityProfile,
+    });
   if (!assertionFor) {
     return selected;
   }
@@ -97,7 +99,7 @@ export function applyFinalEffectiveToolPolicy(
     }
     const run = <R>(operation: () => Promise<R>) => {
       assertCurrent();
-      return runWithSessionMcpToolCallAuthority(assertCurrent, operation);
+      return runWithDelegatedMcpToolCallAuthority(assertCurrent, operation);
     };
     const wrap = <T extends AnyAgentTool>(source: T): T =>
       wrapAgentToolExecutionContext(

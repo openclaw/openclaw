@@ -313,16 +313,12 @@ export function prepareDelegatedToolDenyFloor(
   const continuation = policy.delegatedToolPolicy;
   const withoutOwnAllowlist = continuation
     ? continuation.allow !== undefined
-    : policy.delegatesLocalAllowlist;
+    : policy.delegateToolsWithoutOwnAllowlist && hasRestrictiveAllowPolicy(policy.agentPolicy);
   if (!policy.agentId || policy.inheritedToolPolicySource === "sender") {
     return undefined;
   }
-  if (
-    !continuation &&
-    !policy.agentPolicy?.deny?.length &&
-    !hasRestrictiveAllowPolicy(policy.agentPolicy)
-  ) {
-    return null;
+  if (!continuation && !policy.agentPolicy?.deny?.length && !withoutOwnAllowlist) {
+    return policy.delegateToolsWithoutOwnAllowlist ? null : undefined;
   }
   if (
     (!withoutOwnAllowlist && policy.runtimeToolPolicyForInheritance?.allow.length === 0) ||

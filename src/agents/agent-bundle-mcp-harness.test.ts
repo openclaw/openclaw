@@ -12,6 +12,7 @@ import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
+import { delegatedWorker } from "./test-helpers/delegated-worker.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 const startAuthorization = vi.hoisted(() => vi.fn());
@@ -375,19 +376,8 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
   });
 
   it("enforces the delegated ceiling after interactive MCP approval", async () => {
-    const sessionKey = "agent:worker:dashboard:approval";
-    const root = "agent:intake:main";
-    const cfg = {
-      agents: {
-        entries: {
-          intake: {
-            tools: { allow: ["read"] },
-            subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] },
-          },
-          worker: {},
-        },
-      },
-    };
+    const policyContext = delegatedWorker(["read"]);
+    const cfg = policyContext.config;
     const runtime = makeStaticRuntime("approved-tool");
     runtime.peekCatalog()!.servers["user-mail"]!.codexApprovalMode = "prompt";
     const callTool = vi.spyOn(runtime, "callTool");
@@ -395,31 +385,10 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     onTestFinished(clearRuntimeConfigSnapshot);
     const result = await staticTools("approved-tool", {
       cfg,
-      policyContext: {
-        config: cfg,
-        sessionKey,
-        agentId: "worker",
-        preparedSessionCapabilityStore: {
-          [sessionKey]: {
-            sessionId: "approved-tool",
-            spawnedBy: root,
-            spawnDepth: 1,
-            inheritedToolPolicyVersion: 1,
-            inheritedToolAllow: ["read"],
-            delegatedToolPolicy: {
-              requesterSessionKey: root,
-              targetAgentId: "worker",
-              allow: [],
-              requesterAllow: ["read"],
-              deny: [],
-              requesterDeny: [],
-            },
-          },
-        },
-      },
+      policyContext,
       requestInteractiveCodexApproval: async () => {
         const revoked = structuredClone(cfg);
-        revoked.agents.entries.intake.subagents.delegateToolsTo = [];
+        revoked.agents.entries.front.subagents.delegateToolsWithoutOwnAllowlist = false;
         setRuntimeConfigSnapshot(revoked);
       },
     });
