@@ -2,6 +2,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { applyMergePatch } from "../../../../src/config/merge-patch.js";
+import { AgentModelSchema } from "../../../../src/config/zod-schema.agent-model.js";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import {
   runModelProviderDefaultsMutation,
@@ -381,7 +382,8 @@ describe("model provider config patches", () => {
       "anthropic/claude-opus-5-5@anthropic:work",
       "openai/gpt-5.4",
     ]);
-    expect(await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) })).toMatchObject({
+    const patch = await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) });
+    expect(patch).toMatchObject({
       agents: {
         defaults: {
           model: {
@@ -395,6 +397,11 @@ describe("model provider config patches", () => {
         },
       },
     });
+    // What the page saves is a legal agents.defaults.model value: the config schema accepts
+    // the ordered chain, its account suffixes and its per-entry reasoning as written.
+    const savedAgents = isRecord(patch) && isRecord(patch.agents) ? patch.agents : {};
+    const savedDefaults = isRecord(savedAgents.defaults) ? savedAgents.defaults : {};
+    expect(AgentModelSchema.safeParse(savedDefaults.model).success).toBe(true);
   });
 
   it("keeps a chain's whole ordered list when a legacy ref list is promoted to primary", async () => {

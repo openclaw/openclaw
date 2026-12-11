@@ -130,6 +130,41 @@ describe("object-form model chain entries in the fallback runner", () => {
     ]);
   });
 
+  it("pins a shared-default chain entry's account on its attempt", async () => {
+    const run = vi.fn(
+      async (provider: string, model: string, options?: ModelFallbackRunOptions) => {
+        if (!options?.authProfileId) {
+          throw new FailoverError(`${provider}/${model} has no named account`, {
+            reason: "auth",
+            provider,
+            model,
+          });
+        }
+        return `${provider}/${model}@${options.authProfileId}`;
+      },
+    );
+
+    // The shape the global Models chain editor writes: agents.defaults.model with one
+    // account-pinned entry. The runner must run that entry on the named account.
+    const result = await runWithModelFallback({
+      cfg: cfgWith([
+        "anthropic/claude-opus-5-5@anthropic:work",
+        { model: "openai/gpt-5.4", thinking: "low" },
+      ]),
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      skipAuthProfileRuntime: true,
+      manifestPlugins: [],
+      run,
+    });
+
+    expect(result.result).toBe("anthropic/claude-opus-5-5@anthropic:work");
+    expect(run.mock.calls.map(([, , options]) => options?.authProfileId ?? null)).toEqual([
+      null,
+      "anthropic:work",
+    ]);
+  });
+
   it("applies each fallback entry's reasoning level to its attempt", async () => {
     const run = vi.fn(
       async (provider: string, model: string, options?: ModelFallbackRunOptions) => {
