@@ -10,7 +10,6 @@ import {
 } from "./gateway-lock.js";
 import { readWindowsListeningPidsOnPortSync } from "./windows-port-pids.js";
 
-/** Historical per-config lock that older Gateways wrote under the system temporary directory. */
 export function resolveLegacyGatewayLockPath(env: NodeJS.ProcessEnv): string {
   const uid = process.getuid?.();
   const lockDir = path.join(os.tmpdir(), uid === undefined ? "openclaw" : `openclaw-${uid}`);
@@ -81,9 +80,6 @@ export async function assertLegacyGatewayStoppedForMaintenance(
 ): Promise<void> {
   const owner = await readLegacyGatewayLockIdentity(env);
   if (owner) {
-    // `gateway recover-lock` inspects the state-local lock directory, and on Linux this file too.
-    // macOS and Windows keep their own rule: a namespace-less owner counts as stopped once its
-    // heartbeat is old and its PID is gone, so their refusal still asks to stop the process.
     const next =
       owner.path === resolveGatewayLockPaths(env).configLockPath
         ? owner.state === "alive" || process.platform !== "linux"

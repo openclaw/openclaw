@@ -103,8 +103,6 @@ describe.each(platforms)("legacy $platform maintenance", ({ platform, provable }
   });
 });
 
-// Containers and service installs point TMPDIR into the state directory, so the historical lock is
-// the state-local one: no process is left to stop, and recover-lock inspects this very file.
 it("names recover-lock for an unverifiable record at the state-local lock path", async () => {
   const root = tempDirs.make("gateway-legacy-state-local-");
   const env = {

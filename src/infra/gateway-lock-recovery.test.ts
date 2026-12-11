@@ -176,7 +176,6 @@ describe("explicit Gateway lock recovery", () => {
     },
   );
 
-  // The trust check needs a POSIX user id; Windows keeps its own legacy admission path.
   it.skipIf(process.getuid === undefined).each([
     { layout: "system temporary directory", shared: false, regular: true },
     { layout: "state tmp directory", shared: true, regular: true },
@@ -189,7 +188,6 @@ describe("explicit Gateway lock recovery", () => {
       ? path.dirname(path.dirname(paths.configLockPath))
       : path.join(env.OPENCLAW_STATE_DIR ?? "", "legacy-tmp");
     vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
-    // Built from the documented layout, not the production resolver, so a shared mistake fails.
     const uid = process.getuid?.();
     const legacyPath = path.join(
       tmpDir,
@@ -198,7 +196,6 @@ describe("explicit Gateway lock recovery", () => {
     );
     expect(legacyPath === paths.configLockPath).toBe(test.shared);
     if (test.regular) {
-      // Explicit modes: under umask 0002 the defaults are group-writable, which recovery skips.
       fs.mkdirSync(path.dirname(legacyPath), { recursive: true, mode: 0o700 });
       fs.writeFileSync(
         legacyPath,
@@ -209,16 +206,13 @@ describe("explicit Gateway lock recovery", () => {
       fs.mkdirSync(legacyPath, { recursive: true });
     }
     if (test.unsafe) {
-      // Another local user could replace the lock directory through this parent.
       fs.chmodSync(tmpDir, 0o777);
     }
     const listed = test.regular && !test.unsafe ? 1 : 0;
     const inspection = await inspectGatewayLockRecovery({ env });
     const legacyHolders = inspection.holders.filter((holder) => holder.startsWith(legacyPath));
     expect(legacyHolders).toHaveLength(listed);
-    // No PID namespace: the listing asks for the operator's check, never to stop a reused PID.
     expect(legacyHolders.join("\n")).not.toContain("Stop the holder");
-    // A record that cannot be trusted is named, so a Doctor refusal on it is never a dead end.
     expect((inspection.notes ?? []).filter((note) => note.includes(legacyPath))).toHaveLength(
       1 - listed,
     );
@@ -316,7 +310,6 @@ describe("explicit Gateway lock recovery", () => {
     "recovers only files from the verified foreign Gateway instance (%s)",
     async (kind) => {
       const { env, payload, paths, lockPaths } = fixture();
-      // A namespace-less historical lock in the system temp dir is not this namespace's to clear.
       const tmpDir = path.join(env.OPENCLAW_STATE_DIR ?? "", "legacy-tmp");
       vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
       const legacyPath = path.join(

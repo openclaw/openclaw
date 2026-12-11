@@ -35,10 +35,8 @@ import { readSameNamespaceProcessOwnerStatus } from "./state-lease-process-owner
 
 type ObservedFile = { path: string; raw: string; identity: string; holder: LockPayload | null };
 
-/** Bounded sidecar metadata, the same limit the file-lock holder reader applies. */
 const MAX_LEGACY_LOCK_BYTES = 16_384;
 
-/** Only this user may own or write a record that recovery will show and clear. */
 function describeUntrustedLegacyEntry(stat: { uid: bigint; mode: bigint }): string | undefined {
   const uid = process.getuid?.();
   if (uid === undefined) {
@@ -53,13 +51,6 @@ function describeUntrustedLegacyEntry(stat: { uid: bigint; mode: bigint }): stri
   return undefined;
 }
 
-/**
- * Every parent of the canonical legacy lock directory must be controlled by this user or by
- * root, and a parent that others may write must carry sticky protection: otherwise another local
- * user could rename a parent and redirect the confirmed path between inspection and confirmation.
- * A symlink on the configured path can only lead to such a chain. Ownership and mode bits are the
- * checked facts; ACL entries are not inspected.
- */
 function resolveTrustedLegacyLockDir(directory: string): { canonical?: string; reason?: string } {
   const uid = process.getuid?.();
   if (uid === undefined) {
@@ -121,12 +112,6 @@ function readObservedFile(
   }
 }
 
-/**
- * The historical lock lives in a shared temporary directory, so its bytes are read only from a
- * bounded regular file that this user alone owns and may write, inside a directory with the
- * same ownership and a trusted parent chain. Anything else is reported, not read, and leaves
- * state-local recovery available. An absent file is simply absent.
- */
 function readLegacyObservedFile(pathname: string): {
   observed: ObservedFile | null;
   note?: string;
@@ -147,7 +132,6 @@ function readLegacyObservedFile(pathname: string): {
     if (!trusted.canonical) {
       return skipped(trusted.reason ?? "its location cannot be verified");
     }
-    // The checks bind to the resolved directory that the lock is opened and removed through.
     const dir = fs.lstatSync(trusted.canonical, { bigint: true });
     if (!dir.isDirectory()) {
       return skipped("its directory is not a directory");
@@ -172,7 +156,6 @@ function readLegacyObservedFile(pathname: string): {
   }
 }
 
-/** A symlinked lock directory names the same file; only the lock directory itself is resolved. */
 function resolvedLockPath(pathname: string): string {
   try {
     return path.join(fs.realpathSync.native(path.dirname(pathname)), path.basename(pathname));
@@ -200,9 +183,6 @@ export async function inspectGatewayLockRecovery(
   if (reservation) {
     files.push({ path: restorationPath, observed: reservation });
   }
-  // Doctor maintenance also refuses on the historical config lock in the system temporary
-  // directory; a service TMPDIR inside the state directory makes it the same file as above.
-  // Only Linux needs this: macOS and Windows admit a stopped namespace-less owner by themselves.
   const notes: string[] = [];
   const legacyLockPath = resolveLegacyGatewayLockPath(env);
   const legacy =
@@ -218,7 +198,6 @@ export async function inspectGatewayLockRecovery(
     legacy.observed &&
     !files.some(({ observed }) => observed?.identity === legacy.observed?.identity)
   ) {
-    // First in line, so a failure to take custody of it leaves the state-local records intact.
     files.unshift({ path: legacy.observed.path, observed: legacy.observed });
   }
   const databasePath = resolveOpenClawStateSqlitePath(env);
@@ -229,7 +208,6 @@ export async function inspectGatewayLockRecovery(
   const confirmation = createHash("sha256")
     .update(JSON.stringify({ databasePath, files, lease, postgres }))
     .digest("hex");
-  // A historical record has no PID namespace, so no local probe can identify its holder.
   const holderState = ({ path: pathname, holder }: ObservedFile) =>
     process.platform === "linux" &&
     holder?.processNamespace == null &&
@@ -359,7 +337,6 @@ function assertTerminatedNamespace(
 export async function recoverGatewayLock(
   options: { confirmation: string } | { terminatedNamespace: unknown },
 ) {
-  // A supervisor-verified namespace cannot vouch for a namespace-less historical record.
   const inspection = await inspectGatewayLockRecovery({
     legacy: !("terminatedNamespace" in options),
   });
