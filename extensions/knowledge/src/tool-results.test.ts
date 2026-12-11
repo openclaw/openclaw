@@ -88,13 +88,13 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   context.workspaceDir = f.stateRoot;
   context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
   Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
-  const save = (text: string, kind = "fact", excerpt = text, occurredAt?: string) =>
+  const save = (quote: string, excerpt = quote, occurredAt?: string) =>
     tool("knowledge_memory_import_progress", {
       operation: "save",
       file,
       result: {
         excerpt,
-        items: [{ text, kind, ...(occurredAt ? { occurred_at: occurredAt } : {}) }],
+        observations: [{ quote, ...(occurredAt ? { occurred_at: occurredAt } : {}) }],
       },
     });
   await expect.soft(save(old)).rejects.toThrow(new RegExp(`${legacyId}.*knowledge_resume`));
@@ -106,9 +106,7 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     accessFor(toolContext(f.api, "research"), true),
     "agent",
   );
-  expect
-    .soft((await save(old, "preference", `${old}\n${fresh}`, "2026-12-10")).alreadyKnown)
-    .toBe(1);
+  expect.soft((await save(old, `${old}\n${fresh}`, "2026-12-10")).alreadyKnown).toBe(1);
   const input = {
     requestId: randomUUID(),
     attribution: file.path,
@@ -132,17 +130,27 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     .resolves.toMatchObject({ items: [{ id: related.id, status: "duplicate" }] });
   const later = `${fresh}\nA later shift used a wider aisle.`;
   writeFileSync(path.join(f.stateRoot, file.path), original + later);
-  expect((await save(fresh, "fact", later, "2026-12")).alreadyKnown).toBe(1);
+  expect((await save(fresh, later, "2026-12")).alreadyKnown).toBe(1);
   const record = await tool("knowledge_record", { id: related.id, includeEvidence: true });
   expect(
     record.evidence.map((citation: { excerpt: string }) => citation.excerpt).toSorted(),
   ).toEqual([fresh, fresh, later].toSorted());
   const text = "Release risk felt low.";
-  const entries = [`First rehearsal. ${text}`, `Second rehearsal. ${text}`];
+  const entries = [`First rehearsal. ${text}`, `Second rehearsal. ${text}`] as const;
   writeFileSync(path.join(f.stateRoot, file.path), entries.join("\n"));
-  for (const excerpt of entries) {
-    expect((await save(text, "belief", excerpt, "2026-12")).saved).toBe(1);
-  }
+  expect((await save(text, entries[0], "2026-12")).saved).toBe(1);
+  const { hits } = await tool("knowledge_grep", { query: text, kind: "claim" });
+  await write("knowledge_annotate", {
+    ...fence(hits[0]),
+    addEvidence: [await attach(entries[1], "DREAMS.md (imported by main)")],
+    reason: "Corroboration from the second rehearsal.",
+  });
+  expect((await save(text, entries[1], "2026-12")).saved).toBe(1);
+  const daily = "The gate stuck.";
+  const [first, second] = entries.map((entry) => entry.replace(text, daily));
+  writeFileSync(path.join(f.stateRoot, file.path), [first, second].join("\n"));
+  expect((await save(daily, first, "2026-12-01")).saved).toBe(1);
+  expect((await save(daily, second)).saved).toBe(1);
 });
 
 it("reports the resolved scope before a store is provisioned", async () => {

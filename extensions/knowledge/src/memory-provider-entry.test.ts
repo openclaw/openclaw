@@ -397,7 +397,10 @@ it.each([
     ),
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
-  const result = { excerpt: passages.at(-1)!, items: [{ kind: "fact" as const, text }] };
+  const result =
+    scenario.source === "dreams"
+      ? { excerpt: passages.at(-1)!, observations: [{ quote: text }] }
+      : { excerpt: passages.at(-1)!, items: [{ kind: "fact" as const, text }] };
   if (scenario.source === "dreams") {
     await expect(
       f.service.memory_import_progress(
@@ -405,14 +408,23 @@ it.each([
         f.tool,
       ),
     ).rejects.toThrow(/grounded observations/i);
+    await expect(
+      f.service.memory_import_progress(
+        {
+          ...complete,
+          result: {
+            excerpt: passages[0]!,
+            items: [{ kind: "event", text: "Nothing new to promote." }],
+          },
+        },
+        f.tool,
+      ),
+    ).rejects.toThrow(/observations/);
     await f.service.memory_import_progress(
       {
         operation: "save",
         file,
-        result: {
-          excerpt: passages[0]!,
-          items: [{ kind: "preference", origin: "user_belief", text }],
-        },
+        result: { excerpt: passages[0]!, observations: [{ quote: text }] },
       },
       f.tool,
     );
