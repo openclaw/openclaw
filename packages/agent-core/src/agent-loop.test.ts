@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 // Agent Core tests cover agent loop behavior.
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
@@ -1107,5 +1108,66 @@ describe("steering waiting before a parallel batch", () => {
     expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
       expectedResults(names),
     );
+  });
+
+  it("keeps a later batch parallel while an async checkpoint holds the live steer", async () => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "seen live", timestamp: 1 };
+    const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
+    const early = { ...makeCall("early"), async: true as const };
+    const calls = [early, ...names.map((name) => makeCall(name))];
+    const earlySettled = createDeferred();
+    const turns = [
+      [{ type: "text" as const, text: "ok" }],
+      [{ type: "text" as const, text: "done" }],
+    ];
+    const requests: Message[][] = [];
+    const { agent } = captureAgent([makeTool("early"), ...trackedTools(log)], {
+      streamFn: (_model, context, options) => {
+        requests.push(context.messages.slice());
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          finishMessageStream(stream, makeAssistantMessage(turns.shift() ?? []));
+          return stream;
+        }
+        void Promise.resolve().then(async () => {
+          options?.onActiveResponse?.({ steer: async () => true, needsContinuation: () => false });
+          agent.steer(live);
+          await Promise.resolve();
+          await Promise.resolve();
+          stream.push({ type: "start", partial: makeAssistantMessage([]) });
+          stream.push({
+            type: "toolcall_end",
+            contentIndex: 0,
+            toolCall: early,
+            partial: makeAssistantMessage([early]),
+          });
+          // The early batch's settle checkpoint drains and holds the live steer.
+          await earlySettled.promise;
+          await setImmediate();
+          agent.steer(later);
+          finishMessageStream(stream, makeAssistantMessage(calls));
+        });
+        return stream;
+      },
+    });
+    agent.subscribe((event) => {
+      if (
+        event.type === "message_end" &&
+        event.message.role === "toolResult" &&
+        event.message.toolCallId === "early"
+      ) {
+        earlySettled.resolve();
+      }
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(parallelStart);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results.slice(1)).toMatchObject(expectedResults(names));
+    // The held live steer follows the batch; the later steer still reaches a later request.
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.at(-1)).toMatchObject({ content: "seen live" });
+    expect(requests[2]?.at(-1)).toMatchObject({ content: "arrived later" });
   });
 });

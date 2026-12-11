@@ -80,15 +80,18 @@ export class PendingMessageQueue {
     return this.messages.some(matches) || this.inFlight.some(matches);
   }
 
-  /** Whether the next drain would deliver input that no live response has already taken. */
+  /** Whether the next steering checkpoint would deliver input no live response has already taken. */
   hasUndeliveredInput(): boolean {
     const input = (message: AgentMessage) =>
       !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
+    // Like peek(): a checkpoint retains its drained batch until commit, so later
+    // queued input cannot reach the next checkpoint while that batch is held.
+    const held = this.inFlight.filter(input);
+    if (held.length > 0) {
+      return held.some((message) => !this.submitted.has(message));
+    }
     const next = this.messages.find(input);
-    return (
-      (next !== undefined && !this.submitted.has(next)) ||
-      this.inFlight.some((message) => input(message) && !this.submitted.has(message))
-    );
+    return next !== undefined && !this.submitted.has(next);
   }
 
   drain(): AgentMessage[] {
