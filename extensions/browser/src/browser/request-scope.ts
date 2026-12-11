@@ -56,6 +56,11 @@ export function getBrowserRequestScope(): BrowserRequestScope | undefined {
   return entry?.active ? entry.scope : undefined;
 }
 
+export function getBoundBrowserTargetId(page: PrivateBrowserPage["page"]): string | undefined {
+  const bound = getBrowserRequestScope()?.privatePage;
+  return bound?.view.page === page ? bound.targetId : undefined;
+}
+
 export function noteBrowserPageAccess(effect: "read" | "startedOrOpened"): void {
   const observed = getBrowserRequestScope()?.observed;
   if (observed) {

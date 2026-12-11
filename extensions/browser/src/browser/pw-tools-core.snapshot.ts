@@ -50,6 +50,7 @@ import {
   type InteractionTargetOptions,
 } from "./pw-tools-core.interactions.navigation.js";
 import { runPageEmulationTransition, setViewportSizeOnPage } from "./pw-tools-core.state.js";
+import { getBoundBrowserTargetId } from "./request-scope.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
 export { snapshotRoleViaPlaywright } from "./pw-role-snapshot-capture.js";
 
@@ -393,7 +394,8 @@ export async function navigateViaPlaywright(
     throw err;
   }
   const finalUrl = navigationResult.download?.url || page.url();
-  const targetId = (await pageTargetInfo(page).catch(() => null))?.targetId;
+  const targetId =
+    getBoundBrowserTargetId(page) ?? (await pageTargetInfo(page).catch(() => null))?.targetId;
   return {
     url: finalUrl,
     ...(targetId ? { targetId } : {}),

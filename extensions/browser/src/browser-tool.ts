@@ -38,6 +38,7 @@ import {
 } from "./browser-tool.routing.js";
 import { BROWSER_ACT_REQUEST_KEYS, type BrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserScreenshotOptions } from "./browser-tool.screenshot.js";
+import { appendNavigatedPageState } from "./browser-tool.snapshot.js";
 import type { browserAct } from "./browser/client-actions.js";
 import {
   browserDoctor,
@@ -711,16 +712,33 @@ export function createBrowserTool(
                 }
               : {}),
           },
-          dispatchTabAction,
+          action === "requestLogin"
+            ? async () => {
+                const started = await dispatchTabAction();
+                if (!loginCompletion) {
+                  return started;
+                }
+                onUpdate?.(withBrowserTabDetails(started, tabIdentity));
+                const status = await loginCompletion;
+                signal?.throwIfAborted();
+                assertInvocationCurrent?.();
+                const targetId = tabIdentity?.targetId;
+                const outcome = jsonResult({ status, targetId });
+                return status === "handed_back" && targetId
+                  ? await appendNavigatedPageState({
+                      getConfig,
+                      result: outcome,
+                      targetId,
+                      target: baseUrl,
+                      profile,
+                      signal,
+                    })
+                  : outcome;
+              }
+            : dispatchTabAction,
         );
       } catch (error) {
         return userHasControlResult(error);
-      }
-      if (loginCompletion) {
-        onUpdate?.(withBrowserTabDetails(result, tabIdentity));
-        const status = await loginCompletion;
-        signal?.throwIfAborted();
-        result = jsonResult({ status, targetId: tabIdentity?.targetId });
       }
       if (!baseUrl && !proxyRequest) {
         // Host-local routes share operator-control state with the Browser panel.

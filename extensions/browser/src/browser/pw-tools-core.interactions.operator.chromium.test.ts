@@ -8,6 +8,8 @@ import {
   type BrowserOperatorInput,
   sendOperatorInputViaPlaywright,
 } from "./pw-tools-core.interactions.operator.js";
+import { navigateViaPlaywright } from "./pw-tools-core.snapshot.js";
+import { withBrowserRequestScope } from "./request-scope.js";
 
 const runChromiumProof = process.env.OPENCLAW_BROWSER_OPERATOR_INPUT_E2E === "1";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -61,17 +63,40 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(`http://127.0.0.1:${port}${start}`);
     const targetId = await readTargetId(page);
+    const target = {
+      cdpUrl,
+      cdpPolicy: {},
+      targetId,
+      ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+    };
     const send = (inputs: BrowserOperatorInput[]) =>
-      sendOperatorInputViaPlaywright({
-        cdpUrl,
-        cdpPolicy: {},
-        targetId,
-        // Allow this loopback fixture while keeping every other private host blocked.
-        ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
-        inputs,
-      });
-    return { page, send };
+      sendOperatorInputViaPlaywright({ ...target, inputs });
+    return { page, send, target };
   }
+
+  it("reports the working tab across input and navigation on a handed-back page", async () => {
+    const { page, target } = await openFormPage();
+    const targetId = "working-tab";
+    const opts = { ...target, targetId };
+    const view = { id: "signed-page", page, signal: new AbortController().signal };
+    await withBrowserRequestScope(
+      { privatePage: { cdpUrl: target.cdpUrl, targetId, view } },
+      async () => {
+        const input = await sendOperatorInputViaPlaywright({
+          ...opts,
+          inputs: [{ kind: "press", key: "Tab" }],
+        });
+        expect(input.targetId).toBe(targetId);
+        const destination = new URL("/b", page.url()).href;
+        const navigated = await navigateViaPlaywright({
+          ...opts,
+          targetId: input.targetId,
+          url: destination,
+        });
+        expect(navigated).toMatchObject({ targetId, url: destination });
+      },
+    );
+  });
 
   it.runIf(process.platform === "darwin")(
     "chooses the displayed option in a sandboxed frame without dispatching a queued page click",
