@@ -7,6 +7,7 @@ import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-pro
 import { createSignal } from "solid-js";
 import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import {
@@ -182,7 +183,21 @@ export function createChatDisplayFacts(
       if (!messageId) {
         return undefined;
       }
+      const currentSnapshot = current();
+      const cached = currentSnapshot && cache.get(key);
+      let source = cached?.displaySources?.get(messageId);
+      if (
+        cached &&
+        !source &&
+        currentSnapshot.messages.some(
+          (message) => readChatThreadMessageIdentity(message)?.id === messageId,
+        )
+      ) {
+        source = {};
+        (cached.displaySources ??= new Map()).set(messageId, source);
+      }
       return {
+        source,
         read: () => {
           const snapshot = current();
           return (
@@ -330,6 +345,7 @@ export function createChatWidgetLayout() {
 type CachedChatSessionSnapshot = {
   snapshot: ChatSessionSnapshot;
   weight: number;
+  displaySources?: Map<string, object>;
 };
 
 export type ChatMessageCache = Map<string, CachedChatSessionSnapshot>;
@@ -488,6 +504,7 @@ export function appendChatMessageToCache(
     return;
   }
   setSessionCacheValue(cache, cacheKey, {
+    ...existing,
     snapshot,
     weight,
   });
@@ -597,6 +614,7 @@ export function cacheChatSessionSnapshot(
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     return;
   }
+  retainChatDisplaySources(bounded, existing);
   setSessionCacheValue(cache, cacheKey, bounded);
   trimChatSessionSnapshotCache(cache, cacheKey);
 }
@@ -607,6 +625,27 @@ export function readChatSessionSnapshot(
   target: ChatMessageCacheTarget,
 ): ChatSessionSnapshot | null {
   return getSessionCacheValue(cache, resolveChatSnapshotKey(host, target))?.snapshot ?? null;
+}
+
+function retainChatDisplaySources(
+  next: CachedChatSessionSnapshot,
+  previous: CachedChatSessionSnapshot | undefined,
+): void {
+  if (!previous?.displaySources || next.snapshot.sessionId !== previous.snapshot.sessionId) {
+    return;
+  }
+  const sources = previous.displaySources;
+  if (next.snapshot.messages !== previous.snapshot.messages) {
+    const ids = new Set(
+      next.snapshot.messages.map((message) => readChatThreadMessageIdentity(message)?.id),
+    );
+    for (const id of sources.keys()) {
+      if (!ids.has(id)) {
+        sources.delete(id);
+      }
+    }
+  }
+  next.displaySources = sources;
 }
 
 function boundChatSessionSnapshot(incoming: ChatSessionSnapshot): CachedChatSessionSnapshot | null {
@@ -732,6 +771,7 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
     if (snapshot !== cached.snapshot) {
       const bounded = boundChatSessionSnapshot(snapshot);
       if (bounded) {
+        retainChatDisplaySources(bounded, cached);
         cache.set(key, bounded);
         if (key !== updatedKey) {
           chatCacheObservers.get(cache)?.write(key, bounded.snapshot, bounded.weight);

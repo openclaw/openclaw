@@ -70,6 +70,7 @@ export type ChatLinkDisplay = json.SnapshotValue<typeof linkSchema>;
 type RowDisplaySnapshot = { rowDisplay?: Record<string, ChatRowDisplayFacts> };
 
 export type ChatRowDisplay = {
+  source?: object;
   read: () => { scope: string; facts: ChatRowDisplayFacts | undefined } | undefined;
   write: (update: Partial<ChatRowDisplayFacts>) => void;
 };

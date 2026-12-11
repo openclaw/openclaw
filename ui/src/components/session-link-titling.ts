@@ -37,12 +37,20 @@ type SessionTitleTarget = {
 
 type SessionTitle = SessionTitleTarget & { title?: string };
 
+type ShownTitle = {
+  scope: object;
+  key: string;
+  title: string;
+  order: number;
+  owner?: WeakRef<RegisteredTitle>;
+};
+
 type RegisteredTitle = {
   element: HTMLElement;
   label: HTMLElement;
   display?: SessionTitleDisplay;
   lookup?: { scope: object; promise: Promise<void> };
-  titledKey?: string;
+  sourceKey: string;
 };
 
 /** A session URL the loaded roster cannot identify; the Gateway resolves it on demand. */
@@ -70,13 +78,10 @@ export class SessionLinkTitler {
   private readonly waiting = new Map<RegisteredTitle, (admitted: boolean) => void>();
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
-  private readonly shownTitles = new Map<string, { scope: object; title: string }>();
-  private readonly referenceSessions = new Map<string, { scope: object; sessionKey: string }>();
+  private shownTitles = new WeakMap<object, Map<string, Set<ShownTitle>>>();
+  private stampOrder = 0;
   private refreshQueued = false;
-  private readonly titledAnchors = new WeakMap<
-    HTMLElement,
-    { scope: object; key: string; title: string }
-  >();
+  private readonly titledAnchors = new WeakMap<HTMLElement, ShownTitle>();
 
   get client() {
     return this.currentClient;
@@ -103,8 +108,7 @@ export class SessionLinkTitler {
   private retireTitles(): void {
     this.cache.clear();
     this.references.clear();
-    this.shownTitles.clear();
-    this.referenceSessions.clear();
+    this.shownTitles = new WeakMap();
     for (const resume of this.waiting.values()) {
       resume(false);
     }
@@ -140,7 +144,16 @@ export class SessionLinkTitler {
     if (previous) {
       this.cancelQueuedLookup(previous);
     }
-    const entry: RegisteredTitle = { element, label, display };
+    const entry: RegisteredTitle = {
+      element,
+      label,
+      display,
+      sourceKey: this.titleKey(
+        element.dataset.sessionKey ?? "",
+        element.dataset.sessionHref ??
+          (element.dataset.sessionKey ? "" : (element.getAttribute("href") ?? "")),
+      ),
+    };
     this.registered.set(element, entry);
     if (!this.refreshQueued) {
       this.refreshQueued = true;
@@ -153,6 +166,19 @@ export class SessionLinkTitler {
       if (this.registered.get(entry.element) === entry) {
         this.registered.delete(entry.element);
         this.cancelQueuedLookup(entry);
+        const shown = this.titledAnchors.get(entry.element);
+        if (shown && this.ownsTitle(shown)) {
+          shown.owner = undefined;
+          const source = entry.display?.source;
+          const stamps = source && this.shownTitles.get(source)?.get(entry.sourceKey);
+          for (const other of stamps ?? []) {
+            if (other !== shown && !other.owner) {
+              stamps?.delete(other.order > shown.order ? shown : other);
+            }
+          }
+        } else {
+          this.forgetShownTitle(entry);
+        }
       }
     };
   }
@@ -177,38 +203,72 @@ export class SessionLinkTitler {
     return Promise.resolve(this.decorateEntry(element));
   }
 
-  readTitle(sessionKey: string, href: string): string | undefined {
+  readTitle(sessionKey: string, href: string, source?: unknown): string | undefined {
     const scope = this.currentScope();
+    const key = this.titleKey(sessionKey, href);
+    const titles =
+      source && typeof source === "object" ? this.shownTitles.get(source)?.get(key) : undefined;
+    let shown: ShownTitle | undefined;
+    for (const current of titles ?? []) {
+      if (this.ownsTitle(current) && (!shown || current.order > shown.order)) {
+        shown = current;
+      }
+    }
+    let stamped = titles !== undefined;
+    if (!shown) {
+      for (const entry of this.registered.values()) {
+        const current =
+          entry.sourceKey === key &&
+          (!source || entry.display?.source === source) &&
+          this.titledAnchors.get(entry.element);
+        if (current && current.scope === scope) {
+          stamped = true;
+          if (this.ownsTitle(current) && (!shown || current.order > shown.order)) {
+            shown = current;
+          }
+        }
+      }
+    }
+    if (shown?.scope === scope) {
+      return shown.title;
+    }
+    if (stamped) {
+      return undefined;
+    }
     const parsed = !href && parseAgentSessionKey(sessionKey);
     const path = !parsed && this.sessionPath(href);
     const target = parsed
       ? { sessionKey, agentId: parsed.agentId, namespace: "chat" as const }
       : path && this.targetForPath(path);
-    if (target && "sessionKey" in target) {
-      const resolved = this.cachedOrSeededEntry(target)?.value?.title;
-      if (resolved) {
-        return resolved;
-      }
-      const shown = this.shownTitles.get(target.sessionKey);
-      if (shown?.scope === scope) {
-        return shown.title;
-      }
-    }
-    if (!path) {
-      return undefined;
-    }
-    const known = this.referenceSessions.get(this.sessionReference(path.target).cacheKey);
-    const shown = known?.scope === scope ? this.shownTitles.get(known.sessionKey) : undefined;
-    return shown?.scope === scope ? shown.title : undefined;
+    return target && "sessionKey" in target
+      ? this.cachedOrSeededEntry(target)?.value?.title
+      : undefined;
   }
 
-  private forgetShownTitle(sessionKey: string, owner?: RegisteredTitle): void {
-    for (const entry of this.registered.values()) {
-      if (entry !== owner && entry.titledKey === sessionKey) {
-        return;
-      }
+  private titleKey(sessionKey: string, href: string): string {
+    return href ? (this.sessionPath(href)?.url.href ?? href) : sessionKey;
+  }
+
+  private ownsTitle(shown: ShownTitle): boolean {
+    const entry = shown.owner?.deref();
+    return (
+      !shown.owner ||
+      (entry?.label.textContent === shown.title &&
+        entry.element.classList.contains("markdown-session-link--titled"))
+    );
+  }
+
+  private forgetShownTitle(entry: RegisteredTitle, withdrawn = false): void {
+    const source = entry.display?.source;
+    const titles = source && this.shownTitles.get(source);
+    const stamps = titles?.get(entry.sourceKey);
+    const previous = this.titledAnchors.get(entry.element);
+    if (previous) {
+      stamps?.delete(previous);
     }
-    this.shownTitles.delete(sessionKey);
+    if (withdrawn || stamps?.size === 0) {
+      titles?.delete(entry.sourceKey);
+    }
   }
 
   private decorateEntry(
@@ -476,10 +536,6 @@ export class SessionLinkTitler {
         agentId: result.agentId,
         namespace: reference.namespace,
       };
-      if (this.scope === scope) {
-        this.referenceSessions.delete(reference.cacheKey);
-        this.referenceSessions.set(reference.cacheKey, { scope, sessionKey: target.sessionKey });
-      }
       const title = readNonBlankString(result.displayName);
       if (title && this.scope === scope && !this.cache.has(target.sessionKey)) {
         const value = { ...target, title };
@@ -622,6 +678,10 @@ export class SessionLinkTitler {
     }
     const previous = this.titledAnchors.get(anchor);
     const ownedTitle = previous?.title ?? entry.display?.title;
+    if (titleRecord && !title) {
+      this.forgetShownTitle(entry, true);
+      this.titledAnchors.delete(anchor);
+    }
     if (
       anchor.classList.contains("markdown-session-link--titled") &&
       (ownedTitle === undefined || label.textContent !== ownedTitle)
@@ -636,17 +696,32 @@ export class SessionLinkTitler {
       ) {
         anchor.classList.remove("markdown-session-link--titled");
         label.textContent = target.sessionKey;
-        this.titledAnchors.delete(anchor);
-        entry.titledKey = undefined;
-        this.forgetShownTitle(target.sessionKey, entry);
         entry.display?.onTitle(undefined);
       }
       return;
     }
-    this.titledAnchors.set(anchor, { scope: this.scope, key: target.sessionKey, title });
-    entry.titledKey = target.sessionKey;
-    this.shownTitles.delete(target.sessionKey);
-    this.shownTitles.set(target.sessionKey, { scope: this.scope, title });
+    const shown: ShownTitle = {
+      scope: this.scope,
+      key: target.sessionKey,
+      title,
+      order: ++this.stampOrder,
+      owner: new WeakRef(entry),
+    };
+    this.forgetShownTitle(entry);
+    this.titledAnchors.set(anchor, shown);
+    const source = entry.display?.source;
+    if (source) {
+      const titles = this.shownTitles.get(source) ?? new Map<string, Set<ShownTitle>>();
+      const stamps = titles.get(entry.sourceKey) ?? new Set<ShownTitle>();
+      for (const retained of stamps) {
+        if (!retained.owner) {
+          stamps.delete(retained);
+        }
+      }
+      stamps.add(shown);
+      titles.set(entry.sourceKey, stamps);
+      this.shownTitles.set(source, titles);
+    }
     // The producer retains this label across later rendering updates.
     stampSessionTitleLabel(anchor, label, title);
     entry.display?.onTitle(title);

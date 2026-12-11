@@ -10,7 +10,7 @@ const TranscriptSearchContent = lazy(() => import("./chat-transcript-search-cont
 
 export type TranscriptSearchProps = {
   search: TranscriptSearchState;
-  chat: Pick<ChatProps, "historyPagination" | "transcriptVisible" | "transcript">;
+  chat: Pick<ChatProps, "historyPagination" | "transcriptVisible" | "transcript" | "displayFacts">;
 };
 
 export function TranscriptSearch(props: TranscriptSearchProps) {

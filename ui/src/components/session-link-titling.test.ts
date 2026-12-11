@@ -6,6 +6,9 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
+import { compileTranscriptSearch } from "../pages/chat/chat-transcript-query.ts";
+import { createTranscriptActions } from "../pages/chat/components/chat-transcript-actions.ts";
+import { threadProps } from "../pages/chat/components/chat-transcript.test-support.ts";
 import {
   cacheChatSessionSnapshot,
   createChatDisplayFacts,
@@ -413,20 +416,123 @@ describe("SessionLinkTitler", () => {
     expect(titler.readTitle(SESSION_KEY, "")).toBe("Quarterly capacity plan");
   });
 
-  it("keeps a displayed title searchable after its anchor unregisters", async () => {
-    const request = vi
-      .fn()
-      .mockResolvedValue(previewResponse({ title: "Quarterly capacity plan" }));
+  it.each(["key", "url"])("retains only the loaded message's owned %s title", async (kind) => {
+    const href = kind === "url" ? "/chat/main/d0effac9" : "";
+    const key = href ? DASHBOARD_KEY : SESSION_KEY;
+    const request = vi.fn(async (method: string) =>
+      method === "sessions.resolve"
+        ? { ok: true, key, agentId: "main" }
+        : previewResponse({ sessionKey: key, title: "Quarterly capacity plan" }),
+    );
     const { titler } = createTitler([], request);
-    const anchor = sessionAnchor();
-    const unregister = titler.register(anchor, document.createElement("span"));
+    const source = { role: "assistant", content: href ? `See [Plan](${href}).` : `See ${key}.` };
+    const anchor = sessionAnchor(key);
+    if (href) {
+      anchor.dataset.sessionHref = href;
+    }
+    const label = document.createElement("span");
+    const unregister = titler.register(anchor, label, { source, onTitle: () => {} });
     await titler.decorate(anchor);
     expect(anchor.textContent).toBe("Quarterly capacity plan");
-
+    const search = compileTranscriptSearch(
+      "See Quarterly capacity plan",
+      (linkKey, linkHref, message) => titler.readTitle(linkKey, linkHref, message),
+    );
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    expect(search.matches?.(source)).toBe(true);
+    label.textContent = "Producer label";
+    expect(search.matches?.(source)).toBe(false);
+    label.textContent = "Quarterly capacity plan";
+    expect(search.matches?.(source)).toBe(true);
+    anchor.classList.remove("markdown-session-link--titled");
+    expect(search.matches?.(source)).toBe(false);
+    anchor.classList.add("markdown-session-link--titled");
     unregister();
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(search.matches?.(source)).toBe(true);
+    expect(search.matches?.({ ...source })).toBe(false);
+    expect(titler.readTitle(href ? "" : key, href)).toBeUndefined();
+  });
 
-    expect(titler.readTitle(SESSION_KEY, "")).toBe("Quarterly capacity plan");
+  it.each(["detached", "fresh", "live"])(
+    "retires withdrawn repeated titles (%s copy)",
+    async (copy) => {
+      const { titler, request } = createTitler([], vi.fn().mockResolvedValue(previewResponse()));
+      const source = {};
+      const first = sessionAnchor();
+      const second = sessionAnchor();
+      const firstLabel = document.createElement("span");
+      const secondLabel = document.createElement("span");
+      const releaseFirst = titler.register(first, firstLabel, { source, onTitle: () => {} });
+      const releaseSecond = titler.register(second, secondLabel, { source, onTitle: () => {} });
+      await titler.decorate(first);
+      await titler.decorate(second);
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      secondLabel.textContent = "Producer label";
+      expect(titler.readTitle(SESSION_KEY, "", source)).toBe("Research plan");
+      firstLabel.textContent = "Another label";
+      expect(titler.readTitle(SESSION_KEY, "", source)).toBeUndefined();
+      firstLabel.textContent = "Research plan";
+      secondLabel.textContent = "Research plan";
+      if (copy !== "live") {
+        releaseFirst();
+      }
+      expect(titler.readTitle(SESSION_KEY, "", source)).toBe("Research plan");
+      request.mockResolvedValue(previewResponse({ title: undefined }));
+      if (copy === "fresh") {
+        releaseSecond();
+        const replacement = sessionAnchor();
+        const release = titler.register(replacement, document.createElement("span"), {
+          source,
+          onTitle: () => {},
+        });
+        await titler.decorate(replacement);
+        expect(replacement.textContent).toBe(SESSION_KEY);
+        release();
+      } else {
+        await titler.decorate(second);
+        expect(second.textContent).toBe(SESSION_KEY);
+        releaseSecond();
+        if (copy === "live") {
+          expect(titler.readTitle(SESSION_KEY, "", source)).toBe("Research plan");
+          releaseFirst();
+        }
+      }
+      expect(titler.readTitle(SESSION_KEY, "", source)).toBeUndefined();
+    },
+  );
+
+  it("keeps retained titles through row replacement but not row unload", async () => {
+    const source = { role: "assistant", content: SESSION_KEY, __openclaw: { id: "message" } };
+    const cache: ChatMessageCache = new Map();
+    const target = { sessionKey: SESSION_KEY, assistantAgentId: "main" };
+    const write = (messages: unknown[]) =>
+      cacheChatSessionSnapshot(cache, target, target, {
+        messages,
+        sessionId: "loaded",
+        pagination: { hasMore: false },
+      });
+    write([source]);
+    const facts = createChatDisplayFacts(cache, target, target);
+    const { actions } = createTranscriptActions(
+      {},
+      threadProps("retained-title", SESSION_KEY, [source], { displayFacts: facts }),
+    );
+    const { titler } = createTitler([], vi.fn().mockResolvedValue(previewResponse()));
+    const anchor = sessionAnchor();
+    const release = titler.register(anchor, document.createElement("span"), {
+      source: actions.displayFacts?.forRow("message")?.source,
+      onTitle: () => {},
+    });
+    await titler.decorate(anchor);
+    release();
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    write([{ ...source, timestamp: 1 }]);
+    const title = () => titler.readTitle(SESSION_KEY, "", facts.forRow("message")?.source);
+    expect(title()).toBe("Research plan");
+    write([]);
+    expect(title()).toBeUndefined();
+    write([source]);
+    expect(title()).toBeUndefined();
   });
 
   it("keeps displayed titles beyond the lookup cache limit", async () => {
@@ -437,19 +543,25 @@ describe("SessionLinkTitler", () => {
     );
     const { titler } = createTitler([], request);
     const keys: string[] = [];
+    const sources: object[] = [];
     for (let index = 0; index < 101; index += 1) {
       const key = `agent:main:research-${index}`;
       keys.push(key);
+      const source = { role: "assistant", content: key };
+      sources.push(source);
       const anchor = sessionAnchor(key);
-      const unregister = titler.register(anchor, document.createElement("span"));
+      const unregister = titler.register(anchor, document.createElement("span"), {
+        source,
+        onTitle: () => {},
+      });
       await titler.decorate(anchor);
       unregister();
     }
 
     await vi.advanceTimersByTimeAsync(5 * 60_000);
 
-    expect(titler.readTitle(keys[0]!, "")).toBe(`Plan ${keys[0]}`);
-    expect(titler.readTitle(keys[100]!, "")).toBe(`Plan ${keys[100]}`);
+    expect(titler.readTitle(keys[0]!, "", sources[0])).toBe(`Plan ${keys[0]}`);
+    expect(titler.readTitle(keys[100]!, "", sources[100])).toBe(`Plan ${keys[100]}`);
   });
 
   it("keeps a URL-addressed title searchable after the reference cache expires", async () => {

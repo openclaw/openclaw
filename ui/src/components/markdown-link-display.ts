@@ -135,6 +135,7 @@ export function registerSessionTitleTarget(
     if (active) {
       release = display
         ? register(registeredTarget, label, {
+            source: display.source,
             title,
             onTitle: (nextTitle) => write({ ...read(), title: nextTitle }),
           })

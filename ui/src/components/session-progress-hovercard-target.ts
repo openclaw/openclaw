@@ -1,4 +1,5 @@
 export type SessionTitleDisplay = {
+  source?: object;
   title?: string;
   onTitle: (title: string | undefined) => void;
 };

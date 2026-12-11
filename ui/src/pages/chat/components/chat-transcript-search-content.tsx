@@ -8,6 +8,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { SearchTablePans } from "./chat-search-table-pans.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
@@ -89,8 +90,12 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
               "openclaw-session-progress-hovercard-provider",
             );
             search.setQuery(
-              compileTranscriptSearch(value, (key, href) =>
-                titles?.readSessionLinkTitle?.(key, href),
+              compileTranscriptSearch(value, (key, href, source) =>
+                titles?.readSessionLinkTitle?.(
+                  key,
+                  href,
+                  props.chat.displayFacts?.forRow(persistedMessageEntryId(source))?.source,
+                ),
               ),
             );
             if (!query) {

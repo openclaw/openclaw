@@ -614,8 +614,8 @@ export const SessionProgressHovercard = defineSolidBridge<
       lookupSidebarRow: { default: null, attribute: false },
     },
     methods: {
-      readSessionLinkTitle: (host, sessionKey, href) =>
-        sessionLinkTitlers.get(host)?.readTitle(sessionKey, href),
+      readSessionLinkTitle: (host, sessionKey, href, source) =>
+        sessionLinkTitlers.get(host)?.readTitle(sessionKey, href, source),
       registerSessionTitleTarget: (host, target, label, display) =>
         sessionLinkTitlers.get(host)?.register(target, label, display) ?? (() => {}),
     },

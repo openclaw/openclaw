@@ -60,6 +60,7 @@ export function createTranscriptActions(
             const original = displayFacts.forRow(id);
             return original
               ? {
+                  source: original.source,
                   read: () => {
                     const current = context.actions?.displayFacts?.forRow(id)?.read();
                     return current && current.scope === original.read()?.scope

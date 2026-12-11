@@ -51,7 +51,7 @@ export type TranscriptSearchQuery = {
 
 export function compileTranscriptSearch(
   query: string,
-  readSessionTitle?: (sessionKey: string, href: string) => string | undefined,
+  readSessionTitle?: (sessionKey: string, href: string, source: unknown) => string | undefined,
 ): TranscriptSearchQuery {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const literal = normalizedQuery && phraseQueryPattern(query);
@@ -71,17 +71,19 @@ export function compileTranscriptSearch(
   const titleContext = /\P{ASCII}/u.test(normalizedQuery)
     ? Infinity
     : normalizedQuery.replace(/\s+/gu, " ").length - 1;
-  const visibleMatches = ({
-    texts,
-    readSessionProjections,
-  }: ReturnType<typeof markdownVisibleTexts>) => {
+  const visibleMatches = (
+    { texts, readSessionProjections }: ReturnType<typeof markdownVisibleTexts>,
+    source: unknown,
+  ) => {
     if (texts.some(phraseMatches)) {
       return true;
     }
     if (!readSessionTitle || !readSessionProjections) {
       return false;
     }
-    for (const { text, start, end } of readSessionProjections(readSessionTitle)) {
+    for (const { text, start, end } of readSessionProjections((key, href) =>
+      readSessionTitle(key, href, source),
+    )) {
       if (phraseMatches(text.slice(Math.max(0, start - titleContext), end + titleContext))) {
         return true;
       }
@@ -126,6 +128,7 @@ export function compileTranscriptSearch(
             assistant: role === "assistant",
             userSkillCommands: role === "user" ? skillCommands : undefined,
           }),
+          message,
         )
       );
     }
@@ -139,6 +142,7 @@ export function compileTranscriptSearch(
         assistant: prepared.normalizedMessage.role === "assistant",
         userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
       }),
+      message,
     );
   };
   return {
