@@ -251,6 +251,8 @@ export function resolveSandboxConfigForAgent(
   return {
     mode: runtime.mode,
     backend: agentSandbox?.backend?.trim() || agent?.backend?.trim() || "docker",
+    dangerous_network_mode:
+      scopedAgentSandbox?.dangerous_network_mode ?? agent?.dangerous_network_mode,
     scope,
     workspaceAccess: runtime.workspaceAccess,
     workspaceRoot:
