@@ -121,7 +121,7 @@ export function consumePendingGroupHistory(source: InternalFollowupRun): void {
     if (!current || source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
       return;
     }
-    const replacements = new Map<string, string>();
+    const replacements: [string, string][] = [];
     const refresh = (block: string | undefined, rows: QueuedGroupHistory["own"]) => {
       if (!block || !rows.length) {
         return;
@@ -138,22 +138,18 @@ export function consumePendingGroupHistory(source: InternalFollowupRun): void {
       });
       if (lines.some((line, i) => line !== rows[i]!.line)) {
         const captured = rows.map((row) => row.line).join("\n");
-        replacements.set(block, block.slice(0, -captured.length) + lines.join("\n"));
+        replacements.push([block, block.slice(0, -captured.length) + lines.join("\n")]);
       }
     };
     refresh(history.ownBlock, history.own);
     if (history.attached) {
       refresh(carriedHistoryBlock(history), history.carried);
     }
-    if (!replacements.size) {
+    if (!replacements.length) {
       return;
     }
-    const replace = (text: string) => {
-      for (const [before, after] of replacements) {
-        text = text.replace(before, () => after);
-      }
-      return text;
-    };
+    const replace = (text: string) =>
+      replacements.reduce((result, [before, after]) => result.replace(before, () => after), text);
     const project = <T extends { text: string; fragments?: typeof current.fragments }>(
       context: T,
     ) => ({
