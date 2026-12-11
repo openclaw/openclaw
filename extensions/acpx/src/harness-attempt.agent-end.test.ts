@@ -508,9 +508,10 @@ it("reports the message tool's delivery facts in the attempt result", async () =
 });
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
-  it.each(["recorded", "unavailable"] as const)(
+  it.each(["recorded", "unavailable", "stalled"] as const)(
     "commits one completed reply and fires agent_end once (usage %s)",
     async (usage) => {
+      const onAttemptTimeout = vi.fn();
       const runtime = makeRuntime(),
         agentEnd = installAgentEndHook();
       streamMock.consume.mockImplementationOnce(
@@ -532,6 +533,13 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
             status.mockResolvedValueOnce({
               usage: { perRequest: { [turn.requestId]: { totalTokens: 12 } } },
             });
+          } else if (usage === "stalled") {
+            status.mockImplementationOnce(async ({ signal }) => {
+              await new Promise<void>((resolve) => {
+                signal?.addEventListener("abort", () => resolve(), { once: true });
+              });
+              return {};
+            });
           } else {
             status.mockRejectedValueOnce(
               new AcpRuntimeError("ACP_TURN_FAILED", "usage unavailable", {
@@ -542,7 +550,11 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
           return { terminalStatus: "completed" };
         },
       );
-      const result = await runAttempt(makeInput(), runtime);
+      const result = await runAttempt(
+        makeInput(usage === "stalled" ? { timeoutMs: 250, onAttemptTimeout } : {}),
+        runtime,
+      );
+      expect(onAttemptTimeout).not.toHaveBeenCalled();
       expect(result.terminal).toEqual({ kind: "ok" });
       expect(result.currentAttemptAssistant).toMatchObject({
         stopReason: "stop",

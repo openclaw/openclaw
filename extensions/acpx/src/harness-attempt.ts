@@ -40,6 +40,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   ACPX_STALE_HANDLE,
   AcpRuntimeError,
@@ -60,6 +61,7 @@ const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
+const ACP_FINAL_USAGE_TIMEOUT_MS = 1_000;
 const CONTAINED_HOST_OWNED_TOOLS = [
   "ls",
   "read",
@@ -747,9 +749,7 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
-    if (loopback) {
-      clearTimeout(timer);
-    }
+    clearTimeout(timer);
     toolFacts = await loopback?.close();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
@@ -764,17 +764,26 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const finalStatus = await runtime
-      .getStatus({ handle: turn.handle, signal })
-      .catch((error: unknown) => {
-        if (!signal.aborted) {
-          log.warn("ACP turn completed without usage information", {
-            runId: input.runId,
-            ...(error instanceof AcpRuntimeError ? { code: error.detailCode ?? error.code } : {}),
-          });
-        }
-        return undefined;
-      });
+    const usageBudgetMs = Math.min(
+      ACP_FINAL_USAGE_TIMEOUT_MS,
+      Math.floor((startedAtMs + input.timeoutMs - Date.now()) / 2),
+    );
+    const usageSignal = AbortSignal.any([
+      signal,
+      usageBudgetMs > 0 ? AbortSignal.timeout(usageBudgetMs) : AbortSignal.abort(),
+    ]);
+    const finalStatus = await racePromiseWithAbortSignal(
+      () => runtime.getStatus({ handle: turn.handle, signal: usageSignal }),
+      usageSignal,
+    ).catch((error: unknown) => {
+      if (!signal.aborted) {
+        log.warn("ACP turn completed without usage information", {
+          runId: input.runId,
+          ...(error instanceof AcpRuntimeError ? { code: error.detailCode ?? error.code } : {}),
+        });
+      }
+      return undefined;
+    });
     const usage = finalStatus?.usage?.perRequest?.[requestId];
     assertActive();
     assistant = {

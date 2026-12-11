@@ -20,7 +20,7 @@ import {
   promptJson,
   withProcessRuntime,
 } from "./runtime-process.test-support.js";
-import { acpxOperationScope } from "./runtime-session-store.js";
+import { acpxOperationScope, createResetAwareSessionStore } from "./runtime-session-store.js";
 import { admissionRetentionEntrypoint } from "./runtime.admission-retention-entrypoint.test-support.js";
 import { AcpxRuntime } from "./runtime.js";
 import {
@@ -170,6 +170,91 @@ it("follows this turn's recovered backend ID before prompt delivery and through 
     },
     { args: ["--hold-prompt-reply"] },
   );
+}, 25000);
+
+it.each([
+  ["older", -1, false, false],
+  ["same millisecond", 0, false, false],
+  ["closed", 1, true, false],
+  ["reset pending", 1, false, true],
+  ["invalid date", Number.NaN, false, false],
+] as const)(
+  "keeps a %s disk record behind the reset mark",
+  async (_label, offset, closed, reset) => {
+    const { baseStore } = makeManagedRuntime();
+    const record = await baseStore.load();
+    const store = createResetAwareSessionStore(baseStore);
+    const now = Date.parse(record.createdAt);
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    store.markFresh(record.acpxRecordId);
+    await baseStore.save({
+      ...record,
+      createdAt: Number.isFinite(offset) ? new Date(now + offset).toISOString() : "invalid",
+      closed,
+      acpx: { ...record.acpx, reset_on_next_ensure: reset },
+    });
+    expect(await store.load(record.acpxRecordId)).toBeUndefined();
+    expect(store.isFresh(record.acpxRecordId)).toBe(true);
+  },
+);
+
+it.each(["load", "save"] as const)(
+  "does not clear a concurrent same-millisecond reset during %s",
+  async (operation) => {
+    const { baseStore } = makeManagedRuntime();
+    const record = await baseStore.load();
+    const key = record.acpxRecordId;
+    const store = createResetAwareSessionStore(baseStore);
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.createdAt) - 1);
+    store.markFresh(key);
+    const gate = createTestGate();
+    if (operation === "load") {
+      baseStore.load.mockImplementationOnce(async () => {
+        await gate.hold();
+        return record;
+      });
+    } else {
+      baseStore.save.mockImplementationOnce(async () => {
+        await gate.hold();
+      });
+    }
+    const pending = operation === "load" ? store.load(key) : store.save(record);
+    try {
+      await gate.entered;
+      store.markFresh(key);
+      gate.release();
+      expect(await pending).toBeUndefined();
+      expect(store.isFresh(key)).toBe(true);
+    } finally {
+      await gate.settle(pending);
+    }
+  },
+);
+
+it("reuses a sibling runtime's post-reset persistent record instead of creating a second backend session", async () => {
+  await withProcessRuntime("acpx-sibling-reset", async ({ runtime: first, create, store }) => {
+    const second = create();
+    const original = await first.ensureSession(admissionInput);
+    expect((await second.ensureSession(admissionInput)).backendSessionId).toBe(
+      original.backendSessionId,
+    );
+    await Promise.all([
+      first.prepareFreshSession(admissionTarget),
+      second.prepareFreshSession(admissionTarget),
+    ]);
+    const successor = await first.ensureSession(admissionInput);
+    expect(successor.backendSessionId).not.toBe(original.backendSessionId);
+    expect((await promptJson(first, successor, "after reset")).history).toEqual(["after reset"]);
+    const recovered = await second.ensureSession(admissionInput);
+    expect(recovered.backendSessionId).toBe(successor.backendSessionId);
+    expect((await promptJson(second, recovered, "sibling turn")).history).toEqual([
+      "after reset",
+      "sibling turn",
+    ]);
+    expect((await store.load(successor.acpxRecordId!))?.acpSessionId).toBe(
+      successor.backendSessionId,
+    );
+  });
 }, 25000);
 
 it("re-attaches a native session with each turn's Gateway tool server", async () => {

@@ -138,7 +138,7 @@ export function createResetAwareSessionStore(
     wrapperRoot?: string;
   },
 ): ResetAwareSessionStore {
-  const freshSessionKeys = new Set<string>();
+  const freshSessionKeys = new Map<string, { markedAtMs: number }>();
   const stateQueue = new KeyedAsyncQueue();
   const pendingWrites = new Map<string, Set<Promise<void>>>();
 
@@ -151,19 +151,36 @@ export function createResetAwareSessionStore(
       ) {
         return scope.closeRecord;
       }
-      const resource = scope?.generation.resource ?? sessionId.trim();
-      const pending = pendingWrites.get(sessionId.trim());
+      const normalized = sessionId.trim();
+      const resource = scope?.generation.resource ?? normalized;
+      const pending = pendingWrites.get(normalized);
       if (pending && (scope?.generation.awaitPriorWrites || freshSessionKeys.has(resource))) {
         await Promise.allSettled(pending);
       }
       if (scope?.generation.retired) {
         return undefined;
       }
-      const normalized = sessionId.trim();
-      if (normalized && freshSessionKeys.has(normalized)) {
+      const freshSince = freshSessionKeys.get(normalized);
+      const record = await baseStore.load(sessionId);
+      const currentMark = freshSessionKeys.get(normalized);
+      if (scope?.generation.retired || (currentMark && currentMark !== freshSince)) {
         return undefined;
       }
-      const record = await baseStore.load(sessionId);
+      if (freshSince) {
+        if (
+          !record ||
+          record.closed !== false ||
+          record.acpx?.reset_on_next_ensure === true ||
+          record.acpxRecordId !== normalized ||
+          (record.name !== undefined && record.name !== normalized) ||
+          !(Date.parse(record.createdAt) > freshSince.markedAtMs)
+        ) {
+          return undefined;
+        }
+        if (currentMark === freshSince) {
+          freshSessionKeys.delete(normalized);
+        }
+      }
       if (scope && record) {
         captureGenerationRecord(scope.generation, record);
       }
@@ -194,6 +211,8 @@ export function createResetAwareSessionStore(
       // Different oneshot records can share a logical session key. Only writes
       // to the same physical record conflict, including terminal reset markers.
       const resource = record.acpxRecordId;
+      const sessionName = record.name;
+      const freshSince = sessionName && freshSessionKeys.get(sessionName);
       const retiredCloseRecord =
         scope?.generation.retired && record.closed && record.acpx?.reset_on_next_ensure === true
           ? scope.closeRecord
@@ -219,7 +238,6 @@ export function createResetAwareSessionStore(
         }
         let recordToSave = record;
         const launch = params?.launchScope?.getStore();
-        const sessionName = record.name;
         const agentCommand = readRecordAgentCommand(record);
         const leasedCommand = launch?.leasedCommand ?? agentCommand;
         const leaseIdentity = launch ?? readAcpxProcessLeaseIdentity(leasedCommand);
@@ -281,7 +299,12 @@ export function createResetAwareSessionStore(
           scope.generation.awaitPriorWrites = false;
           scope.onRecordSaved?.(recordToSave);
         }
-        if (sessionName && !scope?.generation.retired) {
+        if (
+          sessionName &&
+          freshSince &&
+          !scope?.generation.retired &&
+          freshSessionKeys.get(sessionName) === freshSince
+        ) {
           freshSessionKeys.delete(sessionName);
         }
       };
@@ -310,7 +333,7 @@ export function createResetAwareSessionStore(
     markFresh(sessionKey: string): void {
       const normalized = sessionKey.trim();
       if (normalized) {
-        freshSessionKeys.add(normalized);
+        freshSessionKeys.set(normalized, { markedAtMs: Date.now() });
       }
     },
   };
