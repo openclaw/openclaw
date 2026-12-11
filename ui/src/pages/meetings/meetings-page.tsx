@@ -51,7 +51,7 @@ type Operation = {
   completion: ReturnType<typeof Promise.withResolvers<void>>;
 };
 // Requests stay synchronous; Solid observes the already-admitted completion.
-function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promise<void>) {
+function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promise<void>) {
   const [receipt, setReceipt] = createSignal<Promise<void> | null>(null, { ownedWrite: true });
   const read = createMemo(() => receipt());
   // Attribute consumers need a local fallback too, without suspending the page chrome.
@@ -60,12 +60,21 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     () => true,
   );
   const request = createPageRequest(() => {}, {
-    task: (search: string | undefined, { signal }) => run(signal, search),
+    task: (search: string | undefined, { signal }) => load(signal, search),
     onComplete: () => {},
     onError: (cause) => {
       throw cause;
     },
   });
+  let manualRefreshKey: string | undefined;
+  function run(search?: string, refreshKey?: string) {
+    manualRefreshKey = refreshKey;
+    const completion = request.run(search);
+    // Inactive tabs may not consume their read until later; the memo owns visible errors.
+    void completion.catch(() => {});
+    void setReceipt(completion);
+    return completion;
+  }
   const cancel = () => {
     request.reset();
     setReceipt(null);
@@ -78,12 +87,11 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     read,
     loading,
     abort: cancel,
-    run(search?: string) {
-      const completion = request.run(search);
-      // Inactive tabs may not consume their read until later; the memo owns visible errors.
-      void completion.catch(() => {});
-      void setReceipt(completion);
-      return completion;
+    run,
+    refresh(search: string, key: string) {
+      if (!request.pending || manualRefreshKey !== key) {
+        void run(search, key);
+      }
     },
   };
 }
@@ -488,6 +496,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   }
 
   function refresh() {
+    const search = routeSearch();
     cancelExport();
     // Refresh the selected speech page in place, as live updates do. A denied
     // reader has no accepted pages and must recover from its first page.
@@ -495,13 +504,14 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       resetReader();
     }
     // A refresh starts a new cursor snapshot, rather than reusing an old list page.
-    if (new URLSearchParams(routeSearch()).has("cursor")) {
+    if (new URLSearchParams(search).has("cursor")) {
       navigate({ cursor: null });
     } else {
       void listTask.run();
     }
-    void summaryTask.run();
-    void readerTask.run();
+    const { selector, query } = selection(search);
+    summaryTask.refresh(search, JSON.stringify([accessGeneration, selector]));
+    readerTask.refresh(search, JSON.stringify([accessGeneration, selector, query, readerCursor]));
   }
 
   function refreshLive(foreground = false) {

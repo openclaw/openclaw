@@ -2,7 +2,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getRepositoryIntegration } from "../../plugins/repository-integration-runtime.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
-import { GitHubPublicationRecoveryPendingError } from "../github-publication-git-index.js";
+import { GitHubPublicationRecoveryPendingError } from "../github-publication-failure.js";
 import { assertRepositoryDispatchAdmission } from "../repository-dispatch.js";
 import type { PrepareRepositoryPublicationIntegration } from "../repository-publication-integration.js";
 import { StaleWorkerBuildError } from "./admission.js";
