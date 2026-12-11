@@ -21,6 +21,7 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
+import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
@@ -375,7 +376,7 @@ export async function resolveGatewayScopedTools(
     currentInboundAudio: params.currentInboundAudio,
     sessionId: params.sessionId,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
-    toolBindings: params.toolBindings,
+    toolBindings: bindMemoryImportWorkspace(params.toolBindings, sandbox),
     senderIsOwner,
     gitContributorProfileId: params.gitContributorProfileId,
     config: params.cfg,
@@ -477,9 +478,6 @@ export async function resolveGatewayScopedTools(
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     sandboxed,
-    pluginToolSandbox: sandbox
-      ? { context: sandbox, pluginId: "knowledge", toolName: "knowledge_memory_import_progress" }
-      : undefined,
     pluginToolAllowlist: collectExplicitAllowlist(catalogPolicies),
     pluginToolDenylist: catalogDenylist,
     cronCreatorToolAllowlist,

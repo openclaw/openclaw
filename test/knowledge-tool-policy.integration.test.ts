@@ -59,7 +59,7 @@ import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
 
-async function openImport(name: "MEMORY.md" | "DREAMS.md", text: string) {
+async function openImport(text: string) {
   const f = await register();
   const workspace = f.f.root;
   vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
@@ -68,7 +68,7 @@ async function openImport(name: "MEMORY.md" | "DREAMS.md", text: string) {
   });
   const stores = createPluginStateRuntimeStores("knowledge", () => {});
   Object.assign(f.f.api.runtime.state, stores);
-  const sources = [name === "DREAMS.md" ? "dreams" : "memory-md"] as const;
+  const sources = ["memory-md"] as const;
   const work = new MemoryScribeWork(sources);
   Object.assign(f.context, {
     workspaceDir: workspace,
@@ -77,14 +77,13 @@ async function openImport(name: "MEMORY.md" | "DREAMS.md", text: string) {
       knowledge_memory_import_progress: work.observe,
     },
   });
-  await writeFile(path.join(workspace, name), text);
-  const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
+  const file = { path: "MEMORY.md", sha256: createHash("sha256").update(text).digest("hex") };
+  await writeFile(path.join(workspace, file.path), text);
   return { f, workspace, work, file, stores };
 }
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
   const { f, workspace, work, file } = await openImport(
-    "MEMORY.md",
     "Routine check.\nRoutine check finished.\n",
   );
   await f.tool(progress, { operation: "check" });
@@ -128,11 +127,19 @@ it("keeps a completion authored alongside the last page pending until a later re
   });
 });
 
-it("skips an unchanged hash-only Dreaming diary checkpoint and reopens it when its contents change", async () => {
-  const { f, workspace, file, stores } = await openImport(
-    "DREAMS.md",
-    "A previously imported diary entry.",
-  );
+it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {
+  const fact = "The reference kit is called Copper Wren.";
+  const source = `Bench decision: ${fact}`;
+  const { f, file, stores } = await openImport(source);
+  const save = (excerpt: string) =>
+    f.tool(progress, {
+      operation: "save",
+      file,
+      result: { excerpt, items: [{ kind: "fact", text: fact }] },
+    });
+  const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
+  await save(source);
+  const [original] = await claims();
   const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
   await stores
     .openKeyedStoreV2<string>(
@@ -140,10 +147,17 @@ it("skips an unchanged hash-only Dreaming diary checkpoint and reopens it when i
       { assertCurrent() {} },
     )
     .register(key, file.sha256);
-  const check = () => f.tool(progress, { operation: "check" });
-  expect(await check()).toMatchObject({ completed: [file.path] });
-  await writeFile(path.join(workspace, file.path), "A second diary entry.");
-  expect(await check()).toMatchObject({ completed: [] });
+  await f.write("knowledge_withdraw", {
+    id: original.id,
+    expectedRevision: original.revision,
+    expectedHash: original.hash,
+    reason: "The naming decision was withdrawn.",
+  });
+  expect(await claims()).toEqual([]);
+  const inventory = await f.tool(progress, { operation: "check" });
+  await save(fact);
+  expect(await claims()).toEqual([]);
+  expect(inventory.completed).toEqual([file.path]);
 });
 
 it.each([false, true])(

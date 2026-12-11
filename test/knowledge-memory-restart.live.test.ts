@@ -120,7 +120,7 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
                 return entries.some(
                   (entry) =>
                     String(entry.entry_key).endsWith(`,${JSON.stringify(file)}]`) &&
-                    entry.value_json === JSON.stringify(`read:${digest}`),
+                    entry.value_json === JSON.stringify(digest),
                 );
               })
               .map(([file]) => file);

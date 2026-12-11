@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { posix, resolve } from "node:path";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import type { SandboxContext } from "./sandbox/types.js";
 
 export const MEMORY_READ_RECEIPT_BYTES = 12;
 
@@ -29,6 +30,25 @@ type ImportProgress = {
 
 function compareReadPositions(left: ReadPosition, right: ReadPosition): number {
   return left.offset - right.offset || (left.cursor ?? 0) - (right.cursor ?? 0);
+}
+
+export function bindMemoryImportWorkspace(
+  bindings: Readonly<Record<string, unknown>> | undefined,
+  sandbox?: SandboxContext | null,
+) {
+  const observe = bindings?.knowledge_memory_import_progress;
+  if (!sandbox?.fsBridge || typeof observe !== "function") {
+    return bindings;
+  }
+  const sourceRoot = sandbox.fsBridge.resolvePath({
+    filePath: sandbox.workspaceCwd ?? ".",
+    cwd: sandbox.workspaceDir,
+  }).containerPath;
+  return {
+    ...bindings,
+    knowledge_memory_import_progress: (progress: ImportProgress, ...args: unknown[]): unknown =>
+      observe({ ...progress, sourceRoot }, ...args),
+  };
 }
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
@@ -239,15 +259,7 @@ export class MemoryScribeWork {
       .findLast((line) =>
         /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
       );
-    const hasPendingRead =
-      !status &&
-      this.sources &&
-      [...this.files].some(
-        ([path, file]) => file.state === "unverified" && this.reads.has(this.sourcePath(path)),
-      );
-    return hasPendingRead || /^Scribe status\s*:\s*done\b/i.test(status ?? "")
-      ? this.report()
-      : undefined;
+    return /^Scribe status:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
   };
 
   report(): string {

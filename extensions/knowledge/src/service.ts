@@ -382,20 +382,6 @@ export function createKnowledgeService(
         const sourceRoot =
           tool.sandbox?.workspaceDir ??
           (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
-        const readThrough = async (
-          file: { path: string; sha256?: string },
-          completion?: { readReceipt?: string },
-        ): Promise<unknown> =>
-          typeof observe === "function" &&
-          (await observe({ completed: [], requireRead: file, sourceRoot, completion }));
-        const alreadyRead = async (
-          file: { path: string; sha256?: string },
-          stored: string | undefined,
-        ) =>
-          file.sha256 !== undefined &&
-          ((file.path === "DREAMS.md" && stored === file.sha256) ||
-            (stored === `read:${file.sha256}` &&
-              (sourceRoot || (await readThrough(file)) === true)));
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
@@ -430,14 +416,12 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              if (sourceRoot || learning || (await readThrough(finishing.file)) !== true) {
-                await verifyMemoryImportSource(
-                  tool,
-                  finishing.file,
-                  learning?.excerpt,
-                  context.signal,
-                );
-              }
+              await verifyMemoryImportSource(
+                tool,
+                finishing.file,
+                learning?.excerpt,
+                context.signal,
+              );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
@@ -449,10 +433,7 @@ export function createKnowledgeService(
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (
-                  sha256 &&
-                  (await alreadyRead(finishing.file, await progress.lookup(sourceKey)))
-                ) {
+                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (
@@ -487,7 +468,14 @@ export function createKnowledgeService(
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
                 }
-                const read = await readThrough(finishing.file, finishing);
+                const read: unknown =
+                  typeof observe === "function" &&
+                  (await observe({
+                    completed: [],
+                    requireRead: finishing.file,
+                    completion: finishing,
+                    sourceRoot,
+                  }));
                 if (read !== true) {
                   return {
                     completed: [],
@@ -498,7 +486,7 @@ export function createKnowledgeService(
                         : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
                   };
                 }
-                await progress.register(sourceKey, `read:${finishing.file.sha256}`);
+                await progress.register(sourceKey, finishing.file.sha256);
                 return {
                   completed: [path],
                   ...counts,
@@ -521,7 +509,7 @@ export function createKnowledgeService(
                 if (!current.ok) {
                   throw current.error;
                 }
-                if (await alreadyRead(file, current.value)) {
+                if (file.sha256 !== undefined && current.value === file.sha256) {
                   completed.push(file.path);
                 }
               }

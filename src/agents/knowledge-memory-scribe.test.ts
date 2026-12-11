@@ -134,7 +134,7 @@ it.each(["host", "sandbox"] as const)(
     );
     await page(1);
     expect(work.continueIncomplete("Scribe status: failed")).toBeUndefined();
-    expect(work.continueIncomplete("Already imported.")).toContain(
+    expect(work.continueIncomplete("Scribe status: done")).toContain(
       JSON.stringify({ path: readPath, offset: 2 }),
     );
     await work.observe({ completed: [] }, target);

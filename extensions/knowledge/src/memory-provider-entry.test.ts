@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
+import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
@@ -16,7 +17,6 @@ import {
   useTestTempDirs,
   defaultOrder,
 } from "./test-support.js";
-import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -31,7 +31,7 @@ it("accepts reset-note filenames for checks and checkpoints", () => {
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const { factories, registerTool } = captureToolFactories();
+  const factories = new Map<string, OpenClawPluginToolFactory>();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -39,7 +39,9 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool,
+        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
+          factories.set(options.name, factory);
+        },
       },
     }).api,
   );
@@ -427,12 +429,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     completed: [file.path],
     unchanged: true,
   });
-  for (const key of checkpoints.keys()) {
-    checkpoints.set(key, file.sha256);
-  }
-  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-    completed: [],
-  });
+  expect([...checkpoints.values()]).toEqual([file.sha256]);
 });
 
 it("continues a selected directory after the last returned filename", async () => {

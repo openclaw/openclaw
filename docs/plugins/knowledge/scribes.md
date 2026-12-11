@@ -101,10 +101,7 @@ checks.
   reply reports what this run checked and processed, not earlier import counts.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
-  from a selected file and marks it complete when the scribe returns the receipt from
-  the final page. The next import rechecks older hash-only completions for ordinary
-  notes. An unchanged Dreaming diary keeps its old checkpoint to avoid publishing
-  the same observations twice.
+  from a selected file before marking that file complete.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.
