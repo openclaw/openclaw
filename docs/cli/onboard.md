@@ -199,9 +199,9 @@ copy-pasteable dashboard URL, including an SSH port-forward command for a
 loopback Gateway, and waits up to five minutes. A successful connection
 continues in the browser; an unreachable Gateway or a timeout falls back to the
 terminal. Pass `--tui` to go straight there. On a fresh single-agent setup,
-whichever client opens shows **🦞 Welcome to OpenClaw**, a saved conversation with
-an assistant greeting already in it. The greeting uses the name you supplied,
-or Molty with the lobster avatar by default. It does not use a model request.
+whichever client opens shows **🦞 Welcome to OpenClaw**, an empty saved conversation.
+Your configured model then writes the greeting without waiting for you to type.
+The agent uses the name you supplied, or Molty with the lobster avatar by default.
 If applying setup fails after inference succeeds, the status identifies workspace,
 Gateway, or general setup failure rather than an AI check failure. The detailed
 error keeps its recovery guidance, and onboarding falls back to the conversational OpenClaw
