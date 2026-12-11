@@ -5,17 +5,18 @@ const finiteClause =
 
 const prepositions = new Set(["with", "from", "to", "on", "in", "for", "of", "by"]);
 
-function matchClause(text: string) {
-  return finiteClause.exec(
+const plainPronounContinuation =
+  /^\s*(?:i|you|we|he|she|it|they)\s+([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+)+)\s*$/iu;
+const referenceToAnotherClause =
+  /\b(?:am|is|are|was|were|be|been|do|does|did|have|has|had|will|can|could|would|should|may|might|not|never|yes|no|so|that|this|it|otherwise|previous|first|earlier|retract|disregard)\b/iu;
+
+function proposition(text: string) {
+  const match = finiteClause.exec(
     text
       .trim()
       .replace(/[.!]+$/u, "")
       .replace(/n[’']t\b/giu, " not"),
   );
-}
-
-function proposition(text: string) {
-  const match = matchClause(text);
   if (!match) {
     return undefined;
   }
@@ -48,15 +49,6 @@ export function contradictsCitedPassage(claim: string, passage: string): boolean
     return false;
   }
   const [first = "", ...rest] = sentence.split(";");
-  if (
-    rest.some(
-      (part) =>
-        matchClause(part) ||
-        /[,—]|\b(?:that|this|otherwise|previous|first|earlier|retract|disregard)\b/iu.test(part),
-    )
-  ) {
-    return false;
-  }
   const item = proposition(claim);
   const source = proposition(first);
   if (!item || !source || source.anchor !== item.anchor || source.negative === item.negative) {
@@ -66,8 +58,23 @@ export function contradictsCitedPassage(claim: string, passage: string): boolean
   const negative = (item.negative ? item.words : source.words).filter(
     (word, index, words) => word !== "any" || !prepositions.has(words[index - 1] ?? ""),
   );
-  return (
-    negative.length === positive.length &&
-    negative.every((word, i) => word === positive[i] || (word === "or" && positive[i] === "and"))
-  );
+  if (
+    negative.length !== positive.length ||
+    !negative.every((word, i) => word === positive[i] || (word === "or" && positive[i] === "and"))
+  ) {
+    return false;
+  }
+  if (!rest.length) {
+    return true;
+  }
+  const predicateWords = new Set([...item.words, ...source.words]);
+  return rest.every((part) => {
+    const tail = plainPronounContinuation.exec(part)?.[1]?.toLowerCase();
+    return (
+      tail !== undefined &&
+      !referenceToAnotherClause.test(tail) &&
+      !tail.includes(positive[0]!) &&
+      !tail.split(/\s+/u).some((word) => predicateWords.has(word))
+    );
+  });
 }
