@@ -1,19 +1,21 @@
 import { classifyOpenAIBaseUrl } from "./base-url.js";
 import { OPENAI_DAYBREAK_MODEL_IDS } from "./model-route-contract.js";
 
-/** Alias capabilities are independent of the snapshot behind each Daybreak name. */
-export function resolveOpenAIModelServiceTiers(params: {
+export function resolveOpenAIServiceTierPolicy(params: {
   modelId: string;
   api?: string;
   baseUrl?: string;
-}): readonly string[] | undefined {
+}): { tiers: string[]; rejectUltrafast: boolean } | undefined {
   if (params.api !== "openai-responses" || classifyOpenAIBaseUrl(params.baseUrl) !== "platform") {
     return undefined;
   }
+  if (params.modelId === "gpt-6.3-astra") {
+    return { tiers: ["default", "priority"], rejectUltrafast: true };
+  }
   const [blue, red] = OPENAI_DAYBREAK_MODEL_IDS;
   return params.modelId === blue
-    ? ["default", "priority"]
+    ? { tiers: ["default", "priority"], rejectUltrafast: false }
     : params.modelId === red
-      ? ["default"]
+      ? { tiers: ["default"], rejectUltrafast: false }
       : undefined;
 }

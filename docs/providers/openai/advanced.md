@@ -178,9 +178,11 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     With an OpenAI API key, OpenClaw also reads each model's tiers from the same
     account model listing Codex uses for that key, and offers only those: for
     example, GPT-6 Cyber advertises no Fast or Ultrafast tier, so the picker
-    shows Standard only. When that listing is unavailable, every tier stays
-    offered. Models limited to Standard or Fast keep those restrictions. Custom
-    endpoints and ChatGPT account catalogs retain their own tier policy.
+    shows Standard only. If the listing is unavailable, known model limits still
+    apply. On the OpenAI Responses API, GPT-6.3 Astra supports Standard and Fast.
+    If you request Ultrafast, OpenClaw stops before sending the request. Choose
+    Standard or Fast to continue. Custom endpoints and ChatGPT account catalogs
+    retain their own tier policy.
 
     If a response to an Ultrafast request echoes a different `service_tier`,
     OpenClaw records a temporary observation for that credential, model, and route.

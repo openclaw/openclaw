@@ -31,13 +31,13 @@ describe("OpenAI selected Fast capability", () => {
   });
 });
 
-it.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])(
+it.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest", "gpt-6.3-astra"])(
   "publishes verified tier capabilities for %s without constraining other routes",
   (modelId) => {
     const context = { ...request, modelId };
-    expect(resolveFastModeSupport(context)).toBe(modelId === "gpt-daybreak-blue-latest");
+    expect(resolveFastModeSupport(context)).toBe(modelId !== "gpt-daybreak-red-latest");
     expect(resolveServiceTiers(context)).toEqual(
-      modelId === "gpt-daybreak-blue-latest" ? ["default", "priority"] : ["default"],
+      modelId !== "gpt-daybreak-red-latest" ? ["default", "priority"] : ["default"],
     );
     expect(resolveServiceTiers({ ...context, runtimeId: "codex" })).toBeUndefined();
     expect(

@@ -9,7 +9,7 @@ import {
 import { asOptionalRecord, normalizeFastMode } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyOpenAIBaseUrl } from "./base-url.js";
 import { resolveNativeWebSearch } from "./native-web-search-policy.js";
-import { resolveOpenAIModelServiceTiers } from "./service-tier-policy.js";
+import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
@@ -17,14 +17,34 @@ const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
-  const serviceTiers = ctx.model
-    ? resolveOpenAIModelServiceTiers({
+  const tierPolicy = ctx.model
+    ? resolveOpenAIServiceTierPolicy({
         modelId: ctx.model.id,
         api: ctx.model.api,
         baseUrl: ctx.model.baseUrl,
       })
     : undefined;
-  if (serviceTiers) {
+  if (tierPolicy?.rejectUltrafast) {
+    const underlying = ctx.streamFn ?? streamSimple;
+    streamContext = {
+      ...ctx,
+      streamFn: (model, context, options) =>
+        underlying(model, context, {
+          ...options,
+          onPayload: wrapProviderPayloadHook(
+            options?.onPayload,
+            (payload, transformed) => {
+              if (asOptionalRecord(transformed ?? payload)?.service_tier === "ultrafast") {
+                throw new Error(`${model.id} does not support Ultrafast. Choose Standard or Fast.`);
+              }
+              return transformed;
+            },
+            undefined,
+            true,
+          ),
+        }),
+    };
+  } else if (tierPolicy) {
     // Resolve each call so timed Auto still expires; explicit API tiers remain operator-owned.
     streamContext = {
       ...ctx,
@@ -36,7 +56,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           if (requested === undefined) {
             return undefined;
           }
-          if (!serviceTiers.includes("priority")) {
+          if (!tierPolicy.tiers.includes("priority")) {
             return false;
           }
           return requested === "ultrafast" ? true : requested;

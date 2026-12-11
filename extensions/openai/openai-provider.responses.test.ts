@@ -194,6 +194,28 @@ describe("configured speed defaults", () => {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
 
+  it("refuses Ultrafast on GPT-6.3 Astra before sending a Responses request", async () => {
+    const astra = { ...model, id: "gpt-6.3-astra" };
+    for (const extraParams of [
+      { fastMode: () => "ultrafast" },
+      { serviceTier: "ultrafast" },
+      { service_tier: "ultrafast" },
+    ]) {
+      const stream = wrapOpenAIResponsesStream({
+        provider: "openai",
+        modelId: astra.id,
+        model: astra,
+        streamFn: streamSimple,
+        nativeWebSearchAllowedByToolPolicy: false,
+        extraParams,
+      });
+      const before = params.length;
+      const output = await stream(astra, { messages: [] }, { apiKey: "synthetic-test-key" });
+      expect((await output.result()).errorMessage).toContain("does not support Ultrafast");
+      expect(params).toHaveLength(before);
+    }
+  });
+
   it("snapshots speed until the current payload finishes, then reads the next preference", async () => {
     let fastMode: boolean | "ultrafast" = "ultrafast";
     const stream = wrapOpenAIResponsesStream({
