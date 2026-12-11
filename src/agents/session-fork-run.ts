@@ -196,7 +196,9 @@ export function resolveSessionForkModel(params: {
   const sessionProfile =
     turnModel && sessionModel && turnModel.provider === sessionModel.provider
       ? params.entry.authProfileOverride?.trim()
-      : undefined;
+      : turnModel?.provider === "claude-cli" && sessionModel?.provider === "anthropic"
+        ? params.entry.authProfileOverride?.trim()
+        : undefined;
   return {
     sessionModel,
     turnModel,
