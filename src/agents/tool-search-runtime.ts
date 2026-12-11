@@ -3,7 +3,6 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
   attachInternalToolResultContentSource,
-  getInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
@@ -41,8 +40,6 @@ import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   isTrustedToolExecutionPreflightError,
-  observeToolImplementation,
-  toolFailureOrigin,
   protectNetworkToolExecutionError,
 } from "./tool-execution-error.js";
 import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
@@ -81,6 +78,7 @@ import type {
   ToolSearchCallOptions,
   ToolSearchCatalogEntry,
   ToolSearchCatalogSession,
+  ToolSearchCatalogToolExecutor,
   ToolSearchExactCallOptions,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
@@ -559,6 +557,18 @@ export class ToolSearchRuntime {
       : undefined;
     let executedOutputSelection: ToolOutputSelection | undefined;
     let executedInput: Record<string, unknown> | undefined;
+    const executeTool =
+      this.ctx.executeTool ??
+      (async (params: Parameters<ToolSearchCatalogToolExecutor>[0]) => {
+        const result = await params.tool.execute(
+          params.toolCallId,
+          params.input,
+          params.signal,
+          params.onUpdate,
+          undefined as never,
+        );
+        return await params.acceptResultBeforeProjection(result);
+      });
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
     let excludeNetworkContent = false;
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
@@ -648,16 +658,8 @@ export class ToolSearchRuntime {
       : entry.source === "openclaw" &&
         !getChannelAgentToolMeta(entry.tool as never) &&
         isAgentToolReplaySafe(entry.tool);
-    const executeRaw = (args: unknown, rawSignal?: AbortSignal) =>
-      executionTool.execute(toolCallId, args, rawSignal, options.onUpdate, undefined as never);
-    const invokeRawTool =
-      toolFailureOrigin.getStore() && !getInternalToolExecutionPreparer(executionTool)
-        ? (args: unknown, rawSignal?: AbortSignal) =>
-            observeToolImplementation(() => executeRaw(args, rawSignal))
-        : undefined;
     const invocation = Object.freeze({
       tool: executionTool,
-      invokeRawTool,
       toolId: entry.id,
       toolName: entry.name,
       source: entry.source,
@@ -674,11 +676,7 @@ export class ToolSearchRuntime {
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
         runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
-          this.ctx.executeTool
-            ? this.ctx.executeTool(invocation)
-            : (invokeRawTool ?? executeRaw)(normalizedInput, signal).then(
-                acceptResultBeforeProjection,
-              ),
+          executeTool(invocation),
         );
       if (entry.tool.resultContentSource !== "network") {
         return await execute();

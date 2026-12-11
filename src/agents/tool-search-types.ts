@@ -34,7 +34,6 @@ export type ToolSearchExactCallOptions = Pick<
 
 export type ToolSearchCatalogToolExecutor = (params: {
   tool: CatalogTool;
-  invokeRawTool?: (input: unknown, signal?: AbortSignal) => Promise<AgentToolResult<unknown>>;
   /** Stable catalog identity captured by the catalog owner before execution. */
   toolId: string;
   toolName: string;

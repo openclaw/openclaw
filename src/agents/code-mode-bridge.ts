@@ -33,7 +33,7 @@ import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "./subagents/swarm/swarm-config.js";
 import { getToolContractFailure } from "./tool-contract-error.js";
-import { toolFailureOrigin } from "./tool-execution-error.js";
+import { isTrustedToolExecutionPreflightError } from "./tool-execution-error.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { formatToolExecutionGatedMessage, isToolExecutionAllowed } from "./tool-policy-shared.js";
 import { omitDescribedOutputSchema } from "./tool-search-catalog.js";
@@ -63,22 +63,10 @@ function projectCodeModeNode(node: NodeListNode) {
   };
 }
 
-async function runNodesBridge(params: {
-  runtime: ToolSearchRuntime;
-  parentToolCallId: string;
-  request: PendingBridgeRequest;
-  signal?: AbortSignal;
-  onUpdate?: AgentToolUpdateCallback;
-}): Promise<unknown> {
-  const call = (input: Record<string, unknown>) =>
-    params.runtime.callValue(CODE_MODE_NODES_TOOL_ID, input, {
-      includeMcp: false,
-      parentToolCallId: params.parentToolCallId,
-      signal: params.signal,
-      onUpdate: params.onUpdate,
-      recoverySurface: "catalog",
-    });
-  const values = params.request.args;
+async function runNodesBridge(
+  values: unknown[],
+  call: (input: Record<string, unknown>) => Promise<unknown>,
+): Promise<unknown> {
   const action = values[0];
   if (action === "list") {
     return parseNodeList(await call({ action: "status" }))
@@ -220,7 +208,7 @@ export function requiresCodeModeCompletion(
   });
 }
 
-type BridgeRequestParams = {
+export async function runBridgeRequest(params: {
   runtime: ToolSearchRuntime;
   catalogProjection: CodeModeCatalogProjection;
   namespaceRuntime: CodeModeNamespaceRuntime;
@@ -238,20 +226,19 @@ type BridgeRequestParams = {
   request: PendingBridgeRequest;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
-};
-
-export function runBridgeRequest(params: BridgeRequestParams): Promise<void> {
-  const errors = new Set<unknown>();
-  return toolFailureOrigin.run(errors, () => dispatchBridgeRequest(params, errors));
-}
-
-async function dispatchBridgeRequest(
-  params: BridgeRequestParams,
-  toolErrors: Set<unknown>,
-): Promise<void> {
+}): Promise<void> {
   const catalogProjection = params.catalogProjection;
   const sessionStoreRequest = isCodeModeSessionStoreRequest(params.request);
   let calledName: string | undefined;
+  let toolFailure = false;
+  const dispatchTool = <T>(call: Promise<T>) =>
+    call.catch((error: unknown) => {
+      toolFailure =
+        !isTrustedToolExecutionPreflightError(error) &&
+        getBeforeToolCallFailureDisposition(error) === undefined &&
+        !params.signal?.aborted;
+      throw error;
+    });
   const catalogBinding = (callableName: unknown, operation: "describe" | "catalog") => {
     if (typeof callableName !== "string") {
       throw new ToolInputError(`${operation} callable name must be a string.`);
@@ -419,11 +406,18 @@ async function dispatchBridgeRequest(
         ) {
           input = { ...input, awaitResults: true };
         }
-        value = await params.runtime.callExactValue(binding.id, input, callOptions());
+        value = await dispatchTool(params.runtime.callExactValue(binding.id, input, callOptions()));
         break;
       }
       case "nodes": {
-        value = await runNodesBridge(params);
+        value = await runNodesBridge(values, (input) =>
+          dispatchTool(
+            params.runtime.callValue(CODE_MODE_NODES_TOOL_ID, input, {
+              ...callOptions(),
+              includeMcp: false,
+            }),
+          ),
+        );
         break;
       }
       case "yield": {
@@ -445,10 +439,12 @@ async function dispatchBridgeRequest(
           pathLocal,
           Array.isArray(callArgs) ? callArgs : [],
           async (request) => {
-            const called = await params.runtime.callExactId(request.catalogId, request.input, {
-              ...callOptions(),
-              mcpNamespaceGuest: true,
-            });
+            const called = await dispatchTool(
+              params.runtime.callExactId(request.catalogId, request.input, {
+                ...callOptions(),
+                mcpNamespaceGuest: true,
+              }),
+            );
             const guestResult = consumeMcpCodeModeGuestResult(called.result);
             if (guestResult === undefined) {
               throw new ToolInputError(
@@ -517,12 +513,14 @@ async function dispatchBridgeRequest(
         if (!binding) {
           throw new ToolInputError(`${toolName} is not available in this run.`);
         }
-        const called = await params.runtime.callExactId(
-          binding.id,
-          params.request.method === "skillsRead"
-            ? { name: values[0], ...(values[1] === undefined ? {} : { relativePath: values[1] }) }
-            : { query: values[0], ...(values[1] === undefined ? {} : { limit: values[1] }) },
-          callOptions(),
+        const called = await dispatchTool(
+          params.runtime.callExactId(
+            binding.id,
+            params.request.method === "skillsRead"
+              ? { name: values[0], ...(values[1] === undefined ? {} : { relativePath: values[1] }) }
+              : { query: values[0], ...(values[1] === undefined ? {} : { limit: values[1] }) },
+            callOptions(),
+          ),
         );
         const result = called.result;
         if (!isRecord(result) || result.isError || !isRecord(result.details)) {
@@ -532,16 +530,13 @@ async function dispatchBridgeRequest(
             typeof detail === "string"
               ? detail
               : result.content.find((part) => part.type === "text")?.text;
-          const error = new Error(
+          toolFailure = isRecord(result) && result.isError === true;
+          throw new Error(
             `Installed skill request failed: ${truncateUtf16Safe(
               redactToolPayloadText(message || "missing structured result details"),
               1_024,
             )}`,
           );
-          if (isRecord(result) && result.isError === true) {
-            toolErrors.add(error);
-          }
-          throw error;
         }
         if (params.request.method === "skillsRead") {
           const { name, location, locationNote, relativePath, content } = result.details;
@@ -599,7 +594,7 @@ async function dispatchBridgeRequest(
       codeModeRunId: params.activeRunId,
       workerId: params.workerId,
       failurePhase: "bridge",
-      failureCode: code === "tool_error" && !toolErrors.has(error) ? "bridge_error" : code,
+      failureCode: code === "tool_error" && !toolFailure ? "bridge_error" : code,
       bridgeDispatchStarted: true,
       bridgeRequestId: params.request.id,
       bridgeMethod: params.request.method,

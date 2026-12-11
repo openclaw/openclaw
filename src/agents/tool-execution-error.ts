@@ -6,26 +6,8 @@ import {
   truncateSanitizedExternalContent,
   wrapExternalContent,
 } from "../security/external-content.js";
-import { AsyncContext } from "../shared/async-context.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { readToolErrorField } from "./tool-result-error.js";
-
-export const toolFailureOrigin = new AsyncContext<Set<unknown>>(
-  Symbol.for("openclaw.toolFailureOrigin"),
-);
-
-export async function observeToolImplementation<T>(invoke: () => Promise<T>): Promise<T> {
-  const origin = toolFailureOrigin.getStore();
-  if (!origin) {
-    return invoke();
-  }
-  try {
-    return await invoke();
-  } catch (error) {
-    origin.add(error);
-    throw error;
-  }
-}
 
 const TOOL_TIMEOUT_ERROR_CODES = new Set([
   "ERR_TIMEOUT",
@@ -147,10 +129,6 @@ export function protectNetworkToolExecutionError(
     // Hostile reflection must never replace the already-protected network error.
   }
   protectedNetworkToolErrors.add(protectedError);
-  const origin = toolFailureOrigin.getStore();
-  if (origin?.has(error)) {
-    origin.add(protectedError);
-  }
   // Dispatchers rethrow this error under their own tool; keep its network origin for turn taint.
   attachInternalToolResultContentSource(protectedError, "network");
   if (timedOut) {
