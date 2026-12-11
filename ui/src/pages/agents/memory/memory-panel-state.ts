@@ -7,6 +7,7 @@ import {
   createOptimistic,
   createSignal,
   createStore,
+  isPending,
   onSettled,
 } from "solid-js";
 import { pluginTabLocation } from "../../../app-route-paths.ts";
@@ -18,7 +19,10 @@ import {
 } from "../../../components/confirm-dialog.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
-import { currentDisplayConfig } from "../../../lib/config/config-state-model.ts";
+import {
+  currentDisplayConfig,
+  currentSavedConfig,
+} from "../../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../../lib/gateway-page-binding.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
@@ -77,13 +81,14 @@ export function createAgentMemory(
     const saved = currentDisplayConfig(config.read());
     return saved && resolveConfiguredDreaming(saved).pluginId;
   });
+  const [connection, setConnection] = createSignal(0);
   const [retry, setRetry] = createSignal(0);
   let schemaGeneration: number | undefined;
   const schema = createMemo(() => {
     if (schemaOwner() !== "knowledge") {
       return () => "supported" as const;
     }
-    retry();
+    connection();
     if (!active) {
       return () => "pending" as const;
     }
@@ -91,15 +96,18 @@ export function createAgentMemory(
     if (!client || phase !== "connected" || !hasOperatorReadAccess(hello?.auth ?? null)) {
       return () => "unknown" as const;
     }
-    return createMemo<DreamingConfigPathSupport | "pending">(
-      () => resolveDreamingConfigPathSupport(context.runtimeConfig, "knowledge"),
+    return createDeferred<DreamingConfigPathSupport | "pending">(
+      () => {
+        retry();
+        return resolveDreamingConfigPathSupport(context.runtimeConfig, "knowledge");
+      },
       { loadingValue: "pending" },
     );
   });
   const showSwitch = () => schema()() === "supported";
   const canConfirmSwitch = () => {
     const support = schema()();
-    return support === "supported" || support === "unknown";
+    return !isPending(schema()) && (support === "supported" || support === "unknown");
   };
   const knowledgeConfirmation = createMemo(
     () => schemaOwner() === "knowledge" && schema()() !== "unsupported",
@@ -260,12 +268,13 @@ export function createAgentMemory(
       identityChanged ||
       connectionChanged ||
       hasOperatorReadAccess(snapshot.hello?.auth ?? null) !==
-        hasOperatorReadAccess(dreaming.hello?.auth ?? null) ||
-      nextGeneration !== schemaGeneration
+        hasOperatorReadAccess(dreaming.hello?.auth ?? null)
     ) {
-      schemaGeneration = nextGeneration;
+      setConnection((value) => value + 1);
+    } else if (nextGeneration !== schemaGeneration) {
       setRetry((value) => value + 1);
     }
+    schemaGeneration = nextGeneration;
     if (
       initial ||
       identityChanged ||
@@ -389,6 +398,7 @@ export function createAgentMemory(
   function setEnabled(enabled: boolean) {
     if (
       !showSwitch() ||
+      isPending(schema()) ||
       !canCallDreamingMethod(dreaming, "config.patch", "operator.admin") ||
       dreaming.dreamingModeSaving ||
       toggleRequest?.pending ||
@@ -529,7 +539,8 @@ export function createAgentMemory(
     const dreamingStatus = configuredDreaming.engineOff ? null : dreaming.dreamingStatus;
     // Defaults apply to an accepted config, not an unavailable or stale snapshot.
     const dreamingOn =
-      dreamingStatus?.enabled ?? (configObject !== null && configuredDreaming.enabled);
+      dreamingStatus?.enabled ??
+      (currentSavedConfig(configState) !== null && configuredDreaming.enabled);
     const loading =
       (dreaming.resourceReads.dreamingStatus?.pending ?? false) || dreaming.dreamingModeSaving;
     const canUpdateConfig = canCallDreamingMethod(dreaming, "config.patch", "operator.admin");

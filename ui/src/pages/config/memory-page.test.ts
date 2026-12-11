@@ -356,7 +356,18 @@ it("keeps Dreams empty when no configured agent is available", async () => {
   expect(element.textContent).not.toContain("Schedule (cron)");
 });
 
+it("waits for saved Dreaming settings or live status before showing it as on", async () => {
+  const { element, context } = createPage({ routeData: memoryTabRoute("dreams") }, false);
+  context.runtimeConfig.state.bootstrapConfig = { plugins: { slots: { memory: "memory-core" } } };
+  mountMemoryPage(element);
+  await waitForSolid(() =>
+    expect(element.querySelector<HTMLInputElement>("[role='switch']")?.checked).toBe(false),
+  );
+});
+
 it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
+  const diary = deferred<{ found: false }>();
+  let holdDiary = false;
   const saved = { plugins: { slots: { memory: "knowledge" } } };
   const { element, context, publishPluginGeneration, setPhase } = createPage(
     {
@@ -366,7 +377,9 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
       settingsRequest: async (method) =>
         method === "doctor.memory.status"
           ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
-          : {},
+          : method === "doctor.memory.dreamDiary" && holdDiary
+            ? diary.promise
+            : {},
     },
     false,
   );
@@ -403,9 +416,15 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   });
   toggle.click();
   await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const recheck = deferred<Awaited<ReturnType<typeof context.runtimeConfig.lookupSchemaPath>>>();
+  lookup.mockImplementationOnce(() => recheck.promise);
+  const reads = lookup.mock.calls.length;
   publishPluginGeneration(2);
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(reads));
+  expect(element.querySelector("[role='switch']")).toBe(toggle);
+  recheck.resolve({ schema: { additionalProperties: false }, children: [{ key: "dreaming" }] });
   await waitForSolid(() => {
-    expect(element.querySelector("[role='switch']")).not.toBeNull();
+    expect(element.querySelector("[role='switch']")).toBe(toggle);
     expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
   });
   vi.mocked(context.runtimeConfig.lookupSchemaPath).mockRejectedValueOnce(
@@ -422,8 +441,13 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
   expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
   const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
+  holdDiary = true;
   refresh.focus();
   refresh.click();
+  await waitForSolid(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+  expect(refresh.disabled).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  diary.resolve({ found: false });
   await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
   expect(document.activeElement).toBe(refresh);
 });
