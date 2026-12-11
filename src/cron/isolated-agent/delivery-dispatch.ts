@@ -336,7 +336,6 @@ export async function dispatchCronDelivery(
       record("not-delivered", stale);
       return finish({ kind: "suppressed" });
     }
-    let mayHaveReachedRecipient = false;
     try {
       const { sendCronAnnouncePayloadStrict } = await notification.load();
       const sessionGeneration = resolveDirectCronDeliveryGeneration(params);
@@ -381,9 +380,7 @@ export async function dispatchCronDelivery(
           deliveryAttemptFence: params.deliveryAttemptFence,
         },
         onDeliveryReceipt: (receipt) => deliveryReceipts.push(receipt),
-        onDeliveryState: (status) => {
-          mayHaveReachedRecipient = status !== "not-delivered";
-        },
+        onDeliveryState: record,
       });
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
@@ -402,10 +399,16 @@ export async function dispatchCronDelivery(
         sent.status === "suppressed" ? sent.skipReason : undefined,
       );
     } catch (error) {
-      record(
-        mayHaveReachedRecipient ? "unknown" : "not-delivered",
-        normalizeCronRunErrorText(error),
-      );
+      if (state.status === "delivered") {
+        diagnostics = mergeCronRunDiagnostics(
+          diagnostics,
+          createCronRunDiagnosticsFromError("delivery", normalizeCronRunErrorText(error), {
+            severity: "warn",
+          }),
+        );
+      } else {
+        record(state.status, normalizeCronRunErrorText(error));
+      }
       await logCronDeliveryWarn(
         "[cron:" + params.job.id + "] notification failed: " + formatErrorMessage(error),
       );
