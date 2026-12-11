@@ -471,6 +471,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
       children: completionRows,
       pendingMembers,
+      requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,
       requesterOrigin: directOrigin,
     });
