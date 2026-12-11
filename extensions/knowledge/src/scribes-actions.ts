@@ -144,9 +144,6 @@ async function declareScribe(
         ...definition,
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
-        // An explicit cap records the administrator's authority for a built-in scribe's tools,
-        // channel reads included; a supplied scribe is held to the exact tools its run message
-        // and recipe name, and a saved or newly approved cap replaces either.
         payload: {
           ...(scribe.supplied
             ? { toolsAllow: [...scribe.supplied.tools], toolsAllowExact: true }
@@ -352,13 +349,6 @@ export function needsUpdate(snapshot: ScribeSnapshot) {
   );
 }
 
-/**
- * Bring the scribe's automation up to date: an administrator's automation in its conversation,
- * each run in a fresh session, with `runMessage` (the job's own message by default, an unedited
- * earlier one becoming the current one), or moved to `schedule` with the run message that
- * schedule takes. A disabled automation stays disabled, and its saved tool cap stays unless
- * `toolsAllow` replaces it.
- */
 export async function updateScribe(
   host: ScribeHost,
   snapshot: ScribeSnapshot,

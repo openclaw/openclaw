@@ -110,10 +110,6 @@ export function messageDiff(before: string, after: string) {
   return diff;
 }
 
-/**
- * The notice for a run message or tool cap that differs from what this version generates: the
- * saved ones are kept until the owner replaces them with the new ones.
- */
 export function updateNotice(
   ui: Page,
   snapshot: ScribeSnapshot,

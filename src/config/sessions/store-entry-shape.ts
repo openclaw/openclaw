@@ -1,10 +1,11 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeSessionColorValue,
   normalizeSessionIconValue,
 } from "../../../packages/gateway-protocol/src/session-agent-status.js";
+import { exactToolAllowlist } from "../../agents/tool-policy-shared.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
 import { hasLegacySessionEntryState } from "./session-entry-state-format.js";
 import { assertSupportedSessionStoreEntry } from "./supported-session-store.js";
@@ -61,6 +62,18 @@ export function projectCanonicalSessionEntryShape(
     participantCount: _projectedParticipantCount,
     ...canonicalValue
   } = value;
+  const marker = canonicalValue.cronRunContinuation;
+  if (isRecord(marker) && isRecord(marker.exact)) {
+    const { toolsAllow } = marker.exact;
+    if (!isStringArray(toolsAllow)) {
+      throw new Error("Invalid exact tool list on stored cron continuation");
+    }
+    canonicalValue.cronRunContinuation = {
+      ...marker.exact,
+      lifecycleRevision: marker.lifecycleRevision,
+      toolsAllow: exactToolAllowlist(toolsAllow),
+    };
+  }
   // Keep only the cycle for startup's upgrade bridge; never restore execution snapshots.
   // Remove once stable includes the graceful-restart redesign (#185730).
   const recovery = canonicalValue.mainRestartRecovery;

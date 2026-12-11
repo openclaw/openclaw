@@ -245,6 +245,15 @@ it.each([
   );
 });
 
+it("requires a new tool list to declare an exact job as a system event", () => {
+  const current = fixtureJob({
+    payload: agentPayload({ toolsAllow: ["write"], toolsAllowExact: true }),
+  });
+  expect(() => applyDeclarativeJobSpec(current, input(), convergence)).toThrow(
+    'payload.kind="systemEvent" requires toolsAllow',
+  );
+});
+
 it("adopts explicit authority when a declaration becomes tool-bearing", () => {
   const current = fixtureJob();
   applyDeclarativeJobSpec(current, input({ trigger: { script: "return true" } }), {

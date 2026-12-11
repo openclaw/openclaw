@@ -1,6 +1,7 @@
 // Run session state tests cover persisted session state for isolated cron agents.
 import crypto from "node:crypto";
 import path from "node:path";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -18,6 +19,7 @@ import {
 } from "../../config/sessions/session-mcp-store-admission.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -398,7 +400,7 @@ describe("createPersistCronSessionEntry", () => {
       ),
       lifecycleRevision,
     } as MutableCronSession;
-    const toolsAllow = ["image_generate", "exec", "write"];
+    const toolsAllow = ["image_generate", "exec", "write", "@exact"];
     const continuation = createCronRunContinuationSession({
       cronSession,
       runSessionKey,
@@ -463,7 +465,7 @@ describe("createPersistCronSessionEntry", () => {
       cronRunContinuation: {
         lifecycleRevision,
         phase: "running",
-        toolsAllow: ["image_generate", "write"],
+        toolsAllow: ["image_generate", "write", "@exact"],
         toolsAllowIsDefault: true,
       },
     });
@@ -507,7 +509,17 @@ describe("createPersistCronSessionEntry", () => {
     expect(persisted?.cronRunContinuation).toMatchObject({
       phase: "ready",
       basePersisted: true,
+      toolsAllow: ["image_generate", "write", "@exact"],
     });
+    const target = resolveSqliteTargetFromSessionStorePath(storePath);
+    using db = openNodeSqliteDatabase(target.path, { readOnly: true });
+    const stored = db
+      .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
+      .get(runSessionKey);
+    const marker = safeParseJsonRecord(String(stored?.entry_json))?.cronRunContinuation;
+    expect(marker).toMatchObject({ lifecycleRevision });
+    expect(marker).not.toHaveProperty("phase", "ready");
+    expect(marker).not.toHaveProperty("toolsAllow");
     cronSession.sessionEntry.model = "newer-owner-model";
     await expect(continuation.sync()).rejects.toBeInstanceOf(CronSessionLifecycleClaimError);
     expect(read()?.model).toBe("claude-opus-4-8");

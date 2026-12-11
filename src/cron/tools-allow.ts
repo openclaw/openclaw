@@ -34,10 +34,7 @@ export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
  * tools the creator had. Such an agent turn runs like a `*` job, with its owner
  * conversation's tools. Condition triggers keep their list (scripts reach MCP only
  * through named servers), as do jobs without a valid owner policy or whose Codex app
- * authority is bound to the captured list. An exact cap resolves first, to its concrete
- * names only, and carries its match mode as an entry in the list, so every copy, intersection
- * and queued handoff keeps matching those names literally, with no wildcard, group, plugin,
- * alias or compatibility expansion.
+ * authority is bound to the captured list.
  */
 export function resolveCronRunToolsAllow(
   job: Pick<

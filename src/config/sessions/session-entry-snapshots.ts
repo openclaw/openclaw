@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, type InsertObject } from "kysely";
+import { exactToolAllowlistNames, isExactToolAllowlist } from "../../agents/tool-policy-shared.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -65,6 +67,18 @@ export function splitSessionEntrySnapshots(
   snapshotsRemoved: boolean;
 } {
   const { sessionDiffBaseline, skillsSnapshot, systemPromptReport, ...hot } = entry;
+  const marker = hot.cronRunContinuation;
+  if (
+    isRecord(marker) &&
+    Array.isArray(marker.toolsAllow) &&
+    isExactToolAllowlist(marker.toolsAllow)
+  ) {
+    const { lifecycleRevision, toolsAllow, ...continuation } = marker;
+    hot.cronRunContinuation = {
+      lifecycleRevision,
+      exact: { ...continuation, toolsAllow: exactToolAllowlistNames(toolsAllow) },
+    };
+  }
   const values = { sessionDiffBaseline, skillsSnapshot, systemPromptReport };
   const previous = mode === "complete" ? undefined : mode;
   const snapshotsChanged =
