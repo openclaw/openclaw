@@ -6,8 +6,11 @@ import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-s
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { parseByteSize } from "../cli/parse-bytes.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
 import { parseBooleanValue } from "../utils/boolean.js";
 import { safeJsonStringify } from "../utils/safe-json.js";
@@ -36,6 +39,8 @@ type TrajectoryRuntimeInit = {
   modelApi?: string | null;
   workspaceDir?: string;
 };
+
+let warnedSharedArchiveStore = false;
 
 const TRAJECTORY_RUNTIME_DATA_ARRAY_MAX_ITEMS = 64;
 const TRAJECTORY_RUNTIME_DATA_OBJECT_MAX_KEYS = 64;
@@ -433,12 +438,30 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
     1,
     Math.floor(params.maxRuntimeFileBytes ?? TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES),
   );
-  const maintenance = (params.cfg ?? getRuntimeConfigSnapshot())?.session?.maintenance;
+  const sessionConfig = (params.cfg ?? getRuntimeConfigSnapshot())?.session;
+  const maintenance = sessionConfig?.maintenance;
   const trajectoryMaxBytes = maintenance?.trajectoryMaxBytes;
+  let trajectoryArchiveGuard = maintenance?.trajectoryArchiveGuard;
+  if (
+    trajectoryArchiveGuard &&
+    sessionConfig?.store &&
+    !sessionConfig.store.includes("{agentId}")
+  ) {
+    const storePath = resolveSessionStorePathCore(sessionConfig.store, { env });
+    if (resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).shared) {
+      trajectoryArchiveGuard = false;
+      if (!warnedSharedArchiveStore) {
+        warnedSharedArchiveStore = true;
+        createSubsystemLogger("trajectory").warn(
+          "Trajectory archive guard requires per-agent SQLite stores. The shared store keeps ordinary trajectory retention.",
+        );
+      }
+    }
+  }
   const sink = await createSqliteTrajectoryRuntimeSink({
     env,
     maxRuntimeFileBytes,
-    trajectoryArchiveGuard: maintenance?.trajectoryArchiveGuard,
+    trajectoryArchiveGuard,
     maxGlobalRuntimeBytes:
       trajectoryMaxBytes === undefined ? undefined : parseByteSize(String(trajectoryMaxBytes)),
     sessionFile: params.sessionFile,

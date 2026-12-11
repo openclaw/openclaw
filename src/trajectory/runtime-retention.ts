@@ -173,7 +173,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
           if (index === MAX_ARCHIVE_BATCHES_PER_SWEEP - 1) {
             state.retryAt = Date.now() + CONFLICT_RETRY_MS;
           }
-          await nextTurn(undefined, { signal: controller.signal });
+          await pause(DELETE_BATCH_PAUSE_MS, undefined, { signal: controller.signal });
         }
       }
       const sweepId = await execute((worker) =>

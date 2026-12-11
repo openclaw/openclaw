@@ -103,6 +103,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Per-agent physical disk budget covering SQLite main/WAL and counted session-directory artifacts (for example `500mb`). Defaults to `10gb`; protected data can keep usage above the target. When exceeded, warn mode reports pressure and enforce mode removes old reset/delete artifacts, unreferenced history, then cap-created archives. Manual, age-retention, app-session, recovery, and legacy archives remain protected. Set `false`, `0`, or `"0"` to disable.',
   "session.maintenance.highWaterBytes":
     "Target size after disk-budget cleanup (high-water mark). Defaults to 80% of maxDiskBytes; set explicitly for tighter reclaim behavior on constrained disks. A value that resolves to zero falls back to the default; negative values are invalid. Disable the budget with maxDiskBytes instead.",
+  "session.maintenance.trajectoryArchiveGuard":
+    "Keep SQLite trajectory runs until an owner acknowledges upload of their archive. When enabled, missing acknowledgments can allow the per-agent budget and per-session window to grow; monitor archive lag and free disk space. Explicit session deletion is not guarded.",
   "session.maintenance.trajectoryMaxBytes":
     "Per-agent retention budget for logical, uncompressed trajectory event bytes (default 512 MiB). Set a positive byte count or a size like `2gb`. This does not limit physical disk usage or change the 14-day trajectory age limit.",
   cron: "Global scheduler settings for stored automations, run concurrency, delivery fallback, and run-session retention. Keep defaults unless you are scaling automation volume or integrating external webhook receivers.",

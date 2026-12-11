@@ -97,7 +97,8 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
   );
   let retainedBytes = 0;
   let expiredThroughIndex = -1;
-  const guard = input.trajectoryArchiveGuard === true;
+  const postgres = isPostgresSqlConnection(sourceDatabase.db);
+  const guard = !postgres && input.trajectoryArchiveGuard === true;
   for (const [index, row] of rows.toReversed().entries()) {
     const rowBytes = (row.event_utf8_bytes ?? Buffer.byteLength(row.event_json, "utf8")) + 1;
     if (!guard && !(retainedBytes + rowBytes <= maxRuntimeBytes)) {
@@ -105,10 +106,6 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
       break;
     }
     retainedBytes += rowBytes;
-  }
-  const postgres = isPostgresSqlConnection(sourceDatabase.db);
-  if (guard && postgres) {
-    throw new Error("Trajectory archive guard requires SQLite; disable it for PostgreSQL agents.");
   }
   const trackArchive =
     !postgres &&

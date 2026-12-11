@@ -1,12 +1,9 @@
+import { setTimeout as pause } from "node:timers/promises";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  resolveSqliteReadScope,
-  toDatabaseOptions,
-} from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { createSessionWorkerExecutionSource } from "../../config/sessions/session-worker-execution-source.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { resolveTrajectoryArchiveDatabase } from "../../trajectory/runtime-archive-scope.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
@@ -56,8 +53,7 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
     );
     try {
       authority.assertPreparationCurrent();
-      const storePath = resolveSessionStorePathCore(config.session?.store, { agentId });
-      const database = toDatabaseOptions(resolveSqliteReadScope({ agentId, storePath }));
+      const database = resolveTrajectoryArchiveDatabase(config.session?.store, agentId);
       const execution = await captureOpenClawAgentDatabaseExecutionAsync(database);
       try {
         const now = Date.now();
@@ -69,7 +65,10 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
             ),
           );
         } else {
-          for (let batch = 0; batch < 16; batch++) {
+          for (let batch = 0; batch < 128; batch++) {
+            if (batch > 0) {
+              await pause(20, undefined, { signal: request.signal });
+            }
             result = await runOpenClawAgentWorkerWrite(database, () =>
               execution.runExisting(source, (worker) =>
                 worker.execute({ type: "trajectory.archive.advance", input: { now } }),

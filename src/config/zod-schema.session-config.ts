@@ -88,6 +88,7 @@ export const SessionSchema = z
         maxDiskBytes: z.union([z.string(), z.number(), z.literal(false)]).optional(),
         highWaterBytes: z.union([z.string(), z.number()]).optional(),
         trajectoryMaxBytes: z.union([z.string(), z.number()]).optional(),
+        trajectoryArchiveGuard: z.boolean().optional(),
       })
       .superRefine((val, ctx) => {
         for (const key of ["maxDiskBytes", "highWaterBytes", "trajectoryMaxBytes"] as const) {

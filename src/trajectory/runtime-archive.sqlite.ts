@@ -59,18 +59,19 @@ export function recordTrajectoryArchiveActivity(
       .onConflict((conflict) =>
         conflict
           .columns(["session_id", "run_id"])
-          .doUpdateSet(({ ref, case: when }) => ({
+          .doUpdateSet((eb) => ({
             ...changes,
             completed_at:
               completedAt !== null || type === "session.started"
                 ? completedAt
-                : ref("trajectory_archive_runs.completed_at"),
+                : eb.ref("trajectory_archive_runs.completed_at"),
             ready_at:
               completedAt !== null
                 ? changes.ready_at
                 : type === "session.started"
                   ? null
-                  : when()
+                  : eb
+                      .case()
                       .when("trajectory_archive_runs.completed_at", "is not", null)
                       .then(changes.ready_at)
                       .else(null)

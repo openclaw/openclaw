@@ -1,5 +1,8 @@
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import { afterAll, expect, it, vi } from "vitest";
+import { exportTrajectoriesCommand } from "../commands/export-trajectories.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
@@ -198,7 +201,7 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   const completed = event("a", "worker-run", "session.ended", Date.now() - delay - 1000);
   appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [completed]);
   const config = {
-    agents: { list: [{ id: "main" }] },
+    agents: { entries: { main: {} } },
     session: { store: storePath, maintenance: { trajectoryArchiveGuard: true } },
   };
   const context = sessionSharingTestContext(vi.fn(), config);
@@ -231,6 +234,24 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   ]);
   const loaded = await readTrajectoryArchiveRun({ ...options, cursor: 1 });
   expect(loaded?.lines).toEqual([JSON.stringify(completed)]);
+  const archiveDir = dirs.make();
+  const configPath = path.join(archiveDir, "openclaw.json");
+  await writeFile(configPath, JSON.stringify(config));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  const log = vi.fn<(value: string) => void>();
+  try {
+    await exportTrajectoriesCommand(
+      { agent: "main", outputDir: path.join(archiveDir, "archives"), raw: true, json: true },
+      { log, error: vi.fn(), exit: vi.fn() },
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const exported = JSON.parse(log.mock.calls[0][0]);
+  expect(exported).toMatchObject({ nextCursor: 1, exportedRuns: 1 });
+  expect(zstdDecompressSync(await readFile(exported.artifacts[0].dataPath)).toString()).toBe(
+    JSON.stringify(completed) + "\n",
+  );
   expect(await call("ack", { agentId: "main", cursor: 1 }, AbortSignal.abort())).toEqual([
     false,
     undefined,
