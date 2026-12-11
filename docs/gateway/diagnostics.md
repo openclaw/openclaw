@@ -597,7 +597,8 @@ recorded in the warning before capture. No configuration switch is needed. It
 writes `<state>/diagnostics/heap-<timestamp>.heapsnapshot` with owner-only file
 permissions and returns `path`, `sizeBytes`, `heapUsedBefore`, `heapUsedAfter`
 (bytes), and `elapsedMs` (native capture wall time). Snapshot contents never travel
-over the WebSocket or enter the diagnostics export. Worker isolates are excluded.
+over the WebSocket or enter the diagnostics export. Without `threadId`, worker
+isolates are excluded; see [Worker heap snapshot](#worker-heap-snapshot).
 
 **Take snapshots in a quiet window.** A 3 GB heap snapshot can block the main
 thread for tens of seconds. V8 may need roughly twice the heap's memory while
@@ -615,6 +616,39 @@ tracking costs. Bun uses the native snapshot API without opening a heap-sampling
 inspector session.
 Failed captures remove partial files when possible; `cleanupFailed`
 reports whether profiler cleanup or file removal failed.
+
+### Worker heap snapshot
+
+To attribute worker heap growth, pass the `threadId` of one direct worker. Read
+the IDs from `workerHeaps[].threadId` or `workerMemoryMissing[].threadId` in the
+latest memory sample
+(`openclaw gateway stability --type diagnostic.memory.sample --limit 1 --json`):
+
+```bash
+openclaw gateway call diagnostics.heapSnapshot --params '{"threadId":7,"reason":"catalog worker growth"}' --timeout 180000 --json
+```
+
+The worker's isolate pauses while it serializes its heap; the Gateway main thread
+keeps serving requests and only writes the received chunks to disk. The file goes
+to the same `<state>/diagnostics/heap-<timestamp>.heapsnapshot` path with the
+same permissions, `operator.admin` scope, 6 GiB heap guard (checked against the
+worker's heap), overlap refusal, and 60-second cooldown, which main and worker
+snapshots share. The result adds `threadId` and the worker's `script` label, and
+`heapUsedBefore` and `heapUsedAfter` describe the worker's heap. Unlike a
+main-isolate snapshot, a worker capture stops when the request is cancelled or
+the connection closes, and stops with `capture-failed` if the worker exits
+mid-capture; partial files are removed.
+
+Only live direct workers in the Gateway's worker registry can be captured. The
+RPC refuses other IDs with an `UNAVAILABLE` reason:
+
+- `worker-not-found`: no live direct worker has that ID. This covers unknown and
+  exited workers and workers that another worker started (nested workers).
+- `worker-retiring`: the worker's owner has started retiring it.
+- `unsupported`: the ID belongs to a supervised native resource worker, which
+  has no snapshot API.
+
+Worker snapshots work on Node and OpenClaw's Bun runtime.
 
 Snapshots are **unredacted** and can contain credentials, prompts, and private
 messages. Keep them on the host, review any transfer separately, and delete them
@@ -895,7 +929,8 @@ including its heap, measured heap limit, and external memory. Task workers also 
 bytes from inside their isolate; ArrayBuffers are already included in external
 memory, so do not add those values together. Other direct workers use native heap
 statistics and leave ArrayBuffer bytes unavailable. Nested workers are outside
-the parent registry's coverage.
+the parent registry's coverage. To see what fills one direct worker's heap, take a
+[worker heap snapshot](#worker-heap-snapshot) with its `threadId`.
 
 Worker script labels come from the runtime entrypoint manifest. Source and sealed
 entrypoints use their canonical built names; unknown dependency workers and eval
