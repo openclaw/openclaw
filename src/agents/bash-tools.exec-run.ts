@@ -551,6 +551,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             pty: params.pty === true && !sandbox,
             safeBins,
             safeBinProfiles,
+            config: defaults?.config,
+            skillScope: defaults?.skillScope,
             scopeKey: defaults?.scopeKey,
             approvalFollowupText: defaults?.approvalFollowupText,
             approvalFollowup: defaults?.approvalFollowup,
