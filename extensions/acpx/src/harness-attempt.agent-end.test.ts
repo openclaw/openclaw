@@ -975,6 +975,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1:contained",
       agentCommand: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
       cwd: "/contained/cwd",
+      bridgeSession: expect.objectContaining({ contained: true }),
     });
     expect(toolsMock.open).toHaveBeenCalledWith({
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
@@ -1010,6 +1011,72 @@ describe("runAcpHarnessAttempt contained turns", () => {
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1",
       agentCommand: ["agy", "acp"],
     });
+  });
+});
+
+describe("runAcpHarnessAttempt thinking level", () => {
+  function effortRuntime(values?: string[]) {
+    const effort = (currentValue: string) => ({
+      configOptions: values
+        ? [
+            {
+              id: "effort",
+              category: "thought_level",
+              type: "select",
+              currentValue,
+              options: values.map((value) => ({ value })),
+            },
+          ]
+        : [],
+    });
+    return Object.assign(makeRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model" },
+        details: effort("low"),
+      })),
+      setConfigOption: vi.fn(async ({ value }: { value: string }) => effort(value)),
+    });
+  }
+
+  it("applies the requested level on any agent that advertises thought_level", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime(["low", "high"]);
+    const result = await runAttempt(makeInput({ requestedThinkLevel: "high" }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "effort", value: "high" }),
+    );
+  });
+
+  it.each([
+    ["a level the agent does not list", ["low"], "Choose one of: low."],
+    ["a listed level the session no longer offers", undefined, "Choose a supported"],
+  ])("fails visibly on %s", async (_label, values, choices) => {
+    const runtime = effortRuntime(values);
+    const result = await runAttempt(
+      makeInput({
+        requestedThinkLevel: "high",
+        model: {
+          api: "acp",
+          id: "test-model",
+          compat: { thinkingLevels: ["high"], defaultThinkingLevel: "high" },
+        },
+      }),
+      runtime,
+    );
+    assert.ok(result.terminal.kind === "failed");
+    expect(String(result.terminal.error)).toContain(
+      `does not offer thinking level high for this model. ${choices}`,
+    );
+    expect(streamMock.consume).not.toHaveBeenCalled();
+  });
+
+  it("runs a configured level unchanged on a model without thinking control", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime();
+    const result = await runAttempt(makeInput({ requestedThinkLevel: "medium" }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).not.toHaveBeenCalled();
   });
 });
 
@@ -1125,8 +1192,201 @@ it.each([
     );
     const result = await runAttempt(makeInput({ authoredContextTokenCap: cap }));
     expect([result.contextTokens, result.contextTokensSource]).toEqual([contextTokens, source]);
+    expect(result.attemptUsage).toBeUndefined();
   },
 );
+
+describe("runAcpHarnessAttempt context budget", () => {
+  const earlier: AgentMessage = { role: "user", content: "Earlier", timestamp: 1 };
+  const continuing = (
+    used: number,
+    lastRequestId = "previous-user:acp:done",
+    availableCommands = [{ name: "compact" }],
+  ) => {
+    const answer = {
+      role: "assistant",
+      idempotencyKey: `${lastRequestId.split(":acp-compact:")[0]}:acp:assistant`,
+      content: [],
+      usage: { contextUsage: { state: "available", promptTokens: used, totalTokens: used } },
+    } as unknown as AgentMessage;
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => [
+        { type: "message", id: "previous-user", message: earlier },
+        { type: "message", id: "previous-answer", message: answer },
+      ],
+      buildSessionContext: () => ({ messages: [earlier, answer] }),
+    });
+    return Object.assign(makeRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model" },
+        lastRequestId,
+        availableCommands,
+      })),
+    });
+  };
+  const sentTexts = () =>
+    streamMock.consume.mock.calls.map((call) => (call[0] as { turn: { text: string } }).turn.text);
+
+  it.each([
+    ["at 85% of a large budget", 1_000_000, 860_000, "hello"],
+    ["when the new prompt carries it over", 100_000, 70_000, "x".repeat(60_000)],
+  ])("sends the agent's own /compact before the prompt %s", async (_case, budget, used, prompt) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(
+      makeInput({ contextTokenBudget: budget, prompt, timeoutMs: 5_001 }),
+      continuing(used),
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(sentTexts()[0]).toBe("/compact");
+    expect(sentTexts()[1]).toContain(prompt);
+  });
+
+  it.each([
+    ["under the budget", 70_000, "previous-user:acp:done", [{ name: "compact" }]],
+    ["right after a compaction", 90_000, "previous-user:acp-compact:x", [{ name: "compact" }]],
+    ["for an agent without a compact command", 90_000, "previous-user:acp:done", []],
+  ])("does not compact %s", async (_case, used, lastId, commands) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    await runAttempt(
+      makeInput({ contextTokenBudget: 100_000 }),
+      continuing(used, lastId, commands),
+    );
+    expect(sentTexts()).toHaveLength(1);
+    expect(sentTexts()[0]).not.toBe("/compact");
+  });
+
+  it("owns liveness through a long silent compaction before the prompt", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const owned: Array<[string, boolean, boolean]> = [];
+    let handle: { ownsLiveness?: () => boolean; isCompacting?: () => boolean } | undefined;
+    const record = (label: string) =>
+      owned.push([label, handle?.ownsLiveness?.() === true, handle?.isCompacting?.() === true]);
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      return undefined as never;
+    });
+    streamMock.consume
+      .mockImplementationOnce(async () => {
+        record("compacting");
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        record("compaction silent for 10 minutes");
+        return { sawOutput: false, terminalStatus: "completed" };
+      })
+      .mockImplementationOnce(
+        async (params: { onPromptStarted: (params: { authoritative: boolean }) => void }) => {
+          record("before the prompt");
+          params.onPromptStarted({ authoritative: true });
+          record("prompt started");
+          return { sawOutput: false, terminalStatus: "completed" };
+        },
+      );
+    const result = await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(90_000));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(owned).toEqual([
+      ["compacting", true, true],
+      ["compaction silent for 10 minutes", true, true],
+      ["before the prompt", false, false],
+      ["prompt started", true, false],
+    ]);
+  });
+
+  it("still answers the prompt when the compaction fails", async () => {
+    streamMock.consume
+      .mockRejectedValueOnce(new Error("compact exploded"))
+      .mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(90_000));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(sentTexts()).toHaveLength(2);
+  });
+});
+
+it("reports live context occupancy from usage_update without fabricating billing counts", async () => {
+  streamMock.consume.mockImplementation(
+    async (params: { onEvent?: (event: AcpRuntimeEvent) => void }) => {
+      params.onEvent?.({
+        type: "status",
+        text: "usage updated",
+        tag: "usage_update",
+        used: 0,
+        size: 1_048_576,
+      });
+      params.onEvent?.({
+        type: "status",
+        text: "usage updated",
+        tag: "usage_update",
+        used: 42_500,
+        size: 1_048_576,
+      });
+      params.onEvent?.({
+        type: "status",
+        text: "usage updated",
+        tag: "usage_update",
+        used: -5,
+        size: 1_048_576,
+      });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  const result = await runAttempt(makeInput());
+  const expected = { state: "available", promptTokens: 42_500, totalTokens: 42_500 };
+  expect(result.attemptUsage).toEqual({ contextUsage: expected });
+  expect(
+    (result.lastAssistant as { usage?: { contextUsage?: unknown } } | undefined)?.usage
+      ?.contextUsage,
+  ).toEqual(expected);
+});
+
+it("forwards matched per-request usage and reasoning tokens into attemptUsage", async () => {
+  let turnRequestId = "";
+  streamMock.consume.mockImplementation(
+    async (params: { turn: { requestId: string }; onEvent?: (event: AcpRuntimeEvent) => void }) => {
+      turnRequestId = params.turn.requestId;
+      params.onEvent?.({
+        type: "status",
+        text: "usage updated",
+        tag: "usage_update",
+        used: 25_750,
+        size: 1_048_576,
+      });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  const runtime = makeRuntime();
+  vi.mocked(runtime.getStatus).mockImplementation(async () =>
+    turnRequestId
+      ? {
+          models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+          usage: {
+            perRequest: {
+              [turnRequestId]: {
+                inputTokens: 1_200,
+                outputTokens: 150,
+                cachedReadTokens: 24_000,
+                cachedWriteTokens: 400,
+                thoughtTokens: 320,
+              },
+            },
+          },
+        }
+      : { models: { currentModelId: "test-model", availableModelIds: ["test-model"] } },
+  );
+  const result = await runAttempt(makeInput(), runtime);
+  expect(result.attemptUsage).toEqual({
+    input: 1_200,
+    output: 150,
+    cacheRead: 24_000,
+    cacheWrite: 400,
+    total: 25_750,
+    reasoningTokens: 320,
+    contextUsage: { state: "available", promptTokens: 25_750, totalTokens: 25_750 },
+  });
+  expect(
+    (result.lastAssistant as { usage?: { totalTokens?: number } } | undefined)?.usage?.totalTokens,
+  ).toBe(25_750);
+});
 
 describe("runAcpHarnessAttempt Antigravity account verification", () => {
   it("fails the turn instead of replying with Google's verification notice", async () => {

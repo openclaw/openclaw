@@ -3658,6 +3658,7 @@ const workerModules = new Set([
   "src/skills/library/import.kernel.ts", // Upload commands execute only in the shared-state writer.
   "src/skills/library/read.kernel.ts", // Only openclaw-state-read-operation-registry.ts imports this worker operation table.
   "src/skills/library/service.kernel.ts", // Library catalog and revision reads use the shared-state read registry.
+  "src/sessions/session-inbox.kernel.ts", // Producer write transactions and drain reads run inside shared-state workers only.
   "src/skills/workshop-changes/changes.kernel.ts", // changes.worker.ts owns append/list SQL through the shared-state registry.
   "src/skills/runtime/skill-usage.kernel.ts", // skill-usage.worker.ts owns read/record SQL; host imports are type-only.
   "src/config/sessions/tool-usage-read.worker.ts", // Only session-history-read-operation.worker.ts imports this module, for agent-tool-usage and agent-tool-usage-import reads.
@@ -3718,7 +3719,9 @@ const workerModules = new Set([
   "src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.ts",
   "src/config/sessions/session-accessor.sqlite-summary.ts", // Only session-transcript.worker.ts dispatches the summary kernel at runtime.
   "src/config/sessions/session-accessor.sqlite-transcript-binding.ts", // History worker transcript-binding reader only.
-  "src/config/sessions/session-cold-storage-selection.ts", // Archive-worker preparation and cold-mutation kernels only.
+  "src/config/sessions/session-cold-storage-detach-prepare.worker.ts", // The archive writer and transcript read snapshot share eligibility and chunk metadata reads.
+  "src/config/sessions/session-cold-storage-detach.worker.ts", // Only the archive worker commits detachment and verifies the cold payloads.
+  "src/config/sessions/session-cold-storage-selection.ts", // Archive worker selects cold work; transcript worker selects detachment preview candidates.
   "src/config/sessions/session-cold-storage-worker.ts", // Archive-worker cold-mutate dispatcher only.
   "src/config/sessions/session-cold-storage-read.worker.ts", // Transcript/history workers dispatch cold probes; verified-chunk reads stay in their read snapshots.
   "src/config/sessions/session-transcript-hydration.worker.ts", // Only session-transcript-hydration-read.worker.ts dispatches hydration; cold records stream inside that worker.

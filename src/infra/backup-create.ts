@@ -75,6 +75,7 @@ import { walkBackupTar } from "./backup-tar-walk.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
 import { safeStat } from "./path-existence.js";
+import { withSessionColdBackupCustody } from "./session-cold-backup-custody.js";
 import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
 import { isUpdateCapturePath } from "./update-capture-paths.js";
 
@@ -333,11 +334,13 @@ async function createBackupArchiveInScope(opts: BackupCreateOptions): Promise<Ba
   const plan = await resolveBackupPlanFromDisk(options);
   opts.onProgress?.({ stage: "plan", phase: "done" });
   const selection = plan.databaseSelection;
-  const capture = () =>
+  const captureArchive = () =>
     withBackupSqliteDiscoveryRetry(
       (requiredPaths) => createBackupArchiveAttempt(options, plan, requiredPaths),
       opts.log,
     );
+  const capture = () =>
+    opts.dryRun || onlyConfig ? captureArchive() : withSessionColdBackupCustody(captureArchive);
   if (opts.localCompanion) {
     if (
       onlyConfig ||

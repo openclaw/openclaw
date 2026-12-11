@@ -26,11 +26,13 @@ import {
   formatAgentInternalEventsForPrompt,
   type AgentInternalEvent,
 } from "../../internal-events.js";
+import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
+import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -424,10 +426,19 @@ async function runSubagentAnnounceFlowBound(
             startedAt: params.startedAt,
             endedAt: params.endedAt,
           });
+    const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
+    const leftoverCommands = childStatsAllowed
+      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      : undefined;
     const statsLine =
-      (await prepareChildSessionEffects()) && childSessionEffectsAllowed()
-        ? candidateStatsLine
-        : undefined;
+      [
+        childStatsAllowed ? candidateStatsLine : undefined,
+        leftoverCommands
+          ? wrapPromptDataBlock({ label: "Commands left behind", text: leftoverCommands })
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join("\n\n") || undefined;
     await withSubagentRequesterSource(
       targetRequesterSessionKey,
       targetRequesterAgentId,
