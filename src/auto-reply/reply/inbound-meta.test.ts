@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { SessionEntry, SessionGoalStatus } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { TemplateContext } from "../templating.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
@@ -20,7 +21,7 @@ import { prepareReplyConversation } from "./prompt-session-context.js";
 const EMPTY_CFG = {} as OpenClawConfig;
 
 vi.mock("../../infra/outbound/delivery-format-prompt.js", () => ({
-  buildDeliveryFormatPrompt: () => undefined,
+  buildDeliveryFormatPrompt: vi.fn(() => undefined),
 }));
 
 function parseInboundMetaPayload(text: string): Record<string, unknown> {
@@ -819,5 +820,72 @@ describe("buildInboundUserContext", () => {
     expect(text).not.toContain("/tmp/openclaw-secret-image-2.jpg");
     expect(text).not.toContain("private-token-1");
     expect(text).not.toContain("private-token-2");
+  });
+});
+
+function createExternalDeliverySessionEntry(): SessionEntry {
+  return {
+    sessionId: "session-stable-meta-session",
+    updatedAt: 1,
+    delivery: {
+      kind: "external",
+      route: { channel: "discord", target: { to: "123456" } },
+      context: { channel: "discord", to: "123456", accountId: "acct-discord" },
+      origin: { provider: "discord", surface: "discord", chatType: "group" },
+    },
+  } as SessionEntry;
+}
+
+describe("session-stable Message Context", () => {
+  it("keeps one meta block across arrival doors of the same conversation", () => {
+    const sessionEntry = createExternalDeliverySessionEntry();
+    const channelTurnCtx = {
+      Provider: "discord",
+      Surface: "discord",
+      OriginatingChannel: "discord",
+      ChatType: "group",
+      AccountId: "acct-discord",
+    } as TemplateContext;
+    const channelTurn = buildInboundMetaSystemPrompt(channelTurnCtx, EMPTY_CFG, { sessionEntry });
+    // A doorless internal delivery (sessions_send, CLI deliver, async wake) carries
+    // no conversation channel facts, and at most a webchat provider.
+    const internalTurnCtx = { Provider: "webchat" } as TemplateContext;
+    const internalTurn = buildInboundMetaSystemPrompt(internalTurnCtx, EMPTY_CFG, { sessionEntry });
+    expect(internalTurn).toBe(channelTurn);
+    expect(parseInboundMetaPayload(internalTurn)).toEqual({
+      schema: "openclaw.inbound_meta.v2",
+      account_id: "acct-discord",
+      channel: "discord",
+      provider: "discord",
+      surface: "discord",
+      chat_type: "group",
+    });
+  });
+
+  it("fills the persisted conversation channel instead of dropping it on doorless turns", () => {
+    const sessionEntry = createExternalDeliverySessionEntry();
+    const meta = buildInboundMetaSystemPrompt({} as TemplateContext, EMPTY_CFG, { sessionEntry });
+    const payload = parseInboundMetaPayload(meta);
+    expect(payload.channel).toBe("discord");
+    expect(payload.provider).toBe("discord");
+    expect(payload.surface).toBe("discord");
+    expect(payload.chat_type).toBe("group");
+    expect(payload.account_id).toBe("acct-discord");
+  });
+
+  it("resolves delivery formatting hints from the persisted conversation route", () => {
+    vi.mocked(buildDeliveryFormatPrompt).mockClear();
+    const sessionEntry = createExternalDeliverySessionEntry();
+    buildInboundMetaSystemPrompt({} as TemplateContext, EMPTY_CFG, { sessionEntry });
+    expect(vi.mocked(buildDeliveryFormatPrompt)).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "discord", accountId: "acct-discord" }),
+    );
+  });
+
+  it("still omits channelless sessions consistently when no source has channel facts", () => {
+    const withoutSession = buildInboundMetaSystemPrompt({} as TemplateContext, EMPTY_CFG);
+    const payload = parseInboundMetaPayload(withoutSession);
+    expect(payload).not.toHaveProperty("channel");
+    expect(payload).not.toHaveProperty("provider");
   });
 });

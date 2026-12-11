@@ -10,6 +10,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
 import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../../utils/delivery-context.read.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
 import type { GetReplyOptions, GroupHistorySnapshot } from "../get-reply-options.types.js";
@@ -308,24 +312,40 @@ function resolveInboundSourceModality(ctx: TemplateContext): string | undefined 
 export function buildInboundMetaSystemPrompt(
   ctx: TemplateContext,
   cfg: OpenClawConfig,
-  options?: { includeFormattingHints?: boolean },
+  options?: { includeFormattingHints?: boolean; sessionEntry?: SessionEntry },
 ): string {
-  const chatType = normalizeChatType(ctx.ChatType);
+  // The conversation facts persisted for this session keep the block byte-stable across
+  // arrival doors (channel message, sessions_send, CLI delivery, async wake), so the
+  // cached prompt prefix survives; the arrival door stays visible in user-role context.
+  const persistedDelivery = deliveryContextFromSession(options?.sessionEntry);
+  const persistedOrigin = sessionDeliveryOrigin(options?.sessionEntry);
+  const persistedChannel = normalizePromptMetadataString(
+    persistedDelivery?.channel ?? persistedOrigin?.provider,
+  );
+  const persistedAccountId = normalizePromptMetadataString(persistedDelivery?.accountId);
+  const persistedProvider = normalizePromptMetadataString(persistedOrigin?.provider);
+  const persistedSurface = normalizePromptMetadataString(persistedOrigin?.surface);
 
-  const channelValue = resolveInboundChannel(ctx);
+  const chatType = normalizeChatType(ctx.ChatType) ?? normalizeChatType(persistedOrigin?.chatType);
+
+  const channelValue = persistedChannel ?? resolveInboundChannel(ctx);
 
   const payload = {
     schema: "openclaw.inbound_meta.v2",
-    account_id: normalizePromptMetadataString(ctx.AccountId),
+    account_id: normalizePromptMetadataString(ctx.AccountId) ?? persistedAccountId,
     channel: channelValue,
-    provider: normalizePromptMetadataString(ctx.Provider),
-    surface: normalizePromptMetadataString(ctx.Surface),
+    provider: persistedProvider ?? normalizePromptMetadataString(ctx.Provider),
+    surface: persistedSurface ?? normalizePromptMetadataString(ctx.Surface),
     chat_type: chatType ?? "direct",
   };
   const deliveryFormat =
     options?.includeFormattingHints === false
       ? undefined
-      : buildDeliveryFormatPrompt({ cfg, channel: channelValue, accountId: ctx.AccountId });
+      : buildDeliveryFormatPrompt({
+          cfg,
+          channel: channelValue,
+          accountId: normalizePromptMetadataString(ctx.AccountId) ?? persistedAccountId,
+        });
 
   const messageContext = [
     "### Message Context",

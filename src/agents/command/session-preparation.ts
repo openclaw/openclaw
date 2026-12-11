@@ -298,7 +298,10 @@ export async function prepareEmbeddedSessionState(params: {
       }),
     });
     if (sourceContext) {
-      const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
+      const metadata = buildInboundMetaSystemPrompt(ctx, cfg, {
+        includeFormattingHints: false,
+        sessionEntry,
+      });
       conversationPrompt = [
         deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
         sourceContext,

@@ -244,7 +244,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const inboundMetaPrompt = buildInboundMetaSystemPrompt(
     isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
     cfg,
-    { includeFormattingHints: !useFastReplyRuntime },
+    { includeFormattingHints: !useFastReplyRuntime, sessionEntry },
   );
   const execOverridePromptHint = buildExecOverridePromptHint({
     execOverrides,
