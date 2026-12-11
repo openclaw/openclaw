@@ -510,7 +510,7 @@ it("protects old runs from rolling and global trim after enabling the guard on a
       .prepare(
         "INSERT INTO trajectory_runtime_events(session_id, seq, run_id, event_json, created_at) VALUES (?, 0, ?, ?, ?)",
       )
-      .run(old.sessionId, old.runId, JSON.stringify(old), Date.parse(old.ts));
+      .run(target.sessionId, old.runId ?? null, JSON.stringify(old), Date.parse(old.ts));
     setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
     recorder.recordEvent("current", { text: "x".repeat(440) });
     await recorder.flush();
@@ -536,7 +536,7 @@ it("does not delete from a global sweep planned before the guard reload", async 
       .prepare(
         "INSERT INTO trajectory_runtime_events(session_id, seq, run_id, event_json, created_at) VALUES (?, 0, ?, ?, ?)",
       )
-      .run(old.sessionId, old.runId, JSON.stringify(old), Date.parse(old.ts));
+      .run(history.sessionId, old.runId ?? null, JSON.stringify(old), Date.parse(old.ts));
     const recorder = await createRecorder(target);
     retention.beforeRead = async () => {
       retention.beforeRead = undefined;

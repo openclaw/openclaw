@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, assert, expect, it, vi } from "vitest";
 import { exportTrajectoriesCommand } from "../commands/export-trajectories.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
@@ -238,7 +238,7 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   const configPath = path.join(archiveDir, "openclaw.json");
   await writeFile(configPath, JSON.stringify(config));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-  const log = vi.fn<(value: string) => void>();
+  const log = vi.fn();
   try {
     await exportTrajectoriesCommand(
       { agent: "main", outputDir: path.join(archiveDir, "archives"), raw: true, json: true },
@@ -247,7 +247,9 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   } finally {
     vi.unstubAllEnvs();
   }
-  const exported = JSON.parse(log.mock.calls[0][0]);
+  const logged = log.mock.calls[0];
+  assert(logged);
+  const exported = JSON.parse(logged[0]);
   expect(exported).toMatchObject({ nextCursor: 1, exportedRuns: 1 });
   expect(zstdDecompressSync(await readFile(exported.artifacts[0].dataPath)).toString()).toBe(
     JSON.stringify(completed) + "\n",

@@ -123,7 +123,7 @@ export async function writeRuntimeArchiveArtifacts(
   if (!isValidAgentId(agentId) || agentId !== agentId.trim().toLowerCase()) {
     throw new Error("Invalid runtime trajectory archive agent ID.");
   }
-  if (!sessionId.trim() || sessionKey === "" || runId === "") {
+  if (!sessionId.trim() || sessionKey === "" || (runId !== null && !runId.length)) {
     throw new Error("Invalid runtime trajectory archive run identity.");
   }
   if (

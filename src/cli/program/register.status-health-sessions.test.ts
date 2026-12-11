@@ -52,6 +52,7 @@ vi.mock("../../commands/export-trajectory.js", () => {
   mocks.ownerLoaded();
   return { exportTrajectoryCommand: mocks.exportTrajectory };
 });
+// mock-isolation: Replace the bulk export command without loading storage.
 vi.mock("../../commands/export-trajectories.js", () => ({
   exportTrajectoriesCommand: mocks.exportTrajectories,
 }));

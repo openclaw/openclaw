@@ -1,4 +1,3 @@
-import { sql } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -93,6 +92,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
   }
   if (!state?.backfill_complete) {
     const after = state?.legacy_session_id;
+    const afterSeq = state?.legacy_seq;
     const rows = executeSqliteQuerySync(
       database,
       db
@@ -107,10 +107,12 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
           "event_codec",
           "event_utf8_bytes",
         ])
-        .$if(after != null, (query) =>
-          query.where(
-            sql<boolean>`(${sql.ref("session_id")}, ${sql.ref("seq")}) > (${after}, ${state!.legacy_seq})`,
-          ),
+        .$call((query) =>
+          after != null && afterSeq != null
+            ? query.where((eb) =>
+                eb(eb.refTuple("session_id", "seq"), ">", eb.tuple(after, afterSeq)),
+              )
+            : query,
         )
         .orderBy("session_id")
         .orderBy("seq")

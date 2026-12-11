@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { assert, beforeEach, expect, it, vi } from "vitest";
 import { exportTrajectoriesCommand } from "./export-trajectories.js";
 
 const io = vi.hoisted(() => ({
@@ -10,21 +10,26 @@ const io = vi.hoisted(() => ({
   log: vi.fn(),
 }));
 
+// mock-isolation: Keep the test independent of the host configuration.
 vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => ({}),
 }));
+// mock-isolation: Observe acknowledgment without dialing a Gateway.
 vi.mock("../gateway/call.js", () => ({
   callGateway: io.ack,
   isImplicitLocalGatewayTarget: io.isLocal,
 }));
+// mock-isolation: Do not resolve a real operator store in a command unit test.
 vi.mock("../config/sessions/session-accessor.sqlite-scope.js", () => ({
   resolveSqliteReadScope: ({ agentId }: { agentId: string }) => ({ agentId }),
   toDatabaseOptions: (scope: { agentId: string }) => scope,
 }));
+// mock-isolation: Model the archive reader without opening a database.
 vi.mock("../trajectory/runtime-archive-read.js", () => ({
   listTrajectoryArchiveRuns: io.list,
   readTrajectoryArchiveRun: io.read,
 }));
+// mock-isolation: Do not publish files in command unit tests.
 vi.mock("../trajectory/runtime-archive-artifacts.js", () => ({
   writeRuntimeArchiveArtifacts: io.write,
 }));
@@ -47,7 +52,9 @@ it("stops at the byte ceiling without reading or advancing past the next whole r
   await exportTrajectoriesCommand({ ...exportOptions, maxLogicalBytes: "150b" }, runtime);
   expect(io.read).toHaveBeenCalledExactlyOnceWith({ agentId: "main", cursor: 1 });
   expect(io.write).toHaveBeenCalledOnce();
-  expect(JSON.parse(io.log.mock.calls[0][0])).toMatchObject({
+  const log = io.log.mock.calls[0];
+  assert(log);
+  expect(JSON.parse(log[0])).toMatchObject({
     nextCursor: 1,
     logicalBytes: 100,
     exportedRuns: 1,
