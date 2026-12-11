@@ -39,8 +39,13 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
+        registerTool(factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) {
+          factories.set(
+            options.name,
+            typeof factory === "function"
+              ? factory
+              : (ctx) => factory.create({ ...ctx, assertInvocationCurrent() {} }),
+          );
         },
       },
     }).api,

@@ -102,6 +102,10 @@ it.each(["host", "sandbox"] as const)(
       JSON.stringify({ path: readPath }),
     );
     await page(1);
+    expect(work.continueIncomplete("Scribe status: failed")).toBeUndefined();
+    expect(work.continueIncomplete("Already imported.")).toContain(
+      JSON.stringify({ path: readPath, offset: 2 }),
+    );
     await work.observe({ completed: [] }, target);
     expect(work.report()).toContain("Could not confirm the import for 1 file.");
     await page(3);

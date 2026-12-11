@@ -26,8 +26,13 @@ export function createToolResultsFixture() {
       policy: { writesEnabled: true, operatorRead: true },
       extra: {
         ...sessionActions((action: any) => actions.set(action.id, action)),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
+        registerTool(factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) {
+          factories.set(
+            options.name,
+            typeof factory === "function"
+              ? factory
+              : (ctx) => factory.create({ ...ctx, assertInvocationCurrent() {} }),
+          );
         },
       },
     });

@@ -380,13 +380,7 @@ export function createKnowledgeService(
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         const hostRoot =
           tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
-        const sandboxRoot =
-          tool.sandbox?.workspaceDir ?? tool.toolBindings?.knowledge_memory_import_source_root;
-        const sourceRoot = hostRoot
-          ? resolve(hostRoot)
-          : typeof sandboxRoot === "string"
-            ? sandboxRoot
-            : undefined;
+        const sourceRoot = hostRoot ? resolve(hostRoot) : tool.sandbox?.workspaceDir;
         const workspaceReader = tool.sandbox || hostRoot;
         const readThrough = async (file: { path: string; sha256?: string }): Promise<unknown> =>
           typeof observe === "function" &&

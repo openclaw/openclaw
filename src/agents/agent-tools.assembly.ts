@@ -64,7 +64,6 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
-import { bindMemoryImportSandbox } from "./knowledge-memory-scribe.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -393,7 +392,6 @@ export function* assembleOpenClawCodingTools(
   let messageToolAvailable = true;
   const pluginToolOptions = {
     ...options,
-    toolBindings: bindMemoryImportSandbox(options?.toolBindings, sandbox),
     listingClientCaps,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available: boolean) => {

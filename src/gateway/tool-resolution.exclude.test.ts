@@ -111,7 +111,11 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
   it("only materializes sandboxed mediated reads with the run's filesystem", async () => {
     const cfg: OpenClawConfig = { agents: { defaults: { sandbox: { mode: "all" } } } };
-    const params = { cfg, mediatedToolNames: ["read"] };
+    const params = {
+      cfg,
+      mediatedToolNames: ["read"],
+      toolBindings: { knowledge_scribe: "memory" },
+    };
     const unbound = await resolveTools({
       ...params,
       bundledTools: [{ ...makeTool("read"), label: "Read" }],
@@ -123,6 +127,11 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     });
     await resolveTools({ ...params, mediatedSandbox: sandbox });
     expect(codingTools.mock.calls.at(-1)?.[0]?.sandbox).toBe(sandbox);
+    expect(readCreateToolsArgs(1).pluginToolSandbox).toEqual({
+      context: sandbox,
+      pluginId: "knowledge",
+      toolName: "knowledge_memory_import_progress",
+    });
   });
 
   it("passes immutable source-reply authority into message-tool construction", async () => {

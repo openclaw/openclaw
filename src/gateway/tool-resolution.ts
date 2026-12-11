@@ -21,7 +21,7 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
-import { bindMemoryImportSandbox } from "../agents/knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
@@ -221,12 +221,16 @@ export async function resolveGatewayScopedTools(
       Boolean,
     ),
   );
-  const sandbox =
-    surface === "loopback" && mediatedToolNames.size > 0
-      ? typeof params.mediatedSandbox === "function"
-        ? await params.mediatedSandbox(sandboxRuntime)
-        : params.mediatedSandbox
-      : undefined;
+  const scribe = params.toolBindings?.knowledge_scribe;
+  const memoryRead =
+    surface === "loopback" &&
+    mediatedToolNames.has("read") &&
+    (scribe === "memory" || isMemoryScribeSelection(scribe));
+  const sandbox = memoryRead
+    ? typeof params.mediatedSandbox === "function"
+      ? await params.mediatedSandbox(sandboxRuntime)
+      : params.mediatedSandbox
+    : undefined;
   const sandboxed = sandboxRuntime.sandboxed || sandbox?.enabled === true;
   const preparedSandboxPolicy =
     sandbox?.tools ?? (sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined);
@@ -377,7 +381,7 @@ export async function resolveGatewayScopedTools(
     currentInboundAudio: params.currentInboundAudio,
     sessionId: params.sessionId,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
-    toolBindings: bindMemoryImportSandbox(params.toolBindings, sandbox),
+    toolBindings: params.toolBindings,
     senderIsOwner,
     gitContributorProfileId: params.gitContributorProfileId,
     config: params.cfg,
@@ -479,6 +483,9 @@ export async function resolveGatewayScopedTools(
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     sandboxed,
+    pluginToolSandbox: sandbox
+      ? { context: sandbox, pluginId: "knowledge", toolName: "knowledge_memory_import_progress" }
+      : undefined,
     pluginToolAllowlist: collectExplicitAllowlist(catalogPolicies),
     pluginToolDenylist: catalogDenylist,
     cronCreatorToolAllowlist,
@@ -538,7 +545,7 @@ export async function resolveGatewayScopedTools(
   const includeMediatedShellTools = mediatedToolFamilies.has("shell");
   const mediatedCodingTools =
     surface === "loopback" &&
-    (!sandboxed || sandbox?.fsBridge) &&
+    (!memoryRead || !sandboxed || sandbox?.fsBridge) &&
     (includeMediatedBaseCodingTools || includeMediatedShellTools)
       ? await createOpenClawCodingToolsInternalAsync({
           ...commonToolOptions(),
@@ -661,10 +668,10 @@ export async function resolveGatewayScopedTools(
       ]
     : toolsWithMediatedCoding;
 
-  const coreToolNames = new Set([
-    ...mediatedToolNames,
-    ...allTools.map((tool) => normalizeToolPolicyName(tool.name)),
-  ]);
+  const coreToolNames = new Set(allTools.map((tool) => normalizeToolPolicyName(tool.name)));
+  if (memoryRead) {
+    coreToolNames.add("read");
+  }
   const bundledTools = (params.bundledTools ?? []).filter(
     (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
   );
