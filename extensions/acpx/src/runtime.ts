@@ -95,6 +95,7 @@ type BridgeSession = {
   sessionKey: string;
   agentId?: string;
   native?: boolean;
+  contained?: boolean;
   mcpServers?: readonly AcpxMcpServer[];
 };
 type OpenClawRuntimeEnsureInput = Parameters<CompleteAcpRuntime["ensureSession"]>[0] & {
@@ -464,6 +465,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const target = this.sessionScope.getStore();
             if (target === null) {
               return [];
+            }
+            if (target?.contained) {
+              return [...(target.mcpServers ?? [])];
             }
             if (target?.mcpServers) {
               const replaced = new Set([
