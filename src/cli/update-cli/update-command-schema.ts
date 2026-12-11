@@ -37,6 +37,7 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
@@ -215,8 +216,10 @@ export async function previewUpdateCommand(params: {
     const serving = preflight.releaseTag
       ? await readGitPinInstallation(target.root, opts.run?.env)
       : null;
-    const currentVersion = serving
-      ? serving.version
+    const currentVersion = preflight.releaseTag
+      ? serving
+        ? serving.version
+        : VERSION
       : (run?.before?.version ?? target.currentVersion);
     const targetVersion = preflight.releaseVersion ?? target.targetVersion;
     const targetVersionReason = targetVersion

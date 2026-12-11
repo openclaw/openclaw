@@ -277,6 +277,7 @@ it("does not redirect an implicit Git update because a package channel was saved
 it.each([
   ["v2026.12.7", "v2026.12.7"],
   ["latest", undefined],
+  ["openclaw@latest", undefined],
   ["_next", undefined],
   ["2026.12.7.tgz", undefined],
 ])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {

@@ -5,6 +5,7 @@ import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
+import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
@@ -59,12 +60,13 @@ export function resolveGitReleaseTag({
   const input = tag.trim();
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
   if (!version) {
+    const alias = normalizePackageTagInput(input, ["openclaw"]) ?? input;
     const revision =
-      /^[a-f\d]{4,64}$/iu.test(input) ||
-      /~\d*(?:[~^:]|$)|\.\.|^(?:HEAD|[A-Z_]+_HEAD|AUTO_MERGE)$/u.test(input);
-    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(input);
+      /^[a-f\d]{4,64}$/iu.test(alias) ||
+      /~\d*(?:[~^:]|$)|\.\.|^(?:HEAD|[A-Z_]+_HEAD|AUTO_MERGE)$/u.test(alias);
+    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(alias);
     const namedAlias =
-      !revision && !versionLike && /^[\w.!~*'()-]+$/u.test(input) && validRange(input) === null;
+      !revision && !versionLike && /^[\w.!~*'()-]+$/u.test(alias) && validRange(alias) === null;
     const packageSpec =
       !canResolveRegistryVersionForPackageTarget(input) &&
       (!input.includes("#") || /^[^#]*[:/]/u.test(input));

@@ -367,21 +367,21 @@ it("previews unreadable Git target metadata with its reason and next step", asyn
 
 it.each([
   { currentVersion: "2026.10.1", targetVersion: "2026.9.3", downgradeRisk: true },
+  { noOwner: true, currentVersion: "2026.9.7", targetVersion: "2026.9.5", downgradeRisk: true },
   { currentVersion: null, targetVersion: "2026.9.3", downgradeRisk: null },
   { currentVersion: "2026.10.1", targetVersion: null, downgradeRisk: null },
 ])(
   "previews the pinned Git manifest against the serving version: $currentVersion → $targetVersion",
-  async (expected) => {
+  async ({ noOwner, ...expected }) => {
     execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
     vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
     vi.spyOn(gitTarget, "inspectGitDryRunTargetSchemaVersions").mockResolvedValue({
       version: expected.targetVersion ?? undefined,
     });
-    vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
-      root: fixture.root,
-      version: expected.currentVersion,
-    });
+    vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue(
+      noOwner ? undefined : { root: fixture.root, version: expected.currentVersion },
+    );
     await updateCommand({ dryRun: true, json: true, tag: "v2026.8.2" });
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
   },
