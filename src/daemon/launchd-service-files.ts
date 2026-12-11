@@ -694,6 +694,27 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
     const commitPin = () =>
       commitDaemonRuntimePin(scope, { expected, pin: expected.pin }, repaired);
     if (install) {
+      const {
+        resolveRecordedDaemonRuntime,
+        resolveReplacementServiceNode,
+        resolvePreferredBunPath,
+      } = await import("./runtime-paths.js");
+      const recorded = await resolveRecordedDaemonRuntime(programArguments[0], serviceEnv);
+      if (recorded && recorded.status !== "supported") {
+        let replacement: string | undefined;
+        if (!expected.pin) {
+          replacement =
+            recorded.runtime === "node"
+              ? await resolveReplacementServiceNode(serviceEnv)
+              : await resolvePreferredBunPath({ env: serviceEnv, runtime: recorded.runtime });
+        }
+        if (!replacement) {
+          throw new Error(
+            `The saved Gateway runtime at ${recorded.path} cannot run OpenClaw. Restore it or rerun openclaw gateway install --force with an explicit --runtime and --runtime-path.`,
+          );
+        }
+        programArguments[0] = replacement;
+      }
       const { installLaunchAgent } = await import("./launchd-install.js");
       await installLaunchAgent(
         { ...repaired, env, stdout: install.stdout },

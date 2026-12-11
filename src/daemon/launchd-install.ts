@@ -176,7 +176,7 @@ export async function installLaunchAgent(
           );
         }
         const wasRestorable = wasLoaded && previous !== null;
-        let customRunAtLoad = false;
+        let needsKickstart = false;
         if (
           wasRestorable &&
           captured.kind === "local" &&
@@ -188,7 +188,9 @@ export async function installLaunchAgent(
           );
           const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
           captured.files.hooks.preservePolicy = keys;
-          customRunAtLoad = keys.includes("RunAtLoad");
+          needsKickstart = launcherRepair
+            ? plist?.RunAtLoad !== true && plist?.KeepAlive !== true
+            : keys.includes("RunAtLoad");
         }
         if (wasLoaded && !wasRestorable) {
           args.warn?.(
@@ -200,7 +202,7 @@ export async function installLaunchAgent(
           previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
-          startAfterBootstrap: probe.state === "running" && customRunAtLoad,
+          startAfterBootstrap: probe.state === "running" && needsKickstart,
         };
       },
       async () => false,

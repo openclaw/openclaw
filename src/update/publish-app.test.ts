@@ -13,6 +13,7 @@ import {
 import * as launchdRuntime from "../daemon/launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "../daemon/launchd-service-files.js";
 import * as launchdSystem from "../daemon/launchd-system.js";
+import * as runtimePaths from "../daemon/runtime-paths.js";
 import {
   commitDaemonRuntimePin,
   readDaemonRuntimePin,
@@ -22,6 +23,7 @@ import * as supervision from "../infra/gateway-supervision.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { defaultRuntime } from "../runtime.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { VERSION } from "../version.js";
 import type * as AttachLauncherModule from "./attach-launcher.js";
 
@@ -199,7 +201,12 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_CONFIG_PATH: path.join(stateDir, "custom.json"),
     };
-    const pin = { runtime: "node", path: "/usr/bin/node" } as const;
+    const installedNode = resolveTestNodeExecPath();
+    const pin = {
+      runtime: "node",
+      path: pinOwner === "service" ? installedNode : path.join(stateDir, "node"),
+    } as const;
+    vi.spyOn(runtimePaths, "resolveReplacementServiceNode").mockResolvedValue(installedNode);
     const programArguments = [pin.path, direct, "gateway"];
     const savedScope = { kind: "gateway", env: { ...env, ...environment } } as const;
     const scope = { kind: "gateway", env: pinOwner === "service" ? savedScope.env : env } as const;
@@ -223,6 +230,7 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     );
     vi.spyOn(supervision, "resolveGatewayServiceMutationError").mockReturnValue(null);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    let stagedNode: string | undefined;
     let enabled = false;
     vi.spyOn(launchdExec, "execLaunchctl").mockImplementation(async ([command]) => {
       if (command === "print-disabled") {
@@ -234,6 +242,8 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
         return { code: 0, stdout: "", stderr: "", termination: "exit" };
       }
       if (command === "bootstrap") {
+        stagedNode = (await readLaunchAgentProgramArgumentsFromFile(plistPath))
+          ?.programArguments[0];
         return { code: 1, stdout: "", stderr: "fixture bootstrap refusal", termination: "exit" };
       }
       if (command === "print" || command === "bootout" || command === "kickstart") {
@@ -255,11 +265,15 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     expect(await fs.readFile(plistPath)).toEqual(original);
     expect(enabled).toBe(false);
     expect(readDaemonRuntimePin(scope, { programArguments })).toEqual(previousPin);
+    expect(stagedNode).toBe(installedNode);
+    if (pinOwner === "shell") {
+      await fs.symlink(installedNode, pin.path);
+    }
     await expect(publishAppRelease(env)).resolves.toEqual(trial);
     expect(await readTrial(prefix)).toEqual(trial);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
     expect(saved).toMatchObject({
-      programArguments: ["/usr/bin/node", launcher, "gateway"],
+      programArguments: [pin.path, launcher, "gateway"],
       environment,
     });
     expect(readDaemonRuntimePin(savedScope, saved).stored).toBe(pinOwner === "service");
