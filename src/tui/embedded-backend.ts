@@ -43,6 +43,7 @@ import {
 } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { applySessionPatchProjection } from "../config/sessions/session-accessor.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import {
   mergeAssistantText,
   resolveAssistantTextInput,
@@ -94,6 +95,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { AGENT_CHAT_ALREADY_STARTED } from "../shared/explicit-agent-chat.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { waitForQueueDebounce } from "../utils/queue-helpers.js";
 import {
@@ -293,6 +295,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
     // Readiness awaits follow synchronous run registration, so the same owned
     // promise determines both stop admission and the next turn's queue predecessor.
     const sessionRun = findQueuedSessionRun(this.runs, runScope);
+    if (opts.firstTurnOnly && sessionRun) {
+      throw new Error(AGENT_CHAT_ALREADY_STARTED);
+    }
     const stopCommand =
       !explicitFollowup && sessionRun !== undefined && isAbortRequestText(opts.message);
     const queuedAfter = question || stopCommand || isQueueCommand ? undefined : sessionRun;
@@ -1162,11 +1167,21 @@ export class EmbeddedTuiBackend implements TuiBackend {
         return;
       }
       const loadOptions = opts.agentId ? { agentId: opts.agentId } : undefined;
-      const { agentId, canonicalKey, entry } = await loadGatewaySessionEntryReadOnlyInWorker({
-        cfg: getRuntimeConfig(),
-        key: opts.sessionKey,
-        ...loadOptions,
-      });
+      const { agentId, canonicalKey, entry, storePath } =
+        await loadGatewaySessionEntryReadOnlyInWorker({
+          cfg: getRuntimeConfig(),
+          key: opts.sessionKey,
+          ...loadOptions,
+        });
+      if (opts.firstTurnOnly && entry?.sessionId) {
+        const transcript = await readSessionTranscriptAnchorsAsync(
+          { agentId, sessionKey: canonicalKey, sessionId: entry.sessionId, storePath },
+          { entryIds: [], activePathEntryId: null },
+        );
+        if (transcript.onActivePath !== true) {
+          throw new Error(AGENT_CHAT_ALREADY_STARTED);
+        }
+      }
       const result = await agentCommandFromIngress(
         {
           // The per-message timestamp prefix is applied at the single LLM

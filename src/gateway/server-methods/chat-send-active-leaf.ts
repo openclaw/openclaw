@@ -1,5 +1,6 @@
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import type { SessionTranscriptAnchorFacts } from "../../config/sessions/session-transcript-anchor-read.types.js";
+import { AGENT_CHAT_ALREADY_STARTED } from "../../shared/explicit-agent-chat.js";
 import type { GatewaySessionEntryRead } from "../session-utils.js";
 
 export const ACTIVE_LEAF_CHANGED_ERROR_REASON = "active-leaf-changed";
@@ -14,15 +15,19 @@ export function assertExpectedLeafActive(
     transcript?: SessionTranscriptAnchorFacts;
   },
   expectedLeafEntryId: string | null,
+  firstTurnOnly = false,
 ) {
   const onActivePath =
-    expectedLeafEntryId === null ||
-    (session.entry?.sessionId ? session.transcript?.onActivePath : false);
+    expectedLeafEntryId === null && !firstTurnOnly
+      ? true
+      : session.entry?.sessionId
+        ? session.transcript?.onActivePath
+        : expectedLeafEntryId === null;
   if (onActivePath === undefined) {
     throw new Error("Chat admission omitted its worker-prepared active path");
   }
   if (!onActivePath) {
-    throw new Error(ACTIVE_LEAF_CHANGED_ERROR_REASON);
+    throw new Error(firstTurnOnly ? AGENT_CHAT_ALREADY_STARTED : ACTIVE_LEAF_CHANGED_ERROR_REASON);
   }
 }
 

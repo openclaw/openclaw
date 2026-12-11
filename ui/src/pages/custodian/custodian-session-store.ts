@@ -1,4 +1,5 @@
 import type { SystemAgentChatParams, SystemAgentChatResult } from "@openclaw/gateway-protocol";
+import { isExplicitAgentChatStart } from "../../../../src/shared/explicit-agent-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { CustodianTurnAdmission } from "../../components/custodian-alert-contract.ts";
@@ -89,6 +90,11 @@ export class CustodianSessionStore {
   private requestAbort: AbortController | null = null;
   private nextMessageId = 1;
   private retryParams: SystemAgentChatParams | null = null;
+  private retryHandoff: {
+    client: GatewayBrowserClient;
+    epoch: number;
+    run: () => Promise<void>;
+  } | null = null;
   private sessionClient: GatewayBrowserClient | null = null;
   private sessionOwnershipKey: string | null = null;
   private readonly sessionOwner = new CustodianSessionOwner();
@@ -233,7 +239,11 @@ export class CustodianSessionStore {
   }
 
   canRetry(): boolean {
-    return this.retryParams !== null && !hasCustodianUserInput(this.retryParams);
+    return (
+      (this.retryHandoff?.client === this.activeClient &&
+        this.retryHandoff?.epoch === this.requestEpoch) ||
+      (this.retryParams !== null && !hasCustodianUserInput(this.retryParams))
+    );
   }
 
   get setupRequired(): boolean {
@@ -254,13 +264,40 @@ export class CustodianSessionStore {
     return isCustodianWizardCancelAvailable(this.context);
   }
 
-  retry(): Promise<void> {
+  async retry(): Promise<void> {
+    const handoff = this.retryHandoff;
+    if (
+      handoff &&
+      handoff.client === this.activeClient &&
+      handoff.epoch === this.requestEpoch &&
+      this.chatAvailable &&
+      !this.sending
+    ) {
+      this.sending = true;
+      this.error = null;
+      this.emit();
+      try {
+        await handoff.run();
+        if (this.retryHandoff === handoff) {
+          this.retryHandoff = null;
+        }
+      } catch (error) {
+        if (handoff.client === this.activeClient && handoff.epoch === this.requestEpoch) {
+          this.error = custodianErrorMessage(error);
+        }
+      } finally {
+        if (handoff.epoch === this.requestEpoch) {
+          this.sending = false;
+          this.emit();
+        }
+      }
+      return;
+    }
     const client = this.activeClient;
     const params = this.retryParams;
     if (client && params && !hasCustodianUserInput(params) && this.chatAvailable && !this.sending) {
       return this.initializeSession(client, params, false);
     }
-    return Promise.resolve();
   }
 
   async send(
@@ -638,6 +675,7 @@ export class CustodianSessionStore {
     this.dismissedQuestions = new Set();
     this.answeredQuestions = new Set();
     this.retryParams = null;
+    this.retryHandoff = null;
     this.error = null;
     this.transcript.reset();
     this.inferenceState = "unverified";
@@ -659,6 +697,10 @@ export class CustodianSessionStore {
     if (!context) {
       return "rejected";
     }
+    const explicitStart =
+      !this.sensitive && !this.wizardInputPending && isExplicitAgentChatStart(params.message);
+    const requestedSessionKey = context.gateway.snapshot.sessionKey?.trim();
+    const requestedPath = context.router.getState().location.pathname;
     const canRequest = () =>
       client === this.activeClient &&
       context.gateway.snapshot.client === client &&
@@ -670,6 +712,7 @@ export class CustodianSessionStore {
     const requestAbort = new AbortController();
     this.requestAbort = requestAbort;
     const epoch = this.advanceRequestEpoch();
+    this.retryHandoff = null;
     let delivery: eventNudgeState.CustodianSendDelivery = "unsent";
     let rollbackUnsent: false | (() => void) | undefined;
     this.sending = true;
@@ -727,14 +770,31 @@ export class CustodianSessionStore {
       if (result.handoff?.kind === "model-accounts") {
         this.exitSetup("profile");
       } else if (result.action === "open-agent") {
-        const handoff = await performCustodianAgentHandoff({
+        const handoffParams = {
           context,
           ...(result.agentId ? { agentId: result.agentId } : {}),
           hatchDraft: result.agentDraft === "hatch",
-          isCurrent: () => epoch === this.requestEpoch && client === this.activeClient,
-        });
-        if (handoff === "exit-setup") {
-          this.exitSetup();
+          startFirstTurn: explicitStart,
+          ...(explicitStart ? { sessionKey: requestedSessionKey } : {}),
+          isCurrent: () =>
+            epoch === this.requestEpoch &&
+            client === this.activeClient &&
+            (!explicitStart || context.router.getState().location.pathname === requestedPath),
+        };
+        const retry = {
+          client,
+          epoch,
+          run: async () => {
+            const handoff = await performCustodianAgentHandoff(handoffParams);
+            if (handoff === "exit-setup") {
+              this.exitSetup();
+            }
+          },
+        };
+        this.retryHandoff = retry;
+        await retry.run();
+        if (this.retryHandoff === retry) {
+          this.retryHandoff = null;
         }
       } else if (result.action === "exit") {
         this.exitSetup();

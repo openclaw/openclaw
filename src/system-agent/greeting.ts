@@ -520,7 +520,7 @@ export function buildSystemAgentGreetingQuestion(
   // no-model branch above already routes users to setup instead.
   if (overview.defaultModel) {
     options.push({
-      label: "Talk to my agent",
+      label: "Talk to my agent — start chat",
       reply: "talk to agent",
       recommended:
         exceptional.length === 0 &&

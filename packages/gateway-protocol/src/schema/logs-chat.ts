@@ -456,6 +456,7 @@ const ChatWorkContextSchema = closedObject({
 /** User-to-agent send request; idempotency key lets clients safely retry transport failures. */
 export const ChatSendParamsSchema = closedObject({
   sessionKey: ChatSendSessionKeyString,
+  firstTurnOnly: Type.Optional(Type.Literal(true)),
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   // An explicit physical destination must still exist when a new send is admitted.

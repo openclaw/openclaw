@@ -1,7 +1,9 @@
 import { selectApplicationSession } from "../../app/agent-selection.ts";
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
+import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import {
   resolveSessionNavigationAgentId,
   sessionNavigationTarget,
@@ -10,7 +12,10 @@ import {
   buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
+import { requestExplicitAgentStart } from "../chat/explicit-agent-start.ts";
 import type { CustodianConfiguredInferenceState } from "./custodian-session-variant.ts";
+
+registerPluginManagementEnglish();
 
 export function navigateFromCustodianSetup(
   context: ApplicationContext | null,
@@ -34,16 +39,24 @@ export async function performCustodianAgentHandoff(params: {
   context: ApplicationContext;
   agentId?: string;
   hatchDraft: boolean;
+  startFirstTurn?: boolean;
+  sessionKey?: string;
   isCurrent: () => boolean;
 }): Promise<"navigated" | "exit-setup" | "stale"> {
   const { context } = params;
-  let sessionKey = context.gateway.snapshot.sessionKey?.trim();
+  if (!params.isCurrent()) {
+    return "stale";
+  }
+  let sessionKey = params.sessionKey ?? context.gateway.snapshot.sessionKey?.trim();
   if (params.agentId) {
     const roster = await context.agents.refreshList();
     if (!params.isCurrent()) {
       return "stale";
     }
-    sessionKey = buildAgentMainSessionKey({ agentId: params.agentId, mainKey: roster?.mainKey });
+    if (!roster) {
+      throw new Error(context.agents.state.agentsError ?? t("custodian.handoffUnavailable"));
+    }
+    sessionKey = buildAgentMainSessionKey({ agentId: params.agentId, mainKey: roster.mainKey });
     selectApplicationSession({
       selection: context.agentSelection,
       gateway: context.gateway,
@@ -65,14 +78,35 @@ export async function performCustodianAgentHandoff(params: {
     }),
     focusComposer: !params.hatchDraft,
   });
-  context.navigate("chat", {
+  const navigation = {
     pathname: target.options.pathname,
     ...(params.hatchDraft
       ? { search: `?draft=${encodeURIComponent(t("custodian.hatchDraft"))}` }
       : target.options.search
         ? { search: target.options.search }
         : {}),
-  });
+  };
+  const client = context.gateway.snapshot.client;
+  if (params.startFirstTurn) {
+    const finishClose = context.assistantDock.prepareNavigationClose();
+    try {
+      await context.navigateAndWait("chat", navigation);
+    } finally {
+      finishClose();
+    }
+    if (
+      context.gateway.snapshot.client !== client ||
+      context.router.getState().location.pathname !== target.options.pathname
+    ) {
+      return "stale";
+    }
+  } else {
+    context.navigate("chat", navigation);
+  }
   window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: false } }));
+  if (params.startFirstTurn) {
+    chatInputOwnerForContext(context).claim("page");
+    requestExplicitAgentStart(context, sessionKey);
+  }
   return "navigated";
 }

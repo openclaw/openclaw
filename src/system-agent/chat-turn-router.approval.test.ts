@@ -589,13 +589,13 @@ describe("SystemAgentChatEngine approval", () => {
           workspace: "/tmp/hatch-work",
           agentDraft: "hatch",
         });
-        expect(reply.text).toContain("Your agent is hatching");
+        expect(reply.text).toContain("Send a message when you’re ready.");
         expect(reply.text).toContain("You can return through Settings → Ask OpenClaw.");
       } else {
         expect(reply.action).toBe("none");
         expect(reply.agentDraft).toBeUndefined();
         expect(reply.handoff).toBeUndefined();
-        expect(reply.text).not.toContain("Your agent is hatching");
+        expect(reply.text).not.toContain("Send a message when you’re ready.");
       }
     },
   );

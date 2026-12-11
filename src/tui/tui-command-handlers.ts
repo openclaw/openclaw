@@ -804,7 +804,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+  const sendMessage = async (
+    text: string,
+    timeoutMs = opts.timeoutMs,
+    input?: TuiEditorSubmit,
+    firstTurnOnly?: boolean,
+  ) => {
     const admission = resolveMessageAdmission(text, input?.snapshot);
     if (admission.status === "blocked") {
       input?.restoreDraft();
@@ -859,6 +864,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         thinking: opts.thinking,
         deliver: deliverDefault,
         timeoutMs,
+        ...(firstTurnOnly ? { firstTurnOnly: true } : {}),
         runId,
       });
       const acceptedRunId = sendResult.runId || runId;

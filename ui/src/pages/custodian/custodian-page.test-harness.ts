@@ -6,6 +6,7 @@ import type {
   GatewayEventListener,
 } from "../../api/gateway.ts";
 import type { ChannelsStatusSnapshot } from "../../api/types.ts";
+import { AssistantDock } from "../../app/assistant-dock.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { ChannelsState } from "../../lib/channels/index.ts";
 import * as uuid from "../../lib/uuid.ts";
@@ -202,12 +203,14 @@ export function createContext(
         agentListeners.add(listener);
         return () => agentListeners.delete(listener);
       },
-      refreshList: vi.fn(),
+      refreshList: vi.fn(async () => context.agents.state.agentsList),
     },
-    agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+    agentSelection: { state: { selectedId: "main" }, set: vi.fn(), subscribe: () => () => {} },
     acquireChannels: () => channels,
     overlays,
     basePath: "",
+    assistantDock: new AssistantDock(),
+    navigateAndWait: vi.fn(async () => undefined),
     navigate: vi.fn(),
     replace: vi.fn(),
   } as unknown as ApplicationContext;

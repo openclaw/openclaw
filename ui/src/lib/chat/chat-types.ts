@@ -213,6 +213,7 @@ export type ChatQueueItem = {
   /** For structured admissions, preserve the originally selected session incarnation. */
   sessionId?: string;
   expectedLeafEntryId?: string | null;
+  firstTurnOnly?: true;
   sendState?:
     // Process-local submission handoff; durable custody remains waiting-idle.
     | "submitting"

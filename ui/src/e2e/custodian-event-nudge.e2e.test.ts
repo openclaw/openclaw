@@ -3,10 +3,14 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ChannelsStatusSnapshot, WizardStep } from "../api/types.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
   installMockGateway,
+  controlUiSessionUrl,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
 import { polledCount } from "./chat-presentation.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -84,6 +88,304 @@ async function settleUi(page: Page): Promise<void> {
 }
 
 suite.define(() => {
+  it("starts the first conversation once from the explicit Talk choice", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionInfo: { activeLeafEntryId: null, hasMessages: false },
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "explicit-talk",
+            reply: "Your agent is ready.",
+            action: "none",
+            question: QUICK_ACTIONS_QUESTION,
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}custodian`);
+      const talk = page.getByRole("radio", { name: /^Talk to my agent/ });
+      await talk.waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.screenshot({ path: `${suite.artifactDir}/explicit-talk-choice.png` });
+      await gateway.setMethodResponse("openclaw.chat", {
+        sessionId: "explicit-talk",
+        reply: "Opening your agent’s chat.",
+        action: "open-agent",
+        agentId: "main",
+      });
+      await talk.click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
+      await settleUi(page);
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
+      await page.getByText("Wake up, my friend!", { exact: true }).first().waitFor();
+      await page.screenshot({ path: `${suite.artifactDir}/explicit-talk-chat.png` });
+      const [send] = await gateway.getRequests("chat.send");
+      expect(send?.params).toMatchObject({
+        message: "Wake up, my friend!",
+        expectedLeafEntryId: null,
+        firstTurnOnly: true,
+      });
+      expect(await page.getByRole("button", { name: "Wake my agent", exact: true }).count()).toBe(
+        0,
+      );
+      await page.reload();
+      await settleUi(page);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it.each(["session-disabled", "model-unavailable"] as const)(
+    "does not start a turn when chat is %s",
+    async (reason) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          sessionInfo: { activeLeafEntryId: null, hasMessages: false },
+          ...(reason === "session-disabled"
+            ? {
+                sessionInfo: {
+                  activeLeafEntryId: null,
+                  hasMessages: false,
+                  sendDisabledReason: "This conversation is read-only.",
+                },
+              }
+            : { models: [] }),
+          featureMethods: [
+            ...defaultControlUiFeatureMethods,
+            "openclaw.chat",
+            "openclaw.chat.history",
+          ],
+          methodResponses: {
+            "openclaw.chat.history": { turns: [] },
+            "openclaw.chat": {
+              sessionId: "disabled-talk",
+              reply: "Choose what to do.",
+              action: "none",
+              question: QUICK_ACTIONS_QUESTION,
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}custodian`);
+        const talk = page.getByRole("radio", { name: /^Talk to my agent/ });
+        await talk.waitFor();
+        await gateway.setMethodResponse("openclaw.chat", {
+          sessionId: "disabled-talk",
+          reply: "Opening your agent’s chat.",
+          action: "open-agent",
+          agentId: "main",
+        });
+        await talk.click();
+        await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+        await settleUi(page);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await page.screenshot({ path: `${suite.artifactDir}/explicit-talk-${reason}.png` });
+      });
+    },
+  );
+
+  it.each([false, true])("does not send from an unrequested handoff (hatch: %s)", async (hatch) => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionInfo: { activeLeafEntryId: null, hasMessages: false },
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "ordinary-handoff",
+            reply: "Opening your agent’s chat.",
+            action: "open-agent",
+            agentId: "main",
+            ...(hatch ? { agentDraft: "hatch" } : {}),
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}custodian`);
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
+      await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("opens an existing conversation without adding another first message", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionInfo: { activeLeafEntryId: "existing-message", hasMessages: true },
+        historyMessages: [{ role: "user", content: "My conversation already started." }],
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "existing-talk",
+            reply: "Ready.",
+            action: "none",
+            question: QUICK_ACTIONS_QUESTION,
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}custodian`);
+      const talk = page.getByRole("radio", { name: /^Talk to my agent/ });
+      await talk.waitFor();
+      await gateway.setMethodResponse("openclaw.chat", {
+        sessionId: "existing-talk",
+        reply: "Opening your agent’s chat.",
+        action: "open-agent",
+        agentId: "main",
+      });
+      await talk.click();
+      await page.getByText("My conversation already started.", { exact: true }).waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("preserves a restored first-message draft instead of sending a greeting", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionInfo: { activeLeafEntryId: null, hasMessages: false },
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "draft-talk",
+            reply: "Ready.",
+            action: "none",
+            question: QUICK_ACTIONS_QUESTION,
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main`);
+      const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+      await composer.fill("My own first question");
+      await evaluateControlUiContext(page, (app) => app.navigate("custodian"));
+      const talk = page.getByRole("radio", { name: /^Talk to my agent/ });
+      await talk.waitFor();
+      await gateway.setMethodResponse("openclaw.chat", {
+        sessionId: "draft-talk",
+        reply: "Opening your agent’s chat.",
+        action: "open-agent",
+        agentId: "main",
+      });
+      await talk.click();
+      await expect.poll(() => composer.inputValue()).toBe("My own first question");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("retries a failed handoff without replaying the setup turn", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const agents = {
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: [{ id: "main", name: "OpenClaw", model: { primary: "openai/gpt-5.5" } }],
+      };
+      const gateway = await installMockGateway(page, {
+        sessionInfo: { activeLeafEntryId: null, hasMessages: false },
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "agents.list": agents,
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "retry-talk",
+            reply: "Ready.",
+            action: "none",
+            question: QUICK_ACTIONS_QUESTION,
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}custodian`);
+      const talk = page.getByRole("radio", { name: /^Talk to my agent/ });
+      await talk.waitFor();
+      await gateway.setMethodResponse("openclaw.chat", {
+        sessionId: "retry-talk",
+        reply: "Opening your agent’s chat.",
+        action: "open-agent",
+        agentId: "main",
+      });
+      await gateway.setMethodResponse("agents.list", {
+        __mockError: {
+          code: "UNAVAILABLE",
+          message: "The Gateway’s agent list is temporarily unavailable.",
+        },
+      });
+      await talk.click();
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await retry.waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.screenshot({ path: `${suite.artifactDir}/explicit-talk-handoff-error.png` });
+      await gateway.setMethodResponse("agents.list", agents);
+      await retry.evaluate((element) => {
+        (element as HTMLButtonElement).click();
+        (element as HTMLButtonElement).click();
+      });
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
+      expect(await gateway.getRequests("openclaw.chat")).toHaveLength(2);
+    });
+  });
+
+  it("keeps the selected conversation when Talk has no explicit agent selector", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const key = "agent:main:kept-conversation";
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessionInfo: { activeLeafEntryId: "kept-entry", hasMessages: true },
+        sessionTranscripts: {
+          [key]: { messages: [{ role: "user", content: "Continue this existing task." }] },
+          "agent:main:main": { messages: [] },
+        },
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "selected-talk",
+            reply: "Ready.",
+            action: "none",
+            question: QUICK_ACTIONS_QUESTION,
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await page.getByText("Continue this existing task.", { exact: true }).waitFor();
+      await evaluateControlUiContext(page, (app) => app.navigate("custodian"));
+      const talk = page.getByRole("radio", { name: /^Talk to my agent/ });
+      await talk.waitFor();
+      await gateway.setMethodResponse("openclaw.chat", {
+        sessionId: "selected-talk",
+        reply: "Opening your agent’s chat.",
+        action: "open-agent",
+      });
+      await talk.click();
+      await page.getByText("Continue this existing task.", { exact: true }).waitFor();
+      expect(await evaluateControlUiContext(page, (app) => app.gateway.snapshot.sessionKey)).toBe(
+        key,
+      );
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it("does not reopen agent chat when a deferred setup reply arrives after exit", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await install(page, {

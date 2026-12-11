@@ -76,6 +76,7 @@ const enPluginManagement = {
     subtitleCaretaker: "System setup and care.",
     exitSetup: "Exit setup",
     hatchDraft: "Wake up, my friend!",
+    handoffUnavailable: "Couldn’t open your agent’s chat. Try again.",
     placeholder: "Message OpenClaw…",
     sensitivePlaceholder: "Enter sensitive value…",
     sensitiveReply: "Sensitive reply sent",

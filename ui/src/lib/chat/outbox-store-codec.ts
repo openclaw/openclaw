@@ -79,6 +79,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
     left.widgetPrompt === right.widgetPrompt &&
+    left.firstTurnOnly === right.firstTurnOnly &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
 }
@@ -221,6 +222,9 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     if (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string") {
       item.expectedLeafEntryId = entry.expectedLeafEntryId;
     }
+  }
+  if (entry.firstTurnOnly === true) {
+    item.firstTurnOnly = true;
   }
   const sessionId = normalizeOptionalString(entry.sessionId);
   if (sessionId) {

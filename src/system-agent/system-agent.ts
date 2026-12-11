@@ -47,6 +47,12 @@ async function runOneShot(
   if (operation.kind === "none" && operation.message === "") {
     return;
   }
+  if (operation.kind === "open-tui") {
+    runtime.log(
+      "Run `openclaw` in an interactive terminal and choose Talk to my agent — start chat.",
+    );
+    return;
+  }
   // The planner may take long enough for the verified route to change. Never
   // apply its result under a different inference owner.
   await requireSystemAgentInferenceRoute(opts.verifiedInference, "conversation");

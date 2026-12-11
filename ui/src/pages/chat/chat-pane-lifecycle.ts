@@ -14,8 +14,10 @@ import {
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -27,7 +29,11 @@ import * as chatAvatars from "./chat-avatar.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { exportCurrentChat } from "./chat-export.ts";
 import { CHAT_ROUTE_READY_EVENT } from "./chat-history-events.ts";
-import { retireInitialChatSnapshot } from "./chat-history-state.ts";
+import {
+  getChatHistoryLoadState,
+  retireInitialChatSnapshot,
+  setChatError,
+} from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
@@ -53,7 +59,9 @@ import { focusChatComposerFromKeydown, stopChatRunFromEscape } from "./chat-pane
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import * as startupSubscriptions from "./chat-pane-startup-subscriptions.ts";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { cancelChatModelRecovery } from "./chat-session.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import { createPageState } from "./chat-state-page.ts";
@@ -77,11 +85,17 @@ import {
 } from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
+  cancelExplicitAgentStart,
+  claimExplicitAgentStart,
+  subscribeExplicitAgentStart,
+} from "./explicit-agent-start.ts";
+import {
   admitInitialChatTurn,
   admitInitialTurnHandoff,
   readAcknowledgedInitialRun,
 } from "./initial-turn-handoff-admission.ts";
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
 
@@ -91,6 +105,54 @@ const adoptedWorkContextAttachments = new WeakSet<object>();
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
+
+  protected abstract canStartExplicitAgentChat(): boolean;
+
+  private readonly startExplicitAgentChat = () => {
+    const state = this.state;
+    if (
+      !state ||
+      !this.active ||
+      !this.presented ||
+      getChatHistoryLoadState(state).phase !== "committed"
+    ) {
+      return;
+    }
+    const start = claimExplicitAgentStart(this.context, state.sessionKey, state.client);
+    if (!start) {
+      return;
+    }
+    void (async () => {
+      await this.chatState.composerPersistence.restoring;
+      if (
+        !start.isCurrent() ||
+        this.state !== state ||
+        !this.active ||
+        !this.presented ||
+        resolveDisplayedLeafEntryId(state) !== null ||
+        state.chatMessages.length ||
+        state.chatMessage ||
+        state.chatAttachments.length ||
+        this.chatState.attachmentReads.pendingReads ||
+        state.chatReplyTarget ||
+        state.chatGoalDraftMode ||
+        state.chatQueue.length ||
+        getChatPendingInputs(state)?.page.items.length ||
+        state.chatSending ||
+        hasDirectSessionRun(state) ||
+        !this.canStartExplicitAgentChat()
+      ) {
+        return;
+      }
+      await state.handleSendChat(t("custodian.hatchDraft"), { firstTurnOnly: true });
+    })()
+      .catch((error: unknown) => {
+        if (start.isCurrent() && this.state === state) {
+          setChatError(state, formatUiError(error));
+        }
+      })
+      .finally(start.finish);
+  };
 
   protected flushPendingPanelToggles(): void {
     this.panelActions?.flush();
@@ -146,6 +208,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.composerPresentation?.claim();
       this.adoptCreatedComposer();
       this.adoptWorkContextAttachment();
+      this.startExplicitAgentChat();
     }
   }
 
@@ -366,7 +429,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         sessionKey: this.sessionKey,
         agentId: parseAgentSessionKey(this.sessionKey)?.agentId ?? this.agentId,
         dispatchEvent: (event) => this.element.dispatchEvent(event),
-        transcriptLoadingChanged: this.synchronizeForegroundTranscript,
+        transcriptLoadingChanged: () => {
+          this.synchronizeForegroundTranscript();
+          this.startExplicitAgentChat();
+        },
       },
       this.chatMessagesBySession,
     );
@@ -433,6 +499,24 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       }
     }
     chatState.attach(pageState);
+    chatState.addCleanup(subscribeExplicitAgentStart(this.context, this.startExplicitAgentChat));
+    chatState.addCleanup(() =>
+      cancelExplicitAgentStart(this.context, pageState.sessionKey, pageState.client),
+    );
+    chatState.addCleanup(
+      chatState.composerDraft.subscribe(() => {
+        const draft = chatState.composerDraft.read();
+        if (
+          draft.draft ||
+          draft.attachments.length ||
+          draft.pendingAttachmentReads ||
+          draft.goalDraftMode
+        ) {
+          cancelExplicitAgentStart(this.context, pageState.sessionKey, pageState.client);
+        }
+      }),
+    );
+    this.startExplicitAgentChat();
     chatState.addCleanup(() => this.retireSessionObservation());
     chatState.addCleanup(
       subscribeInitialTurnHandoff(() => {

@@ -638,3 +638,43 @@ it("honors a session picker choice after startup confirms the remembered chat", 
     expect(rows.join("\n")).toContain("session main");
   });
 }, 65_000);
+
+it.each([
+  ["main", true],
+  ["switch-b", false],
+] as const)(
+  "starts the explicit first turn only in an empty terminal conversation (%s)",
+  async (session, empty) => {
+    const fixture = await createFixture({
+      env: {
+        OPENCLAW_TUI_PTY_SESSION: `agent:main:${session}`,
+        OPENCLAW_TUI_PTY_INITIAL_MESSAGE: "explicit first conversation",
+        OPENCLAW_TUI_PTY_FIRST_TURN_ONLY: "1",
+      },
+    });
+    const signal = AbortSignal.timeout(STARTUP_TIMEOUT_MS);
+    await withFixture(fixture, async () => {
+      if (empty) {
+        const sent = await fixture.call(
+          "sendChat",
+          signal,
+          "message",
+          "explicit first conversation",
+        );
+        expect(sent.payload).toMatchObject({
+          sessionKey: `agent:main:${session}`,
+          firstTurnOnly: true,
+        });
+        await fixture.output("PTY_RESPONSE: explicit first conversation");
+      } else {
+        await fixture.containing("B_HISTORY_MARKER", "local ready");
+      }
+      // A subsequent user turn proves startup settled, including the no-send case.
+      await sendTo(fixture, signal, "my next chosen message", `agent:main:${session}`);
+      expect(
+        markerSends(await readFixtureLog(fixture.logPath), "explicit first conversation"),
+      ).toHaveLength(empty ? 1 : 0);
+    });
+  },
+  65_000,
+);
