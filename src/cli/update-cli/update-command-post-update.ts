@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared/update-phase.js";
+import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
 import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
@@ -17,6 +18,8 @@ import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
 import { isVerifiedUpdateRollback } from "../../shared/update-outcome.js";
+import { waitForGatewayHealthyListener } from "../daemon-cli/restart-health-external.js";
+import { DEFAULT_RESTART_HEALTH_DELAY_MS } from "../daemon-cli/restart-health.constants.js";
 import { commitVerifiedUpdatePluginCohort } from "./update-command-cohort.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { verifyUpdateFailureRecovery } from "./update-command-failure-recovery.js";
@@ -563,13 +566,24 @@ async function finishSettledUpdate(
         ))
       ) {
         try {
-          await withUpdateStateReleasedAcrossRestart(params.opts.run, () =>
-            resolveGatewayService().start({
+          await withUpdateStateReleasedAcrossRestart(params.opts.run, async () => {
+            await resolveGatewayService().start({
               env: restartContext.gatewayServiceEnv,
               stdout: createNullWriter(),
               assertCurrent,
-            }),
-          );
+            });
+            const health = await waitForGatewayHealthyListener({
+              port: restartContext.gatewayPort,
+              env: restartContext.gatewayServiceEnv,
+              attempts: Math.ceil(
+                resolveGatewayStartupTiming().deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS,
+              ),
+              signal: params.opts.run?.deadline?.signal,
+            });
+            if (!health.healthy) {
+              throw new Error(`no healthy Gateway on port ${restartContext.gatewayPort}`);
+            }
+          });
           if (params.opts.run) {
             recordUpdateRunStep(
               params.opts.run.runId,
