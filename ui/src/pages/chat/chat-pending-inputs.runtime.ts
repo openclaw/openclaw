@@ -162,6 +162,7 @@ export async function fetchPendingInputPage(
     return;
   }
   while (current()) {
+    const queuedAtRequest = view.queuedInputs;
     const inputRunIds = readChatInputRunIds(state);
     const result = await request.client.request<{
       sessionId?: string;
@@ -178,23 +179,25 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    // An overlapping live update may leave this page briefly behind; the next
-    // ordinary refresh catches it up without restarting navigation reads.
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    view.queuedInputs = reconcileQueuedInputs(
-      view.queuedInputs,
-      page,
-      result.inputReceipts,
-      inputRunIds,
-    );
-    view.queuedCount = page.queuedCount ?? view.queuedCount;
-    rotateInputReceipts(state, view, inputRunIds);
+    // Navigation may still land, but a live update owns queue custody once it
+    // replaces the queued snapshot captured at request start.
+    if (view.queuedInputs === queuedAtRequest) {
+      view.queuedInputs = reconcileQueuedInputs(
+        queuedAtRequest,
+        page,
+        result.inputReceipts,
+        inputRunIds,
+      );
+      view.queuedCount = page.queuedCount ?? view.queuedCount;
+      rotateInputReceipts(state, view, inputRunIds);
+      if (request.kind === "discovery" || request.before === undefined) {
+        view.queueBefore = page.nextBefore;
+      }
+    }
     if (request.kind !== "discovery") {
       view.page = page;
       view.before = request.before;
-    }
-    if (request.kind === "discovery" || request.before === undefined) {
-      view.queueBefore = page.nextBefore;
     }
     if (view.queuedInputs.length < view.queuedCount && view.queueBefore !== undefined) {
       request.kind = "discovery";

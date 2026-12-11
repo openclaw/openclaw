@@ -317,7 +317,6 @@ export function makeChatHost(
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,

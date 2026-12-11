@@ -31,8 +31,10 @@ export type DuplicateRememberPlan = {
 // `agentId` is the writing agent, fixed at acceptance so a resumed publication
 // keeps its original author whoever resumes it.
 export type Plan = {
+  originals?: Record<string, string>;
   descriptors?: Record<string, string>;
   activity?: ActivityOrigin;
+  members?: string[];
   rootIdentity: string;
   before: Manifest;
   after: Manifest;
@@ -55,6 +57,7 @@ export type Prepared = {
   previous?: LoadedRecord;
   data: Awaited<ReturnType<SampleVault["scan"]>>;
   snapshot: string;
+  claims?: { request: string; intent: string }[];
   additional?: { before?: LoadedRecord; after: LoadedRecord }[];
   batch?: {
     rememberPlan?: PlannedItem[];
@@ -82,11 +85,45 @@ export type Prepared = {
   metadataOnly?: boolean;
   annotationEvidence?: import("./model.js").Evidence[];
 };
+export type ClaimMemberPlan = {
+  scope: string;
+  bulk: true;
+  files: number[];
+  changes: [FileChange];
+};
+
+type StoredClaimPlan = Omit<Plan, "record" | "records" | "members"> & {
+  records: (Omit<LoadedRecord, "body" | "raw"> & { file: number; bodyAt: number })[];
+};
+
+/** The immutable group plan owns each document's bytes once. The records refer to their changes. */
+export function encodeClaimPlan(plan: Plan, indices: Map<string, number>): string {
+  const { record: _first, members: _members, records, ...group } = plan;
+  const stored: StoredClaimPlan = { ...group, records: [] };
+  for (const { raw, body, ...record } of records!) {
+    stored.records.push({
+      ...record,
+      file: indices.get(`${plan.scope}/${record.path}`)!,
+      bodyAt: raw.length - body.length,
+    });
+  }
+  return JSON.stringify(stored);
+}
+
+export function decodeClaimPlan(serialized: string, members: string[]): Plan {
+  const group: StoredClaimPlan = JSON.parse(serialized);
+  const records = group.records.map(({ file, bodyAt, ...record }) => {
+    const raw = group.changes[file]!.after;
+    return { ...record, raw, body: raw.slice(bodyAt) };
+  });
+  return { ...group, record: records[0]!, records, members };
+}
+export type JournalPlan = Plan | DuplicateRememberPlan | ClaimMemberPlan;
 export type Row = {
   scope: string;
   request: string;
   intent: string;
-  state: Receipt["state"];
+  state: Receipt["state"] | "bulk";
   plan: string;
   receipt: string;
 };

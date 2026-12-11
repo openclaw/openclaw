@@ -12,7 +12,6 @@ import {
   deriveDeviceIdFromPublicKey,
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
-import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -27,6 +26,7 @@ import {
   checkDeviceTokenPeer,
   openclawIdPeerKeyOf,
 } from "../../openclaw-id/device-token-binding.js";
+import { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
 import {
@@ -449,7 +449,7 @@ async function authenticateGatewayConnectCore(
         clientIp: browserRateLimitClientIp,
         verifyBootstrapToken: verifyDeviceBootstrapToken,
         async verifyDeviceToken(paramsLocal) {
-          const verified = await verifyDeviceToken({
+          const verified = await verifyGatewayDeviceToken({
             ...paramsLocal,
             requiredSharedGatewaySessionGeneration: getRequiredSharedGatewaySessionGeneration?.(),
           });
@@ -466,8 +466,19 @@ async function authenticateGatewayConnectCore(
         },
       });
   ({ authResult, authOk, authMethod } = authDecision);
-  const deviceTokenSharedGatewaySessionGeneration =
+  let deviceTokenSharedGatewaySessionGeneration =
     authDecision.deviceTokenSharedGatewaySessionGeneration;
+  if (
+    authOk &&
+    authMethod === "device-token" &&
+    authResult.method === "tailscale" &&
+    !authResult.deviceTokenPerson &&
+    role === "operator" &&
+    (admission.isBrowserOperatorUi || admission.isWebchat)
+  ) {
+    authMethod = "tailscale";
+    deviceTokenSharedGatewaySessionGeneration = undefined;
+  }
   ({ pairingLocality, skipLocalBackendSelfPairing } = resolvePairingContext());
   if (!authOk) {
     if (startupPending && bootstrapTokenCandidate) {
@@ -627,14 +638,16 @@ async function authenticateGatewayConnectCore(
   return {
     ...admission,
     remoteIngressPrincipal,
-    authPolicy: captureGatewayAuthPolicy(context.configSnapshot, {
-      role,
-      authMethod,
-      authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
-      verifiedIdentity: authResult.user,
-      delegation: authResult.delegation,
-      browserOrigin: context.browserOrigin,
-    }),
+    authPolicy:
+      authResult.deviceTokenPerson?.authPolicy ??
+      captureGatewayAuthPolicy(context.configSnapshot, {
+        role,
+        authMethod,
+        authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
+        verifiedIdentity: authResult.user,
+        delegation: authResult.delegation,
+        browserOrigin: context.browserOrigin,
+      }),
     resolvedAuth,
     scopes,
     hasRequestedScopes,
@@ -646,6 +659,8 @@ async function authenticateGatewayConnectCore(
     hasPasswordAuth,
     bootstrapTokenCandidate,
     deviceTokenSharedGatewaySessionGeneration,
+    authenticatedDeviceToken:
+      authMethod === "device-token" ? connectAuthState.deviceTokenCandidate : undefined,
     authResult,
     authMethod,
     pairingLocality,

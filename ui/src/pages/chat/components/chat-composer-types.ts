@@ -243,6 +243,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onDismissRealtimeTalkInputNotice?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
   onAbort?: () => void;
+  onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
