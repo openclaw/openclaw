@@ -128,6 +128,25 @@ it.each([
   ]);
 });
 
+it("keeps the Cron completion reader classification operation-scoped", () => {
+  const rows = inventory(
+    process.cwd(),
+    "",
+    false,
+    new Map([
+      [
+        "src/infra/delivery-queue-sqlite.kernel.ts",
+        `function readCompletedCronDeliveryInDatabase() { executeSqliteQuerySync(query); }
+         function unreviewedQueueRead() { executeSqliteQuerySync(query); }`,
+      ],
+    ]),
+  );
+  expect(rows.map(({ tier, calls }) => [tier, calls.map((call) => call.operation)])).toEqual([
+    ["T1", ["unreviewedQueueRead"]],
+    ["W", ["readCompletedCronDeliveryInDatabase"]],
+  ]);
+});
+
 function sourceFixture(sources: Record<string, string>) {
   const root = tempDirs.make("openclaw-sqlite-ratchet-");
   const write = (file: string, source: string) => {
