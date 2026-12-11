@@ -8,6 +8,7 @@ import {
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
+  SessionGoalTransitionError,
 } from "./goals-transitions.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
@@ -178,7 +179,19 @@ export async function updateSessionGoalStatus(
 ): Promise<SessionGoal> {
   return updateSessionGoal(
     options,
-    (entry, now) => buildUpdatedSessionGoalStatus(entry, options, now),
+    (entry, now) => {
+      const goal = entry.goal;
+      if (
+        options.actor?.type === "agent" &&
+        entry.startedAt !== undefined &&
+        entry.endedAt === undefined &&
+        goal &&
+        goal.updatedAt > Math.max(entry.startedAt, goal.createdAt)
+      ) {
+        throw new SessionGoalTransitionError("goal changed after this turn started");
+      }
+      return buildUpdatedSessionGoalStatus(entry, options, now);
+    },
     (goal) => `goal status changed to ${goal.status}`,
   );
 }

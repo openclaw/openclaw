@@ -3579,6 +3579,27 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/trajectory/runtime-archive.sqlite.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["archiveState", "readTrajectoryArchiveStatusInDatabase"],
+        evidence:
+          "The bulk export CLI reads status inside its bounded native read snapshot in runtime-archive-read.ts. Remaining status and archiveState callers run in the admitted agent execution worker.",
+      },
+      {
+        tier: "W",
+        operations: [
+          "recordTrajectoryArchiveActivity",
+          "advanceTrajectoryArchive",
+          "acknowledgeTrajectoryArchive",
+        ],
+        evidence:
+          "Registration and acknowledgment dispatch through openclaw-agent-execution-operations.ts. Activity recording is part of the same worker's trajectory append transaction.",
+      },
+    ],
+  ],
+  [
     "src/trajectory/runtime-store.sqlite.ts",
     [
       {
@@ -3586,6 +3607,8 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
+          "trimGuardedTrajectoryWindow",
+          "trajectoryWindowBytes",
         ],
         evidence:
           "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
@@ -3664,6 +3687,7 @@ const workerModules = new Set([
   "src/skills/library/import.kernel.ts", // Upload commands execute only in the shared-state writer.
   "src/skills/library/read.kernel.ts", // Only openclaw-state-read-operation-registry.ts imports this worker operation table.
   "src/skills/library/service.kernel.ts", // Library catalog and revision reads use the shared-state read registry.
+  "src/sessions/session-inbox.kernel.ts", // Producer write transactions and drain reads run inside shared-state workers only.
   "src/skills/workshop-changes/changes.kernel.ts", // changes.worker.ts owns append/list SQL through the shared-state registry.
   "src/skills/runtime/skill-usage.kernel.ts", // skill-usage.worker.ts owns read/record SQL; host imports are type-only.
   "src/config/sessions/tool-usage-read.worker.ts", // Only session-history-read-operation.worker.ts imports this module, for agent-tool-usage and agent-tool-usage-import reads.
@@ -3812,6 +3836,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts", // acquireSqliteStagingToken holds the private snapshot admission/retirement lock through native transactions.
 ]);
 const cliModules = new Map([
+  [
+    "src/trajectory/runtime-archive-read.ts",
+    "Only the owner-local export-trajectories command reads these bounded native SQLite snapshots; Gateway registration and acknowledgment use the agent execution worker.",
+  ],
   [
     "src/config/sessions/session-cold-storage-reset-siblings.ts",
     "Only the offline scoped reset in session-accessor.sqlite-reset.ts checks other stores for references to the selected cold files.",
