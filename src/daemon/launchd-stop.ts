@@ -3,6 +3,7 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import JSON5 from "json5";
+import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import { resolveConfigIncludes } from "../config/includes.js";
@@ -68,6 +69,7 @@ import {
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { formatLine } from "./output.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type { GatewayServiceControlArgs, GatewayServiceEnv } from "./service-types.js";
 import {
@@ -642,6 +644,23 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
   if (!jobEnv.HOME && serviceEnv.HOME) {
     jobEnv.HOME = serviceEnv.HOME;
   }
+  const jobArgs =
+    unwrapLaunchAgentProgramArguments(loadedArgs, label) ?? plistCommand?.programArguments;
+  // Startup applies root `--profile`/`--dev` before loading dotenv and config.
+  const jobEntrypoint = jobArgs ? resolveServiceEntrypointIndex(jobArgs) : undefined;
+  if (jobArgs && jobEntrypoint !== undefined) {
+    const jobProfile = parseCliProfileArgs(["node", ...jobArgs.slice(jobEntrypoint)]);
+    if (!jobProfile.ok) {
+      return false;
+    }
+    if (jobProfile.profile) {
+      try {
+        applyCliProfileEnv({ profile: jobProfile.profile, env: jobEnv });
+      } catch {
+        return false;
+      }
+    }
+  }
   const jobConfig = await resolveLaunchAgentEffectiveJobEnv(jobEnv, jobWorkingDirectory);
 
   const currentStateDir = normalizePathForCompare(resolveStateDir(serviceEnv));
@@ -658,8 +677,6 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
 
   const currentConfig =
     (await readResolvedConfigForComparison(currentConfigPath, serviceEnv)) ?? jobConfig;
-  const jobArgs =
-    unwrapLaunchAgentProgramArguments(loadedArgs, label) ?? plistCommand?.programArguments;
   const currentPort =
     (port !== undefined ? parseTcpPort(String(port)) : null) ??
     parseTcpPortFromArgs(process.argv) ??

@@ -1007,6 +1007,53 @@ describe("launchd process ancestry guards", () => {
   );
 
   it.each([
+    [
+      "matching command-line profile child",
+      {
+        HOME: "/Users/test",
+        OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
+        OPENCLAW_PROFILE: "ops",
+        OPENCLAW_STATE_DIR: "/Users/test/.openclaw-ops",
+        OPENCLAW_CONFIG_PATH: "/Users/test/.openclaw-ops/openclaw.json",
+      },
+      true,
+    ],
+    ["unrelated default-profile descendant", { HOME: "/Users/test" }, false],
+  ] as const)(
+    "applies the loaded command's --profile before comparing job identity (%s)",
+    async (_case, descendantEnvBase, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(
+        [
+          "/usr/local/bin/node",
+          "/opt/openclaw/dist/index.js",
+          "--profile",
+          "ops",
+          "gateway",
+          "--port",
+          "19789",
+        ],
+        { HOME: "/Users/test" },
+      );
+
+      const descendantEnv = { ...descendantEnvBase };
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+      await expect(parkCurrentLaunchAgentForMaintenance({ port: 19789 })).resolves.toBe(shouldPark);
+
+      if (shouldPark) {
+        expectServiceCalls("print", "disable");
+        expect(park).toHaveBeenCalledWith({
+          env: descendantEnv,
+          waitForPid: process.pid,
+        });
+      } else {
+        expectServiceCalls("print");
+        expect(park).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
     ["matching loaded job state", "/Users/test/prod", true],
     ["matching only the edited saved plist", "/Users/test/next", false],
   ] as const)(
