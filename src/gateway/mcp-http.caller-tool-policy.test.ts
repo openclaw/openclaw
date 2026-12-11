@@ -36,9 +36,9 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
     mcp.scopedToolFixture(
       [
         {
-          name: "github_read",
-          label: "GitHub read",
-          description: "read",
+          name: "bash",
+          label: "Test tool",
+          description: "Capture the caller",
           parameters: Type.Object({}),
           execute: async () => {
             caller = getGatewayToolCallerIdentity();
@@ -61,7 +61,12 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
   );
   try {
     const grant = mintMcpLoopbackClientGrant({
-      context: { sessionKey: "agent:main:main", agentId: "main", senderIsOwner: true },
+      context: {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        senderIsOwner: true,
+        toolsAllow: ["bash", "github_search"],
+      },
       toolPolicyConfig: { session: { mainKey: "main" } },
       runtimeOwnerToken: runtime().ownerToken,
       admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
@@ -71,15 +76,14 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
     const payload = await mcp.readOkMcpPayload(
       await mcp.sendLoopbackToolCall({
         token: grant.token,
-        name: "github_read",
+        name: "bash",
         headers: { "x-openclaw-cli-capture-key": captureKey },
       }),
     );
     expect(payload.result?.isError).toBe(false);
-    expect(() => caller?.assertToolAllowed?.("github_read")).not.toThrow();
+    expect(() => caller?.assertToolAllowed?.("bash")).not.toThrow();
     expect(() => caller?.assertToolAllowed?.("exec")).toThrow(/not allowed/);
     expect(() => caller?.assertToolAllowed?.("github_search")).toThrow(/not allowed/);
-    expect(caller?.assertToolAllowed).toBeTypeOf("function");
   } finally {
     admission.close();
   }

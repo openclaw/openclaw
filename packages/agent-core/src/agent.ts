@@ -277,7 +277,8 @@ export class Agent {
 
   /**
    * Queue a message for the active run. After its first tool starts, an assistant
-   * message's unstarted sequential tail can be skipped. Parallel batches always run.
+   * message's unstarted tail can be skipped. Waiting input runs a later parallel
+   * batch sequentially; an already launched parallel batch always runs.
    */
   steer(message: AgentMessage): void {
     this.admitSteeringMessage(message)();
@@ -512,6 +513,7 @@ export class Agent {
       drainSteeringMessages,
       {
         peek: () => this.steeringQueue.peek(),
+        hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
         subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [
           ...this.steeringQueue.drainContext(),
