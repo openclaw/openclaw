@@ -126,7 +126,7 @@ type CodexBoundedTurnParams = {
   threadConfig?: JsonObject;
   historyItems?: JsonValue[];
   requireNoExternalCapabilities?: boolean;
-  requireInferenceRoute?: boolean;
+  inferenceRoute?: "required" | "preferred";
   allowEmptyText?: boolean;
 };
 
@@ -281,7 +281,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       resolveBoundedThreadConfig(params, workspace, inheritedMcpServerNames, enableManagedHooks),
       { nativeCodeModeEnabled: false },
     );
-    const inference = params.requireInferenceRoute
+    const inference = params.inferenceRoute
       ? await (
           await loadInferenceRouting()
         ).prepareCodexInferenceThreadConfig({
@@ -299,7 +299,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           },
         })
       : undefined;
-    if (params.requireInferenceRoute && !inference) {
+    if (params.inferenceRoute === "required" && !inference) {
       throw new Error(
         "Prepared Codex request requires an owned inference relay; no direct fallback was attempted.",
       );

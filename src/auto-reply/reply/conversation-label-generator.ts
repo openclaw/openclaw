@@ -199,6 +199,7 @@ async function runLabelAttempts(
         outputTextPolicy: "strict-visible",
         thinkLevel: "off",
         answerTokenBudget: 4_096,
+        streamParamsMode: "preferred",
         streamParams: { temperature: 0.2 },
       });
       assertCurrent();

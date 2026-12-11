@@ -161,7 +161,9 @@ preserve the exact route, deadline, sampling options, and empty tool surface.
 Callers can mark internal sampling defaults with `streamParamsMode: "preferred"`.
 On the Codex ChatGPT token-sharing route, this lets Codex omit unsupported token
 and temperature limits. Without that opt-in, Codex rejects explicit limits on
-that route before inference. Codex API-key calls keep their sampling limits.
+that route before inference. Native Codex subscription calls apply preferences
+when an owned inference relay is available and otherwise use native defaults.
+A relay failure is not retried directly. Codex API-key calls keep their sampling limits.
 The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves

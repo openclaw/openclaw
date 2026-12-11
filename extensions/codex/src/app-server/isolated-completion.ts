@@ -81,6 +81,10 @@ export async function runCodexIsolatedCompletion(
       "ChatGPT token sharing does not support explicit token or temperature limits; select an API-key model.",
     );
   }
+  const samplingRoute =
+    authRequirement === "subscription" && params.streamParamsMode === "preferred"
+      ? "preferred"
+      : "required";
   const isolation = resolveCodexBoundedTurnIsolation(options);
   if (authRequirement === "api-key" && !baseUrl) {
     throw new Error("Codex native isolated completion requires its prepared Responses endpoint.");
@@ -104,7 +108,8 @@ export async function runCodexIsolatedCompletion(
         }
       : {}),
     authRequirement,
-    requireInferenceRoute: authRequirement === "api-key" || hasStreamParams,
+    inferenceRoute:
+      authRequirement === "api-key" ? "required" : hasStreamParams ? samplingRoute : undefined,
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
     supportedReasoningEfforts,
