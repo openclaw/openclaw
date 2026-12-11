@@ -21,6 +21,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../conf
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   applySessionEntryLifecycleMutation,
+  listSessionPendingInputs,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -1483,6 +1484,39 @@ describe("runReplyAgent active steering", () => {
       active.complete();
       successor.complete();
     }
+  });
+
+  it("keeps a fresh channel request in the transcript when stopped at embedded runtime entry", async () => {
+    const fixture = await makeSessionFixture();
+    const scope = {
+      agentId: "main",
+      sessionKey: "main",
+      sessionId: "session",
+      storePath: fixture.storePath,
+    };
+    const text = "Draft a letter to the lighthouse keeper.";
+    const { run, followupRun } = createRecordedSessionRun(text, {
+      ...fixture,
+      sessionCtx: discordSourceContext("before-model-request"),
+      runOverrides: { messageProvider: "discord" },
+    });
+    const observed = vi.fn();
+    state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+      const operation = expectDefined(getSessionControllerOperation("main"), "active channel turn");
+      observed(
+        followupRun.userTurnTranscriptRecorder?.isPendingInputConsumed?.(),
+        operation.abortByUser(),
+      );
+      operation.abortSignal.throwIfAborted();
+    });
+    await run();
+    expect(observed).toHaveBeenCalledWith(true, true);
+    expect(
+      (await loadTranscriptEvents(scope))
+        .map(readTranscriptEventMessage)
+        .filter((message) => message?.role === "user"),
+    ).toMatchObject([{ content: text }]);
+    expect((await listSessionPendingInputs(scope)).items).toEqual([]);
   });
 
   it("admits an ordinary rejected steering turn after its predecessor clears", async () => {

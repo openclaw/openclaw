@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { buildCliCurrentPrompt } from "../../agents/cli-runner/prompt-context.js";
 import { projectRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import {
   createChannelAdmissionAudit,
@@ -2103,6 +2104,31 @@ describe("followup queue collect routing", () => {
       );
     },
   );
+
+  it("keeps a sibling's stop notice when a resumed CLI batch uses shortened room context", async () => {
+    const q = createQueueCase();
+    const notice = "The previous request was stopped; resume only if asked.";
+    q.enqueue({
+      prompt: "new question",
+      currentInboundContext: {
+        text: notice,
+        fragments: [{ kind: "runtime-instruction", text: notice }],
+      },
+    });
+    q.enqueue({
+      prompt: "room update",
+      currentInboundContext: { text: "unabridged room history", resumableText: "room summary" },
+    });
+    await q.drain();
+    expect(q.calls).toHaveLength(1);
+    const run = q.calls[0]!;
+    const cli = buildCliCurrentPrompt(run, { mode: "reuse", sessionId: "cli-batch" });
+    const resumed = cli.renderPrompt(run.prompt, true);
+    expect(resumed).toContain(notice);
+    expect(resumed).toContain("room summary");
+    expect(resumed).not.toContain("unabridged room history");
+    expect(run.prompt).not.toContain(notice);
+  });
 
   it("does not let one source cancel an admitted collected run", async () => {
     const key = `test-collect-transcript-cancel-${Date.now()}`;

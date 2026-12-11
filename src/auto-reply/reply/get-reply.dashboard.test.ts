@@ -14,7 +14,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { getAbortMemory, setAbortMemory } from "./abort-primitives.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import { finalizeInboundContext } from "./inbound-context.js";
@@ -32,7 +31,6 @@ const followupSessionKey = "agent:main:followup-payload-proof";
 afterEach(async () => {
   await state?.cleanup();
   clearRuntimeConfigSnapshot();
-  setAbortMemory(followupSessionKey, false);
   vi.clearAllMocks();
 });
 
@@ -58,6 +56,47 @@ async function createCommandReplyFixture(label: string) {
   setRuntimeConfigSnapshot(cfg);
   return { fixture, cfg };
 }
+
+it("keeps a stopped run historical across a command that returns before model dispatch", async () => {
+  const { fixture, cfg } = await createCommandReplyFixture("stopped-question");
+  const target = {
+    sessionKey: "agent:main:stopped-question",
+    storePath: path.join(fixture.sessionsDir(), "sessions.json"),
+  };
+  await replaceSessionEntry(target, {
+    sessionId: "stopped-question",
+    updatedAt: Date.now(),
+    abortedLastRun: true,
+  });
+  const send = (body: string) =>
+    getReplyFromConfig(
+      finalizeInboundContext({
+        Body: body,
+        RawBody: body,
+        BodyForAgent: body,
+        CommandBody: body,
+        CommandAuthorized: true,
+        Provider: "webchat",
+        Surface: "webchat",
+        ChatType: "direct",
+        SessionKey: target.sessionKey,
+      }),
+      undefined,
+      cfg,
+    );
+  await send("/status");
+  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  expect(loadExactSessionEntry(target)?.entry.abortedLastRun).toBe(true);
+  const question = "What is two plus two?";
+  await send(question);
+  expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+  const { prompt, currentInboundContext } = vi.mocked(runEmbeddedAgent).mock.calls[0]![0];
+  expect(prompt).toBe(question);
+  expect(currentInboundContext?.fragments).toContainEqual({
+    kind: "runtime-instruction",
+    text: expect.stringContaining("historical context, not queued work"),
+  });
+});
 
 it.each([
   { source: "text", authorized: true },
@@ -162,6 +201,5 @@ it.each([
       queueMode: "collect",
       abortedLastRun: false,
     });
-    expect(getAbortMemory(followupSessionKey)).toBeUndefined();
   },
 );

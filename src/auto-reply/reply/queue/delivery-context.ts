@@ -295,7 +295,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
     const blocks = contexts.flatMap(({ context, index }) => {
       const value = assessed
         ? (context.participationAssessed?.text ?? context.text)
-        : context[field];
+        : (context[field] ?? context.text);
       return value ? [`Queued #${index + 1} context:\n${value}`] : [];
     });
     return blocks.length > 0 ? blocks.join("\n\n") : undefined;
@@ -304,13 +304,15 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
   if (!text) {
     return undefined;
   }
-  const resumableText = renderField("resumableText");
+  const resumableText = contexts.some(({ context }) => context.resumableText !== undefined)
+    ? (renderField("resumableText") ?? "")
+    : undefined;
   const injectedGoalContexts = [
     ...new Set(contexts.flatMap(({ context }) => context.injectedGoalContexts ?? [])),
   ];
   return {
     text,
-    ...(resumableText ? { resumableText } : {}),
+    ...(resumableText !== undefined ? { resumableText } : {}),
     ...(contexts.some(({ context }) => context.participationAssessed)
       ? {
           participationAssessed: {

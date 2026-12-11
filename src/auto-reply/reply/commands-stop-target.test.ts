@@ -54,9 +54,6 @@ vi.mock(import("./abort-operation.js"), async (importOriginal) => {
 
 vi.mock("./abort-trigger-text.js", () => ({ isAbortTrigger: vi.fn(() => false) }));
 
-// mock-isolation: Do not mutate the process-global abort-memory registry.
-vi.mock("./abort-primitives.js", () => ({ setAbortMemory: vi.fn() }));
-
 // Reply wording is fixed so the test isolates target selection and effects; the outcome
 // reading stays real.
 vi.mock(import("./abort.js"), async (importOriginal) => ({

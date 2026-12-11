@@ -32,6 +32,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -441,7 +442,61 @@ async function fixture(
 const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
+const dirs = useSessionStoreTempDirs(afterAll, "openclaw-held-compaction-");
+async function storedManager() {
+  const scope = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "idle",
+    storePath: path.join(dirs.make(), "sessions.json"),
+  };
+  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  return { scope, manager: await SessionManager.openAsync(scope) };
+}
+
 describe("warm text compaction at the request boundary", () => {
+  it("retains the originating user message when Stop arrives during the checkpoint request", async () => {
+    const { scope, manager } = await storedManager();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+    );
+    const stopped = "Draft a letter to the lighthouse keeper.";
+    const runId = "channel-request";
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...scope, sessionEntry: undefined },
+      input: { text: stopped, idempotencyKey: runId },
+    });
+    await recorder.stageApproved!({ runId, assertCurrent: () => {} });
+    const first = await fixture({
+      recorder,
+      history: guardSessionManager(manager, {
+        runId,
+        preparedUserTurnMessage: await recorder.resolveMessage(),
+        preparedUserTurnTranscriptRecorder: recorder,
+      }),
+    });
+    replies = ["hang"];
+    const pending = first.submit(stopped);
+    try {
+      await vi.waitFor(() => expect(requests.map(isSummaryRequest)).toEqual([true]));
+      expect(recorder.isPendingInputConsumed?.()).toBe(true);
+    } finally {
+      first.session.abortCompaction();
+      await first.session.abort(createAgentRunDirectAbortError("user-stop"));
+      await pending;
+    }
+    expect(completedCompactions(first.events)).toHaveLength(0);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    const next = await fixture({ history: await SessionManager.openAsync(scope), boundary: false });
+    const question = "What is two plus two?";
+    await next.submit(question);
+    expect(requests.map(isSummaryRequest)).toEqual([true, false]);
+    const messages = requests[1]!.messages;
+    expect(JSON.stringify(messages).split(stopped)).toHaveLength(2);
+    expect(JSON.stringify(messages.at(-1))).toContain(question);
+  });
+
   it("continues a fitting request with nothing to compact and fails clearly over the window", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
     const boundary = createRequestBoundaryCompaction({
@@ -702,17 +757,32 @@ describe("warm text compaction at the request boundary", () => {
 
   it("continues without compacting when warm and cold both fail", async () => {
     replies = ["length", "done", "done"];
-    const f = await fixture();
-    const before = f.sessionManager.getEntries().length;
-    await f.submit();
+    const { scope, manager } = await storedManager();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+    );
+    const f = await fixture({ history: manager });
+    const before = manager.getEntries().length;
+    const request = "Write a letter after the checkpoint.";
+    const atCheckpoint: unknown[] = [];
+    f.session.subscribe((event) => {
+      if (event.type === "compaction_start") {
+        atCheckpoint.push(manager.getBranch().slice(before));
+      }
+    });
+    await f.submit(request);
+    expect(atCheckpoint).toMatchObject([
+      [{ type: "message", message: { role: "user", content: [{ type: "text", text: request }] } }],
+    ]);
     expect(requests.map(isSummaryRequest)).toEqual([true, true, true, false]);
     expect(f.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
-    expect(
-      f.sessionManager
-        .getEntries()
-        .slice(before)
-        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
+    const reopened = await SessionManager.openAsync(scope);
+    expect(reopened.getEntries().slice(before)).toMatchObject([
+      { type: "message", message: { role: "user", content: [{ type: "text", text: request }] } },
+      { type: "message", message: { role: "assistant", stopReason: "stop" } },
+    ]);
+    expect(JSON.stringify(requests.at(-1)?.messages).split(request)).toHaveLength(2);
     expect(hookCalls).toEqual(["hooks:before"]);
   });
 
@@ -770,18 +840,6 @@ describe("idle summary held by keep-warm", () => {
   afterEach(() => {
     promptCacheKeepWarmState.held.clear();
   });
-
-  const dirs = useSessionStoreTempDirs(afterAll, "openclaw-held-compaction-");
-  async function storedManager() {
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      sessionId: "idle",
-      storePath: path.join(dirs.make(), "sessions.json"),
-    };
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    return { scope, manager: await SessionManager.openAsync(scope) };
-  }
 
   async function idleSession(
     options: {

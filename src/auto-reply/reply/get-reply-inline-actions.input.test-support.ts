@@ -53,7 +53,6 @@ export const createHandleInlineActionsInput = (params: {
   provider: "openai",
   model: "gpt-4o-mini",
   contextTokens: 0,
-  abortedLastRun: false,
   sessionScope: "per-sender",
   ...params.overrides,
 });

@@ -464,7 +464,6 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     defaultActivation: () => directiveResult.result.defaultActivation,
     thinkingCatalog,
     resolveDefaultThinkingLevel: directiveResult.result.modelState.resolveDefaultThinkingLevel,
-    abortedLastRun: sessionState.abortedLastRun,
     skillFilter: params.skillFilter,
   });
   if (inlineActionResult.kind === "reply") {

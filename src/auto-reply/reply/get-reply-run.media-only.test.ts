@@ -985,6 +985,20 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
+  it("keeps the stopped request historical when preparing the next user turn", async () => {
+    const question = "What is two plus two?";
+    await runPrepared({
+      ...turn(question, { Provider: "telegram", ChatType: "direct" }),
+      abortedLastRun: true,
+    });
+    const call = requireRunReplyAgentCall(-1);
+    expectTurnText(call, question);
+    expect(call.followupRun.currentInboundContext?.fragments).toContainEqual({
+      kind: "runtime-instruction",
+      text: expect.stringContaining("historical context, not queued work"),
+    });
+  });
+
   it("keeps addressed message-tool delivery hints out of persisted transcript rows", async () => {
     mockInboundUserContext("Current message:\nchat_id=-100123\ninbound_event_kind: user_request");
 

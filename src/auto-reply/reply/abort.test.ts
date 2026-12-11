@@ -37,7 +37,6 @@ import { createReplyOperation } from "../../sessions/session-controller.operatio
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { stopSubagentsForRequester } from "./abort-operation.js";
-import { getAbortMemory, setAbortMemory } from "./abort-primitives.js";
 import { addSubagentFixture } from "./abort-subagent-registry.test-support.js";
 import { registerAbortAcpCases } from "./abort.acp.cases.js";
 import { registerAbortDetectionCases } from "./abort.detection.cases.js";
@@ -69,14 +68,9 @@ vi.mock("../../acp/control-plane/manager.js", async (importOriginal) => ({
 
 describe("abort handling", () => {
   const abortFixture = useChatAbortRegistryFixture();
-  const trackedAbortMemoryKeys = new Set<string>();
+  const queueKeys = new Set<string>();
 
   const operations = new Set<ReplyOperation>();
-
-  function setTrackedAbortMemory(key: string, value: boolean) {
-    trackedAbortMemoryKeys.add(key);
-    setAbortMemory(key, value);
-  }
 
   async function createAbortConfig(params: { sessionIdsByKey?: Record<string, string> } = {}) {
     const root = abortFixture.stateDir;
@@ -84,7 +78,7 @@ describe("abort handling", () => {
     const cfg: OpenClawConfig = { session: { store: storePath } };
     await Promise.all(
       Object.entries(params.sessionIdsByKey ?? {}).map(([sessionKey, sessionId]) => {
-        trackedAbortMemoryKeys.add(sessionKey);
+        queueKeys.add(sessionKey);
         return replaceSessionEntry(
           { storePath, sessionKey },
           { sessionId, lifecycleRevision: `${sessionId}-revision`, updatedAt: Date.now() },
@@ -112,7 +106,7 @@ describe("abort handling", () => {
     const { sessionKey, parentSessionKey, targetSessionKey } = params;
     for (const key of [sessionKey, parentSessionKey, targetSessionKey, from, to]) {
       if (key) {
-        trackedAbortMemoryKeys.add(key);
+        queueKeys.add(key);
       }
     }
     return tryFastAbortFromMessage({
@@ -142,7 +136,7 @@ describe("abort handling", () => {
     sessionId: string;
     sessionKey: string;
   }) {
-    trackedAbortMemoryKeys.add(params.sessionKey);
+    queueKeys.add(params.sessionKey);
     const followup = createQueueTestRun(
       { prompt: "queued" },
       {
@@ -249,18 +243,17 @@ describe("abort handling", () => {
     }
     await Promise.all([...operations].map((operation) => operation.ownerSettlement));
     operations.clear();
-    for (const key of trackedAbortMemoryKeys) {
-      setAbortMemory(key, false);
+    for (const key of queueKeys) {
       clearSessionQueues([key], "reset");
     }
-    trackedAbortMemoryKeys.clear();
+    queueKeys.clear();
     vi.restoreAllMocks();
     vi.mocked(markSessionAbortTarget).mockReset();
     vi.mocked(resolveSessionAbortTarget).mockReset();
     acpManagerMocks.cancelSession.mockReset().mockResolvedValue(undefined);
   });
 
-  registerAbortDetectionCases(setTrackedAbortMemory);
+  registerAbortDetectionCases();
   registerAbortAcpCases({
     createAbortConfig,
     createAbortOperation,
@@ -391,18 +384,17 @@ describe("abort handling", () => {
       expect(markSessionAbortTarget).toHaveBeenCalledOnce();
       expect(operation.abortSignal.aborted).toBe(true);
       expect(getFollowupQueueDepth(sessionKey)).toBe(0);
-      expect(getAbortMemory(sessionKey)).toBeUndefined();
     },
   );
 
   it("fast-abort leaves future prompts untouched when no persisted target entry exists", async () => {
     const sessionKey = "telegram:missing-persistence-target";
-    const { cfg } = await createAbortConfig();
+    const { cfg, storePath } = await createAbortConfig();
     vi.mocked(markSessionAbortTarget).mockResolvedValueOnce(null);
     vi.mocked(resolveSessionAbortTarget).mockResolvedValueOnce(null);
 
     expect((await runStopCommand({ cfg, sessionKey })).handled).toBe(true);
-    expect(getAbortMemory(sessionKey)).toBeUndefined();
+    expect(loadSessionEntry({ storePath, sessionKey })).toBeUndefined();
   });
 
   it("fast-abort does not wait for abort metadata persistence before stopping runs", async () => {
@@ -483,7 +475,6 @@ describe("abort handling", () => {
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
     expect(hook).toHaveBeenCalledOnce();
     expect(markSessionAbortTarget).not.toHaveBeenCalled();
-    expect(getAbortMemory(sessionKey)).toBeUndefined();
     // The frozen reply survives, but its queued follow-up was withdrawn.
     expect(formatAbortReplyText(result)).toBe(
       "Agent reply is already finalizing and can no longer be aborted. Cancelled 1 queued message.",

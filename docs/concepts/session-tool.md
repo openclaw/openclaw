@@ -172,24 +172,26 @@ message returns an error instead of exhausting a transcript worker. If an anchor
 page exceeds this limit, request a smaller `limit`. The tool's text and response
 byte caps still apply.
 
-Durably admitted inputs from `sessions_send` or the Gateway `agent` method
-appear separately in `pendingInputs`, not in transcript `messages`. Each row
-records `queued`, `cancelled`, or `interrupted`.
+Inputs accepted for a session but not committed to its transcript (including
+channel messages, `sessions_send`, and the Gateway `agent` method) can appear separately
+in `pendingInputs`, not in transcript `messages`. The current page selects unconsumed queued and cancelled inputs.
 Cancelled inputs never run automatically. For a cancelled input, `sessions_history`
 returns `id`, `state`, `acceptedAt`, and `endCause` when available. Its `message`
 is `null` instead of the original text or attachments. Visible cancelled inputs
 still show their content in the Control UI.
 
-Interrupted inputs are retained for inspection; the Gateway can re-admit an
-unconsumed ordinary peer send that has durable delivery ownership, as described
-below. Other interrupted inputs do not
-run automatically. Built-in and CLI agent turns also receive bounded text previews of recent
-visible interrupted inputs as historical context, even when session-history tools
-are unavailable. These previews do not consume input, restore old permissions, or
-resume work without a current request. The preview tells the agent to resume them
-only when the user asks to continue them, and otherwise answer the current request.
-Queued, cancelled, hidden, and
-context-excluded inputs are not included. Use `pendingBefore` with the page's
+Built-in and CLI agents can inspect the page by calling `sessions_history`
+when that tool is available. Neither automatically adds pending-input previews
+to later model prompts. After a restart the Gateway can re-admit an eligible
+queued peer send with durable delivery ownership, as described below. That is
+delivery of the original input, not a historical preview.
+
+For an ordinary channel message handled by the embedded runner, stopping during
+request-boundary compaction leaves the admitted user message in the transcript,
+not in the queue. A failed checkpoint does not remove or duplicate that message.
+The next turn can refer to it or continue it if the user asks.
+
+Use `pendingBefore` with the page's
 `nextBefore` to read older inputs; `limit` bounds both pages. Pending previews share a 4 KB budget within
 the overall 80 KB response budget, so use a smaller `limit` for richer previews.
 
@@ -498,9 +500,7 @@ operator restrictions and revocation remain with the operator authority owner.
 Inputs saved by older versions without delivery ownership or a captured requester
 basis remain available for inspection, not automatic retry. Missing or revoked
 requester authority produces a notice asking for a new request. In history,
-`queued` means an input has current
-custody, not that the model is executing it; an input that remains `interrupted`
-is saved but is not being retried. A display-only notice distinguishes changed
+`queued` does not mean the model is executing the request. A display-only notice distinguishes changed
 sessions, denied communication, and unavailable admission without feeding those
 diagnostics back to the model. Task continuations and steering retain their
 separate lifecycle owners.
