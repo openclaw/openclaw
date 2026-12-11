@@ -51,10 +51,24 @@ openclaw-board-view {
 }
 
 .board-tabs {
+  --board-tabs-more-width: 34px;
   align-items: center;
   border-bottom: 1px solid var(--board-line);
   display: flex;
   min-width: 0;
+  position: relative;
+}
+
+.board-tabs__sizing {
+  display: flex;
+  inset: 0;
+  overflow: hidden;
+  position: absolute;
+  visibility: hidden;
+}
+
+.board-tabs__sizing-more {
+  flex: 0 0 var(--board-tabs-more-width);
 }
 
 .board-tabs__track {
@@ -69,7 +83,8 @@ openclaw-board-view {
   display: none;
 }
 
-.board-tabs__tab {
+.board-tabs__tab,
+.board-tabs__sizing-tab {
   align-items: center;
   background: transparent;
   border: 0;
@@ -82,6 +97,7 @@ openclaw-board-view {
   font-weight: var(--control-ui-font-weight-normal);
   min-height: 38px;
   padding: 0 13px;
+  white-space: nowrap;
   transition:
     background 120ms ease,
     border-color 120ms ease,
@@ -125,7 +141,7 @@ openclaw-board-view {
 
 .board-tabs__overflow-trigger {
   height: 30px;
-  width: 34px;
+  width: var(--board-tabs-more-width);
 }
 
 .board-tabs__overflow-trigger:hover,
