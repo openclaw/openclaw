@@ -204,6 +204,24 @@ export async function promptCustomApiConfig(params: {
     })),
   });
 
+  const confirmBaseUrl = async (input: string) => {
+    if (compatibilityChoice !== "openai" && compatibilityChoice !== "unknown") {
+      return input;
+    }
+    const url = new URL(input);
+    const suffix = /\/chat\/completions\/?$/;
+    if (!suffix.test(url.pathname) || url.username || url.password || /[?#]/.test(input)) {
+      return input;
+    }
+    const suggested = url.origin + url.pathname.replace(suffix, "");
+    const accepted = await prompter.confirm({
+      message: t("wizard.customProvider.confirmChatBaseUrl", { url: suggested }),
+      initialValue: true,
+    });
+    return accepted ? suggested : input;
+  };
+  baseUrl = await confirmBaseUrl(baseUrl);
+
   const selectModel = async (): Promise<string> => {
     if (compatibilityChoice !== "anthropic") {
       const modelIds = await discoverCustomApiModelIds({ baseUrl, apiKey: resolvedApiKey });
@@ -313,6 +331,7 @@ export async function promptCustomApiConfig(params: {
         secretInputMode: params.secretInputMode,
         initialBaseUrl: baseUrl,
       }));
+      baseUrl = await confirmBaseUrl(baseUrl);
     }
     if (retryChoice === "model" || retryChoice === "both") {
       modelId = await selectModel();

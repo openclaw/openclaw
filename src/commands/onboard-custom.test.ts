@@ -221,6 +221,29 @@ describe("promptCustomApiConfig", () => {
     ]);
   });
 
+  it.each([true, false])("uses the confirmed chat API base URL (accept: %s)", async (accept) => {
+    const base = "https://proxy.example.com/team/v1";
+    const pasted = `${base}/chat/completions/`;
+    const prompter = createTestPrompter({
+      text: [pasted, "fixture-key", "demo", "custom", ""],
+      select: ["plaintext", "openai"],
+      confirm: [accept],
+    });
+    const fetchMock = stubFetchSequence([{ ok: true, status: 200 }]);
+
+    const result = await runPromptCustomApi(prompter);
+
+    expect(prompter.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining(base) }),
+    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      accept ? `${base}/chat/completions` : `${pasted}chat/completions`,
+    );
+    expect(result.config.models?.providers?.custom?.baseUrl).toBe(
+      accept ? base : pasted.slice(0, -1),
+    );
+  });
+
   it("validates HTTP endpoints before asking for credentials", async () => {
     const prompter = createTestPrompter({
       text: [],
