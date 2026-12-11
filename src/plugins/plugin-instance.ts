@@ -272,12 +272,13 @@ export class PluginInstance {
     return [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerLifetime).length;
   }
 
+  private get admittedCallCount(): number {
+    return [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerJoined).length;
+  }
+
   /** Background owners stop during teardown; only finite users delay supersession cleanup. */
   get admittedWorkCount(): number {
-    return (
-      this.retainedWorkCount +
-      [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerJoined).length
-    );
+    return this.retainedWorkCount + this.admittedCallCount;
   }
 
   waitForAdmittedWork(signal: AbortSignal): Promise<void> {
@@ -295,9 +296,7 @@ export class PluginInstance {
       this.waiters,
       () =>
         (!includeCalls ||
-          (includeOwnerJoined
-            ? this.ordinaryCallCount === 0
-            : this.admittedWorkCount === this.retainedWorkCount)) &&
+          (includeOwnerJoined ? this.ordinaryCallCount : this.admittedCallCount) === 0) &&
         (includeConsumers ? this.retainedWorkCount : this.retainedWork.size) === 0,
       signal,
     );

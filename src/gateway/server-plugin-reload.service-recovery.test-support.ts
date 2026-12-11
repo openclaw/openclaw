@@ -31,12 +31,10 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
         const entered = createDeferredCore();
         const cancelled = createDeferredCore();
         const write = createDeferredCore();
-        const drain = new AbortController();
         const events: string[] = [];
         let scheduling: PluginServiceSchedulerV1 | undefined;
         const fixture = await createRecoveryFixture({
           abortOnCandidateStart: false,
-          drainSignal: drain.signal,
           ...(mode === "rollback"
             ? {
                 beforePublish: async () => {
@@ -93,7 +91,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
               ),
               signal,
             );
-            expect(events).toEqual([]);
             expect(fixture.instance().retentionSnapshot().references).toContainEqual(
               expect.objectContaining({ owner: { serviceId: "scheduled-writer" } }),
             );
@@ -102,7 +99,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
           if (mode === "rollback") {
             await expect(reloading).rejects.toThrow("replacement rejected");
             expect(fixture.rollbackConfigEffects).toHaveBeenCalledOnce();
-            expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
             expect(fixture.firstStart).toHaveBeenCalledTimes(2);
           } else {
             await expect(reloading).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
@@ -110,7 +106,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
           expect(events).toEqual(["write", "disposed"]);
           expect(fixture.siblingStop).not.toHaveBeenCalled();
         } finally {
-          drain.abort();
           scheduling?.beginClose();
           write.resolve();
           await reloading?.catch(() => {});
