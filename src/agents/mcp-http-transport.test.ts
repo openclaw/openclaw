@@ -814,6 +814,26 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     }
   });
 
+  it("confirms local closure even when the remote DELETE outlives both shutdown windows", async () => {
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid"), {
+      fetch: initializedFetch({ onGet: () => new Response(null, { status: 405 }) }),
+    });
+    const client = new Client({ name: "test", version: "1" });
+    await client.connect(transport);
+    const remote = createDeferredCore<void>();
+    vi.spyOn(transport, "terminateSession").mockReturnValue(remote.promise);
+    const close = vi.spyOn(transport, "close");
+    try {
+      await expect(
+        disposeMcpClient({ client, transport, transportType: "streamable-http" }, 20),
+      ).resolves.toBe("closed");
+      expect(close).toHaveBeenCalled();
+    } finally {
+      remote.resolve();
+      await client.close();
+    }
+  });
+
   it("does not record a rejected DELETE as successful termination", async () => {
     const onDelete = vi.fn(() => new Response("refused", { status: 500, statusText: "Rejected" }));
     const fetchMock = initializedFetch({
