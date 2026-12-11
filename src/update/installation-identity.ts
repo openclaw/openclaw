@@ -259,7 +259,7 @@ export async function readServingInstallation(
   }
   const servingRoot = installedRoots.at(-1);
   if (!servingRoot) {
-    return;
+    return undefined;
   }
   const checkout = await resolveUpdateInstallationIdentity(root, env);
   for (const installedRoot of installedRoots) {
@@ -269,7 +269,7 @@ export async function readServingInstallation(
     }
   }
   if (!("gitCommonDir" in checkout)) {
-    return;
+    return undefined;
   }
   if (livePort) {
     const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
