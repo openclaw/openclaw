@@ -1,4 +1,3 @@
-import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
 import {
@@ -13,13 +12,16 @@ import {
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
-import { formatDateTimeMs, formatTimeMs } from "../../../lib/format.ts";
+import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { formatTimeMs } from "../../../lib/reactive/format.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
+
+registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -58,9 +60,6 @@ export function ChatRunFailureNotice(props: {
   const [open, setOpen] = createSignal(false);
   const [placement, setPlacement] = createSignal<"bottom" | "top">("bottom");
   let panel: PopoverHandle | undefined;
-  const savedTime = createMemo(() =>
-    props.timestamp ? timestampMsToIsoString(props.timestamp) : undefined,
-  );
   const fixTitle = () => props.cause && FIX_TITLES.get(props.cause.failoverReason!);
   const app = useOptionalApplication();
   const openModels = () => (app && fixTitle() ? props.cause?.provider : undefined);
@@ -95,13 +94,7 @@ export function ChatRunFailureNotice(props: {
   onSettled(() => () => stopFollowing?.());
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
-      <div
-        class="chat-run-failure"
-        role="status"
-        data-placement={placement()}
-        data-historical={props.historical ? "" : undefined}
-        ref={setLine}
-      >
+      <div class="chat-run-failure" role="status" data-placement={placement()} ref={setLine}>
         <Popover
           id={panelId}
           class="chat-run-failure__panel"
@@ -116,9 +109,13 @@ export function ChatRunFailureNotice(props: {
                 <Icon name="circleX" />
               </span>
               <span class="chat-run-failure__title">{title()}</span>
-              <Show when={(props.repeatCount ?? 1) > 1}>
+              <Show when={(props.repeatCount ?? 1) > 1 || props.historical || props.timestamp}>
                 <span class="chat-run-failure__repeat">
-                  · {t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}
+                  {(props.repeatCount ?? 1) > 1
+                    ? ` · ${t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}`
+                    : ""}
+                  {props.historical ? ` · ${t("chat.messages.earlierFailure")}` : ""}
+                  {props.timestamp ? ` · ${formatTimeMs(props.timestamp)}` : ""}
                 </span>
               </Show>
               <span class="chat-run-failure__chevron" aria-hidden="true">
@@ -177,20 +174,6 @@ export function ChatRunFailureNotice(props: {
             </span>
           </div>
         </Popover>
-        <Show when={props.historical || savedTime()}>
-          <span class="chat-run-failure__context">
-            <Show when={props.historical}>
-              <span>{t("chat.recovery.earlierFailure")}</span>
-            </Show>
-            <Show when={savedTime()}>
-              {(datetime) => (
-                <time datetime={datetime()} title={formatDateTimeMs(props.timestamp)}>
-                  {formatTimeMs(props.timestamp)}
-                </time>
-              )}
-            </Show>
-          </span>
-        </Show>
         <Switch>
           <Match when={openModels()}>
             {(provider) => (
