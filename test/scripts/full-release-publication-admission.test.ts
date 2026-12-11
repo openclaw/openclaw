@@ -2560,7 +2560,7 @@ describe("publication source intent and durable binding", () => {
           PUBLICATION_INPUTS_JSON: JSON.stringify({
             ...JSON.parse(environment.PUBLICATION_INPUTS_JSON),
             trusted_workflow_json: JSON.stringify({
-              ...diagnosticIntent,
+              ...nonpublishIntent,
               laneInputs: { known_flaky_jobs_json: '["normalCi:test"]' },
             }),
           }),
