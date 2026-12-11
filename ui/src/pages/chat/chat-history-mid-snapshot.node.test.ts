@@ -43,7 +43,9 @@ it.each([
       });
     emit(state, runId, { state: "delta", seq: 1, deltaText: "Two plus two" });
     persist(obsolete);
-    if (persistAt === "before cursor") persist(reply);
+    if (persistAt === "before cursor") {
+      persist(reply);
+    }
     const started = createDeferred();
     const fresh = createDeferred<ChatHistoryResult>();
     const settled = {
@@ -72,12 +74,20 @@ it.each([
           ? reply
           : { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" },
       });
-    if (alreadyFinished) finish();
+    if (alreadyFinished) {
+      finish();
+    }
     const loading = loadChatHistory(state);
     await started.promise;
-    if (!alreadyFinished) persist(obsolete);
-    if (persistAt === "during fresh read") persist(reply);
-    if (!alreadyFinished) finish();
+    if (!alreadyFinished) {
+      persist(obsolete);
+    }
+    if (persistAt === "during fresh read") {
+      persist(reply);
+    }
+    if (!alreadyFinished) {
+      finish();
+    }
     const displayed = () => renderedText(state).filter((text) => text === answer);
     const stale = () =>
       getChatSessionProjection(state).entries.filter((entry) => entry.identity?.id === "obsolete");

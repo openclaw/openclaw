@@ -1,11 +1,9 @@
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { findUniqueSnapshotTerminalMatch } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
 import {
   readSessionMessageIdentity,
   sameTranscriptIdentity,
 } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
-import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
-import type { ChatHistoryHost } from "./chat-state-contract.ts";
-import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 import {
   nativeHistoryMessageIdentity,
@@ -27,7 +25,9 @@ import {
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
+import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 
 /** Display order can relocate activity; cursor coverage follows physical rows. */
 function oldestPositionedHistoryMessage(messages: unknown[]) {
@@ -322,12 +322,20 @@ export function pruneReplacedLiveRows(
       continue;
     }
     const candidates = current.entries.filter(
-      (entry) => entry.live && !entry.pending && entry.identity?.role === "assistant" &&
-        entry.identity.runId === runId && !entry.identity.isImported,
+      (entry) =>
+        entry.live &&
+        !entry.pending &&
+        entry.identity?.role === "assistant" &&
+        entry.identity.runId === runId &&
+        !entry.identity.isImported,
     );
-    const terminal = candidates.find((entry) => sameTranscriptIdentity(identity, entry.identity)) ??
+    const terminal =
+      candidates.find((entry) => sameTranscriptIdentity(identity, entry.identity)) ??
       findUniqueSnapshotTerminalMatch(
-        { live: true, identity, message: finished.message }, candidates, finished, current.entries,
+        { live: true, identity, message: finished.message },
+        candidates,
+        finished,
+        current.entries,
       )?.entry;
     if (terminal) {
       completedMessages.add(terminal.message);
@@ -344,8 +352,7 @@ export function pruneReplacedLiveRows(
     }
     // A replay can rebuild the projection entry without changing the transcript row.
     return !previousLive.some(
-      (previous) =>
-        previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
+      (previous) => previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
     );
   });
   if (entries.length !== current.entries.length) {

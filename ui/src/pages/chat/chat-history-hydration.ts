@@ -259,7 +259,11 @@ export async function hydrateChatHistory(
     const { fillHeldHistoryGap, reconcileHistoryTail, pruneReplacedLiveRows } =
       (!isHistoryCursor(response) && state.currentSessionId) || replaceWindow
         ? await import("./chat-history-held-gap.ts")
-        : { fillHeldHistoryGap: undefined, reconcileHistoryTail: undefined, pruneReplacedLiveRows: undefined };
+        : {
+            fillHeldHistoryGap: undefined,
+            reconcileHistoryTail: undefined,
+            pruneReplacedLiveRows: undefined,
+          };
     if (!isCurrent()) {
       return undefined;
     }
