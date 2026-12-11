@@ -52,6 +52,7 @@ import {
 import {
   cleanupOpenClawOwnedAcpxPendingLease,
   isOpenClawLeaseAwareAcpxProcessCommand,
+  terminateChildAcpxProcessTree,
 } from "./process-reaper.js";
 import { AcpxGenerationRegistry } from "./runtime-generations.js";
 import { AcpxRuntimeProbe } from "./runtime-probe.js";
@@ -539,8 +540,11 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const release = this.generationRegistry.retainGenerationOperation(scope.generation, recordId);
     const idle = this.idleWorkers.get(recordId);
     this.cancelIdleReap(recordId);
+    const reaping = this.reapingWorkers.get(recordId);
     try {
-      await this.reapingWorkers.get(recordId);
+      if (reaping) {
+        await reaping;
+      }
       return await this.sessionScope.run(resolveBridgeSession(target), () =>
         acpxOperationScope.run(scope, run),
       );
@@ -601,24 +605,16 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     handle: OpenClawRuntimeHandle,
     generation: AcpxGeneration,
   ): Promise<void> {
-    const { record, command } = await this.loadOperationSnapshotForHandle(handle, generation);
+    const { record } = await this.loadOperationSnapshotForHandle(handle, generation);
     const capabilities = record?.agentCapabilities;
     if (
-      !record ||
+      !record?.pid ||
       record.closed ||
       (!capabilities?.loadSession && !capabilities?.sessionCapabilities?.resume)
     ) {
       return;
     }
-    const cleanup = await prepareAcpxProcessCleanup({
-      record,
-      command,
-      sessionKey: resolveAcpxSessionResource(handle),
-      gatewayInstanceId: this.gatewayInstanceId,
-      wrapperRoot: this.wrapperRoot,
-      leaseStore: this.processLeaseStore,
-    });
-    await cleanup();
+    await terminateChildAcpxProcessTree(record.pid);
   }
 
   private generationForHandle(handle: OpenClawRuntimeHandle): AcpxGeneration {

@@ -1,21 +1,9 @@
 import assert from "node:assert/strict";
-import { createAgentRegistry, createFileSessionStore } from "acpx/runtime";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { resolveAcpxPluginConfig } from "./config.js";
-import {
-  fixtureSession,
-  ownerAgentScript as script,
-  promptJson,
-  prepareTestWrappers,
-  testProcessLeases,
-  withProcessRuntime,
-} from "./runtime-process.test-support.js";
+import { fixtureSession, promptJson, withProcessRuntime } from "./runtime-process.test-support.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  resetPluginStateStoreForTests();
 });
 
 function isAlive(pid: number): boolean {
@@ -40,7 +28,6 @@ it.skipIf(process.platform === "win32").each([
         const handle = await runtime.ensureSession({
           ...fixtureSession("idle-reap"),
           agentId: "main",
-          agent: "codex",
         });
         const first = await promptJson(runtime, handle, "remember NEBULA");
         assert.ok(handle.acpxRecordId, "Physical record ID is missing");
@@ -66,26 +53,7 @@ it.skipIf(process.platform === "win32").each([
           expect(record?.pid).toBe(workerPid);
         }
       },
-      async (state) => {
-        const config = await prepareTestWrappers(
-          state.root,
-          resolveAcpxPluginConfig({
-            rawConfig: {
-              agents: {
-                codex: { command: process.execPath, args: [script, state.path("peer"), ...args] },
-              },
-            },
-            workspaceDir: state.root,
-          }),
-        );
-        return {
-          sessionStore: createFileSessionStore({ stateDir: config.stateDir }),
-          agentRegistry: createAgentRegistry({ overrides: config.agents }),
-          openclawWrapperRoot: state.path("acpx"),
-          openclawGatewayInstanceId: "idle-reap",
-          openclawProcessLeaseStore: await testProcessLeases(state),
-        };
-      },
+      { args },
     );
   },
 );
