@@ -88,7 +88,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
       }
     }
-    return { names, aliasesChanged: setToolSearchPinnedMcpAliases(catalogRef, aliases) };
+    return { names, aliasesRequireRefresh: setToolSearchPinnedMcpAliases(catalogRef, aliases) };
   };
   const buildCatalog = (
     recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -431,7 +431,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         catalogRef.sessionPinnedToolNames = next;
         const pinnedMcp = firstMcp ?? (next && selectDirectMcpToolNames(tools, next));
         catalogChanged =
-          restored.aliasesChanged ||
+          restored.aliasesRequireRefresh ||
           entries.some((entry) =>
             entry.source === "mcp"
               ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
