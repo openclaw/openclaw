@@ -229,7 +229,12 @@ export async function runAcpHarnessAttempt(params: {
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
+      bridgeSession: {
+        agentId,
+        sessionKey,
+        native: true,
+        ...(contained ? { contained: true } : {}),
+      },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.

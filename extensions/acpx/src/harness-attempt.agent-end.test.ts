@@ -965,6 +965,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1:contained",
       agentCommand: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
       cwd: "/contained/cwd",
+      bridgeSession: expect.objectContaining({ contained: true }),
     });
     expect(toolsMock.open).toHaveBeenCalledWith({
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
