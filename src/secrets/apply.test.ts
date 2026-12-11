@@ -373,6 +373,7 @@ describe("secrets apply", () => {
       };
       await writeJsonFile(sourcePath, source);
       await writeJsonFile(`${sourcePath}.bak`, { ...source, gateway: { port: 19001 } });
+      await writeJsonFile(`${aliasPath}.bak.manual`, { ...source, gateway: { port: 19002 } });
       await fs.symlink(sourcePath, aliasPath);
       await writeConfig({ models: { $include: "provider-alias.json" } });
 
@@ -385,6 +386,8 @@ describe("secrets apply", () => {
       expect(await readText(`${sourcePath}.bak`)).not.toContain("aliased-backup-plaintext");
       expect(await readText(`${sourcePath}.bak.1`)).not.toContain("aliased-backup-plaintext");
       expect(await readJsonFile(`${sourcePath}.bak.1`)).toHaveProperty("gateway.port", 19001);
+      expect(await readText(`${aliasPath}.bak.manual`)).not.toContain("aliased-backup-plaintext");
+      expect(await readJsonFile(`${aliasPath}.bak.manual`)).toHaveProperty("gateway.port", 19002);
       expect((await fs.lstat(aliasPath)).isSymbolicLink()).toBe(true);
     },
   );
@@ -410,6 +413,30 @@ describe("secrets apply", () => {
         "Cannot scrub backups of external config include",
       );
       expect(await readText(`${externalPath}.bak`)).toBe(before);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not scrub external backups of an inward alias",
+    async () => {
+      const sourcePath = path.join(fixture.stateDir, "provider-config.json");
+      const aliasPath = path.join(fixture.rootDir, "external-provider-alias.json");
+      fixture.env.OPENCLAW_INCLUDE_ROOTS = fixture.rootDir;
+      await writeJsonFile(sourcePath, {
+        providers: { openai: createOpenAiProviderConfig(OPENAI_API_KEY_ENV_REF) },
+      });
+      await fs.symlink(sourcePath, aliasPath);
+      const backupPath = `${aliasPath}.bak.manual`;
+      await writeJsonFile(backupPath, {
+        providers: { openai: createOpenAiProviderConfig("external-alias-plaintext") },
+      });
+      await writeConfig({ models: { $include: aliasPath } });
+      const before = await readText(backupPath);
+
+      await expect(apply(targetPlan(createOpenAiProviderTarget()))).rejects.toThrow(
+        "Cannot scrub backups of external config include",
+      );
+      expect(await readText(backupPath)).toBe(before);
     },
   );
 

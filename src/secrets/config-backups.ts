@@ -13,6 +13,7 @@ import { discoverConfigSecretTargets } from "./target-registry.js";
 
 type ConfigBackupSource = {
   path: string;
+  backupPaths: string[];
   prefix: readonly string[];
   writable: boolean;
 };
@@ -24,9 +25,16 @@ export function listSecretsConfigBackupSources(
     includeFileTargetsForWrite?: Record<string, string>;
   },
 ): ConfigBackupSource[] {
+  const backupBasePath = (filePath: string) =>
+    path.join(
+      realpathViaExistingPrefixSync(path.dirname(filePath)) ?? path.dirname(path.resolve(filePath)),
+      path.basename(filePath),
+    );
+  const rootPath = realpathViaExistingPrefixSync(snapshot.path) ?? path.resolve(snapshot.path);
   const sources: ConfigBackupSource[] = [
     {
-      path: realpathViaExistingPrefixSync(snapshot.path) ?? path.resolve(snapshot.path),
+      path: rootPath,
+      backupPaths: [...new Set([rootPath, backupBasePath(snapshot.path)])],
       prefix: [],
       writable: true,
     },
@@ -42,14 +50,17 @@ export function listSecretsConfigBackupSources(
           includePath: targetPath,
           allowedRoots,
         });
-      if (
-        !sources.some(
-          (source) =>
-            source.path === canonicalPath && source.prefix.join("\0") === ownership.path.join("\0"),
-        )
-      ) {
+      const backupPaths = [canonicalPath, backupBasePath(targetPath)];
+      const existing = sources.find(
+        (source) =>
+          source.path === canonicalPath && source.prefix.join("\0") === ownership.path.join("\0"),
+      );
+      if (existing) {
+        existing.backupPaths = [...new Set([...existing.backupPaths, ...backupPaths])];
+      } else {
         sources.push({
           path: canonicalPath,
+          backupPaths: [...new Set(backupPaths)],
           prefix: ownership.path,
           writable: isInternalIncludeWriteTarget({
             configPath: snapshot.path,
@@ -106,6 +117,7 @@ function scrubSecretsConfigBackupSource(
     source: ConfigBackupSource;
     raw: string;
     backupPath: string;
+    write: boolean;
   },
 ): string {
   const selectedPaths = new Set(params.targetPaths.map((segments) => JSON.stringify(segments)));
@@ -122,7 +134,14 @@ function scrubSecretsConfigBackupSource(
   if (!changed) {
     return params.raw;
   }
-  if (!params.source.writable) {
+  if (
+    !params.source.writable ||
+    (params.write &&
+      !isInternalIncludeWriteTarget({
+        configPath: params.snapshot.path,
+        includePath: params.backupPath,
+      }))
+  ) {
     throw new Error(`Cannot scrub backups of external config include ${params.source.path}`);
   }
   const value =
@@ -144,6 +163,7 @@ export function createSecretsConfigBackupTransform(params: ConfigBackupSelection
         source,
         raw: scrubbed,
         backupPath: `${configPath}.bak`,
+        write: true,
       });
     }
     return scrubbed;
@@ -162,12 +182,14 @@ export function scrubSecretsConfigBackups(
     ) {
       continue;
     }
-    for (const changedPath of rewriteConfigBackups(
-      source.path,
-      (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
-      params.write,
-    )) {
-      changedFiles.add(changedPath);
+    for (const backupBase of source.backupPaths) {
+      for (const changedPath of rewriteConfigBackups(
+        backupBase,
+        (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
+        params.write,
+      )) {
+        changedFiles.add(changedPath);
+      }
     }
   }
   return [...changedFiles];
