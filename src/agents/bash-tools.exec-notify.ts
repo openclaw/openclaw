@@ -491,7 +491,7 @@ async function notifyOnExit(
   const eventText = prepareExecExitWake(session, status);
   const sessionKey = session.sessionKey?.trim();
   if (!eventText || !sessionKey) {
-    return;
+    return undefined;
   }
   const eventSessionKey =
     session.notifySessionTarget?.sessionKey ??
@@ -512,7 +512,7 @@ async function notifyOnExit(
       logWarn(
         `exec: completion ${session.id} has no admitted session destination (${sessionKind(eventSessionKey)} session); inspect its process result.`,
       );
-      return;
+      return undefined;
     }
     try {
       // A restored process carries its saved requester; a live one has it on the captured target.
@@ -553,7 +553,7 @@ async function notifyOnExit(
             isMissingOwedExecRequester(session.operatorSource)
           ) {
             await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
-            return;
+            return undefined;
           }
           let admitted: { target: SessionEventTarget; release: () => void } | undefined;
           if (session.operatorSource) {
@@ -571,7 +571,7 @@ async function notifyOnExit(
                 throw error;
               }
               await withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed");
-              return;
+              return undefined;
             }
           }
           // A live process releases its execution hold at finalization. Keep its requester
@@ -598,7 +598,7 @@ async function notifyOnExit(
         `exec: completion was not admitted (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}); inspect the result with process log.`,
       );
     }
-    return;
+    return undefined;
   }
   // Subagent results remain available to process poll and the announce owner.
   try {

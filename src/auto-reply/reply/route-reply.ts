@@ -31,7 +31,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
-import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
@@ -58,8 +58,6 @@ const BLOCK_REPLY_COMPLETION_RETENTION = {
   maxAgeMs: 24 * 60 * 60_000,
   maxEntries: 2_000,
 } as const;
-
-export type FinalDelivery = { status: "confirmed" | "pending"; route: DeliveryContext };
 
 type RouteReplyParams = {
   payload: ReplyPayload;

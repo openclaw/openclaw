@@ -204,13 +204,13 @@ export class SessionFollowupCompletion<
           owner.signal.aborted ||
           owner.terminal
         ) {
-          return;
+          return undefined;
         }
         try {
           owner.assertCurrent();
         } catch (error) {
           owner.close(error);
-          return;
+          return undefined;
         }
         owner.replaceExecution(nextRunId);
         owner.acceptedExecution = true;
@@ -285,7 +285,7 @@ export class SessionFollowupCompletion<
   assertExecutionCurrent(runId: string): void {
     this.assertCurrent();
     if (
-      this.execution.runId !== runId ||
+      !this.ownsExecution(runId) ||
       this.execution.yielded ||
       this.terminal ||
       !this.acceptedExecution
@@ -374,7 +374,7 @@ export class SessionFollowupCompletion<
   ): Promise<FollowupSettlement> {
     this.assertCurrent();
     assertExecutionCurrent?.();
-    if (this.execution.runId !== runId) {
+    if (!this.ownsExecution(runId)) {
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded && (this.cohort || this.execution.execWake)) {

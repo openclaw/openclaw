@@ -1,7 +1,7 @@
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
-import type { FinalDelivery } from "../../../auto-reply/reply/route-reply.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/source-reply-delivery-mode.types.js";
 import type { ChatRef } from "../../../sessions/chat-ref.js";
+import type { FinalDelivery } from "../../../utils/delivery-context.types.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
@@ -25,7 +25,7 @@ export type FollowupReply = AgentWaitResult & {
 export type FollowupExecWake = {
   ready: Promise<void>;
   start(runId: string): ((reply: FollowupReply) => Promise<void>) | undefined;
-  release(): void;
+  release: () => void;
 };
 type FollowupCustody = {
   assertCurrent(): void;

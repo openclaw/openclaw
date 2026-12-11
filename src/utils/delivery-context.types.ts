@@ -23,3 +23,5 @@ export type DeliveryContext = Pick<
     queuePolicy?: "required" | "best_effort";
   };
 };
+
+export type FinalDelivery = { status: "confirmed" | "pending"; route: DeliveryContext };
