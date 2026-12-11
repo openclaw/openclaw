@@ -68,6 +68,9 @@ qualifies that source and its exact publication bytes. Only a later
 CHANGELOG-only descendant may reuse earlier product evidence through the
 changelog-only policy, while qualifying its changed package bytes.
 
+Core npm preflight blocks packaging if the full public Plugin SDK declaration
+graph exceeds its size budget. It reports the measured size, budget, and overage.
+
 `release:fast-pretag-check` protects package-root README, plugin-local runtime,
 and npm/ClawHub metadata contracts. Fix real packaging defects before tagging.
 For newly publishable packages, read [first-package registry

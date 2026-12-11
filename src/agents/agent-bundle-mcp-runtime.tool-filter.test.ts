@@ -220,3 +220,89 @@ it("names a renamed include entry and the current tools the filter hides", () =>
     ],
   ]);
 });
+
+function missingIncludeWarnings(include: string[], names: string[]): string[] {
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  try {
+    projectBundleMcpServerCatalog({
+      serverName: "granola",
+      safeServerName: "granola",
+      launchDescription: "https://mcp.example/rpc",
+      rawServer: { url: "https://mcp.example/rpc", toolFilter: { include } },
+      listedTools: names.map((name) => ({ name, inputSchema: { type: "object" } as const })),
+      schemaValidator: createMcpJsonSchemaValidator(),
+      denialMap: undefined,
+      capabilities: summarizeServerCapabilities({ tools: {} }),
+      serverVersion: undefined,
+      serverCapabilities: { tools: {} },
+      connection: {
+        transportType: "streamable-http",
+        requestTimeoutMs: 1000,
+        supportsParallelToolCalls: false,
+      },
+    });
+    return warn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes("which the server does not offer"));
+  } finally {
+    warn.mockRestore();
+  }
+}
+
+it("stops scoring hidden tools that cannot beat the third-closest suggestion", () => {
+  const entry = "list_meetings";
+  const tooLong = `${entry}${"_".repeat(116)}`;
+  const sameLength = "q".repeat(entry.length);
+  const scoring = vi.spyOn(String.prototype, "charCodeAt");
+  try {
+    const warnings = missingIncludeWarnings(
+      [entry],
+      [
+        "search_meetings",
+        "list_meeting",
+        "list_meetings_v2",
+        tooLong,
+        sameLength,
+        "list_meetings_aa",
+        "list_meetings_ab",
+      ],
+    );
+    const reads = (value: string) =>
+      scoring.mock.contexts.filter((context) => context === value).length;
+    expect(reads(tooLong)).toBe(0);
+    expect(reads(sameLength)).toBeGreaterThan(0);
+    expect(reads(sameLength)).toBeLessThan(entry.length * sameLength.length);
+    expect(warnings).toEqual([
+      'bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; tools the filter hides include "list_meeting", "list_meetings_aa", "list_meetings_ab".',
+    ]);
+  } finally {
+    scoring.mockRestore();
+  }
+});
+
+it("limits include suggestions to MCP-length names and entries and 1,024 hidden tools", () => {
+  const hidden = (count: number) => [
+    "list_meeting",
+    ...Array.from({ length: count - 1 }, (_, index) => `tool_${index}`),
+  ];
+  const suggests = (entry: string) =>
+    `bundle-mcp: server "granola" toolFilter.include names "${entry}", which the server does not offer; tools the filter hides include "list_meeting"`;
+  expect(missingIncludeWarnings(["list_meetings"], hidden(1_024))[0]).toContain(
+    suggests("list_meetings"),
+  );
+  expect(missingIncludeWarnings(["list_meetings"], hidden(1_025))).toEqual([
+    'bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; suggestions skipped because the filter hides too many tools.',
+  ]);
+  const longestEntry = `granola__list_${"m".repeat(123)}`;
+  const tooLongEntry = `${longestEntry}m`;
+  expect(missingIncludeWarnings([longestEntry], ["list_meeting"])[0]).toContain(
+    suggests(longestEntry),
+  );
+  expect(missingIncludeWarnings([tooLongEntry], ["list_meeting"])).toEqual([
+    `bundle-mcp: server "granola" toolFilter.include names "${tooLongEntry}", which the server does not offer; suggestions skipped because the entry is too long.`,
+  ]);
+  const name128 = `list_meetings${"s".repeat(115)}`;
+  expect(missingIncludeWarnings(["list_meetings"], [name128, `${name128}s`])).toEqual([
+    `bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; tools the filter hides include "${name128}".`,
+  ]);
+});
