@@ -324,7 +324,7 @@ async function readPayload(repository, artifact, workflowSha, deps, mode, provid
 }
 
 // authenticatedPayloads is accepted only after the recovery reader authenticates
-// the original successful seal. Admission omits it and verifies every payload byte.
+// the original successful seal. Admission omits it and verifies retained payloads.
 export async function verifyOriginalReceiptQualification(requestValue, dependencies = {}) {
   const request = validateReceiptRecoveryRequest(requestValue);
   const client = dependencies.client ?? createReleaseEvidenceClient(request.repository);
@@ -626,7 +626,7 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     {
       verifyPayloads: true,
       ...(authenticatedPayloads ? { authenticatedPayloads } : {}),
-      // Stream large Docker archives within the recovery job budget without extending metadata requests.
+      recoverDockerFromUploadProof: true,
       dockerArchiveTimeoutMs: 10 * 60_000,
       expectedPackage: {
         fileName: binding.package.fileName,

@@ -382,6 +382,7 @@ function verifyRetainedArtifact({
   workflowRef,
   workflowPath,
   job,
+  dockerUpload,
   runGh = retainedArtifactGh,
 }) {
   const metadata = JSON.parse(
@@ -415,6 +416,32 @@ function verifyRetainedArtifact({
     artifactMetadata: metadata,
     workflowRun: { ...run, path: String(run.path).split("@", 1)[0] },
   });
+  if (dockerUpload) {
+    const uploadJob = api(repository, `actions/jobs/${dockerUpload.jobId}`, runGh);
+    const steps = uploadJob.steps?.filter((step) => step.name === "Upload immutable OCI payload");
+    const upload = steps?.[0];
+    const created = Date.parse(metadata.created_at);
+    requireValue(
+      dockerUpload.workflowRef === producer.workflowRef &&
+        dockerUpload.preparationWorkflowRef === producer.preparationWorkflowRef &&
+        String(uploadJob.id) === dockerUpload.jobId &&
+        String(uploadJob.run_id) === dockerUpload.runId &&
+        String(uploadJob.run_attempt) === dockerUpload.runAttempt &&
+        uploadJob.name === dockerUpload.jobName &&
+        uploadJob.head_sha === expected.workflowSha &&
+        uploadJob.status === "completed" &&
+        uploadJob.conclusion === "success" &&
+        steps?.length === 1 &&
+        upload.status === "completed" &&
+        upload.conclusion === "success" &&
+        created >= Date.parse(upload.started_at) &&
+        created <= Date.parse(upload.completed_at) &&
+        Number.isSafeInteger(artifact.sizeBytes) &&
+        artifact.sizeBytes > 0 &&
+        Date.parse(metadata.expires_at) > Date.now(),
+      `Retained Docker artifact does not match its sealed upload: ${artifact.name}.`,
+    );
+  }
   return expected;
 }
 
@@ -690,7 +717,7 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     }
     payloads.push(payload);
   };
-  const retainPayload = async (kind, expected, packageIdentity, digestOnly = false) => {
+  const retainPayload = async (kind, expected, packageIdentity, mode = "archive") => {
     if (!options.verifyPayloads) {
       return undefined;
     }
@@ -700,8 +727,8 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     // record lets us retain the full ZIP digest without downloading its body again.
     // Returning no bytes also avoids repeating already-authenticated npm semantics.
     let archiveSha256 = expected.artifactDigest.slice("sha256:".length);
-    if (authenticatedPayloads === undefined) {
-      if (digestOnly) {
+    if (authenticatedPayloads === undefined && mode !== "metadata") {
+      if (mode === "digest") {
         const verified = await verifyExactActionsArtifactDigest({
           ...params,
           archiveTimeoutMs: options.dockerArchiveTimeoutMs,
@@ -960,6 +987,10 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     });
   }
   for (const entry of dockerManifest.architectures) {
+    const dockerUpload =
+      options.verifyPayloads && options.recoverDockerFromUploadProof && !authenticatedPayloads
+        ? entry.producer
+        : undefined;
     await retainPayload(
       `docker-${entry.architecture}`,
       verifyRetainedArtifact({
@@ -969,9 +1000,10 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
         producer: { ...dockerManifest.producer, workflowSha: dockerManifest.toolingSha },
         workflowRef: root.workflowRef,
         workflowPath: WORKFLOW,
+        dockerUpload,
       }),
       undefined,
-      true,
+      dockerUpload ? "metadata" : "digest",
     );
   }
   if (artifacts.pluginNpm) {
