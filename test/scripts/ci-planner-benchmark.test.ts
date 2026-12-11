@@ -113,6 +113,7 @@ describe("planner measurement dispatch", () => {
   ] as const)("ties report checking to the %s measurement outcome", (outcome, expected) => {
     const measurement = requiredWorkflowStep(steps, "Measure selected serial planner flows");
     const report = requiredWorkflowStep(steps, "Check report size and completeness");
+    expect(report.if).toContain("always()");
     expect(
       evaluateWorkflow(`\${{ ${report.if} }}`, {
         failed: outcome === "failure" || outcome === "skipped",
