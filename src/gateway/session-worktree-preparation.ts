@@ -79,7 +79,6 @@ import {
 import type { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import { forkSessionRepositoryWorkspace } from "./worker-environments/session-repository-checkpoints.js";
 
-// Readable part of `openclaw/<slug>-<worktree id>`; the ID suffix keeps branches unique.
 const SESSION_BRANCH_SLUG_MAX_LENGTH = 40;
 
 /**
@@ -142,7 +141,6 @@ export async function prepareSessionWorktree(params: {
   baseRef?: string;
   checkoutCommit?: string;
   label?: string;
-  /** First user message; names the branch only when no label is known yet. Omit for incognito. */
   titleSource?: string;
   runSetupScript: boolean;
   signal?: AbortSignal;
@@ -323,8 +321,6 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      // Branches are named once, at creation: label or title, else the first message's goal,
-      // else the generator. A title that arrives later never renames it.
       suggestedName: slugifyWorktreeTitle(
         params.label ?? deriveGoalSessionTitle(params.titleSource) ?? "",
         SESSION_BRANCH_SLUG_MAX_LENGTH,
@@ -490,7 +486,6 @@ export async function prepareSessionWorktreeCreation(params: {
   hasInitialTurn?: boolean;
   label?: string;
   titleSource: string;
-  /** The request's incognito flag; the new entry does not record it until after preparation. */
   incognito?: boolean;
   currentUserMessage?: string;
   useRequestedTitleSelection: boolean;
@@ -713,7 +708,6 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
-    // Incognito message text never names a branch.
     titleSource:
       params.incognito || lifecycleTarget.entry?.incognito ? undefined : params.titleSource,
     runSetupScript: params.runSetupScript,

@@ -393,7 +393,6 @@ test("creates a two-word worktree name before an initial turn can generate its t
   }
 });
 
-// Git-backed creation defers to the first turn; an empty source prepares before the entry exists.
 test.each(["git", "empty"] as const)(
   "an incognito first message never names a %s worktree",
   async (source) => {
