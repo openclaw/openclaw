@@ -5,6 +5,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
+import {
+  participationPermission,
+  participationToolConstraints,
+  type ParticipationCeiling,
+} from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
@@ -69,7 +74,7 @@ export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
   toolBindings?: Readonly<Record<string, unknown>>,
-  participantWithoutCodeMode = false,
+  participantSeries?: ParticipationCeiling,
 ) {
   const scribe = toolBindings?.knowledge_scribe;
   return sha256Hex(
@@ -83,7 +88,16 @@ export function resolveSessionToolPolicyDigest(
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
       isKnowledgeScribeScope(scribe) ? scribe : null,
-      ...(participantWithoutCodeMode ? [{ participantWithoutCodeMode }] : []),
+      ...(participantSeries
+        ? [
+            {
+              participation: participationToolConstraints(participantSeries).map((allow) =>
+                [...new Set(allow)].toSorted(),
+              ),
+              permission: participationPermission(participantSeries),
+            },
+          ]
+        : []),
     ]),
   );
 }
