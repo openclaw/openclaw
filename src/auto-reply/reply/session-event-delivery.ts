@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
+import type { FollowupReplyPart } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -10,7 +10,6 @@ import {
   isHostNoticePayload,
   isReplyPayloadTerminalContent,
 } from "../reply-payload.js";
-import type { FinalDelivery } from "./route-reply.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -26,13 +25,13 @@ type SessionEventDeliveryParams = Pick<
   | "replyKind"
   | "abortSignal"
   | "beforeDeliver"
-  | "onFinalDelivery"
   | "assertCurrent"
 >;
 
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
   assertCurrent: () => void,
+  retainedParts?: FollowupReplyPart[],
 ): Promise<
   (params: SessionEventDeliveryParams) => ReturnType<typeof import("./route-reply.js").routeReply>
 > {
@@ -52,13 +51,34 @@ async function prepareSessionEventDelivery(
     }
     // Dispatch already applied final lane policy and normalized this payload.
     // Preserve admitted reasoning without enabling raw tool or block reasoning.
-    const { createStructuredOutboundPayloadPlan } =
+    const { createStructuredOutboundPayloadPlan, resolveOutboundPayloadMirrorText } =
       await import("../../infra/outbound/payloads.js");
     const [plan] = createStructuredOutboundPayloadPlan([payload]);
     if (!plan) {
       return { ok: true, delivered: false, suppressed: true };
     }
-    return routePreparedReply({ ...delivery, ...destination, plan });
+    if (
+      !retainedParts ||
+      !isReplyPayloadTerminalContent(plan.payload) ||
+      isHostNoticePayload(plan.payload) ||
+      getReplyPayloadMetadata(plan.payload)?.precedingInputAnswer
+    ) {
+      return routePreparedReply({ ...delivery, ...destination, plan });
+    }
+    const part: FollowupReplyPart = {
+      text: resolveOutboundPayloadMirrorText(plan.payload),
+      mediaUrls: plan.parts.mediaUrls,
+      audioAsVoice: plan.payload.audioAsVoice,
+    };
+    retainedParts.push(part);
+    return routePreparedReply({
+      ...delivery,
+      ...destination,
+      plan,
+      onFinalDelivery: (outcome) => {
+        part.delivery = outcome;
+      },
+    });
   };
 }
 
@@ -77,45 +97,10 @@ export function createSessionEventReplyDelivery(params: {
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
-  let answerRoute: DeliveryContext | undefined;
-  let pendingDeliveries: FinalDelivery[] | undefined;
-  let unconfirmedAnswerParts = 0;
-  const trackAnswerPart = (payload: ReplyPayload, kind: "tool" | "block" | "final") => {
-    if (
-      !params.options.followupWake ||
-      kind !== "final" ||
-      !isReplyPayloadTerminalContent(payload) ||
-      isHostNoticePayload(payload) ||
-      getReplyPayloadMetadata(payload)?.precedingInputAnswer
-    ) {
-      return undefined;
-    }
-    unconfirmedAnswerParts++;
-    return (delivery: FinalDelivery) => {
-      const destination = delivery.route;
-      if (delivery.status === "pending") {
-        if (
-          !pendingDeliveries?.some((pending) =>
-            channelRouteTargetsMatchExact({ left: pending.route, right: destination }),
-          )
-        ) {
-          (pendingDeliveries ??= []).push(delivery);
-        }
-        return;
-      }
-      if (
-        !answerRoute ||
-        channelRouteTargetsMatchExact({ left: answerRoute, right: destination })
-      ) {
-        answerRoute = destination;
-        unconfirmedAnswerParts--;
-      }
-    };
-  };
+  const finalParts: FollowupReplyPart[] | undefined = params.options.followupWake ? [] : undefined;
   const state: {
     delivered: boolean;
-    readonly finalDeliveries?: readonly FinalDelivery[];
-    skipFinal: (payload: ReplyPayload) => void;
+    finalParts?: readonly FollowupReplyPart[];
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
@@ -124,14 +109,7 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
-    get finalDeliveries() {
-      return unconfirmedAnswerParts === 0 && answerRoute
-        ? [{ status: "confirmed" as const, route: answerRoute }]
-        : pendingDeliveries;
-    },
-    skipFinal(payload) {
-      trackAnswerPart(payload, "final");
-    },
+    finalParts,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -149,7 +127,6 @@ export function createSessionEventReplyDelivery(params: {
       if (kind === "final" && payload.text) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
-      const onFinalDelivery = trackAnswerPart(payload, kind);
       const route = state.channelRoute;
       if (
         !route ||
@@ -158,7 +135,11 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return;
       }
-      const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
+      const deliverReply = await prepareSessionEventDelivery(
+        route,
+        params.assertCurrent,
+        finalParts,
+      );
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
@@ -193,7 +174,6 @@ export function createSessionEventReplyDelivery(params: {
         payload: deliveryPayload,
         replyKind: kind,
         abortSignal: params.signal,
-        onFinalDelivery,
         beforeDeliver: async () => {
           await params.options.scheduledAutomation?.beforeDeliver?.();
           assertDeliveryCurrent();

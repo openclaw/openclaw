@@ -34,6 +34,7 @@ import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/syste
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -74,6 +75,7 @@ import {
 } from "./plugin-tool-execution.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { runSessionsSendA2AFlow } from "./tools/sessions-send-tool.a2a.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 // mock-isolation: Keep model inference outside the real process and session-event ownership fixture.
@@ -974,7 +976,7 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
 
-test.for(["rejected", "suppressed"] as const)(
+test.for(["rejected", "suppressed", "confirmed", "pending"] as const)(
   "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
   async (mode, { signal }) => {
     const key = "agent:main:retained-command";
@@ -1004,12 +1006,19 @@ test.for(["rejected", "suppressed"] as const)(
       })?.();
     try {
       owner.markAccepted(runId);
+      const multipart = mode === "confirmed" || mode === "pending";
+      const mediaUrl = "https://example.org/result.png";
+      const answer = multipart ? `Command finished\nMEDIA:${mediaUrl}` : "Command finished";
       const sendError = mode === "rejected" ? "Channel refused the answer" : undefined;
       vi.spyOn(routedReplies, "routePreparedReply").mockImplementation(
         async ({ plan, onFinalDelivery, channel, to }) => {
           if (plan.payload.text === "Status update") {
             onFinalDelivery?.({ status: "confirmed", route: { channel, to } });
             return { ok: true, delivered: true };
+          }
+          if (multipart && plan.payload.text === "Command finished") {
+            onFinalDelivery?.({ status: mode, route: { channel, to } });
+            return { ok: true, delivered: mode === "confirmed", ambiguous: mode === "pending" };
           }
           return sendError
             ? { ok: false, delivered: false, error: sendError }
@@ -1020,10 +1029,15 @@ test.for(["rejected", "suppressed"] as const)(
         await admitModelTurn(params);
         expect(params.prompt).toContain("WAITER_DONE");
         return {
-          payloads: [{ text: "Status update", isStatusNotice: true }, { text: "Command finished" }],
+          payloads: [
+            { text: "Status update", isStatusNotice: true },
+            { text: "Command finished" },
+            ...(multipart ? [{ mediaUrl }] : []),
+          ],
           meta: {
             durationMs: 1,
-            terminalReply: { disposition: "visible", text: "Command finished" },
+            finalAssistantVisibleText: answer,
+            terminalReply: { disposition: "visible", text: answer },
           },
         };
       });
@@ -1044,8 +1058,31 @@ test.for(["rejected", "suppressed"] as const)(
       owner.finishExecution(runId);
       await fs.writeFile(release, "release");
       const reply = await withinTest(owner.take(), signal);
-      expect(reply, reply?.error).toMatchObject({ status: "ok", replyText: "Command finished" });
-      expect(reply?.finalDeliveries).toBeUndefined();
+      expect(reply, reply?.error).toMatchObject({ status: "ok", replyText: answer });
+      const callGateway = vi.fn().mockResolvedValue({});
+      await runSessionsSendA2AFlow({
+        callGateway,
+        runId,
+        targetAgentId: "main",
+        requesterAgentId: "main",
+        targetSessionKey: key,
+        requesterSessionKey: key,
+        requesterOrigin: { channel: "telegram", to: "123" },
+        requesterDeliveryGeneration: chatRef({
+          agentId: "main",
+          sessionKey: key,
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        }),
+        displayKey: key,
+        replyTimeoutMs: 1_000,
+        reply,
+      });
+      expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
+        {
+          method: "send",
+          params: multipart ? { message: "", mediaUrls: [mediaUrl] } : { message: answer },
+        },
+      ]);
       await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
         status: sendError ? "failed" : "completed",
         delivered: true,

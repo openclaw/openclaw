@@ -223,7 +223,8 @@ export class SessionFollowupCompletion<
             void predecessor.settled.promise.then(() =>
               owner.settleFinishedExecution(predecessor.runId, {
                 status: "error",
-                error: "The command ended before the follow-up could resume.",
+                error:
+                  "The command ended before the follow-up could resume. Use process to check its result before running it again.",
               }),
             );
           }

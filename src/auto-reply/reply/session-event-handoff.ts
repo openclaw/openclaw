@@ -388,7 +388,7 @@ export function enqueueSessionEventForHost(
             ? {
                 ...result.terminalOutcome,
                 ...followupReply,
-                finalDeliveries: delivery.finalDeliveries,
+                finalParts: delivery.finalParts,
               }
             : {
                 ...result.terminalOutcome,
@@ -547,9 +547,8 @@ export function enqueueSessionEventForHost(
       dispatcherOptions: {
         deliver: (payload, info) => deliver(payload, info.kind),
         onError: recordFailure,
-        onSkip: (payload, info) => {
+        onSkip: (_payload, info) => {
           if (info.kind === "final") {
-            delivery.skipFinal(payload);
             deliverySuppressionReason = info.reason;
           }
         },

@@ -5,6 +5,13 @@ import type { ChatRef } from "../../../sessions/chat-ref.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
+export type FollowupReplyPart = {
+  text: string;
+  mediaUrls?: string[];
+  audioAsVoice?: boolean;
+  delivery?: FinalDelivery;
+};
+
 export type FollowupReply = AgentWaitResult & {
   replyText?: string;
   preparedReply?: {
@@ -13,7 +20,7 @@ export type FollowupReply = AgentWaitResult & {
     lifecycleRevision?: string;
     payloads: ReplyPayload[];
   };
-  finalDeliveries?: readonly FinalDelivery[];
+  finalParts?: readonly FollowupReplyPart[];
 };
 export type FollowupExecWake = {
   ready: Promise<void>;

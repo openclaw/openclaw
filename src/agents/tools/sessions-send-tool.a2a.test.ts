@@ -109,14 +109,22 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     const reply = visibleReply("Worker completed successfully");
     const route = { channel: "telegram", to: "-100123", threadId: 554 };
     for (const status of ["confirmed", "pending"] as const) {
-      await runFlow({ ...flow, reply: { ...reply, finalDeliveries: [{ status, route }] } });
+      await runFlow({
+        ...flow,
+        reply: { ...reply, finalParts: [{ text: reply.replyText, delivery: { status, route } }] },
+      });
     }
     expectNoSend();
     await runFlow({
       ...flow,
       reply: {
         ...reply,
-        finalDeliveries: [{ status: "pending", route: { ...route, threadId: 555 } }],
+        finalParts: [
+          {
+            text: reply.replyText,
+            delivery: { status: "pending", route: { ...route, threadId: 555 } },
+          },
+        ],
       },
     });
 

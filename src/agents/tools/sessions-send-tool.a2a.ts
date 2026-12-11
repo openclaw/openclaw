@@ -13,7 +13,10 @@ import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
-import type { FollowupReply } from "../subagents/completion/session-followup-completion.types.js";
+import type {
+  FollowupReply,
+  FollowupReplyPart,
+} from "../subagents/completion/session-followup-completion.types.js";
 import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../subagents/completion/subagent-completion-instructions.js";
 import {
   callAgentToolGatewayRequest,
@@ -138,64 +141,64 @@ export async function runSessionsSendA2AFlow(params: {
           !params.requesterChannel ||
           params.requesterChannel === deliveryTarget.channel);
       if (canDeliverSourceReply) {
-        if (
-          !failure &&
-          params.reply?.finalDeliveries?.some(
-            ({ route }) =>
-              route.accountId === deliveryTarget.accountId &&
-              sourceDeliveryTargetsMatch(
-                {
-                  provider: route.channel,
-                  to: route.to,
-                  threadId: stringifyRouteThreadId(route.threadId),
-                },
-                deliveryTarget,
-              ),
-          )
-        ) {
-          return;
-        }
-        if (!params.requesterDeliveryGeneration) {
-          log.warn(
-            "sessions_send reply skipped because its original session generation is unavailable",
-            {
-              runId: params.runId,
-            },
-          );
-          return;
-        }
-        // Gateway sends need the selected owner for text routing and media roots;
-        // carry the admitted target instead of relying on an implicit default.
-        const { text: message, mediaUrls, audioAsVoice } = splitMediaFromOutput(reply.trim());
-        if (!message && !mediaUrls?.length) {
-          return;
-        }
-        try {
-          await gatewayCall({
-            method: "send",
-            params: bindInProcessSessionDeliveryGeneration(
+        const key = `sessions-send:${params.runId}`;
+        const retainedParts = failure ? undefined : params.reply?.finalParts;
+        const parts: readonly FollowupReplyPart[] = retainedParts?.length
+          ? retainedParts
+          : [splitMediaFromOutput(reply.trim())];
+        for (const [index, part] of parts.entries()) {
+          const route = part.delivery?.route;
+          if (
+            route &&
+            route.accountId === deliveryTarget.accountId &&
+            sourceDeliveryTargetsMatch(
               {
-                to: deliveryTarget.to,
-                message,
-                ...(mediaUrls?.length ? { mediaUrls } : {}),
-                agentId: params.targetAgentId,
-                ...(audioAsVoice ? { asVoice: true } : {}),
-                channel: deliveryTarget.channel,
-                accountId: deliveryTarget.accountId,
-                threadId: deliveryTarget.threadId,
-                idempotencyKey: `sessions-send:${params.runId}`,
+                provider: route.channel,
+                to: route.to,
+                threadId: stringifyRouteThreadId(route.threadId),
               },
-              params.requesterDeliveryGeneration,
-            ),
-            timeoutMs: 10_000,
-          });
-        } catch (err) {
-          log.warn("sessions_send source reply delivery failed", {
-            runId: params.runId,
-            channel: deliveryTarget.channel,
-            to: deliveryTarget.to,
-            error: formatErrorMessage(err),
-          });
+              deliveryTarget,
+            )
+          ) {
+            continue;
+          }
+          if (!part.text && !part.mediaUrls?.length) {
+            continue;
+          }
+          if (!params.requesterDeliveryGeneration) {
+            log.warn(
+              "sessions_send reply skipped because its original session generation is unavailable",
+              { runId: params.runId },
+            );
+            return;
+          }
+          try {
+            await gatewayCall({
+              method: "send",
+              params: bindInProcessSessionDeliveryGeneration(
+                {
+                  to: deliveryTarget.to,
+                  message: part.text,
+                  ...(part.mediaUrls?.length ? { mediaUrls: part.mediaUrls } : {}),
+                  agentId: params.targetAgentId,
+                  ...(part.audioAsVoice ? { asVoice: true } : {}),
+                  channel: deliveryTarget.channel,
+                  accountId: deliveryTarget.accountId,
+                  threadId: deliveryTarget.threadId,
+                  idempotencyKey: parts.length === 1 ? key : `${key}:part:${index}`,
+                },
+                params.requesterDeliveryGeneration,
+              ),
+              timeoutMs: 10_000,
+            });
+          } catch (err) {
+            log.warn("sessions_send source reply delivery failed", {
+              runId: params.runId,
+              channel: deliveryTarget.channel,
+              to: deliveryTarget.to,
+              error: formatErrorMessage(err),
+            });
+          }
         }
       }
       return;
