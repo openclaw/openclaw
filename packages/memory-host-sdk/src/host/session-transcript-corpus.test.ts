@@ -278,6 +278,38 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     });
   });
 
+  it("keeps a private session's archive excluded after its session row is gone", async () => {
+    await withCorpusState(async (state) => {
+      const sessionsDir = state.sessionsDir();
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      const insert = db.prepare(
+        `INSERT INTO session_transcript_archives
+          (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at)
+          VALUES (?, 'g1', ?, 'reset', 'identity', x'00', ?, ?, 1)`,
+      );
+      for (const [sessionId, sessionKey] of [
+        ["private-archived", "agent:main:private:gone"],
+        ["normal-archived", "agent:main:telegram:direct:222"],
+      ] as const) {
+        const archiveName = `${sessionId}.jsonl.reset.2026-02-16T22-27-33.000Z`;
+        await fs.writeFile(path.join(sessionsDir, archiveName), "retained transcript");
+        insert.run(sessionId, sessionKey, "0".repeat(64), archiveName);
+      }
+
+      const entries = await listCorpus("main", { includeContentRevision: false });
+
+      expect(
+        entries
+          .map((entry) => [entry.sessionId, entry.memoryExcluded === true])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["normal-archived", false],
+        ["private-archived", true],
+      ]);
+    });
+  });
+
   it.each([
     { readOnly: false, includeRetainedSqlite: true },
     { readOnly: true, includeRetainedSqlite: true },

@@ -139,7 +139,7 @@ function prepareSessionEntryDeletionInDatabase(
     ? targetSnapshot.flatMap(({ entry }) =>
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
-          archiveTranscript: params.archiveTranscript,
+          archiveTranscript: params.archiveTranscript && entry.privateSession !== true,
           reclaimCold: params.archiveTranscript || params.reclaimColdWithoutArchive,
           database,
           entry,
@@ -199,7 +199,8 @@ function prepareSessionHistoricalDeletionInDatabase(
     deleteParams: { ...input.validation.deleteParams, expectedDatabaseIdentity },
   };
   const { sessionId } = input;
-  if (!readValidatedSessionDeletionTarget(database, validation)) {
+  const target = readValidatedSessionDeletionTarget(database, validation);
+  if (!target) {
     return { kind: "expected-entry-mismatch" };
   }
   const referencedAfterDelete = readReferencedSessionIdsAfterTargetMutation(
@@ -221,7 +222,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   }
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
-    archiveTranscript: input.archiveTranscript,
+    archiveTranscript: input.archiveTranscript && target.entry?.privateSession !== true,
     reclaimCold: input.archiveTranscript || validation.deleteParams.reclaimColdWithoutArchive,
     database,
     reason: "deleted",
