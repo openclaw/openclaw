@@ -204,6 +204,9 @@ export type AgentHarnessHostCapabilities = Readonly<{
     options: AgentHarnessToolSurfaceOptions,
     bindingOptions?: AgentHarnessToolSurfaceBindingOptions,
   ) => Promise<AnyAgentTool[]>;
+  openToolLoopback?: (
+    options?: import("./host-tool-loopback.js").HarnessToolLoopbackOptions,
+  ) => Promise<import("./host-tool-loopback.js").HarnessToolLoopback | undefined>;
   /** Core-owned byte binding for a native command approval, scoped to this admitted run. */
   prepareMutableFileApproval?: (request: { command: string; cwd?: string }) => Promise<
     | {
