@@ -31,10 +31,7 @@ function isStartupMaintenance(
 ): error is StartupMaintenance {
   return (
     error instanceof StateDatabaseOfflineMaintenanceError ||
-    (action === "start" &&
-      error instanceof StateDatabaseAdmissionPendingError &&
-      error.localHolder &&
-      Boolean(error.holderPid))
+    (action === "start" && error instanceof StateDatabaseAdmissionPendingError)
   );
 }
 
@@ -43,7 +40,10 @@ function canWaitForHolder(
   servicePid: number,
   action: "start" | "repair",
 ): boolean {
-  if (!held.localHolder || !held.holderPid) {
+  if (held.holderPid === undefined) {
+    return action === "start" && held instanceof StateDatabaseAdmissionPendingError;
+  }
+  if (!held.localHolder) {
     return false;
   }
   if (held.holderPid === servicePid) {
@@ -167,10 +167,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
         try {
           assertStateDatabaseAccessAllowed(held.databasePath);
         } catch (error) {
-          if (
-            !(error instanceof StateDatabaseAdmissionPendingError) ||
-            isStartupMaintenance(error, action)
-          ) {
+          if (action === "start" || !(error instanceof StateDatabaseAdmissionPendingError)) {
             throw error;
           }
         }

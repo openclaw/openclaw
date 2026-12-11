@@ -240,7 +240,7 @@ describe("ensureConfigReady", () => {
       const owners = await import("../../infra/gateway-state-owner.js");
       using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
       admission.mockImplementationOnce(() => {
-        throw held;
+        throw new StateDatabaseAdmissionPendingError(statePath, "publishing the next owner");
       });
       preflightMock.mockImplementationOnce(async () => {
         expect(admission).toHaveBeenCalledTimes(2);
