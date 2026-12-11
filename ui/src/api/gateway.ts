@@ -44,6 +44,7 @@ import {
   type GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
 import { resolveMaxInboundSilenceMs } from "./gateway-heartbeat-policy.ts";
+import { GatewayHelloFeatureCatalog } from "./gateway-hello-feature-catalog.ts";
 import { requestTalkCatalog } from "./gateway-talk-catalog.ts";
 export type { EventFrame as GatewayEventFrame } from "@openclaw/gateway-client/browser";
 export { GatewayRequestError, resolveGatewayErrorDetailCode };
@@ -72,6 +73,7 @@ export class GatewayBrowserClient {
   private readonly initialConnectDispatch = this.connectDispatch.promise.then(() => undefined);
   private readonly chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
   private scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
+  private readonly helloFeatureCatalog = new GatewayHelloFeatureCatalog();
   private connectionHello: GatewayHelloOk | null = null;
   private lastInboundActivityAtMs: number | null = null;
   private firstUnansweredRequestAtMs: number | null = null;
@@ -433,6 +435,7 @@ export class GatewayBrowserClient {
           this.pendingDeviceTokenRetry,
         ),
     });
+    plan.params.caps = this.helloFeatureCatalog.offer(plan.params.caps);
     if (this.pendingDeviceTokenRetry && plan.selectedAuth.authDeviceToken) {
       this.pendingDeviceTokenRetry = false;
     }
@@ -440,6 +443,7 @@ export class GatewayBrowserClient {
   }
 
   private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
+    this.helloFeatureCatalog.accept(hello, plan.params.caps);
     this.connectionHello = hello;
     // Publish this connection's identity before listeners can capture recovery intent.
     // A legacy hello must not retain its predecessor while its digest is pending.
