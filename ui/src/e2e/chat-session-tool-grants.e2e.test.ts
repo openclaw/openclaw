@@ -229,7 +229,7 @@ suite.define(() => {
           path.join(suite.artifactDir, "roles-make-permanent-from-people.png"),
           await page.screenshot({ animations: "disabled" }),
         );
-        await dialog.getByRole("button", { name: "Create and assign" }).click();
+        await dialog.getByRole("button", { name: "Create a role for Carol Participant" }).click();
         await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(1);
         const [patch] = await gateway.getRequests("config.patch");
         assert(isRecord(patch?.params) && typeof patch.params.raw === "string");
