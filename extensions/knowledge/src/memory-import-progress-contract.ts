@@ -43,7 +43,9 @@ export class DiaryLines {
     let from = 0;
     while (from < bytes.length) {
       const newline = bytes.indexOf(10, from);
-      if (chunk && newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) break;
+      if (chunk && newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) {
+        break;
+      }
       const end = newline < 0 ? bytes.length : newline + 1;
       const part = bytes.subarray(from, end);
       const line =
@@ -53,7 +55,9 @@ export class DiaryLines {
       const marker = line === undefined ? undefined : diaryMarker(line, this.anchor);
       const prose = marker === undefined && (line === undefined || Boolean(line.trim()));
       if (marker !== undefined) {
-        if (!(this.afterDivider && marker)) this.entry++;
+        if (!(this.afterDivider && marker)) {
+          this.entry++;
+        }
         this.anchor = marker;
         this.afterDivider = marker === "";
       } else if (prose) {
@@ -71,7 +75,9 @@ export class DiaryLines {
       const crlf = newline >= 0 && (part.length === 1 ? this.previousByte : part.at(-2)) === 13;
       this.start += part.length;
       this.normalizedStart += part.length - Number(crlf);
-      if (newline >= 0) this.number++;
+      if (newline >= 0) {
+        this.number++;
+      }
       this.previousByte = part.at(-1);
       from = end;
     }

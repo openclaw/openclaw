@@ -115,9 +115,13 @@ function matchesLegacyDiaryCitation(
   let onlyAnchor: string | null | undefined;
   let pastRange = false;
   const locate = (chunk?: Uint8Array) => {
-    if (pastRange) return;
+    if (pastRange) {
+      return;
+    }
     for (const line of reader.read(chunk)) {
-      if (line.number < (citation.start_line ?? 1)) continue;
+      if (line.number < (citation.start_line ?? 1)) {
+        continue;
+      }
       if (citation.end_line && line.number > citation.end_line) {
         pastRange = true;
         return;
