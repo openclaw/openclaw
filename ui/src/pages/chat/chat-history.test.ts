@@ -231,12 +231,14 @@ it("rewinds cached history and restores only valid composer attachments", async 
       id: expect.stringMatching(/^att-/),
       mimeType: "image/png",
       dataUrl: "data:image/png;base64,aW1hZ2U=",
+      sizeBytes: 5,
     },
     {
       id: expect.stringMatching(/^att-/),
       mimeType: "application/pdf",
       fileName: "report.pdf",
       dataUrl: "data:application/pdf;base64,JVBERi0xLjQK",
+      sizeBytes: 9,
     },
   ]);
   expect(state.chatMessages).toEqual([kept]);
