@@ -1,4 +1,8 @@
-import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
+import { findUniqueSnapshotTerminalMatch } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
+import {
+  readSessionMessageIdentity,
+  sameTranscriptIdentity,
+} from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
@@ -307,10 +311,33 @@ export function pruneReplacedLiveRows(
     response.inFlightRun?.runId ??
     (response.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
   const current = getChatSessionProjection(state);
+  const completedMessages = new Set<unknown>();
+  for (const [runId, previous] of Object.entries(beforeCursorRead.runs)) {
+    const finished = current.runs[runId];
+    if (previous.status !== "streaming" || finished?.status !== "completed") {
+      continue;
+    }
+    const identity = readSessionMessageIdentity(finished.message, { runId });
+    if (identity?.role !== "assistant" || identity.runId !== runId) {
+      continue;
+    }
+    const candidates = current.entries.filter(
+      (entry) => entry.live && !entry.pending && entry.identity?.role === "assistant" &&
+        entry.identity.runId === runId && !entry.identity.isImported,
+    );
+    const terminal = candidates.find((entry) => sameTranscriptIdentity(identity, entry.identity)) ??
+      findUniqueSnapshotTerminalMatch(
+        { live: true, identity, message: finished.message }, candidates, finished, current.entries,
+      )?.entry;
+    if (terminal) {
+      completedMessages.add(terminal.message);
+    }
+  }
   const entries = current.entries.filter((entry) => {
     if (
       !entry.live ||
       entry.pending ||
+      completedMessages.has(entry.message) ||
       (activeRunId && entry.identity?.runId === activeRunId)
     ) {
       return true;
