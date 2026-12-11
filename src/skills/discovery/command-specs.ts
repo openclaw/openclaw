@@ -37,7 +37,7 @@ import type {
   SkillEntry,
   SkillSnapshot,
 } from "../types.js";
-import { resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
+import { isSessionSkillEnabled, resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
 import { sanitizeSkillCommandName, SKILL_COMMAND_MAX_LENGTH } from "./command-name.js";
 import { recordSkillCommandFileHost } from "./skill-command-provenance.js";
 import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
@@ -118,6 +118,13 @@ type WorkspaceSkillCommandOptions = {
   executionWorkspaceFileHost?: "gateway";
 };
 
+function resolveCommandSkillFilter(opts?: WorkspaceSkillCommandOptions): string[] | undefined {
+  if (opts?.includeAllowlistHidden) {
+    return undefined;
+  }
+  return opts?.skillFilter ?? resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId);
+}
+
 function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
   return {
     bundledSkillName: opts?.bundledSkillName,
@@ -127,9 +134,7 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
     librarySelections: opts?.librarySelections,
     agentId: opts?.agentId,
     agentSkillFilter: opts?.includeAllowlistHidden ? ("ignore" as const) : ("apply" as const),
-    skillFilter: opts?.includeAllowlistHidden
-      ? undefined
-      : (opts?.skillFilter ?? resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
+    skillFilter: resolveCommandSkillFilter(opts),
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
     gatewayOnly: opts?.gatewayOnly,
@@ -265,6 +270,7 @@ function assembleWorkspaceSkillCommandSpecs(
   }
 
   if (hasExplicitPluginConfig(opts?.config?.plugins)) {
+    const skillFilter = resolveCommandSkillFilter(opts);
     const registry = loadPluginManifestRegistryForPluginRegistry({
       workspaceDir,
       config: opts?.config,
@@ -322,6 +328,9 @@ function assembleWorkspaceSkillCommandSpecs(
             normalizeOptionalString(frontmatter.name) ||
             toDefaultCommandName(commandRoot, filePath);
           if (!rawName) {
+            continue;
+          }
+          if (!isSessionSkillEnabled(rawName, skillFilter, undefined)) {
             continue;
           }
           const description =

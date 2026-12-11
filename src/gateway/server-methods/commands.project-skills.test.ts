@@ -229,6 +229,41 @@ test.each([
   );
 });
 
+test("an empty agent skill allowlist hides bundle commands like native skills", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const workspace = path.join(root, "workspace");
+      const bundle = path.join(root, "bundle");
+      await writeSkill({
+        dir: path.join(workspace, "skills", "native-fixture"),
+        name: "native-fixture",
+        description: "Native fixture",
+      });
+      const manifestDir = path.join(bundle, ".claude-plugin");
+      const commandsDir = path.join(bundle, "commands");
+      await fs.mkdir(manifestDir, { recursive: true });
+      await fs.mkdir(commandsDir, { recursive: true });
+      await fs.writeFile(path.join(manifestDir, "plugin.json"), '{name: "review-bundle",}');
+      await fs.writeFile(path.join(commandsDir, "triage.md"), "Triage $ARGUMENTS");
+      const catalogNames = async (main: Record<string, unknown>) => {
+        const cfg = agentConfig(workspace, main);
+        cfg.plugins = {
+          allow: ["review-bundle"],
+          load: { paths: [bundle] },
+          entries: { "review-bundle": { enabled: true } },
+        };
+        const result = await listCommands(cfg, {});
+        expect(result.ok).toBe(true);
+        return skillCommands(result).map((command) => command.name);
+      };
+
+      expect(await catalogNames({})).toEqual(["native_fixture", "triage"]);
+      expect(await catalogNames({ skills: [] })).toEqual([]);
+      expect(await catalogNames({ skills: ["triage"] })).toEqual(["triage"]);
+    }),
+  );
+});
+
 // The created session's catalog takes the same host routing from its session entry; the
 // discovery owner proves that half in chat-commands.discovery.test.ts.
 test("project previews keep the registry's file host", async () => {

@@ -124,6 +124,42 @@ describe("buildWorkspaceSkillCommandSpecs", () => {
     });
   });
 
+  it("applies the agent skill allowlist to bundle commands", async () => {
+    const workspaceDir = tempDirs.make("openclaw-command-specs-");
+    const pluginRoot = path.join(workspaceDir, "bundle-plugin");
+    const files = [
+      [".claude-plugin/plugin.json", JSON.stringify({ name: "bundle-plugin" })],
+      ["commands/triage.md", "---\nname: triage\n---\nTriage it.\n"],
+    ] as const;
+    for (const [file, content] of files) {
+      const target = path.join(pluginRoot, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, content);
+    }
+    bundleCommandState.plugins = [
+      createPluginManifestRecordFixture({
+        id: "bundle-plugin",
+        format: "bundle",
+        bundleFormat: "claude",
+        bundleCapabilities: ["commands"],
+        origin: "global",
+        rootDir: pluginRoot,
+      }),
+    ];
+    const bundleSkillNames = (skills?: string[]) =>
+      buildWorkspaceSkillCommandSpecs(workspaceDir, {
+        entries: [],
+        config: {
+          plugins: { entries: { "bundle-plugin": { enabled: true } } },
+          ...(skills === undefined ? {} : { agents: { defaults: { skills } } }),
+        },
+      }).map((spec) => spec.skillName);
+
+    expect(bundleSkillNames()).toEqual(["triage"]);
+    expect(bundleSkillNames([])).toEqual([]);
+    expect(bundleSkillNames(["triage"])).toEqual(["triage"]);
+  });
+
   it("bounds the skill command debug cache and re-logs evicted keys", () => {
     const entries = Array.from({ length: 1025 }, (_, index) =>
       createFixtureSkillEntry(`raw ${index}`),
