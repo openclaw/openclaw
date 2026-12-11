@@ -685,7 +685,7 @@ export async function runAcpHarnessAttempt(params: {
       text = "";
       accountCheckFailed = true;
       throw new Error(
-        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ~/.gemini/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
         {
           cause: new ProviderAuthFailure("provider_unavailable", {
             providerDetail:
