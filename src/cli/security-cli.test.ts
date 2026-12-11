@@ -8,6 +8,7 @@ const mocks = await vi.hoisted(async () => {
   const runtime = createCliRuntimeMock(vi);
   return {
     loadConfig: vi.fn(),
+    readConfigFileSnapshot: vi.fn(),
     ensureConfigReady: vi.fn(),
     runSecurityAuditCore: vi.fn(),
     fixSecurityFootguns: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("../config/config.js", () => ({
   getRuntimeConfig: () => mocks.loadConfig(),
   loadConfig: () => mocks.loadConfig(),
   captureRuntimeConfigAsyncReader: () => async () => mocks.loadConfig(),
+  readConfigFileSnapshot: () => mocks.readConfigFileSnapshot(),
 }));
 
 vi.mock("../runtime.js", async (importOriginal) => ({
@@ -79,6 +81,7 @@ describe("security CLI", () => {
     runtimeLogs.length = 0;
     for (const mock of [
       loadConfig,
+      mocks.readConfigFileSnapshot,
       mocks.ensureConfigReady,
       runSecurityAuditCore,
       fixSecurityFootguns,
@@ -154,6 +157,22 @@ describe("security CLI", () => {
     });
     const payload = JSON.parse(String(runtimeLogs.at(-1)));
     expect(payload.secretDiagnostics).toEqual([diagnostic]);
+  });
+
+  it("audits the persisted config after a successful fix writes it", async () => {
+    const repairedConfig = { gateway: { mode: "local", bind: "loopback" } };
+    fixSecurityFootguns.mockResolvedValueOnce({ configWritten: true });
+    mocks.readConfigFileSnapshot.mockResolvedValueOnce({ config: repairedConfig });
+    resolveCommandSecretRefsViaGateway.mockResolvedValueOnce({
+      resolvedConfig: repairedConfig,
+      diagnostics: [],
+    });
+
+    await run("--fix", "--json");
+
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(resolverOptions()?.config).toBe(repairedConfig);
+    expect(auditOptions()?.sourceConfig).toBe(repairedConfig);
   });
 
   it("prints the audit counts in the human summary", async () => {

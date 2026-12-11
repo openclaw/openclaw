@@ -5,7 +5,15 @@ import {
   isGatewayNonLoopbackBindMode,
   resolveGatewayPortWithDefault,
 } from "../../../config/gateway-control-ui-origins.js";
-import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
+import {
+  normalizeHooksBasePath,
+  ROOT_HOOKS_PATH_MESSAGE,
+} from "../../../config/hooks-base-path.js";
+import {
+  createLegacyConfigRule,
+  getRecord,
+  type LegacyConfigMigrationSpec,
+} from "../../../config/legacy.shared.js";
 import { DEFAULT_GATEWAY_PORT } from "../../../config/paths.js";
 import { deleteRetiredPath } from "./legacy-config-record-shared.js";
 
@@ -30,6 +38,27 @@ function escapeControlForLog(value: string): string {
 }
 
 export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec[] = [
+  {
+    id: "hooks.root-path-reset",
+    legacyRules: [
+      createLegacyConfigRule(
+        ["hooks", "path"],
+        ROOT_HOOKS_PATH_MESSAGE + ".",
+        (value, root) =>
+          getRecord(root.hooks)?.enabled === true && normalizeHooksBasePath(value) === "/",
+      ),
+    ],
+    apply: (raw, changes) => {
+      const hooks = getRecord(raw.hooks);
+      if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== "/") {
+        return;
+      }
+      delete hooks.path;
+      changes.push(
+        "Reset root-equivalent hooks.path to the default /hooks. Update external hook senders to use /hooks.",
+      );
+    },
+  },
   {
     id: "gateway.controlUi.experimental.claws->templates",
     legacyRules: [
