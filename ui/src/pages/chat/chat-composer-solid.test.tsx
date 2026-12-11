@@ -629,7 +629,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+it("keeps Enter and Send from sending the replaced prompt while a recalled prompt loads", async () => {
   const recall = createDeferred<boolean>();
   const onSend = vi.fn();
   const { view, input, enter } = mountOwnedComposer({
@@ -637,12 +637,15 @@ it("keeps Enter from sending the replaced prompt while a recalled prompt loads",
     onHistoryKeydown: () => recall.promise,
   });
   input("Previous short prompt");
+  flush();
   const textarea = view.textarea();
   textarea.setSelectionRange(0, 0);
   textarea.dispatchEvent(
     new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
   );
   enter();
+  findPrimaryButton(view.container).click();
+  flush();
   expect(onSend).not.toHaveBeenCalled();
   recall.resolve(true);
   await recall.promise;
