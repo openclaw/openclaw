@@ -135,6 +135,21 @@ it.each([
   },
 );
 
+it("leaves Access unknown instead of failing when the prepared runtime was superseded", async () => {
+  const attempt = { ...attemptWith(discovered), cyberAccessProgram: undefined };
+  attempt.preparedModelRuntime = {
+    ...attempt.preparedModelRuntime!,
+    isCurrent: () => false,
+    readFullModelCatalog: () => {
+      throw new Error("prepared model runtime publication was superseded");
+    },
+  };
+  const extraParams: Record<string, unknown> = {};
+  const guard = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
+  expect(() => guard?.()).not.toThrow();
+  expect(extraParams.accessPrograms).toBeUndefined();
+});
+
 it("keeps the discovered program across an OAuth refresh of the same account", async () => {
   await expect(prepareEmbeddedAccessProgramGuard(attemptWith(discovered))).resolves.toBeTypeOf(
     "function",
