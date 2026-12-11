@@ -25,7 +25,6 @@ import {
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
 import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
-import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -96,22 +95,6 @@ function missingPathOrThrow(error: unknown): undefined {
     throw error;
   }
   return undefined;
-}
-
-export async function requireManagedWorktreeHead(
-  record: ManagedWorktreeRecord,
-  options: GitOptions,
-): Promise<string> {
-  const branch = await runGit(record.path, ["symbolic-ref", "--quiet", "HEAD"], options);
-  if (branch.code !== 0 && branch.code !== 1) {
-    throw commandError("git symbolic-ref --quiet HEAD", branch);
-  }
-  if (branch.code !== 0 || branch.stdout.trim() !== `refs/heads/${record.branch}`) {
-    throw new WorktreeBranchMovedError(
-      `Worktree HEAD no longer owns ${record.branch}; checkout and branch preserved.`,
-    );
-  }
-  return await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
 }
 
 /** Keep native branch deletion's ancestry and checked-out-elsewhere checks. */

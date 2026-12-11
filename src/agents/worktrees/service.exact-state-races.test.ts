@@ -992,11 +992,8 @@ describe("exact-state retirement admission and recovery", () => {
     expect(getRegistryWorktree(env, f.record.id)?.removedAt).toBeUndefined();
   });
 
-  it("keeps ordinary removal guards and refuses a live run or stale owner", async () => {
+  it("refuses a live run or stale owner", async () => {
     const f = await fixture();
-    await expect(
-      service.remove({ id: f.record.id, reason: "ordinary", allowSnapshotLoss: true }),
-    ).rejects.toThrow("HEAD no longer owns");
     await expect(
       service.remove({ ...f.request, exactState: { ...f.exactState, ownerId: "other-owner" } }),
     ).rejects.toThrow("owner or lifecycle changed");

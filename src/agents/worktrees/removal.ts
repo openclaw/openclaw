@@ -37,7 +37,6 @@ import {
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
   requireExactManagedWorktreeHead,
-  requireManagedWorktreeHead,
   retireExactWorktree,
 } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
@@ -274,7 +273,7 @@ async function removeSettledManagedWorktree(
     const checkHead = () =>
       params.exactState
         ? requireExactManagedWorktreeHead(record, params.exactState, gitOptions)
-        : requireManagedWorktreeHead(record, gitOptions);
+        : requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], gitOptions);
     const head = await checkHead();
     if (params.inspectedHead && params.inspectedHead !== head) {
       throw new Error("Worktree HEAD changed after lossless inspection; checkout preserved.");
@@ -376,8 +375,18 @@ async function removeSettledManagedWorktree(
             ["rev-parse", "--verify", `${snapshotRef}^{commit}`],
             gitOptions,
           );
+    // A renamed recorded branch is gone, and one with commits the snapshot lacks stays.
+    // Restore re-creates a missing recorded branch at the snapshotted HEAD.
+    const branchRef = `refs/heads/${record.branch}`;
     const deletionOptions =
-      snapshot && snapshotRef && !params.exactState
+      snapshot &&
+      snapshotRef &&
+      !params.exactState &&
+      (await git.require(
+        record.repoRoot,
+        ["for-each-ref", `--merged=${snapshot}`, "--format=%(refname)", branchRef],
+        gitOptions,
+      )) === branchRef
         ? await prepareSnapshotBranchDeletion(record, snapshotRef, snapshot, gitOptions)
         : undefined;
     if (

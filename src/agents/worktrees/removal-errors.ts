@@ -32,8 +32,6 @@ export function worktreePreservationReason(error: unknown): WorktreePreservation
   return isWorktreeRepositoryCorruptionError(error) ? "repository-corrupt" : undefined;
 }
 
-export class WorktreeBranchMovedError extends Error {}
-
 export function isWorktreeRepositoryCorruptionError(error: unknown): boolean {
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
     if (
