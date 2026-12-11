@@ -100,9 +100,7 @@ export function reportConfigReloadFailure(params: {
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   void Promise.all([
-    ...deferred.instances.map((instance) =>
-      instance.waitForIdle(retrySignal, { includeOwnerJoined: false }),
-    ),
+    ...deferred.instances.map((instance) => instance.waitForIdle(retrySignal)),
     ...deferred.retirements.map((retirement) =>
       racePromiseWithAbortSignal(retirement, retrySignal),
     ),

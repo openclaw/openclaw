@@ -365,12 +365,12 @@ export function createPluginReloadCleanup({
     const observedInstances = [...instances, ...predecessors.flatMap((owner) => owner.instances)];
     const holds = instances.map((instance) => ({
       pluginId: instance.pluginId,
-      count: includeCalls ? instance.admittedWorkCount : instance.retainedWorkCount,
+      count: instance.retainedWorkCount + (includeCalls ? instance.ordinaryCallCount : 0),
       turnHandover: pluginHandsOverTurns(instance.owner?.record),
     }));
     const count = observedInstances.reduce(
       (total, instance) =>
-        total + (includeCalls ? instance.admittedWorkCount : instance.retainedWorkCount),
+        total + instance.retainedWorkCount + (includeCalls ? instance.ordinaryCallCount : 0),
       0,
     );
     if (!predecessors.length && (!instances.length || (!count && !includeConsumers))) {
@@ -401,12 +401,8 @@ export function createPluginReloadCleanup({
         Promise.all([
           ...instances.map((instance) =>
             includeConsumers
-              ? instance.waitForIdle(current, { includeOwnerJoined: false })
-              : instance.waitForRetainedWork(current, {
-                  includeConsumers: false,
-                  includeCalls,
-                  includeOwnerJoined: false,
-                }),
+              ? instance.waitForIdle(current)
+              : instance.waitForRetainedWork(current, { includeConsumers: false, includeCalls }),
           ),
           ...predecessors.map(async ({ registry }) => {
             const result = await racePromiseWithAbortSignal(
@@ -559,7 +555,8 @@ export function createPluginReloadCleanup({
       // Automatic edits must not fence unrelated turns while waiting for plugin work.
       if (
         automatic &&
-        (predecessors.length || instances.some((instance) => instance.admittedWorkCount))
+        (predecessors.length ||
+          instances.some((instance) => instance.retainedWorkCount || instance.ordinaryCallCount))
       ) {
         throw new PluginAdmittedWorkDeferredError(
           `Plugin ${[...pluginIds].join(", ")} reload is waiting for retained work, calls, or previous-generation cleanup; the previous plugin configuration remains active.`,

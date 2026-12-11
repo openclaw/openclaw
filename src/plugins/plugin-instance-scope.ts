@@ -23,6 +23,7 @@ export type PluginInstanceCall = {
   cleanup: boolean;
   ownerJoined: boolean;
   ownerLifetime?: true;
+  joinedByServiceStop?: true;
 };
 
 export type PluginInstanceConsumerState = {
@@ -41,6 +42,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   toolRegistrationComplete: boolean;
   runConsumer<T>(consume: () => T): T;
   retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
+  markServiceSchedulerCall(): void;
   adopt<T>(value: T): T;
   admitFactory(
     factory: (...args: never[]) => unknown,
@@ -54,9 +56,9 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
   waitForRetainedWork(
     signal: AbortSignal,
-    options?: { includeConsumers?: boolean; includeCalls?: boolean; includeOwnerJoined?: boolean },
+    options?: { includeConsumers?: boolean; includeCalls?: boolean },
   ): Promise<void>;
-  waitForIdle(signal: AbortSignal, options?: { includeOwnerJoined?: boolean }): Promise<void>;
+  waitForIdle(signal: AbortSignal): Promise<void>;
   reserveReplacement(operation?: PluginReplacementOperation): () => void;
   retainConsumer(
     invoke?: <T>(run: () => T) => T,

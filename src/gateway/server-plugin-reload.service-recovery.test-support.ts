@@ -24,6 +24,26 @@ import {
 
 export function registerPluginServiceRecoveryTests(createRecoveryFixture: RecoveryFixtureFactory) {
   describe("Gateway plugin service recovery ownership", () => {
+    it("keeps the service running until finite background work finishes", async () => {
+      const fixture = await createRecoveryFixture({ abortOnCandidateStart: false });
+      const finish = createDeferredCore();
+      const work = fixture.instance().lifecycle.runInBackgroundContext(() => finish.promise);
+      const reloading = fixture.reload();
+      try {
+        await vi.waitUntil(
+          () =>
+            fixture.firstStop.mock.calls.length ||
+            fixture.owner.getReloadStatus()?.reason?.includes("1 admitted work item"),
+        );
+        expect(fixture.firstStop).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        await work;
+        await reloading;
+      }
+      expect(fixture.firstStop).toHaveBeenCalledOnce();
+    });
+
     it.for(["cancellation", "finite poll", "rollback"] as const)(
       "joins scheduled writes before disposal during %s",
       async (mode, { signal }) => {
@@ -90,9 +110,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
                 "Reload settled before cancelling scheduled work",
               ),
               signal,
-            );
-            expect(fixture.instance().retentionSnapshot().references).toContainEqual(
-              expect.objectContaining({ owner: { serviceId: "scheduled-writer" } }),
             );
             write.resolve();
           }

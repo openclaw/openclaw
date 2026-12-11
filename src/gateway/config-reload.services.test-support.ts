@@ -388,6 +388,10 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           cleanup.resolve();
           await cleanupCall;
           await flushReload(harness.reloader);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+          stopBackground.resolve();
+          await polling;
+          await flushReload(harness.reloader);
           expectApplied(harness, 3, config);
           expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
             hashRuntimeConfigValue(config),

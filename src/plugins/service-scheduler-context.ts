@@ -6,7 +6,6 @@ import { withPluginHttpRouteRegistry } from "./http-registry.js";
 import { getBoundLegacyPluginSdkResourceHost } from "./legacy-sdk-resource-host.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
-import { withPluginRetentionOwner } from "./plugin-retention-diagnostics.js";
 import { getPluginRecordRegistry } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
@@ -20,7 +19,6 @@ export function createPluginServiceSchedulerRunner(owner: {
   record?: PluginRecord;
   instance?: PluginInstanceHandle;
   lease: PluginRuntimeCapabilityLease;
-  serviceId?: string;
 }) {
   const runtime = getPluginRegistryRuntime(owner.registry);
   const resolveGatewayContext = runtime ? getGatewayContextResolver(runtime) : undefined;
@@ -57,9 +55,7 @@ export function createPluginServiceSchedulerRunner(owner: {
               resolveGatewayContext,
               () => {
                 resourceHost?.assertOpen();
-                return withPluginRetentionOwner({ serviceId: owner.serviceId }, () =>
-                  resourceHost ? resourceHost.run(invoke) : invoke(),
-                );
+                return resourceHost ? resourceHost.run(invoke) : invoke();
               },
               { inheritRequestScope: false },
             );
