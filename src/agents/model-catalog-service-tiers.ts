@@ -10,7 +10,7 @@ import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.type
 import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
 
 export function readAccountModelServiceTiers(
-  snapshot: ModelCatalogSnapshot,
+  snapshot: Pick<ModelCatalogSnapshot, "providerOutcomes" | "pendingProviders" | "refreshFailed">,
   provider: string,
   modelId: string,
   runtimeId: string,
@@ -84,13 +84,6 @@ export async function applyAccountModelServiceTiers(params: {
   ) {
     return model;
   }
-  const snapshot =
-    runtime.capturedModelCatalog?.published ??
-    runtime.readFullModelCatalog?.() ??
-    runtime.modelCatalog;
-  if (!snapshot) {
-    return model;
-  }
   const privateCatalog =
     profileId && credential
       ? await runtime.accountCatalog?.acquire({
@@ -103,10 +96,18 @@ export async function applyAccountModelServiceTiers(params: {
   if (!runtime.isCurrent() || privateCatalog?.isCurrent() === false) {
     return model;
   }
+  const snapshot =
+    runtime.capturedModelCatalog?.published ??
+    runtime.readFullModelCatalog?.() ??
+    runtime.modelCatalog;
+  if (!snapshot && !privateCatalog?.hasPublishedCatalog) {
+    return model;
+  }
   if (
     profileId &&
     !privateCatalog?.hasPublishedCatalog &&
-    (!credential ||
+    (!snapshot ||
+      !credential ||
       !isDeepStrictEqual(
         getPreparedModelFullCatalogAuth(snapshot)?.authStore.profiles[profileId],
         credential,
@@ -116,8 +117,8 @@ export async function applyAccountModelServiceTiers(params: {
   }
   const account = readAccountModelServiceTiers(
     privateCatalog?.hasPublishedCatalog
-      ? { ...snapshot, providerOutcomes: privateCatalog.outcomes }
-      : snapshot,
+      ? { providerOutcomes: privateCatalog.outcomes }
+      : (snapshot ?? {}),
     model.provider,
     model.id,
     "openclaw",

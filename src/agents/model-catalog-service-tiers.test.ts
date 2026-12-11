@@ -270,9 +270,14 @@ it("limits a prepared model to its selected API account without discovering or m
     },
   });
   const input = { model, runtime, profileId, credential, route: platformRoute };
-  expect(await applyAccountModelServiceTiers(input)).toMatchObject({
-    compat: { supportedServiceTiers: [] },
-  });
+  for (const shared of [{}, { pendingProviders: ["openai"] }, { refreshFailed: true }]) {
+    expect(
+      await applyAccountModelServiceTiers({
+        ...input,
+        runtime: { ...runtime, modelCatalog: { ...runtime.modelCatalog, ...shared } },
+      }),
+    ).toMatchObject({ compat: { supportedServiceTiers: [] } });
+  }
   expect(await applyAccountModelServiceTiers({ ...input, profileId: "openai:other" })).toBe(model);
   expect(
     await applyAccountModelServiceTiers({
