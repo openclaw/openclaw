@@ -1,8 +1,10 @@
+import { resolve } from "node:path";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 import type { SourceReadPage } from "./sessions/tools/read.js";
 
 type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
+  sourceRoot?: string;
   files?: readonly ImportFile[];
   completed: readonly string[];
   noDurableFacts?: string;
@@ -25,6 +27,7 @@ export class MemoryScribeWork {
     { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private readonly reads = new Map<string, SourceReadPage>();
+  private sourceRoot?: string;
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
@@ -48,6 +51,9 @@ export class MemoryScribeWork {
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | true | undefined> => {
+    if ("sourceRoot" in progress) {
+      this.sourceRoot = progress.sourceRoot;
+    }
     if (progress.readPage) {
       const page = progress.readPage;
       const previous = this.reads.get(page.path);
@@ -109,7 +115,10 @@ export class MemoryScribeWork {
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
         if (previous && previous.sha256 !== sha256) {
-          this.reads.delete(path);
+          const key = this.sourcePath(path);
+          if (!sha256 || this.reads.get(key)?.sha256 !== sha256) {
+            this.reads.delete(key);
+          }
         }
         if (
           (previous?.state === "processed" || previous?.state === "reviewed") &&
@@ -123,13 +132,18 @@ export class MemoryScribeWork {
     return this.nextAction();
   };
 
+  private sourcePath(path: string): string {
+    return this.sourceRoot ? resolve(this.sourceRoot, path) : path;
+  }
+
   private remainingRead(file: ImportFile): string | undefined {
-    const page = this.reads.get(file.path);
+    const path = this.sourcePath(file.path);
+    const page = this.reads.get(path);
     if (page && !page.next && page.sha256 === file.sha256 && file.sha256) {
       return undefined;
     }
     const next = page?.next;
-    return `Read ${file.path} through the end before completing it. Call OpenClaw’s read tool with ${JSON.stringify({ path: file.path, ...(next ? { offset: next.offset, cursor: next.cursor } : {}) })}.`;
+    return `Read ${file.path} through the end before completing it. Call OpenClaw’s read tool with ${JSON.stringify({ path, ...(next ? { offset: next.offset, cursor: next.cursor } : {}) })}.`;
   }
 
   private nextAction(): string | undefined {

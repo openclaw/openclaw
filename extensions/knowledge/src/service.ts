@@ -377,10 +377,12 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const workspaceReader =
-          tool.sandbox || (!tool.sandboxed && (tool.fsPolicy?.root || tool.workspaceDir));
+        const sourceRoot =
+          tool.sandbox || tool.sandboxed ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
+        const workspaceReader = tool.sandbox || sourceRoot;
         const readThrough = async (file: { path: string; sha256?: string }): Promise<unknown> =>
-          typeof observe === "function" && (await observe({ completed: [], requireRead: file }));
+          typeof observe === "function" &&
+          (await observe({ completed: [], requireRead: file, sourceRoot }));
         const alreadyRead = async (
           file: { path: string; sha256?: string },
           stored: string | undefined,
@@ -528,7 +530,7 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            result,
+            { ...result, sourceRoot },
             input.operation === "complete" ? input.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,

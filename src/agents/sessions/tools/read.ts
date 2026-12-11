@@ -826,7 +826,7 @@ const readSourceCapture = new AsyncContext<{
 
 export function wrapReadSourceCapture(
   tool: AnyAgentTool<ReadToolDetails>,
-  workspace: string,
+  cwd: string,
   observe: (page: SourceReadPage) => Promise<unknown>,
   bridge?: Pick<SandboxFsBridge, "resolvePath">,
 ): AnyAgentTool<ReadToolDetails> {
@@ -839,8 +839,8 @@ export function wrapReadSourceCapture(
         {
           record(readPath, version, sha256) {
             const file = bridge
-              ? bridge.resolvePath({ filePath: readPath, cwd: workspace }).relativePath
-              : relative(workspace, readPath).split(sep).join("/");
+              ? bridge.resolvePath({ filePath: readPath, cwd }).relativePath
+              : resolvePath(cwd, readPath);
             changed ||=
               source !== undefined && (source.path !== file || source.version !== version);
             source = { path: file, version, sha256 };

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -84,30 +84,38 @@ it.each(["host", "sandbox"] as const)(
     await write(contents);
     const work = new MemoryScribeWork(["memory-md"]);
     const bridge = reader === "sandbox" ? createContainerWorkspaceSandboxFsBridge(root) : undefined;
+    const cwd = join(root, "task");
+    await mkdir(cwd);
+    const sourceRoot = bridge ? undefined : root;
+    const readPath = bridge ? file : join(root, file);
     const read = wrapReadSourceCapture(
       bridge
         ? createSandboxedReadTool({ root, bridge })
-        : createOpenClawReadTool(createReadTool(root), { cwd: root }),
-      root,
+        : createOpenClawReadTool(createReadTool(cwd), { cwd }),
+      bridge ? root : cwd,
       (readPage) => work.observe({ completed: [], readPage }),
       bridge,
     );
     const canComplete = () => work.observe({ completed: [], requireRead: target });
-    const page = (offset: number) => read.execute("read", { path: file, offset, limit: 1 });
-    await work.observe({ files: [target], completed: [] });
+    const page = (offset: number) => read.execute("read", { path: readPath, offset, limit: 1 });
+    expect(await work.observe({ files: [target], completed: [], sourceRoot })).toContain(
+      JSON.stringify({ path: readPath }),
+    );
     await page(1);
     await work.observe({ completed: [] }, target);
     expect(work.report()).toContain("Could not confirm the import for 1 file.");
     await page(3);
-    expect(await canComplete()).toContain('"offset":2');
+    expect(await canComplete()).toContain(JSON.stringify({ path: readPath, offset: 2 }));
     await write(contents.replace("Opening", "Changed"));
     await page(2);
     await write(contents);
     await page(3);
     expect(await canComplete()).not.toBe(true);
+    await work.observe({ files: [{ path: file }], completed: [], sourceRoot });
     for (const offset of [1, 2, 3]) {
       await page(offset);
     }
+    await work.observe({ files: [target], completed: [], sourceRoot });
     expect(await canComplete()).toBe(true);
     await write("x".repeat(1024 * 1024) + "\nEnd.\n");
     await expect(page(2)).resolves.toMatchObject({ details: { kind: "text", content: "End.\n" } });
