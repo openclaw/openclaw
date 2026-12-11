@@ -21,7 +21,15 @@ import {
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
-import { coerceSecretRef, type SecretProviderConfig } from "../config/types.secrets.js";
+import {
+  collectEnvSecretRefIds,
+  copyConfigResolutionFactsThroughRewrite,
+} from "../config/resolution-facts.js";
+import {
+  coerceSecretRef,
+  resolveSecretInputRef,
+  type SecretProviderConfig,
+} from "../config/types.secrets.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import {
   findPluginConfigEntry,
@@ -334,7 +342,38 @@ async function projectPlanState(params: {
 
   const envRawByPath = new Map<string, string>();
   if (options.scrubEnv && scrubbedValues.size > 0) {
+    copyConfigResolutionFactsThroughRewrite(snapshot.config, nextConfig);
+    const retainedEnvKeys = collectEnvSecretRefIds(nextConfig);
+    const effectiveAuthStoreTargets = [
+      ...listAuthProfileStoreTargets(nextConfig, stateDir, params.env).filter(
+        (target) => !authStores.has(target.path),
+      ),
+      ...Array.from(authStores.values(), ({ target }) => target),
+    ];
+    for (const target of effectiveAuthStoreTargets) {
+      const projected = authStores.get(target.path);
+      if (!projected && !fs.existsSync(target.path)) {
+        continue;
+      }
+      const { store } = projected ?? loadProjectedAuthStore(target);
+      for (const profile of iterateAuthProfileCredentials(store.profiles)) {
+        if (profile.kind === "oauth") {
+          continue;
+        }
+        const { ref } = resolveSecretInputRef({
+          value: profile.value,
+          refValue: profile.refValue,
+          defaults: nextConfig.secrets?.defaults,
+        });
+        if (ref?.source === "env") {
+          retainedEnvKeys.add(ref.id);
+        }
+      }
+    }
     const knownSecretEnvVars = new Set(listKnownSecretEnvVarNames());
+    for (const key of retainedEnvKeys) {
+      knownSecretEnvVars.delete(key);
+    }
     for (const envPath of listSecretsDotEnvPaths({ configPath, stateDir })) {
       if (!fs.existsSync(envPath)) {
         continue;

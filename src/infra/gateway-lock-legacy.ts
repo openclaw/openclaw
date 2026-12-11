@@ -10,14 +10,19 @@ import {
 } from "./gateway-lock.js";
 import { readWindowsListeningPidsOnPortSync } from "./windows-port-pids.js";
 
+export function resolveLegacyGatewayLockPath(env: NodeJS.ProcessEnv): string {
+  const uid = process.getuid?.();
+  const lockDir = path.join(os.tmpdir(), uid === undefined ? "openclaw" : `openclaw-${uid}`);
+  return resolveGatewayLockPaths(env, lockDir).configLockPath;
+}
+
 /** Published 2026.6.33 Gateways predate state-local locks and SQLite coordinators. */
 export async function readLegacyGatewayLockIdentity(
   env: NodeJS.ProcessEnv,
   ownedService?: { pid: number; port: number; executable: string },
 ) {
-  const uid = process.getuid?.();
-  const lockDir = path.join(os.tmpdir(), uid === undefined ? "openclaw" : `openclaw-${uid}`);
-  const { configLockPath, configPath } = resolveGatewayLockPaths(env, lockDir);
+  const configLockPath = resolveLegacyGatewayLockPath(env);
+  const { configPath } = resolveGatewayLockPaths(env);
   const payload = await readLockPayload(configLockPath, true).catch((cause: unknown) => {
     throw new GatewayLockError(
       `Legacy Gateway lock could not be read at ${configLockPath}; inspect that file as the Gateway service account before retrying maintenance.`,
@@ -77,8 +82,12 @@ export async function assertLegacyGatewayStoppedForMaintenance(
   if (owner) {
     const next =
       owner.path === resolveGatewayLockPaths(env).configLockPath
-        ? "Stop that process before retrying."
-        : "If that process has stopped on this host and in every container sharing this directory, remove that file as the Gateway service account.";
+        ? owner.state === "alive" || process.platform !== "linux"
+          ? "Stop that process before retrying."
+          : "If that process has stopped on this host and in every container sharing this state, run `openclaw gateway recover-lock` to inspect and explicitly recover it."
+        : process.platform === "linux"
+          ? "If that process has stopped on this host and in every container sharing this directory, run `openclaw gateway recover-lock` as the Gateway service account with the same TMPDIR to inspect and explicitly recover it, or remove that file as the Gateway service account."
+          : "If that process has stopped on this host and in every container sharing this directory, remove that file as the Gateway service account.";
     throw new GatewayLockError(
       `Legacy Gateway lock ${owner.path} still has a live or unverified owner (PID ${owner.pid}). ${next}`,
     );
