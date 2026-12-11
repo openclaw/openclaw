@@ -327,6 +327,14 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(onEvent).toHaveBeenCalledWith(frame);
   });
 
+  it("does not advertise compact progress from browser-copilot", async () => {
+    const { connectFrame } = await startConnect(
+      createClient({ clientName: "openclaw-browser-copilot" }),
+    );
+    expect(connectFrame.params.client.id).toBe("openclaw-browser-copilot");
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+  });
+
   it.each(["ios", "android"])(
     "does not offer agent UI commands from native %s",
     async (platform) => {

@@ -603,7 +603,7 @@ export function handleAgentEvent(
   if (phase === "start" && data.args !== undefined) {
     entry.args = data.args;
   }
-  if (isUpdate || isResult) {
+  if (isResult || (isUpdate && value !== undefined)) {
     entry.output = formatToolOutput(value) || undefined;
     const status = isUpdate ? getChatRunProjection(host, payload.runId)?.status : undefined;
     entry.liveOutput =
