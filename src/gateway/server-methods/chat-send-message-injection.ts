@@ -166,33 +166,22 @@ export function createChatSendMessageInjectionStarter(params: {
       delivery.release();
     };
     try {
-      const warnDeliveryRejected = (error: unknown) => {
-        const policyMismatch = error instanceof MessageInjectionPolicyMismatchError;
-        params.logGateway.warn(rejectionMessage, {
-          reason: policyMismatch ? error.reason : "terminal-delivery-unavailable",
-          runId: clientRunId,
-          activeRunId: target.runId,
-          sessionKey,
-          error:
-            policyMismatch || error instanceof MessageInjectionTargetUnavailableError
-              ? error.message
-              : String(error),
-        });
-      };
       const canAdmit = () => {
         try {
           delivery.assertCurrent();
           return true;
         } catch (error) {
-          if (
-            !(
-              error instanceof MessageInjectionTargetUnavailableError ||
-              error instanceof MessageInjectionPolicyMismatchError
-            )
-          ) {
+          const policyMismatch = error instanceof MessageInjectionPolicyMismatchError;
+          if (!policyMismatch && !(error instanceof MessageInjectionTargetUnavailableError)) {
             throw error;
           }
-          warnDeliveryRejected(error);
+          params.logGateway.warn(rejectionMessage, {
+            reason: policyMismatch ? error.reason : "terminal-delivery-unavailable",
+            runId: clientRunId,
+            activeRunId: target.runId,
+            sessionKey,
+            error: error.message,
+          });
           return false;
         }
       };
@@ -289,7 +278,16 @@ export function createChatSendMessageInjectionStarter(params: {
         await delivery.prepareCurrent();
       } catch (error) {
         assertCurrent();
-        warnDeliveryRejected(error);
+        params.logGateway.warn(rejectionMessage, {
+          reason:
+            error instanceof MessageInjectionPolicyMismatchError
+              ? error.reason
+              : "terminal-delivery-unavailable",
+          runId: clientRunId,
+          activeRunId: target.runId,
+          sessionKey,
+          error: String(error),
+        });
         return undefined;
       }
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {

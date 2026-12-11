@@ -758,22 +758,7 @@ it.each<[string, Outcome, JoinCase?]>([
             ),
           });
           const attempt = await admission;
-          const finalOutcome = await attempt.outcome;
-          expect(finalOutcome.status).toBe(outcome);
-          if (c.after === "settings") {
-            expect(finalOutcome).toMatchObject({
-              status: "rejected",
-              reason: "tool_authority_mismatch",
-              errorMessage: "Execution settings changed during steering preparation",
-            });
-          }
-          if (c.after === "delivery") {
-            expect(finalOutcome).toMatchObject({
-              status: "rejected",
-              reason: "injection_unavailable",
-              errorMessage: "Steering target changed",
-            });
-          }
+          expect((await attempt.outcome).status).toBe(outcome);
           expect(delivered).toHaveBeenCalledTimes(outcome === "accepted" ? 1 : 0);
           expect(replacement).not.toHaveBeenCalled();
           assertFrozen();

@@ -55,16 +55,14 @@ export function prepareSteeringDelivery(params: {
   const matchesExecutionSettings = (entry: SessionEntry | undefined) =>
     admission?.matchesExecutionSettings(entry, params.agentId) ?? true;
   const fallbackEntry = params.entry;
-  const executionSettingsChangedError = () =>
-    new MessageInjectionPolicyMismatchError(
-      "execution-settings-changed",
-      "Execution settings changed during steering preparation",
-    );
   const assertEntry = (current: SessionEntry | undefined) => {
     params.assertCurrent();
     const entry = current ?? fallbackEntry;
     if (!matchesExecutionSettings(entry)) {
-      throw executionSettingsChangedError();
+      throw new MessageInjectionPolicyMismatchError(
+        "execution-settings-changed",
+        "Execution settings changed during steering preparation",
+      );
     }
   };
   if (!params.sessionKey || !params.storePath) {
@@ -100,9 +98,6 @@ export function prepareSteeringDelivery(params: {
   let retained: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let unregister: (() => void) | undefined;
   let preparation: Promise<void> | undefined;
-  let settingsMismatchRevision: number | undefined;
-  let checkingCurrent = false;
-  let pendingSettingsMismatch = false;
   const release = () => {
     if (!active) {
       return;
@@ -113,26 +108,7 @@ export function prepareSteeringDelivery(params: {
   };
   const assertCurrent = () => {
     params.assertCurrent();
-    if (!active || !retained) {
-      throw new MessageInjectionTargetUnavailableError("Steering target changed");
-    }
-    checkingCurrent = true;
-    pendingSettingsMismatch = false;
-    let current: boolean;
-    try {
-      current = retained.isCurrent();
-    } finally {
-      checkingCurrent = false;
-    }
-    if (!current) {
-      if (
-        pendingSettingsMismatch ||
-        (!retained.canRefresh() &&
-          settingsMismatchRevision !== undefined &&
-          retained.captureRevision() === settingsMismatchRevision + 1)
-      ) {
-        throw executionSettingsChangedError();
-      }
+    if (!active || !retained?.isCurrent()) {
       throw new MessageInjectionTargetUnavailableError("Steering target changed");
     }
   };
@@ -171,25 +147,10 @@ export function prepareSteeringDelivery(params: {
           databaseIdentity: `file:${identity}`,
           sessionKey: selected?.sessionKey ?? sessionKey,
           entry: selected?.entry,
-          matches: (before, after) => {
-            if (
-              before?.sessionId !== after?.sessionId ||
-              before?.lifecycleRevision !== after?.lifecycleRevision
-            ) {
-              settingsMismatchRevision = undefined;
-              return false;
-            }
-            if (!matchesExecutionSettings(after)) {
-              if (checkingCurrent) {
-                pendingSettingsMismatch = true;
-              } else {
-                settingsMismatchRevision = retained?.captureRevision();
-              }
-              return false;
-            }
-            settingsMismatchRevision = undefined;
-            return true;
-          },
+          matches: (before, after) =>
+            matchesExecutionSettings(after) &&
+            before?.sessionId === after?.sessionId &&
+            before?.lifecycleRevision === after?.lifecycleRevision,
         });
         unregister = registerOpenClawAgentDatabaseAsyncResource({
           agentId: read.database.agentId,
