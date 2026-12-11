@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ModelAuthProfileRenameResult,
+  ModelAuthStatusResult,
+} from "../../../../src/gateway/server-methods/models-auth-status.types.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import "../../lib/toast-host.tsx";
@@ -40,8 +44,8 @@ describe("ModelProvidersPage usage convergence", () => {
       const { context, request, snapshot } = createHarness("main");
       snapshot.hello!.features!.methods!.push("codex.accountUsage");
       const original = request.getMockImplementation()!;
-      const pending = deferred();
-      const readback = deferred();
+      const pending = deferred<ModelAuthProfileRenameResult>();
+      const readback = deferred<ModelAuthStatusResult>();
       const profileId = "openai:studio";
       const unavailable = "The saved name is not published to live status yet.";
       let settleReadback = false;
@@ -110,7 +114,11 @@ describe("ModelProvidersPage usage convergence", () => {
       } else if (outcome === "accepted with a status warning") {
         settleReadback = true;
         pending.resolve({ profileId, displayName: "Design", warning: unavailable });
-        readback.resolve({ ts: 2, providers: [], unavailable: { message: unavailable } });
+        readback.resolve({
+          ts: 2,
+          providers: [],
+          unavailable: { code: "PREPARED_MODEL_AUTH_UNAVAILABLE", message: unavailable },
+        });
         await waitForSolid(() => {
           expect(editor()).toBeNull();
           expect(labels()).toEqual(["Design", "Backup"]);
