@@ -522,7 +522,8 @@ type AcquiredSimpleCompletionModelForAgent =
 
 /** Keeps prepared facts in use until the internal completion owner releases its lease. */
 export async function acquireSimpleCompletionModelForAgent(
-  params: PrepareSimpleCompletionModelForAgentParams & { profileFailover?: boolean },
+  params: PrepareSimpleCompletionModelForAgentParams &
+    Pick<SimpleCompletionAcquisitionParams, "profileFailover" | "assertSelectionAllowed">,
 ): Promise<AcquiredSimpleCompletionModelForAgent> {
   return await acquireSimpleCompletionModelWithSelection(params, (manifestPlugins) =>
     resolveSimpleCompletionSelectionRequest({ ...params, manifestPlugins }),
@@ -532,7 +533,11 @@ export async function acquireSimpleCompletionModelForAgent(
 type SimpleCompletionAcquisitionParams = Omit<
   PrepareSimpleCompletionModelForAgentParams,
   "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
-> & { agentId?: string; profileFailover?: boolean };
+> & {
+  agentId?: string;
+  profileFailover?: boolean;
+  assertSelectionAllowed?: (selection: AgentSimpleCompletionSelection) => void;
+};
 
 type SimpleCompletionRequestResolver = (
   manifestPlugins?: PluginMetadataSnapshot,
@@ -613,6 +618,7 @@ async function acquireCommittedSimpleCompletionModel(
       return { error: `No model configured for agent ${agentId}.` };
     }
   }
+  params.assertSelectionAllowed?.(selection);
   const { cfg: config, signal, modelResolver } = params;
   const requestedWorkspaceDir = resolveAgentWorkspaceDir(config, agentId);
   let releaseRuntime: (() => Promise<void>) | undefined;

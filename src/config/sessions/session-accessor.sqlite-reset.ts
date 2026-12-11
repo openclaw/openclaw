@@ -39,6 +39,7 @@ import {
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import { readDetachedSessionColdFileNames } from "./session-cold-storage-detached-manifest.js";
 import {
   clearRetainedSessionColdFiles,
   readRetainedSessionColdFiles,
@@ -58,9 +59,15 @@ type SessionStoreResetScope = SessionStoreTarget & { database?: { agentId: strin
 function readResetInventory(database: OpenClawAgentReadOnlyDatabase) {
   const db = getSessionKysely(database.db);
   const cold = [];
-  const retained = new Map(
-    readRetainedSessionColdFiles(database).map((file) => [file.archive_name, file]),
-  );
+  const retained = new Map<string, Pick<SessionColdArchive, "archive_name" | "archive_sha256">>();
+  const legacyPurgeColdNames: string[] = [];
+  for (const file of readRetainedSessionColdFiles(database)) {
+    if (file.legacyPurge) {
+      legacyPurgeColdNames.push(file.archive_name);
+    } else {
+      retained.set(file.archive_name, file);
+    }
+  }
   for (const archive of executeSqliteQuerySync(
     database.db,
     db
@@ -92,6 +99,7 @@ function readResetInventory(database: OpenClawAgentReadOnlyDatabase) {
     })),
     cold,
     retainedColdFiles: [...retained.values()],
+    legacyPurgeColdNames,
     archives: readSessionTranscriptArchiveResetInventory(database),
   };
 }
@@ -115,6 +123,14 @@ function listResetArtifacts(
     coldFiles.map((file) => file.archive_name),
     stores,
   );
+  for (const name of inventory?.legacyPurgeColdNames ?? []) {
+    protectedNames.add(name);
+  }
+  if (coldFiles.length > 0) {
+    for (const name of readDetachedSessionColdFileNames(path.join(directory, "cold"))) {
+      protectedNames.add(name);
+    }
+  }
   const paths = [
     ...(inventory?.archives ?? []).map(({ archive_name, archive_sha256 }) => {
       if (
@@ -220,6 +236,7 @@ export async function resetSessionStore(
         throw new Error("Session reset database was replaced");
       }
     };
+    const coldDirectory = path.join(resolveSessionArtifactDirectory(resolved.path), "cold");
     const removeArtifacts = () => {
       for (const [index, artifact] of artifacts.entries()) {
         try {
@@ -241,6 +258,12 @@ export async function resetSessionStore(
             hashSessionArchiveBytes(fs.readFileSync(artifact.path)) !== artifact.sha256
           ) {
             throw new Error(`Session archive changed during reset: ${artifact.path}`);
+          }
+          if (
+            path.dirname(artifact.path) === coldDirectory &&
+            readDetachedSessionColdFileNames(coldDirectory).has(path.basename(artifact.path))
+          ) {
+            continue;
           }
           fs.unlinkSync(artifact.path);
         } catch (cause) {

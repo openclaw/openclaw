@@ -128,10 +128,10 @@ No writes are committed for an invalid plan: target resolution and path validati
 
 - Ref-only SQLite auth-profile entries (`keyRef`/`tokenRef`) are included in runtime credential resolution and audit coverage.
 - `secrets apply` writes supported `openclaw.json` targets and SQLite auth-profile targets. Two optional scrub passes are on by default:
-  - `scrubEnv` removes migrated plaintext values from `.env` files in the effective state and active-config directories.
+  - `options.scrubEnv` removes migrated plaintext values from known secret assignments in `.env` files in the effective state and active-config directories. Assignments for every surviving env SecretRef in the resulting config and effective auth stores are preserved, including inline auth-profile refs, refs the plan does not change, duplicate assignments, and file precedence. Those values remain plaintext and can still appear in audit findings.
   - `scrubAuthProfilesForProviderTargets` clears plaintext in auth stores for providers a plan just migrated only when the profile has a valid `keyRef` or `tokenRef`. Profiles without a replacement ref keep their credentials and produce a warning; add an explicit auth-profile target for each intended account rather than reusing another account’s provider key.
 
-  Set either option to `false` in the plan to skip that pass.
+  Set either option to `false` inside `options` to skip that pass, for example `"options": { "scrubEnv": false }`. Top-level scrub settings, unknown options, and non-boolean option values are rejected before writes.
 
 - `scrubLegacyAuthJson` is a deprecated plan input and is always disabled. Doctor owns legacy `auth.json` migration. `secrets apply` does not read or rewrite it.
 
