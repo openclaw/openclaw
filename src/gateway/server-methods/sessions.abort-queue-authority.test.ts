@@ -14,6 +14,7 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
+  beginSessionControllerSourceInjection,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
@@ -203,19 +204,36 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
   }
 });
 
-it("Stop without clearQueued ends the active turn and keeps queued input", async () => {
-  const fixture = await setup({});
-  const ownFollowup = followup("owned");
-  await fixture.stop();
-  expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
-    true,
-    { ok: true, abortedRunId: "active", status: "aborted" },
-  ]);
-  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
-  expect(getRpcSource("queued")).toBe(fixture.queued);
-  expect(ownFollowup.settled).not.toHaveBeenCalled();
-  expect(readQueue()?.items).toEqual([ownFollowup.run]);
-});
+it.each(["waiting", "steering"])(
+  "Stop without clearQueued ends the active turn and keeps %s input",
+  async (phase) => {
+    const fixture = await setup({});
+    const ownFollowup = followup("owned");
+    const injection =
+      phase === "steering"
+        ? beginSessionControllerSourceInjection(fixture.queued.input)
+        : undefined;
+    if (injection) {
+      expect(await injection.admit()).toBe(true);
+      fixture.queued.input.abortSignal.addEventListener("abort", () => injection.finish(false), {
+        once: true,
+      });
+    }
+    try {
+      await fixture.stop();
+      expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+        true,
+        { ok: true, abortedRunId: "active", status: "aborted" },
+      ]);
+      expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+      expect(ownFollowup.settled).not.toHaveBeenCalled();
+      expect(readQueue()?.items).toEqual([ownFollowup.run]);
+    } finally {
+      injection?.finish(false);
+    }
+  },
+);
 
 it.each([true, false])(
   "broad research Stop preserves main's work sharing a bare session key (persisted=%s)",
