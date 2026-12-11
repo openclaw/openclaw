@@ -230,7 +230,7 @@ function insertCollectedSubagentCompletions(
             : next.kind === "notice"
               ? next.timestamp
               : null;
-        if (timestamp !== null && timestamp <= completedAt) {
+        if (timestamp != null && timestamp <= completedAt) {
           afterKey = next.key;
         } else {
           beforeKey = next.key;

@@ -21,7 +21,17 @@ function mount(height: number, lineTop: number) {
       style={{ position: "fixed", inset: "0 0 auto", height: `${height}px`, overflow: "auto" }}
     >
       <div style={{ height: `${lineTop}px` }} />
-      <ChatRunFailureNotice summary={trace} onRetry={() => undefined} />
+      <ChatRunFailureNotice
+        item={{
+          kind: "notice",
+          key: "failure",
+          text: "",
+          label: "",
+          timestamp: 1,
+          runError: { runId: "failed", summary: trace },
+        }}
+        recovery={{ failureActionsRunId: "failed", onRetryRun: () => undefined }}
+      />
       <div data-next style={{ height: "40px" }} />
     </div>
   ));

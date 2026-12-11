@@ -32,6 +32,7 @@ export type ChatNoticeProps = {
       ChatThreadProps,
       | "currentAgentId"
       | "fullMessageAgentId"
+      | "runId"
       | "failureActionsRunId"
       | "runActive"
       | "runWorking"

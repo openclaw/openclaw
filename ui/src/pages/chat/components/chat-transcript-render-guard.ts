@@ -3,6 +3,7 @@ import { messageClientSourcesKey } from "../../../../../src/chat/message-client-
 import type { ChatItem, MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
+import { chatFailureState } from "../chat-failure-state.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { LoadedReplySource } from "./chat-reply-preview.ts";
@@ -117,6 +118,9 @@ export function transcriptContextDependencies(
     | "onRetryRun"
     | "onStartNewSession"
     | "failureActionsRunId"
+    | "runId"
+    | "runActive"
+    | "runWorking"
     | "modelCatalog"
     | "displayFacts"
     | "replyMessageAccess"
@@ -133,7 +137,7 @@ export function transcriptContextDependencies(
         : []),
       props.onRetryRun,
       props.onStartNewSession,
-      props.failureActionsRunId,
+      item.runError ? chatFailureState(item.runError.runId, props) : undefined,
       // Model names and the failure heading's provider name come from the catalog.
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,
     ];

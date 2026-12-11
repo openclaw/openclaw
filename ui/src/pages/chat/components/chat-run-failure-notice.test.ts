@@ -86,7 +86,7 @@ it("replaces the canonical failed run row with one line-icon notice and explicit
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
   expect(container.textContent).toContain("Couldn’t finish this reply");
   expect(container.textContent).not.toContain("⚠");
-  expect(part("icon svg")).not.toBeNull();
+  expect(part("icon")?.getAttribute("aria-hidden")).toBe("true");
   expect(query("details")).toBeNull();
   expect(container.textContent).not.toContain("Change model");
   expect(part("summary")).toBeNull();
@@ -156,13 +156,48 @@ it("keeps ordinary assistant warning text as authored content", () => {
   expect(projectChatSystemNotice(item)).toEqual([item]);
 });
 
+it("keeps undated history historical without inventing a display or DOM timestamp", () => {
+  for (const timestamp of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const [item] = projectChatSystemNotice({
+      kind: "message",
+      key: "retained",
+      message: { role: "custom", timestamp, openclawRunError: failure("Unavailable").runError },
+    });
+    if (item?.kind !== "notice") {
+      throw new Error("Expected failure notice");
+    }
+    expect(item.timestamp).toBeUndefined();
+    drawNotice(item);
+    expect(part("repeat")?.textContent?.trim()).toBe("· Previous");
+    expect(query("[data-run-failure]")?.hasAttribute("data-ts")).toBe(false);
+    expect(query(".chat-run-failure__retry")).toBeNull();
+  }
+});
+
+it("shows the saved local day and time after midnight and respects explicit in-flight ownership", () => {
+  const saved = new Date(2026, 11, 10, 23, 59);
+  vi.setSystemTime(new Date(2026, 11, 11, 0, 1));
+  const item = { ...failure("Unavailable"), timestamp: saved.getTime() };
+  drawNotice(item);
+  const stamp = new Intl.DateTimeFormat("en", { dateStyle: "short", timeStyle: "short" }).format(
+    saved,
+  );
+  expect(part("repeat")?.textContent).toContain(stamp);
+  expect(query("[data-run-failure]")?.getAttribute("data-ts")).toBe(String(saved.getTime()));
+  drawNotice(item, { runId: "run-a", runWorking: true });
+  expect(part("repeat")?.textContent).not.toContain("Previous");
+  expect(query(".chat-run-failure__retry")).toBeNull();
+  drawNotice(item, { runId: "another", runActive: true });
+  expect(part("repeat")?.textContent).toContain("Previous");
+});
+
 it("shows a repeat count only for repeated failures", () => {
   const item = { ...failure("Rate-limit recovery stopped"), repeatCount: 3 };
   drawNotice(item);
-  expect(part("repeat")?.textContent).toBe("· 3 times");
+  expect(part("repeat")?.textContent).toContain("· 3 times");
   for (const repeatCount of [1, undefined]) {
     drawNotice({ ...item, repeatCount });
-    expect(part("repeat")).toBeNull();
+    expect(part("repeat")?.textContent).not.toContain("times");
   }
 });
 
@@ -173,7 +208,7 @@ it("names a provider's billing problem with its declared label and sends its fix
   const modelCatalog = [
     { id: "acme-large", name: "Acme Large", provider: "acme", providerName: "Acme Cloud Plan" },
   ];
-  const draw = (failoverReason: string) =>
+  const draw = (failoverReason: string, recovery: Parameters<typeof ChatNotice>[0]["recovery"]) =>
     mountSolid(
       () =>
         createComponent(ApplicationProvider, {
@@ -188,14 +223,27 @@ it("names a provider's billing problem with its declared label and sends its fix
                   cause: { provider: "acme", failoverReason },
                 },
               },
-              recovery: { failureActionsRunId: "run-a", onRetryRun },
+              recovery,
               modelCatalog,
             });
           },
         }),
       { container },
     );
-  const billing = draw("billing");
+  const current = { failureActionsRunId: "run-a", onRetryRun };
+  for (const reason of ["auth", "billing"]) {
+    for (const recovery of [
+      undefined,
+      { failureActionsRunId: "other" },
+      { ...current, runWorking: true },
+      { ...current, runActive: true },
+    ]) {
+      const view = draw(reason, recovery);
+      expect(query(".chat-run-failure__retry")).toBeNull();
+      view.unmount();
+    }
+  }
+  const billing = draw("billing", current);
   expect(part("title")?.textContent).toBe("Acme Cloud Plan reports a billing problem");
   const buttons = container.querySelectorAll<HTMLButtonElement>(".chat-run-failure button.btn");
   const openModels = buttons[0];
@@ -210,7 +258,7 @@ it("names a provider's billing problem with its declared label and sends its fix
   billing.unmount();
 
   // A failure another attempt can fix keeps its generic title and Try again.
-  draw("overloaded");
+  draw("overloaded", current);
   expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
   expect(container.querySelectorAll(".chat-run-failure__retry")).toHaveLength(1);
   expect(query(".chat-run-failure__retry")?.classList.contains("primary")).toBe(true);
