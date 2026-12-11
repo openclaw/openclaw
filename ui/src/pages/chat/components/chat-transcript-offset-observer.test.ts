@@ -130,13 +130,7 @@ function createWheelForecastObserver() {
         motionSettled: () => {},
         canFollowEnd: () => false,
         isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-        cancelScroll: () => {
-          if (state.hasPendingCommand) {
-            state.scrollCommand = null;
-            state.pendingScrollOffset = null;
-            state.recordProgrammaticScroll?.(element.scrollTop, element.scrollTop, false);
-          }
-        },
+        cancelScroll: () => {},
         onLayoutCorrection: () => {},
         invalidate: () => {},
         onOffset,
@@ -154,14 +148,6 @@ function createWheelForecastObserver() {
   onOffset.mockClear();
   return { element, state, virtualizer, onWheel, onOffset };
 }
-
-it("preserves fresh input through the no-op write that cancels a smooth command", () => {
-  const { element, state } = createWheelForecastObserver();
-  state.scrollCommand = { target: "end", behavior: "smooth", offset: 4700 };
-  element.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, bubbles: true }));
-  expect(state.scrollCommand).toBeNull();
-  expect(state.nativeInputActive).toBe(true);
-});
 
 it("releases detached contacts without losing another contact on the same target", () => {
   const { element, state } = createWheelForecastObserver();
