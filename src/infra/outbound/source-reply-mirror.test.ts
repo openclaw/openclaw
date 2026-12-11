@@ -18,9 +18,9 @@ type TranscriptAppendMockResult =
   | Extract<SessionTranscriptAppendResult, { ok: false }>;
 const transcriptMocks = vi.hoisted(() => ({
   append: vi.fn(
-    async (
-      _params?: { prepareDisplayContent?: () => Promise<unknown> },
-    ): Promise<TranscriptAppendMockResult> => ({ ok: true }),
+    async (_params?: {
+      prepareDisplayContent?: () => Promise<unknown>;
+    }): Promise<TranscriptAppendMockResult> => ({ ok: true }),
   ),
 }));
 vi.mock("../../config/sessions.js", () => ({
