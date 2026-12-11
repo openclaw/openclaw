@@ -86,6 +86,16 @@ it("publishes one source selector for a Memory completion across provider schema
     f.registeredTools().find((t) => t.name === name),
     "released workspace tool",
   );
+  const [geminiWorkspace] = buildProviderToolCompatFamilyHooks("gemini").normalizeToolSchemas({
+    provider: "google",
+    modelId: "gemini",
+    modelApi: "google-generative-ai",
+    tools: [legacy],
+  });
+  expect(
+    geminiWorkspace?.description,
+    "Workspace roles must remain visible outside a flattened schema",
+  ).toMatch(/occurred_at.*due_at/s);
   const scope = {
     knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
     knowledge_memory_import_expects_lancedb: true,
