@@ -825,7 +825,7 @@ describe("Goal return from committed child custody", () => {
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 
-  it("binds a child-result settlement turn's update_goal to the objective it was admitted on", async () => {
+  it("binds a settlement turn's update_goal by run id and rebinds it to a goal it creates", async () => {
     const f = retainedGoal();
     f.retain();
     f.operation.complete();
@@ -843,12 +843,21 @@ describe("Goal return from committed child custody", () => {
       () => {
         prepareGoalContinuationContext({ ...scope, sessionEntry });
         expect(readGoalContinuationContext(scope)).toBeDefined();
-        expect(readGoalToolBinding(scope)).toEqual({
-          id: sessionEntry.goal!.id,
-          objective: sessionEntry.goal!.objective,
-        });
       },
     );
+    expect(readGoalToolBinding("settle-run")).toEqual({
+      id: sessionEntry.goal!.id,
+      objective: sessionEntry.goal!.objective,
+    });
+    bindCreatedGoalContinuation({ ...scope, goalId: "successor", objective: "Next goal" });
+    expect(readGoalToolBinding("settle-run")).toEqual({ id: "successor", objective: "Next goal" });
+    recordGoalContinuationSettlement({
+      runId: "settle-run",
+      sessionKey: scope.sessionKey,
+      result: normal,
+      succeeded: true,
+    });
+    expect(readGoalToolBinding("settle-run")).toBeUndefined();
     await f.finish();
   });
 

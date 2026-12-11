@@ -156,7 +156,7 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           actor: { type: "agent", id: scope.sessionKey },
           status,
           ...(note ? { note } : {}),
-          expected: readGoalToolBinding({ ...scope, runId: options.runId }),
+          expected: readGoalToolBinding(options.runId),
         });
         if (goal.status === "complete") {
           releaseCompletedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });

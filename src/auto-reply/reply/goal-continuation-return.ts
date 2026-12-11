@@ -44,7 +44,6 @@ type GoalReturnParams = {
 type GoalReturn = {
   params: GoalReturnParams;
   continuation?: GoalContinuation;
-  boundObjective?: string;
   generation: string;
   signal: AbortSignal;
   sourceRunId?: string;
@@ -103,6 +102,9 @@ function closeGoalReturn(owner: GoalReturn): void {
   }
   owner.closed = true;
   retainedReturns.delete(owner);
+  if (owner.sourceRunId) {
+    goalToolBindings.delete(owner.sourceRunId);
+  }
   for (const key of owner.cohort?.keys ?? []) {
     if (cohortReturns.get(key) === owner) {
       cohortReturns.delete(key);
@@ -127,7 +129,6 @@ function createGoalReturn(params: GoalReturnParams): GoalReturn {
     continuation: params.initialGoalId
       ? { ...params.expectedSession, goalId: params.initialGoalId }
       : undefined,
-    boundObjective: params.initialGoalId ? params.initialGoalObjective : undefined,
     signal: sourceSignal
       ? AbortSignal.any([params.operation.abortSignal, sourceSignal])
       : params.operation.abortSignal,
@@ -148,6 +149,12 @@ export function bindGoalContinuationExecution(runId: string, sessionKey: string 
   const owner = goalReturns.getStore();
   if (owner && !owner.closed && owner.params.sessionKey === sessionKey) {
     owner.sourceRunId = runId;
+    if (owner.continuation && owner.params.initialGoalObjective !== undefined) {
+      goalToolBindings.set(runId, {
+        id: owner.continuation.goalId,
+        objective: owner.params.initialGoalObjective,
+      });
+    }
   }
 }
 
@@ -170,9 +177,7 @@ function currentGoalExecution(runId: string): GoalReturn | undefined {
     : undefined;
 }
 
-function activeGoalReturnForTool(
-  params: Omit<GoalToolContinuation, "goalId">,
-): GoalReturn | undefined {
+function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | undefined {
   const owner = params.runId && currentGoalExecution(params.runId);
   if (
     !owner ||
@@ -191,6 +196,9 @@ export function bindCreatedGoalContinuation(
   params: GoalToolContinuation & { objective: string },
 ): void {
   const owner = activeGoalReturnForTool(params);
+  if (params.runId && (owner || goalToolBindings.has(params.runId))) {
+    goalToolBindings.set(params.runId, { id: params.goalId, objective: params.objective });
+  }
   if (!owner) {
     return;
   }
@@ -200,24 +208,13 @@ export function bindCreatedGoalContinuation(
   );
   if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
-    owner.boundObjective = params.objective;
   }
 }
 
 export function readGoalToolBinding(
-  params: Omit<GoalToolContinuation, "goalId">,
+  runId: string | undefined,
 ): { id: string; objective: string } | undefined {
-  const settlement = params.runId
-    ? currentGoalSettlement({ runId: params.runId, sessionKey: params.sessionKey })
-    : undefined;
-  if (settlement?.admitted && settlement.owner.params.storePath === params.storePath) {
-    const goal = settlement.entry?.goal;
-    return goal && { id: goal.id, objective: goal.objective };
-  }
-  const owner = activeGoalReturnForTool(params);
-  return owner?.continuation && owner.boundObjective !== undefined
-    ? { id: owner.continuation.goalId, objective: owner.boundObjective }
-    : undefined;
+  return runId ? goalToolBindings.get(runId) : undefined;
 }
 
 /** Only the committed completion of this return's goal permits its next explicit creation. */
@@ -518,6 +515,10 @@ export function readGoalContinuationContext(params: {
     return undefined;
   }
   settlement.admitted = true;
+  const goal = settlement.entry?.goal;
+  if (goal) {
+    goalToolBindings.set(settlement.runId, { id: goal.id, objective: goal.objective });
+  }
   return context;
 }
 
@@ -528,6 +529,7 @@ export function recordGoalContinuationSettlement(params: {
   result: EmbeddedAgentRunResult;
   succeeded: boolean;
 }): void {
+  goalToolBindings.delete(params.runId);
   const barrier = commands.getStore();
   if (
     barrier?.runId === params.runId &&
