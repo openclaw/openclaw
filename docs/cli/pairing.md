@@ -35,6 +35,7 @@ openclaw pairing list telegram --json
 
 openclaw pairing approve <code>
 openclaw pairing approve telegram <code>
+openclaw pairing approve telegram <code> --owner
 openclaw pairing approve --channel telegram --account work <code> --notify
 ```
 
@@ -65,7 +66,7 @@ If multiple pairing-capable channels are configured, pass a channel positionally
 
 ## `pairing approve`
 
-Approve a pending pairing code and allow that sender.
+Approve a pending pairing code and grant that sender DM access. Command ownership is a separate opt-in.
 
 Usage:
 
@@ -73,20 +74,27 @@ Usage:
 - `openclaw pairing approve --channel <channel> <code>`
 - `openclaw pairing approve <code>` when exactly one pairing-capable channel is configured
 
-Options: `--channel <channel>`, `--account <accountId>`, `--notify` (send a confirmation back to the requester on the same channel).
+Options:
+
+- `--channel <channel>`: select the channel.
+- `--account <accountId>`: restrict approval to one channel account.
+- `--notify`: send a confirmation back to the requester on the same channel.
+- `--owner`: also make the approved sender the first command owner, only when no owner is configured.
 
 For WhatsApp, `--notify` sends the standard approval confirmation through the
 running Gateway, using the approved request's account.
 
 ### Owner bootstrap
 
-If `commands.ownerAllowFrom` is empty when you approve a pairing code, the CLI also records the approved sender as the command owner. It writes an account-qualified entry such as `account:telegram:work:123456789` for the selected channel account. Existing global entries such as `telegram:123456789` remain supported. This only bootstraps the first owner - later pairing approvals never replace or expand `commands.ownerAllowFrom`. The Control UI presents this elevation as a separate `operator.admin`-protected checkbox instead of applying it automatically.
+Approval no longer automatically makes a sender the command owner. Pass `--owner` with `pairing approve` to opt in, matching the Control UI's separate `operator.admin`-protected checkbox. If `commands.ownerAllowFrom` has no owner configured, the CLI records the approved sender as the first command owner. It writes an account-qualified entry such as `account:telegram:work:123456789` for the selected channel account. Existing global entries such as `telegram:123456789` remain supported. Later pairing approvals never replace or expand `commands.ownerAllowFrom`, even with `--owner`.
+
+Without `--owner`, an owner-less setup prints a hint after the approval message explaining that the sender is not an owner and that `--owner` opts in during approval. The pairing code is consumed by approval; to configure an owner afterward, run [`openclaw doctor`](/cli/doctor) for the exact config command rather than reusing the code.
 
 The CLI performs this config bootstrap and optional `--notify` only after an
 acknowledged approval. They retain their existing local config/reload and channel
 notification contracts; they do not run after a refused or uncertain RPC result.
 
-The command owner is the human operator account allowed to run owner-only commands and approve dangerous actions. Those actions include `/diagnostics`, `/export-session`, `/export-trajectory`, `/config`, and exec approvals. Pairing only lets a sender talk to the agent. It does not by itself grant owner privileges beyond this one-time bootstrap.
+The command owner is the human operator account allowed to run owner-only commands and approve dangerous actions. Those actions include `/diagnostics`, `/export-session`, `/export-trajectory`, `/config`, and exec approvals. Pairing only lets a sender talk to the agent. It does not by itself grant owner privileges; the one-time bootstrap requires `--owner`.
 
 If you approved a sender before the first-owner bootstrap shipped in 2026.4.29, run [`openclaw doctor`](/cli/doctor). It warns when no command owner is configured. It also shows the exact `openclaw config set commands.ownerAllowFrom ...` command to fix it.
 
