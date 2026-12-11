@@ -269,10 +269,15 @@ describe("createFollowupRunner", () => {
       ownsCompletion: () => true,
       onYielded: () => {},
     });
-    const sources = [older, primary].map((deliver) => ({
-      ...turn.queued,
-      queuedFollowupReplyDisposition: { kind: "deliver" as const, deliver },
-    }));
+    const sources = [older, primary].map((deliver) =>
+      createQueueTestRun(
+        {
+          prompt: turn.queued.prompt,
+          queuedFollowupReplyDisposition: { kind: "deliver", deliver },
+        },
+        turn.queued.run,
+      ),
+    );
     Object.assign(turn.queued, collectRuntimeMetadata(sources));
     const child = createSubagentRunRecord({ runId: "child", requesterSessionKey: "main" });
     const { runId } = turn;

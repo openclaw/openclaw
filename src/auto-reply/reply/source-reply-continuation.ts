@@ -96,7 +96,7 @@ export function prepareSourceReplyContinuation(
         return;
       }
       transferred = true;
-      followupRun.queuedFollowupReplyDisposition = { ...source, retainedRunId: runId };
+      followupRun.queuedFollowupReplyDisposition = { kind: "drop", reason: "completion-retained" };
       void runOutsideAdmittedTurnScopes(async () => {
         try {
           let reply: FollowupReply | undefined;

@@ -195,12 +195,10 @@ describe("inbound dispatch", () => {
     Object.assign(delivered, {
       ownsCompletion: () => true,
       onYielded: () => {
-        if (outcome === "yield-notify-pending") {
-          return pendingNotification.promise;
-        }
         if (outcome === "yield-notify-failed") {
           throw new Error("Yield notification failed");
         }
+        return outcome === "yield-notify-pending" ? pendingNotification.promise : undefined;
       },
     });
     dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
