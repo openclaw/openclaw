@@ -133,7 +133,7 @@ describe("Code Mode MCP namespace", () => {
     expect(renderFiles).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the prepared MCP namespace across execs of a narrowed catalog", async () => {
+  it("keeps the prepared MCP namespace across execs of a participant catalog", async () => {
     using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
     const { ctx } = createCatalogCodeModeHarness([
       mcpTool({ name: "narrowed__lookup", serverName: "narrowed", toolName: "lookup" }),
@@ -152,8 +152,9 @@ describe("Code Mode MCP namespace", () => {
       });
       const details = resultDetails(result);
       expect(details.status).toBe("completed");
+      // Participants discover the session's catalog; the ceiling refuses calls.
       expect(details.value).toContain("function lookup(");
-      expect(details.value).not.toContain("function hidden(");
+      expect(details.value).toContain("function hidden(");
     }
     expect(renderFiles).toHaveBeenCalledTimes(1);
   });

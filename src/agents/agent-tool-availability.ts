@@ -79,9 +79,13 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
  * Keeps a tool's definition, so every turn of a session shares one prompt prefix,
  * while this turn may not run it.
  */
-export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message: string): T {
+export function gateAgentToolExecution<T extends AnyAgentTool>(
+  tool: T,
+  message: string,
+  details?: Record<string, unknown>,
+): T {
   const execute: T["execute"] = async () =>
-    markToolExecutionRefused(textResult(message, { gated: true }), {
+    markToolExecutionRefused(textResult(message, { ...details, gated: true }), {
       kind: "gated",
       reason: message,
     });

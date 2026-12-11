@@ -7,6 +7,7 @@ import {
   buildConversationToolPolicyPipelineSteps,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
+import { createParticipationToolGate } from "../participation-ceiling.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";
@@ -39,10 +40,12 @@ export function applyFinalEffectiveToolPolicy(
   }
   const capabilityProfile = params.conversationCapabilityProfile;
   const policies = resolveConversationToolPolicies({ capabilityProfile });
+  const participationCeiling = capabilityProfile.policy.operatorAuthority?.participationCeiling;
   const applyPolicies = (
     pipelinePolicies: typeof policies,
     warn: (message: string) => void,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
+    includeParticipation = true,
   ) => {
     // Core tools are absent from this subset but already validated. Suppress only
     // their unavailable warnings; the pipeline still reports unknown entries.
@@ -50,6 +53,7 @@ export function applyFinalEffectiveToolPolicy(
       capabilityProfile,
       policies: pipelinePolicies,
       includeRuntimeToolPolicy: false,
+      includeParticipation,
     }).map((step) => Object.assign({}, step, { suppressUnavailableCoreToolWarning: true }));
     return applyToolPolicyPipeline({
       tools: params.bundledTools,
@@ -71,13 +75,18 @@ export function applyFinalEffectiveToolPolicy(
   }
   return resolveTurnToolSurface({
     turnTools,
-    // The listing drops only the turn's sender and group steps, so it adds no warnings.
+    // The listing drops only the turn's sender, group and participation steps, so it adds no warnings.
     sessionTools: applyPolicies(
       { ...policies, groupPolicy: undefined, senderPolicy: undefined },
       () => {},
+      undefined,
+      false,
     ),
     outsideTurnReason: (name) =>
       `${name} is outside the tools this run allows. Do not retry ${name}.`,
+    outsideTurnGate: participationCeiling
+      ? createParticipationToolGate(participationCeiling, getPluginToolMeta)
+      : undefined,
     ownerOnlyDenied: new Set(),
   }).tools;
 }

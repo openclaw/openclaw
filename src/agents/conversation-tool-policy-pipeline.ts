@@ -67,6 +67,8 @@ export function buildConversationToolPolicyPipelineSteps(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   policies: ReturnType<typeof resolveConversationToolPolicies>;
   includeRuntimeToolPolicy: boolean;
+  /** A session listing omits the participant ceiling; the turn gates those calls. */
+  includeParticipation?: boolean;
   unavailableCoreToolReason?: string;
 }): ToolPolicyPipelineStep[] {
   const profile = params.capabilityProfile.policy;
@@ -104,7 +106,7 @@ export function buildConversationToolPolicyPipelineSteps(params: {
       ? [step(params.policies.runtimeToolPolicy, "runtime tools.allow", "runtime")]
       : []),
     step(params.policies.inheritedToolPolicy, "inherited tools"),
-    ...(profile.operatorAuthority?.participationCeiling
+    ...(profile.operatorAuthority?.participationCeiling && params.includeParticipation !== false
       ? [
           step(
             participationToolPolicy(profile.operatorAuthority.participationCeiling),
