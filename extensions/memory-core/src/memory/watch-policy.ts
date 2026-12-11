@@ -19,6 +19,7 @@ import type { MemoryWorkspaceWatchRequest } from "openclaw/plugin-sdk/memory-cor
 import type { MemoryWatchFile } from "./watch-settle.js";
 
 type Settings = MemoryWorkspaceWatchRequest["settings"];
+type ExtraEntry = ReturnType<typeof normalizeExtraMemoryPathEntries>[number];
 type Target = { path: string; kind: WatchScope["kind"]; core: boolean; depth?: number };
 type Selection = {
   scope: WatchScope;
@@ -26,9 +27,78 @@ type Selection = {
   lexical: string;
   core: boolean;
   alias: boolean;
+  extras: ExtraEntry[];
 };
 type MemoryWatchRoot = { root: ObservationRoot; identity: string };
 export type MemoryObservation = MemoryWatchRoot & { selections: Selection[] };
+
+type ParsedSelectionFilterKey = {
+  raw: string;
+  bucket: string;
+  pattern: [string, string | null] | null;
+};
+
+export function canonicalizeMemorySelectionKeys(keys: Iterable<string>): string[] {
+  const scopeKeys = new Set<string>();
+  const filterEntries: ParsedSelectionFilterKey[] = [];
+  const unpatternedByBucket = new Map<string, Set<string>>();
+
+  for (const raw of new Set(keys)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      scopeKeys.add(raw);
+      continue;
+    }
+    if (!Array.isArray(parsed) || parsed.length !== 4) {
+      scopeKeys.add(raw);
+      continue;
+    }
+    const [filter, pattern, modality, exclusions] = parsed as [
+      string,
+      [string, string | null] | null,
+      string,
+      unknown,
+    ];
+    const bucket = JSON.stringify([filter, modality, exclusions]);
+    filterEntries.push({ raw, bucket, pattern });
+    if (pattern && pattern[1] === null) {
+      const roots = unpatternedByBucket.get(bucket) ?? new Set<string>();
+      roots.add(pattern[0]);
+      unpatternedByBucket.set(bucket, roots);
+    }
+  }
+
+  const canonical = new Set<string>(scopeKeys);
+  for (const entry of filterEntries) {
+    if (!entry.pattern) {
+      canonical.add(entry.raw);
+      continue;
+    }
+    const [extraPath, pattern] = entry.pattern;
+    const unpatternedRoots = unpatternedByBucket.get(entry.bucket);
+    let subsumed = false;
+    if (unpatternedRoots) {
+      for (const coverRoot of unpatternedRoots) {
+        if (pattern !== null) {
+          if (coverRoot === extraPath || isPathInside(coverRoot, extraPath)) {
+            subsumed = true;
+            break;
+          }
+        } else if (coverRoot !== extraPath && isPathInside(coverRoot, extraPath)) {
+          subsumed = true;
+          break;
+        }
+      }
+    }
+    if (!subsumed) {
+      canonical.add(entry.raw);
+    }
+  }
+
+  return [...canonical].toSorted();
+}
 const IGNORED = new Set([
   ".git",
   "node_modules",
@@ -77,13 +147,18 @@ async function firstLink(
 export class MemoryWatchPolicy {
   private readonly roots = new Map<string, MemoryWatchRoot>();
   private readonly targets: Target[];
-  private readonly extras: ReturnType<typeof normalizeExtraMemoryPathEntries>;
+  private readonly extras: ExtraEntry[];
+  private readonly excludeEntries: ExtraEntry[];
 
   constructor(
     private readonly workspace: string,
     private readonly settings: Settings,
   ) {
     this.extras = normalizeExtraMemoryPathEntries(workspace, settings.extraPaths);
+    this.excludeEntries = (settings.excludePaths ?? []).map((pattern) => ({
+      path: workspace,
+      pattern,
+    }));
     this.targets = [
       { path: path.resolve(workspace, "MEMORY.md"), kind: "entry", core: true },
       { path: path.resolve(workspace, "USER.md"), kind: "entry", core: true },
@@ -154,6 +229,12 @@ export class MemoryWatchPolicy {
           lexical: target.path,
           core: target.core,
           alias: link !== undefined,
+          extras: target.core
+            ? []
+            : this.extras.filter(
+                (extra) =>
+                  isPathInside(target.path, extra.path) || isPathInside(extra.path, target.path),
+              ),
         });
         // The indexer rejects root-entry links. Only configured parent aliases
         // grant access to a target; retain the link itself to detect replacement.
@@ -176,6 +257,30 @@ export class MemoryWatchPolicy {
     ];
   }
 
+  private effectiveExclusions(lexical: string): [string, readonly string[]] | null {
+    const dreamingRoot = path.join(this.workspace, "memory", "dreaming");
+    const dreamingOverlaps =
+      isPathInside(dreamingRoot, lexical) || isPathInside(lexical, dreamingRoot);
+    const insideWorkspace = isPathInside(this.workspace, lexical);
+    const wrapsWorkspace = !insideWorkspace && isPathInside(lexical, this.workspace);
+    const rules = insideWorkspace
+      ? this.excludeEntries
+          .filter(
+            (entry) =>
+              lexical === this.workspace ||
+              matchesExtraMemoryPathEntry(entry, lexical) ||
+              matchesExtraMemoryPathEntry(entry, lexical, { directory: true }),
+          )
+          .map((entry) => entry.pattern!)
+      : wrapsWorkspace
+        ? (this.settings.excludePaths ?? [])
+        : [];
+    if (!dreamingOverlaps && rules.length === 0) {
+      return null;
+    }
+    return [this.workspace, rules];
+  }
+
   selectionKeys(group: MemoryObservation): string[] {
     // Exclusion depends on selections, extra-path patterns, enabled file kinds, and workspace
     // exclusions, not indexing limits; a changed key rebaselines the shared watcher.
@@ -183,14 +288,9 @@ export class MemoryWatchPolicy {
       "text",
       ...(this.settings.multimodal.enabled ? this.settings.multimodal.modalities : []),
     ];
-    const excludePaths = this.settings.excludePaths ?? [];
-    // Only the generated dreaming subtree is excluded when no user rules are configured.
-    const exclusionRoot = excludePaths.length
-      ? this.workspace
-      : path.join(this.workspace, "memory", "dreaming");
     const keys = new Set<string>();
     const filters = new Set<string>();
-    for (const { scope, resolved, lexical, core, alias } of group.selections) {
+    for (const { scope, resolved, lexical, core, alias, extras } of group.selections) {
       // Keep traversal depth independent of the filters that decide which entries to admit.
       keys.add(JSON.stringify(scope));
       const filter = JSON.stringify([scope.kind, resolved, lexical, core, alias]);
@@ -198,24 +298,15 @@ export class MemoryWatchPolicy {
         continue;
       }
       filters.add(filter);
-      const exclusions =
-        isPathInside(exclusionRoot, lexical) || isPathInside(lexical, exclusionRoot)
-          ? [this.workspace, excludePaths]
-          : null;
-      const patterns = core
-        ? [null]
-        : this.extras
-            .filter(
-              (extra) => isPathInside(lexical, extra.path) || isPathInside(extra.path, lexical),
-            )
-            .map((extra) => [extra.path, extra.pattern ?? null]);
+      const exclusions = this.effectiveExclusions(lexical);
+      const patterns = core ? [null] : extras.map((extra) => [extra.path, extra.pattern ?? null]);
       for (const pattern of patterns) {
         for (const modality of modalities) {
           keys.add(JSON.stringify([filter, pattern, modality, exclusions]));
         }
       }
     }
-    return [...keys];
+    return canonicalizeMemorySelectionKeys(keys);
   }
 
   private ignored(relative: string, file: string, kind: WatchEntry["kind"]): boolean {
@@ -245,8 +336,8 @@ export class MemoryWatchPolicy {
     );
   }
 
-  private matchesExtra(lexical: string, kind: WatchEntry["kind"]): boolean {
-    return this.extras.some(
+  private matchesExtra(extras: ExtraEntry[], lexical: string, kind: WatchEntry["kind"]): boolean {
+    return extras.some(
       (extra) =>
         isPathInside(extra.path, lexical) &&
         matchesExtraMemoryPathEntry(
@@ -272,7 +363,7 @@ export class MemoryWatchPolicy {
         const lexical = path.join(selection.lexical, relative);
         if (
           !this.ignored(relative, lexical, entry.kind) &&
-          (selection.core || this.matchesExtra(lexical, entry.kind))
+          (selection.core || this.matchesExtra(selection.extras, lexical, entry.kind))
         ) {
           return false;
         }
@@ -312,7 +403,7 @@ export class MemoryWatchPolicy {
       }
       if (
         !selection.core &&
-        !this.extras.some(
+        !selection.extras.some(
           (entry) =>
             isPathInside(entry.path, lexical) &&
             ((!this.ignored(selectedRelative, lexical, "file") &&
