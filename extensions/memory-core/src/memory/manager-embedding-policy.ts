@@ -243,7 +243,6 @@ function resolveMemoryEmbeddingRetryBudget(
   const errorCodes = [fields?.errorCode, fields?.code, fields?.errorType].map((value) =>
     normalizeOptionalString(value)?.toLowerCase(),
   );
-  // Waiting does not reactivate an embedding account, even with a Retry-After header.
   if (errorCodes.includes("billing_not_active")) {
     return undefined;
   }
