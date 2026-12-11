@@ -31,6 +31,7 @@ import {
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
+import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -425,9 +426,14 @@ async function runSubagentAnnounceFlowBound(
             endedAt: params.endedAt,
           });
     const statsLine =
-      (await prepareChildSessionEffects()) && childSessionEffectsAllowed()
-        ? candidateStatsLine
-        : undefined;
+      [
+        (await prepareChildSessionEffects()) && childSessionEffectsAllowed()
+          ? candidateStatsLine
+          : undefined,
+        describeEndedSubagentCommands(params.childSessionKey, params.childAgentId),
+      ]
+        .filter(Boolean)
+        .join("\n\n") || undefined;
     await withSubagentRequesterSource(
       targetRequesterSessionKey,
       targetRequesterAgentId,

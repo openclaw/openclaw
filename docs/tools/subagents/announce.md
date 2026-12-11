@@ -369,6 +369,25 @@ should be rewritten in normal assistant voice.
 Usage is read once after the child settles. If usage has not been recorded yet,
 the stats line says `tokens unknown`; completion delivery does not wait for it.
 
+### Commands left behind
+
+When a hidden sub-agent's task ends, OpenClaw stops every command it still has
+running (see [Background exec](/gateway/background-process)). The completion the
+requester receives, whether a single announce or a batch of child results after
+`sessions_yield`, then adds a short section that OpenClaw writes from its own
+process records, not from the child's reply:
+
+- Commands still running when the task ended, now stopped: the command label
+  `process list` shows, and how long each ran.
+- Commands that exited before the task ended but whose result the child never
+  received (never polled or logged, and its exit notice never reached a turn):
+  the label and exit code.
+
+Each list shows at most five commands and says how many more were left out. The
+section is left out when there is nothing to report. It is read when the
+completion is built and does not wait for the stop to finish. Visible spawned
+sessions keep their commands, so they get no such section.
+
 ### Why prefer `sessions_history`
 
 `sessions_history` is the safer orchestration path for reading a child's

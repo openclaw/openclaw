@@ -37,6 +37,7 @@ import {
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
+  markExitNoticeAdopted,
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
@@ -582,7 +583,14 @@ async function notifyOnExit(
     const remove = enqueueSystemEventWithReceipt(
       eventText,
       session.agentId ? withSystemEventOwner(eventOptions, session.agentId) : eventOptions,
-      { allowDuplicate: true },
+      {
+        allowDuplicate: true,
+        onSettled: (adopted) => {
+          if (adopted) {
+            markExitNoticeAdopted(session);
+          }
+        },
+      },
     );
     if (remove) {
       recordNotifyOnExitRemoval(session, remove);
