@@ -910,6 +910,8 @@ container, or service account.
 
     A request's thread count wins over both. On the native Ollama route, a configured `params.num_thread` goes with every request and llmman applies it as given, so leave it unset there or keep it within the quota. llmman 0.1.777 and later logs a warning when it exceeds the quota.
 
+    Thread counts and the warning apply only when a model loads. A running model keeps its threads, so after changing `num_thread` run `llmman stop <model>` and send the request again.
+
   </Accordion>
 
   <Accordion title="Memory embeddings">

@@ -136,7 +136,7 @@ Other balance failures include guidance for checking the server or its access pe
     server's CPU limit: above a container's CPU quota, decoding can slow by an
     order of magnitude or more with no warning.
     [llmman](/providers/llmman#advanced-configuration) sizes its threads to the
-    quota by default and warns when a request exceeds it.
+    quota by default and warns when a request exceeds it on a fresh model load.
     Runtime sampling controls (`temperature`, `topP`, `frequencyPenalty`,
     `presencePenalty`, and `seed`) override the matching model defaults,
     including explicit zero values. The Gateway's Chat Completions API maps
