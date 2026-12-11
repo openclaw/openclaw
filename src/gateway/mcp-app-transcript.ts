@@ -2,7 +2,12 @@ import type { CallToolResult } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  prepareDispatchArguments,
+  readDispatchCall,
+} from "../../packages/agent-core/src/dispatch-call.js";
 import type { BoardMcpAppDescriptor } from "../../packages/gateway-protocol/src/index.js";
+import { isToolCallDispatcherName } from "../agents/tool-display-call.js";
 
 type McpAppDescriptor = BoardMcpAppDescriptor & {
   viewId: string;
@@ -18,7 +23,11 @@ export type McpAppReconstructionData = {
 };
 
 type TranscriptVisit = (visit: (message: unknown) => void) => void;
-type TranscriptResult = Omit<McpAppReconstructionData, "toolInput"> & { modelToolName: string };
+type TranscriptResult = Omit<McpAppReconstructionData, "toolInput"> & {
+  modelToolName: string;
+  modelToolCallId: string;
+  dispatchTarget?: { id: string; name: string };
+};
 type TranscriptResultRead =
   | { kind: "restorable"; value: TranscriptResult }
   | { kind: "unavailable" };
@@ -59,8 +68,7 @@ function readDescriptor(value: unknown): McpAppDescriptor | undefined {
 
 function readToolInputFromMessage(
   value: unknown,
-  toolCallId: string,
-  modelToolName: string,
+  result: TranscriptResult,
 ): { input: unknown } | undefined {
   const message = asOptionalRecord(value);
   if (normalizeOptionalString(message?.role)?.toLowerCase() !== "assistant") {
@@ -71,7 +79,7 @@ function readToolInputFromMessage(
     const block = asOptionalRecord(blockValue);
     if (
       (normalizeOptionalString(block?.id) ?? normalizeOptionalString(block?.toolCallId)) !==
-      toolCallId
+      result.modelToolCallId
     ) {
       continue;
     }
@@ -83,10 +91,20 @@ function readToolInputFromMessage(
       normalizeOptionalString(block?.name) ??
       normalizeOptionalString(block?.toolName) ??
       normalizeOptionalString(block?.tool_name);
-    if (blockToolName !== modelToolName) {
+    if (blockToolName !== result.modelToolName) {
       continue;
     }
-    return { input: block?.arguments ?? block?.input ?? block?.args ?? {} };
+    const input = block?.arguments ?? block?.input ?? block?.args ?? {};
+    if (!result.dispatchTarget) {
+      return { input };
+    }
+    const { id, name } = result.dispatchTarget;
+    const call = readDispatchCall(prepareDispatchArguments(input), (selector) =>
+      selector === id || selector === name ? [id] : [],
+    );
+    return "error" in call || (call.id !== id && call.id !== name)
+      ? undefined
+      : { input: call.input };
   }
   return undefined;
 }
@@ -133,8 +151,13 @@ function readTranscriptResult(
   if (!message || normalizeOptionalString(message.role)?.toLowerCase() !== "toolresult") {
     return undefined;
   }
-  const details = asOptionalRecord(message.details);
-  if (!details) {
+  const modelToolName =
+    normalizeOptionalString(message.toolName) ?? normalizeOptionalString(message.tool_name);
+  const dispatched = isToolCallDispatcherName(modelToolName);
+  const outerDetails = asOptionalRecord(message.details);
+  const result = dispatched ? asOptionalRecord(outerDetails?.result) : message;
+  const details = asOptionalRecord(result?.details);
+  if (!result || !details) {
     return undefined;
   }
   const preview = asOptionalRecord(details.mcpAppPreview);
@@ -143,13 +166,21 @@ function readTranscriptResult(
     return undefined;
   }
   const descriptor = readDescriptor(rawDescriptor);
-  const modelToolName =
-    normalizeOptionalString(message.toolName) ?? normalizeOptionalString(message.tool_name);
-  if (!descriptor || !modelToolName) {
+  const modelToolCallId = normalizeOptionalString(message.toolCallId);
+  const tool = dispatched ? asOptionalRecord(outerDetails?.tool) : undefined;
+  const id = normalizeOptionalString(tool?.id);
+  const name = normalizeOptionalString(tool?.name);
+  const dispatchTarget = id && name ? { id, name } : undefined;
+  if (!descriptor || !modelToolName || !modelToolCallId || (dispatched && !dispatchTarget)) {
     return { kind: "unavailable" };
   }
+  const matchesCall = dispatched
+    ? descriptor.toolCallId.startsWith(
+        `tool_call:${modelToolCallId.replace(/[^A-Za-z0-9_.:-]+/g, "_").slice(0, 120)}:`,
+      )
+    : modelToolCallId === descriptor.toolCallId;
   if (
-    normalizeOptionalString(message.toolCallId) !== descriptor.toolCallId ||
+    !matchesCall ||
     normalizeOptionalString(details.mcpServer) !== descriptor.serverName ||
     normalizeOptionalString(details.mcpTool) !== descriptor.toolName ||
     descriptor.resultMetaState === "unavailable"
@@ -158,7 +189,13 @@ function readTranscriptResult(
   }
   return {
     kind: "restorable",
-    value: { descriptor, modelToolName, toolResult: readCallToolResult(message, details) },
+    value: {
+      descriptor,
+      modelToolName,
+      modelToolCallId,
+      dispatchTarget,
+      toolResult: readCallToolResult(result, details),
+    },
   };
 }
 
@@ -186,18 +223,16 @@ export function selectMcpAppReconstructionData(
   messageIndex = 0;
   visitTranscript((message) => {
     if (messageIndex < resultIndex) {
-      input =
-        readToolInputFromMessage(
-          message,
-          resolvedResult.descriptor.toolCallId,
-          resolvedResult.modelToolName,
-        ) ?? input;
+      input = readToolInputFromMessage(message, resolvedResult) ?? input;
     }
     messageIndex += 1;
   });
   if (!input) {
     return undefined;
   }
-  const { modelToolName: _modelToolName, ...reconstruction } = resolvedResult;
-  return { ...reconstruction, toolInput: input.input };
+  return {
+    descriptor: resolvedResult.descriptor,
+    toolResult: resolvedResult.toolResult,
+    toolInput: input.input,
+  };
 }

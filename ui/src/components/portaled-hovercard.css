@@ -1,0 +1,16 @@
+.link-reader-hovercard,
+.link-hovercard,
+.skill-file-hovercard,
+.session-progress-hovercard {
+  position: fixed;
+  inset: auto;
+  z-index: 1990;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--menu-radius);
+  background: var(--menu-surface);
+  box-shadow: var(--menu-shadow);
+  backdrop-filter: var(--menu-backdrop);
+  corner-shape: superellipse(1.5);
+  color: var(--text);
+}

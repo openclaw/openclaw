@@ -20,7 +20,11 @@ import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts"
 import { i18n } from "../i18n/index.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
-import { listSelectableAgents, normalizeAgentLabel } from "../lib/agents/display.ts";
+import {
+  countAgentLabels,
+  listSelectableAgents,
+  normalizeAgentLabel,
+} from "../lib/agents/display.ts";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
 import type { GatewayStatus as GatewayStatusKind } from "../lib/gateway-status.ts";
 import { isComposingKeyboardEvent } from "../lib/ime.ts";
@@ -37,14 +41,16 @@ import {
   settingsSearchTextMatches,
   settingsSearchTitleRank,
 } from "../lib/settings-navigation.ts";
+import type { AgentSelectOption } from "./agent-select-types.ts";
 import type { GatewayStatusProps } from "./gateway-status.ts";
 import { isIconName } from "./icon-data.ts";
+import { createSettingsAgentTrigger } from "./settings-agent-trigger.ts";
 import {
   SettingsSaveIndicator,
   type SettingsSaveIndicatorProps,
 } from "./settings-save-indicator.tsx";
-import { SidebarBuildChip } from "./sidebar-build-chip.tsx";
 import "./agent-select-registration.ts";
+import { SidebarBuildChip } from "./sidebar-build-chip.tsx";
 import "../styles/settings.css";
 import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { IconButton } from "./solid/icon-button.tsx";
@@ -63,7 +69,9 @@ export type SettingsSidebarProps = {
   activeRouteId: RouteId;
   pluginTabs?: readonly GatewayControlUiPluginTab[];
   activePluginTab?: GatewayControlUiPluginTab;
+  embeddedPluginTitle?: string;
   agents: readonly AgentRosterRow[];
+  agentRosterRead?: Promise<unknown> | null;
   agentIdentity: AgentIdentityCapability;
   settingsAgentSelection: AgentSelectionCapability;
   activePathname?: string;
@@ -106,13 +114,14 @@ type SettingsNavigationItemView = {
   blocks: readonly SettingsSearchBlock[];
 };
 
-function buildAgentRosterTree(agents: AgentRosterRow[]) {
-  const agentById = new Map(agents.map((agent) => [agent.id, agent]));
+function buildAgentRosterOptions(agents: AgentRosterRow[]) {
+  const agentIds = new Set(agents.map((agent) => agent.id));
+  const labelCounts = countAgentLabels(agents);
   const childrenById = new Map<string, AgentRosterRow[]>();
   const roots: AgentRosterRow[] = [];
   for (const agent of agents) {
     const creatorAgentId = agent.creatorAgentId;
-    if (creatorAgentId && creatorAgentId !== agent.id && agentById.has(creatorAgentId)) {
+    if (creatorAgentId && creatorAgentId !== agent.id && agentIds.has(creatorAgentId)) {
       const children = childrenById.get(creatorAgentId) ?? [];
       children.push(agent);
       childrenById.set(creatorAgentId, children);
@@ -120,25 +129,35 @@ function buildAgentRosterTree(agents: AgentRosterRow[]) {
       roots.push(agent);
     }
   }
-  const entries: Array<{ agent: AgentRosterRow; creatorAgentId?: string }> = [];
+  const options: AgentSelectOption[] = [];
   const visited = new Set<string>();
-  const append = (agent: AgentRosterRow, depth: number): void => {
+  const append = (agent: AgentRosterRow, creatorLabel?: string): void => {
     if (visited.has(agent.id)) {
       return;
     }
     visited.add(agent.id);
-    entries.push({
+    const label = normalizeAgentLabel(agent);
+    const duplicate = label !== agent.id && (labelCounts.get(label) ?? 0) > 1;
+    options.push({
+      value: agent.id,
+      label,
       agent,
-      ...(depth > 0 && agent.creatorAgentId ? { creatorAgentId: agent.creatorAgentId } : {}),
+      description:
+        [
+          duplicate ? agent.id : undefined,
+          creatorLabel && t("agents.createdBy", { id: creatorLabel }),
+        ]
+          .filter(Boolean)
+          .join(" · ") || undefined,
     });
     for (const child of childrenById.get(agent.id) ?? []) {
-      append(child, depth + 1);
+      append(child, duplicate ? `${label} (${agent.id})` : label);
     }
   };
-  roots.forEach((agent) => append(agent, 0));
+  roots.forEach((agent) => append(agent));
   // Match the CLI tree: malformed cycles cannot make configured agents disappear.
-  agents.forEach((agent) => append(agent, 0));
-  return entries;
+  agents.forEach((agent) => append(agent));
+  return options;
 }
 
 function SettingsNavigationItem(props: {
@@ -263,6 +282,7 @@ function SettingsAgentSelector(props: SettingsSidebarProps & { inHeader?: boolea
       void source.ensure(ids);
     },
   );
+  const triggerAttrs = createSettingsAgentTrigger(() => props.agentRosterRead);
   const roster = createMemo(() => props.agents);
   const agents = createMemo(() =>
     listSelectableAgents(roster()).map((agent) =>
@@ -274,18 +294,13 @@ function SettingsAgentSelector(props: SettingsSidebarProps & { inHeader?: boolea
       }),
     ),
   );
-  const options = createMemo(() =>
-    buildAgentRosterTree(agents()).map(({ agent, creatorAgentId }) => ({
-      value: agent.id,
-      label: normalizeAgentLabel(agent),
-      agent,
-      description: creatorAgentId ? t("agents.createdBy", { id: creatorAgentId }) : undefined,
-    })),
-  );
+  const options = createMemo(() => buildAgentRosterOptions(agents()));
   return (
     <div class={["settings-sidebar__agent", { "settings-sidebar__agent--header": props.inHeader }]}>
       <openclaw-agent-select
+        class="agent-select--workspace-target"
         prop:options={options()}
+        prop:triggerAttrs={triggerAttrs}
         prop:identityTargetsRef={(read) => {
           readIdentityTargets = read;
         }}
@@ -340,7 +355,7 @@ function EmbeddedSettingsHeader(props: SettingsSidebarProps) {
       <h1 class="page-title">
         {props.presentation === "embed-list"
           ? t("nav.settings")
-          : (props.activePluginTab?.label ??
+          : (props.embeddedPluginTitle ??
             settingsNavigationLabelForRoute(
               props.activeRouteId,
               props.nativeDeviceSettings?.snapshot,

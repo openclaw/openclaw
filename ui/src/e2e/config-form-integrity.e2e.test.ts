@@ -198,7 +198,9 @@ suite.define(() => {
         .toBe("2");
       await expect.poll(() => metadataEditor.inputValue()).toBe('{"mode":');
       await expect.poll(() => metadataEditor.getAttribute("aria-invalid")).toBe("true");
-      await expect.poll(() => page.getByRole("alert").textContent()).toContain("valid JSON");
+      await expect
+        .poll(() => page.getByRole("alert").textContent())
+        .toContain("Enter a JSON value this setting accepts.");
 
       const codes = page.locator(".cfg-array").filter({ hasText: "Codes" });
       await codes.getByRole("button", { name: "Add" }).click();

@@ -102,6 +102,7 @@ extension ChatSessionSidebarModel {
         merge("endedAt", \.endedAt)
         merge("runtimeMs", \.runtimeMs)
         merge("agentRuntime", \.agentRuntime)
+        merge("goal", \.goal)
         merge("systemSent", \.systemSent)
         merge("abortedLastRun", \.abortedLastRun)
         merge("thinkingLevel", \.thinkingLevel)
@@ -117,6 +118,8 @@ extension ChatSessionSidebarModel {
         merge("totalTokensFresh", \.totalTokensFresh)
         merge("modelProvider", \.modelProvider)
         merge("model", \.model)
+        merge("activeModelProvider", \.activeModelProvider)
+        merge("activeModel", \.activeModel)
         merge("contextTokens", \.contextTokens)
         // Capabilities belong to the selected model/runtime, not merely the key.
         if merged.model != previous.model || merged.modelProvider != previous.modelProvider ||

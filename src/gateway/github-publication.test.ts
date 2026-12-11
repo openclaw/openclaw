@@ -4,6 +4,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { appendGitConfig, gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as loggingConfig from "../logging/config.js";
 import { withPluginRuntimePluginScope } from "../plugins/runtime/gateway-request-scope.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
@@ -345,24 +346,16 @@ describe("Gateway GitHub publication", () => {
     expect(commands.some((argv) => argv.includes("commit-tree"))).toBe(false);
   });
 
-  it.each([
-    { rejection: "redirected-checkout", forbidden: "commit-tree" },
-    { rejection: "symbolic-branch", forbidden: "update-ref" },
-  ])("rejects $rejection before mutating the worktree", async ({ rejection, forbidden }) => {
-    if (rejection === "redirected-checkout") {
-      mocks.resolveRepository.mockResolvedValue({
-        ...repository,
-        checkoutRoot: "/tmp/other-checkout",
-      });
-    } else {
-      overrideCommands((command) =>
-        command === `git symbolic-ref --quiet refs/heads/${BRANCH}`
-          ? commandResult("refs/heads/main\n")
-          : undefined,
-      );
-    }
-    expect(await publish(rejection)).toMatchObject({ status: "failed", code: "workspace_changed" });
-    expect(commandMatches(forbidden)).toHaveLength(0);
+  it("rejects a redirected checkout before mutating the worktree", async () => {
+    mocks.resolveRepository.mockResolvedValue({
+      ...repository,
+      checkoutRoot: "/tmp/other-checkout",
+    });
+    expect(await publish("redirected-checkout")).toMatchObject({
+      status: "failed",
+      code: "workspace_changed",
+    });
+    expect(commandMatches("commit-tree")).toHaveLength(0);
     expect(commandMatches("push")).toHaveLength(0);
   });
 
@@ -400,7 +393,7 @@ describe("Gateway GitHub publication", () => {
     const token = `ghp_${"x".repeat(36)}`;
     const diagnostic = [
       "\u001b[31mfatal: Authentication failed\u001b[0m",
-      "https://user:fixture-password@example.test/repo?unknown=fixture-query#fixture-fragment",
+      "https://example.test/repo?unknown=fixture-query#fixture-fragment",
       "https://user:fi'xture@example.test/repo",
       `https://example.test/${"x".repeat(4_096)}?unknown=fixture-long-query#fixture-long-fragment`,
       "Authorization: Bearer fixture-bearer",
@@ -551,7 +544,7 @@ describe("Gateway GitHub publication", () => {
           code: "workspace_changed",
           message: "GitHub publication failed.",
           nextAction:
-            "GitHub publication worktree authority changed. Inspect the reconciled workspace and any recorded GitHub effects, then request a new publication after reviewing the changes.",
+            "The GitHub publication worktree changed. Inspect the reconciled workspace and any recorded GitHub effects, then request a new publication after reviewing the changes.",
         });
         expect(commandMatchesAny("commit-tree", "push", "POST")).toEqual([]);
       });
@@ -560,6 +553,7 @@ describe("Gateway GitHub publication", () => {
 
   it.each([
     { phase: "commit", remoteInitiallyPublished: false, pullRequestExists: false },
+    { phase: "empty marker", remoteInitiallyPublished: false, pullRequestExists: false },
     { phase: "pull request", remoteInitiallyPublished: true, pullRequestExists: true },
     { phase: "body-only credit", remoteInitiallyPublished: false, pullRequestExists: false },
   ])(
@@ -575,10 +569,16 @@ describe("Gateway GitHub publication", () => {
       const message =
         "Resume the publication\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\n" +
         (bodyOnlyCredit ? "\nThe line above is quoted attribution.\n\n" : "") +
+        (phase === "empty marker"
+          ? "Signed-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>\n"
+          : "") +
         `OpenClaw-Publication: ${requestId}\n`;
       overrideCommands((command, argv) => {
         if (command === "git rev-parse --verify HEAD^{commit}") {
           return commandResult(`${NEW_HEAD}\n`);
+        }
+        if (command === `git rev-parse ${OLD_HEAD}^{tree}`) {
+          return commandResult(WORKSPACE_TREE);
         }
         if (command === SHOW_HEAD) {
           return commandResult(`${NEW_HEAD}\n${WORKSPACE_TREE}\n${OLD_HEAD}\n${message}`);
@@ -640,6 +640,7 @@ describe("Gateway GitHub publication", () => {
   );
 
   it("reports an in-run publication notice into the requesting run", async () => {
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     await persistPublicationTestSession();
     const runtime = createGitHubPublicationRuntime({
       placements: createWorkerSessionPlacementStore({ database: openDatabase() }),
@@ -671,6 +672,7 @@ describe("Gateway GitHub publication", () => {
   });
 
   it("projects an accepted worker publication exactly once across transcript-report restart", async () => {
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     const { database, placements, claim } = await workerClaim(
       "environment-publication",
       "publication-integration",

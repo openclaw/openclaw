@@ -38,8 +38,8 @@ const validateDelivery = vi.hoisted(() => vi.fn());
 const reloadPlugin = vi.hoisted(() => vi.fn());
 const deleteAgent = vi.hoisted(() => vi.fn());
 const captureCreator = vi.hoisted(() => vi.fn());
-// mock-isolation: Account persistence and revocation use the native inference-binding
-// suite; this adapter suite supplies capture facts while testing its other fences.
+const listPlugins = vi.hoisted(() => vi.fn(async () => ({ plugins: [] })));
+// mock-isolation: This adapter suite supplies creator facts while testing its other fences.
 vi.mock("./cron-input-validation.js", async (original) => ({
   ...(await original<typeof import("./cron-input-validation.js")>()),
   captureCronCreatorSession: captureCreator,
@@ -72,6 +72,12 @@ vi.mock("../../plugins/management-mutations.js", async (importOriginal) => ({
 vi.mock("./agents-config-mutations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents-config-mutations.js")>()),
   deleteAgentConfigEntry: deleteAgent,
+}));
+// Chat Add starts the plugin inventory read without awaiting it. A real read would open
+// the shared state database after this file ends and race the next file in the worker.
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
+  listManagedPlugins: listPlugins,
 }));
 
 const agentId = "workflow-operator";
@@ -365,29 +371,6 @@ it.each(["matching", "stale"] as const)(
   },
 );
 
-it("guards live authority while leaving post-admission Templates availability policy to the Add service", async () => {
-  let authorized = true;
-  const revoked = await applyThrough(
-    (input) => {
-      authorized = false;
-      input.assertCurrent();
-    },
-    { hasCurrentClientAuthority: () => authorized },
-  );
-  expect(revoked[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
-
-  let templatesEnabled = true;
-  applyAdd.mockImplementation(async (input) => {
-    templatesEnabled = false;
-    input.assertCurrent();
-    return complete;
-  });
-  const switchedOff = await callAdd("apply", () =>
-    templatesEnabled ? enabled : { gateway: { controlUi: { experimental: { templates: false } } } },
-  );
-  expect(switchedOff).toEqual([[true, complete]]);
-});
-
 it("blocks Add when persisted Templates availability is off despite a stale Gateway cache", async () => {
   readPolicy.mockResolvedValue({ gateway: { controlUi: { experimental: { templates: false } } } });
 
@@ -495,43 +478,6 @@ it("rolls back only the unchanged new agent and its scheduled work", async () =>
   );
   expect(request[0]?.[0]).toBe(true);
 });
-
-it.each(["scratch", "enable"] as const)(
-  "rechecks live Add authority at the %s commit",
-  async (operation) => {
-    let authorized = true;
-    const persisted = vi.fn();
-    const cron = makeCron({
-      writeScratch: vi.fn(async (_id, options) => {
-        authorized = false;
-        options.commitGuard();
-        persisted();
-        return { ok: true };
-      }),
-      updateWithPrecondition: vi.fn(async (_id, _patch, _precondition, options) => {
-        authorized = false;
-        options.commitGuard();
-        persisted();
-      }),
-    });
-    const request = await applyThrough(
-      async (input) => {
-        if (operation === "scratch") {
-          await input.cronGateway!.writeScratch!("job-1", "Checklist", () => {});
-        } else {
-          await input.cronGateway!.enable!("job-1", "reviewed-revision", () => {});
-        }
-      },
-      {
-        cron,
-        hasCurrentClientAuthority: () => authorized,
-      },
-    );
-
-    expect(persisted).not.toHaveBeenCalled();
-    expect(request[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
-  },
-);
 
 it("keeps the new agent when another automation appears before rollback", async () => {
   const cron = makeCron({

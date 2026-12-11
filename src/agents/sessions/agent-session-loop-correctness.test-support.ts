@@ -132,9 +132,10 @@ type TestSessionOptions = Partial<
     | "sessionManager"
     | "resourceLoader"
     | "customTools"
-    | "contextOverflowRecoveryOwner"
     | "resolveCompactionThinkingLevel"
+    | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
+    | "callableToolNames"
   >
 > & { extension?: Parameters<typeof createResourceLoader>[0] };
 
@@ -166,10 +167,6 @@ export async function createTestSession(options: TestSessionOptions = {}) {
     sessionManager,
     settingsManager,
     modelRegistry,
-    contextOverflowRecoveryOwner: options.contextOverflowRecoveryOwner ?? "session",
-    cleanupProviderSessionResourcesOnDispose: !(
-      options.contextOverflowRecoveryOwner || options.resolveCompactionThinkingLevel
-    ),
   });
   sessions.push(result.session);
   return { ...result, modelRegistry, settingsManager, sessionManager };

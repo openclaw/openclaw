@@ -35,6 +35,7 @@ import {
   prepareScheduledAutomationStart,
   resolveSessionEventReplyOptions,
   settleSessionEventTurn,
+  withScheduledSessionProviderAdmission,
   type ScheduledAutomationAdmission,
 } from "./session-event-automation.js";
 import {
@@ -48,7 +49,7 @@ import type {
   SessionEventReceipt,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
-import { narrowSessionEventSettings } from "./session-event-policy.js";
+import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 import {
   assertSessionEventTargetCurrent,
   assertSessionEventSettingsCurrent,
@@ -56,14 +57,15 @@ import {
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetProducingRunModel,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
-  prepareSessionEventReadmission,
-  readmitSessionEventOccurrence,
   resolveSessionEventTerminalOutcome,
+  settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
 
@@ -113,6 +115,7 @@ export function enqueueSessionEventForHost(
   let started = false;
   let admissionStarted = false;
   let deferred = false;
+  let waitingProvider: string | undefined;
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
   // Queue-owner abandonment (lifecycle cleanup) stays terminal.
@@ -122,6 +125,7 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
   // Placeholder text; the operation's recorded cause is more actionable when present.
@@ -145,7 +149,6 @@ export function enqueueSessionEventForHost(
       throw new Error("Session event occurrence is settled");
     }
     signal.throwIfAborted();
-    capturedOperatorAuthority?.assertCurrent();
     if (!accepted) {
       acceptanceAssertion?.();
     }
@@ -179,7 +182,6 @@ export function enqueueSessionEventForHost(
   const captureSources = () =>
     composeSessionSourceAssertion(
       [
-        operatorAuthority?.assertCurrent,
         accepted ? undefined : acceptanceAssertion,
         options.assertCurrent,
         options.expectedTarget?.assertCurrent,
@@ -187,7 +189,7 @@ export function enqueueSessionEventForHost(
         createDynamicSessionSourceAssertion(
           () => generationLease?.assertCurrent,
           () => {
-            throw new Error("Session event destination authority changed");
+            throw new Error("The session event destination changed. Start a new turn to retry.");
           },
         ),
       ],
@@ -295,70 +297,55 @@ export function enqueueSessionEventForHost(
       // carries the still-live assertion so revoked ingress rejects the retry.
       const pendingAcceptanceAssertion = accepted ? undefined : acceptanceAssertion;
       acceptanceAssertion = undefined;
-      // Producers never retry; re-admit the same unstarted occurrence when policy or the
-      // workspace node changed under it. Stop, abort and abandonment settle terminally.
-      const nextReadmission = await prepareSessionEventReadmission(retry, signal, () => ({
-        source: options.source,
-        failure,
-        configPolicy: input.configPolicy,
-        inputSettled,
-        accepted,
-        adopted,
-        started,
-        conversationResultCommitted,
-        delivery,
-        abandoned,
-      }));
-      settlement = "finished";
-      const terminal = resolveSessionEventTerminalOutcome({
-        operation,
-        signal,
-        failure,
-        genericFailure,
-        terminalOutcome,
-      });
-      ({ failure, terminalOutcome } = terminal);
-      const { status } = terminal;
-      if (status === "failed" && !nextReadmission) {
-        log.error("session event execution failed", {
-          source: options.source,
+      const readmission = await settleSessionEventAttempt({
+        text: input.claim.eventText,
+        options: {
+          ...options,
           agentId,
           sessionKey,
-          eventId: occurrenceId,
-          error: String(failure),
-        });
-      }
-      signal.removeEventListener("abort", onAbort);
-      generationLease?.release();
-      if (nextReadmission) {
-        input.claim.ownership.release();
-        const readmission = readmitSessionEventOccurrence({
-          text: input.claim.eventText,
-          options: {
-            ...options,
-            agentId,
-            sessionKey,
-            assertAcceptanceCurrent: pendingAcceptanceAssertion,
-            occurrences: input.claim.occurrences,
-          },
-          readmission: nextReadmission,
+          occurrences: input.claim.occurrences,
+          assertAcceptanceCurrent: pendingAcceptanceAssertion,
+        },
+        signal,
+        occurrenceId,
+        ownership: input.claim.ownership,
+        retry,
+        privateExec: options.source === "exec" && !delivery.channelRoute,
+        waitingProvider,
+        facts: () => ({
+          source: options.source,
+          failure,
+          configPolicy: input.configPolicy,
+          inputSettled,
+          accepted,
           adopted,
-          occurrenceId,
-          enqueue: enqueueSessionEventForHost,
-          log,
-        });
-        readmittedReceipt = readmission.receipt;
-        failure = readmission.failure ?? failure;
-      } else if (
-        (options.preserveOccurrenceOnRejection ||
-          (!signal.aborted && isOperatorAuthorityUnavailable(failure))) &&
-        !adopted &&
-        !started
-      ) {
-        input.claim.ownership.release();
-      } else {
-        input.claim.ownership.cancel();
-      }
+          started,
+          conversationResultCommitted,
+          previouslyCommitted,
+          delivery,
+          abandoned,
+        }),
+        onSettling(error) {
+          settlement = "finished";
+          signal.removeEventListener("abort", onAbort);
+          generationLease?.release();
+          generationLease = undefined;
+          return resolveSessionEventTerminalOutcome({
+            operation,
+            signal,
+            failure: error ?? failure,
+            genericFailure,
+            terminalOutcome,
+            previouslyCommitted,
+          });
+        },
+        enqueue: enqueueSessionEventForHost,
+        log,
+      });
+      const { terminal, receipt } = readmission;
+      readmittedReceipt = receipt;
+      ({ terminalOutcome } = terminal);
+      failure = readmission.failure ?? terminal.failure;
       releaseOperatorAuthority?.();
       if (!accepted) {
         acceptance.resolve(
@@ -373,9 +360,11 @@ export function enqueueSessionEventForHost(
         resolve(readmittedReceipt.settled);
         return;
       }
+      const { status } = terminal;
       resolve({
         status,
         executionStarted: started,
+        previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
@@ -464,6 +453,40 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    // A host readmission retains the original execution obligation, not a new producer retry.
+    if (
+      options.source === "plugin" &&
+      options.sourceTurnId &&
+      !options.occurrences &&
+      target.sessionId
+    ) {
+      const { findTranscriptEvent } =
+        await import("../../config/sessions/session-transcript-match.js");
+      const prior = await findTranscriptEvent(
+        { agentId, sessionKey, storePath, sessionId: target.sessionId, env },
+        { kind: "idempotency", key: occurrenceId },
+        signal,
+      );
+      assertEffectCurrent();
+      if (prior) {
+        const event = prior.event;
+        const message = isRecord(event) && event.type === "message" ? event.message : undefined;
+        if (
+          !isRecord(message) ||
+          message.role !== "user" ||
+          !isRecord(message.provenance) ||
+          message.provenance.kind !== "internal_system" ||
+          message.provenance.sourceTool !== "plugin"
+        ) {
+          throw new Error("Plugin event identity belongs to a different transcript input");
+        }
+        // Acknowledge only this input. The original turn/recovery owner still owns its result.
+        accept();
+        previouslyCommitted = true;
+        finish();
+        return;
+      }
+    }
     const promptText = options.scheduledAutomation?.preparePrompt
       ? await options.scheduledAutomation.preparePrompt(cfg)
       : input.claim.eventText;
@@ -501,11 +524,19 @@ export function enqueueSessionEventForHost(
               assertEffectCurrent();
             }
           : undefined,
+        // Only host-authored, unattributed events may borrow the session person's grant. A device
+        // event carries text its phone's third parties wrote, so it never acts as the owner.
         sessionPrincipalTurn:
           !options.scheduledAutomation &&
           !isCronSessionKey(sessionKey) &&
+          options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
-        scheduledAutomation: options.scheduledAutomation,
+        scheduledAutomation: withScheduledSessionProviderAdmission(
+          options.scheduledAutomation,
+          (provider) => {
+            waitingProvider = provider;
+          },
+        ),
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
@@ -528,15 +559,51 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          execSourceRunId:
+            options.source === "exec" && options.execResultStored !== undefined
+              ? options.sourceRunId
+              : undefined,
+          requiredQueuedStartScope: target.requiredQueuedStartScope,
+          scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
-          prepareInput: async (recorder) => {
-            inputRecorder = recorder;
-            await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
+          prepareInput: async (recorder, sourceSignal) => {
+            let stagingSignal = sourceSignal;
+            const assertInputCurrent = () => {
+              stagingSignal?.throwIfAborted();
+              assertCurrent();
+            };
+            try {
+              await stageSessionEventInput(
+                recorder,
+                occurrenceId,
+                assertInputCurrent,
+                retry.attempt,
+              );
+              assertInputCurrent();
+              inputRecorder = recorder;
+            } catch (error) {
+              // Stop can race native commit. Raw preparation owns the receipt until handoff.
+              await settleUserTurnPendingInput(
+                recorder,
+                sourceSignal?.aborted ? sourceSignal : signal,
+                error,
+                isDeletionBlocked?.(),
+              );
+              throw error;
+            } finally {
+              stagingSignal = undefined;
+            }
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          // Restart resume passes a route only when it is the interrupted requester's saved one.
+          restartRequester:
+            options.source === "restart" && options.deliveryContext
+              ? { replyToId: options.restartReplyToId }
+              : undefined,
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {
@@ -612,6 +679,21 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            if (
+              conversationResultCommitted &&
+              delivery.channelRoute &&
+              !sourceDeliveryOutcome?.satisfiesSourceDelivery
+            ) {
+              options.scheduledAutomation?.onReplyCommitted?.({
+                ...automationResult,
+                status: "ok",
+                executionStarted: started,
+                sessionId: preparedBinding?.sessionId ?? target?.sessionId,
+                sessionKey,
+                summary: delivery.summary,
+                ...(nextCheckMs !== undefined ? { nextCheck: { delayMs: nextCheckMs } } : {}),
+              });
+            }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
           },
         },
@@ -682,7 +764,7 @@ export function enqueueSessionEventForHost(
       // onDeferred precedes queue insertion; only the dispatch result proves acceptance.
       accept();
     } else {
-      if (!started) {
+      if (!started && waitingProvider === undefined) {
         genericFailure ??= "Session event was not admitted; retry against the current session";
       }
       finish();

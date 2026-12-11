@@ -616,9 +616,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             } else {
               // A caller that resends this failure itself must not leave a row
               // behind: the recovery drain would send the same message again
-              // behind that retry (#124279). Callers that only report the error
+              // behind that retry. Callers that only report the error
               // (CLI, gateway RPC) and durable completions keep their own owner,
-              // so their rows stay replayable (#100979).
+              // so their rows stay replayable.
               const callerOwnsRetry =
                 failureIsProvenNotSent &&
                 params.deliveryRetryOwner === "caller" &&

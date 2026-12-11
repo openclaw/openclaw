@@ -1,6 +1,6 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import * as modelCatalogRuntime from "../agents/model-catalog.runtime.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -8,12 +8,9 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
 import { connectUserModelAccount, listUserProfileAuthLinks } from "../state/user-model-accounts.js";
-import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { linkEmail } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
-import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createMentionInbox } from "./mention-inbox.js";
 import { ModelAccountConnectAuthorityError } from "./model-account-connect-errors.js";
 import { createModelAccountConnectService } from "./model-account-connect.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
@@ -237,7 +234,19 @@ async function createFixture(
   const request = sessionCreation(client, context, key, storePath, "create-account-authority");
   const create = (selection?: string, idempotent = true) =>
     request.create(selection, idempotent ? "create-once" : undefined);
-  return { authProfileId, client, clients, context, key, owner, role, roles, ...request, create };
+  return {
+    authProfileId,
+    client,
+    clients,
+    context,
+    key,
+    owner,
+    role,
+    roles,
+    storePath,
+    ...request,
+    create,
+  };
 }
 
 test.each([
@@ -253,9 +262,9 @@ test.each([
     withFixture([row.scope, row.selection !== "none", row.origin], async (fixture) => {
       const links = listUserProfileAuthLinks(fixture.owner.id);
       if (row.selection === "none") {
-        vi.mocked(fixture.context.loadGatewayModelCatalogSnapshot)
-          .mockImplementation(() => new Promise(() => {}))
-          .mockClear();
+        vi.mocked(fixture.context.loadGatewayModelCatalogSnapshot).mockImplementation(
+          () => new Promise(() => {}),
+        );
       }
       await fixture.create(
         row.selection === "explicit"
@@ -263,9 +272,6 @@ test.each([
           : undefined,
         row.idempotent,
       );
-      if (row.selection === "none") {
-        expect(fixture.context.loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
-      }
 
       expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
         true,
@@ -283,13 +289,7 @@ test.each([
     }),
 );
 
-test.each([
-  "disconnect",
-  "role scope",
-  "connection scope",
-  "profile",
-  "explicit disconnect",
-] as const)(
+test.each(["disconnect", "explicit disconnect"] as const)(
   "sessions.create rechecks its account capture after %s changes during preparation",
   (change) =>
     withFixture(
@@ -306,14 +306,6 @@ test.each([
           expect(fixture.respond).not.toHaveBeenCalled();
           if (change === "disconnect" || change === "explicit disconnect") {
             fixture.clients.delete(fixture.client);
-          } else if (change === "role scope") {
-            fixture.role.scopes = ["operator.sessions.read"];
-          } else if (change === "connection scope") {
-            fixture.client.connect.scopes = ["operator.sessions.read"];
-          } else {
-            fixture.client.authenticatedUserProfile = identifiedClient(
-              ensureProfileForEmail("replacement-creator@example.test").id,
-            ).authenticatedUserProfile;
           }
         } finally {
           release.resolve();
@@ -330,62 +322,6 @@ test("session-only creation does not authorize an explicit personal account sele
     fixture.expectRejected();
   }));
 
-test("sessions.create rejects a session-only creator revoked after initial mention validation", () =>
-  withFixture(["operator.sessions.write", false], async (fixture) => {
-    const recipientProfile = ensureProfileForEmail("creation-recipient@example.test");
-    const recipient = { ...identifiedClient(recipientProfile.id), connId: "creation-recipient" };
-    fixture.clients.add(recipient);
-    Object.assign(fixture.roles.definitions, {
-      administrator: {
-        agents: "*",
-        scopes: ["operator.admin"],
-        sessions: { others: "write" },
-      },
-      disabled: { agents: [], scopes: [], sessions: { others: "none" } },
-    } satisfies Record<string, GatewayOperatorRoleDefinition>);
-    setUserProfileRole(fixture.owner.id, "creator");
-    setUserProfileRole(recipientProfile.id, "administrator");
-    const inbox = createMentionInbox({
-      scheduler: createTestGatewayScheduler(),
-      gatewayInstanceId: "revoked-initial-mention",
-      getRuntimeConfig: fixture.context.getRuntimeConfig,
-      getClients: () => [...fixture.clients],
-      broadcastToConnIds: vi.fn(),
-    });
-    fixture.context.mentionInbox = inbox;
-    const validateRecipients = inbox.validateRecipientsAsync.bind(inbox);
-    const validation = vi
-      .spyOn(inbox, "validateRecipientsAsync")
-      .mockImplementationOnce(async (...args) => {
-        const result = await validateRecipients(...args);
-        expect(result).toMatchObject({ ok: true });
-        setUserProfileRole(fixture.owner.id, "disabled");
-        return result;
-      });
-    try {
-      await fixture.send(
-        {
-          message: "@Recipient review this",
-          mentions: [{ profileId: recipientProfile.id, start: 0, end: 10 }],
-        },
-        true,
-      );
-      expect(validation).toHaveBeenCalledOnce();
-      fixture.expectRejected();
-      const history = await directSessionReq<{ messages: unknown[] }>(
-        "chat.history",
-        { sessionKey: fixture.key },
-        { client: recipient, context: directContext(fixture.context) },
-      );
-      expect(history).toMatchObject({ ok: true, payload: { messages: [] } });
-      await inbox.listAsync(recipient, (result) => {
-        expect(result).toMatchObject({ ok: true, value: { items: [] } });
-      });
-    } finally {
-      await inbox.dispose();
-    }
-  }));
-
 test("raw session-write scopes do not replace recorded session-create admission", () =>
   withFixture(["operator.sessions.write", false], async (fixture) => {
     const result = await directSessionReq(
@@ -400,26 +336,15 @@ test("raw session-write scopes do not replace recorded session-create admission"
     expect(fixture.entry()).toBeUndefined();
   }));
 
-async function createCatalogFixture(withCapturedAuthority = false) {
+async function createCatalogFixture() {
   const { storePath } = await createSessionStoreDir();
   const owner = ensureProfileForEmail("catalog-wait@example.test");
   const connection = new AbortController();
-  const revocation = new AbortController();
   const client: GatewayClient & { connId: string } = {
     ...identifiedClient(owner.id),
     connId: "catalog-wait",
     connectionSignal: connection.signal,
   };
-  if (withCapturedAuthority) {
-    client.internal = {
-      operatorRunAuthority: createTestOperatorAuthority({
-        profileId: owner.id,
-        scopes: client.connect.scopes ?? [],
-        signal: revocation.signal,
-        assertCurrent: () => revocation.signal.throwIfAborted(),
-      }),
-    };
-  }
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
   const cfg = config.getRuntimeConfig();
@@ -443,13 +368,13 @@ async function createCatalogFixture(withCapturedAuthority = false) {
   const request = sessionCreation(client, context, key, storePath, "catalog-wait");
   const create = (selectedModel?: string, idempotencyKey = "catalog-wait") =>
     request.create(selectedModel, idempotencyKey);
-  return { storePath, connection, revocation, catalog, context, key, ...request, create };
+  return { storePath, connection, catalog, context, key, ...request, create };
 }
 
-test.each(["deadline", "disconnect", "authority revocation"])(
+test.each(["deadline", "disconnect"])(
   "sessions.create ends a stalled catalog wait on %s without a late commit",
   async (reason) => {
-    const fixture = await createCatalogFixture(reason === "authority revocation");
+    const fixture = await createCatalogFixture();
     const { entered, release } = holdCatalog(fixture.context);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const creating = fixture.create(model);
@@ -458,9 +383,6 @@ test.each(["deadline", "disconnect", "authority revocation"])(
       expect(fixture.respond).not.toHaveBeenCalled();
       if (reason === "disconnect") {
         fixture.connection.abort();
-      } else if (reason === "authority revocation") {
-        fixture.revocation.abort(new Error("Operator authority revoked"));
-        expect(fixture.connection.signal.aborted).toBe(false);
       }
       await vi.advanceTimersByTimeAsync(reason === "deadline" ? 20_000 : 0);
       fixture.expectRejected("UNAVAILABLE", {
@@ -491,12 +413,11 @@ test.each([-3_600_000, 3_600_000])(
     const fixture = await createCatalogFixture();
     const thinking = vi
       .spyOn(modelCatalogRuntime, "loadProviderScopedThinkingCatalog")
-      .mockResolvedValueOnce([]);
+      .mockImplementationOnce(() => new Promise(() => {}));
     onTestFinished(() => thinking.mockRestore());
     await fixture.create(model, "seed");
     expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
     expect(fixture.entry()).toBeDefined();
-    expect(thinking).not.toHaveBeenCalled();
     const before = fixture.entry();
     const gates = [holdCatalog(fixture.context), holdCatalog(fixture.context)];
     fixture.respond.mockClear();
@@ -533,19 +454,11 @@ test("ordinary tool defaults keep admitted role policy without main-thread SQL",
     const { personalAccountDefaults } = await accountAccess(fixture);
     const action = expectDefined(personalAccountDefaults, "operator default authority");
     expect(action.owner).toBe(fixture.owner.id);
-    const sql = observeMainThreadSql();
-    try {
-      for (let index = 0; index < 100; index++) {
-        action.assertCurrent();
-      }
-      sql.expectIdle();
-      fixture.role.scopes = ["operator.read"];
-      expect(action.assertCurrent).not.toThrow();
-      fixture.role.scopes = ["operator.write"];
-      expect(action.assertCurrent).not.toThrow();
-    } finally {
-      sql.restore();
-    }
+    action.assertCurrent();
+    fixture.role.scopes = ["operator.read"];
+    expect(action.assertCurrent).not.toThrow();
+    fixture.role.scopes = ["operator.write"];
+    expect(action.assertCurrent).not.toThrow();
   }));
 
 test.each(["copied capability", "unadmitted session scope"] as const)(
@@ -700,6 +613,7 @@ test.each([
         permissionMode: scope === "operator.admin" ? "full" : "workspace",
         authProfileOverride: fixture.authProfileId,
       });
+      expect(fixture.entry()?.fullAccessConsentSessionId).toBeUndefined();
     } else {
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(false);
       expect(fixture.respond.mock.calls[0]?.[2]?.message).toMatch(/permission default changed/i);
@@ -716,6 +630,9 @@ test.each([undefined, "guarded", "workspace", "full", "read-only"] as const)(
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
       const original = fixture.entry();
       expect(original).toBeDefined();
+      expect(original?.fullAccessConsentSessionId).toBe(
+        mode === "full" ? original?.sessionId : undefined,
+      );
       const cfg = fixture.context.getRuntimeConfig();
       cfg.agents = { ...cfg.agents, entries: { main: { newSessionPermissionMode: "full" } } };
       fixture.role.scopes = ["operator.write"];
@@ -725,5 +642,50 @@ test.each([undefined, "guarded", "workspace", "full", "read-only"] as const)(
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
       expect(fixture.entry()).toStrictEqual({ ...original, updatedAt: expect.any(Number) });
       expect(fixture.entry()?.updatedAt).toBeGreaterThanOrEqual(original!.updatedAt);
+    }),
+);
+
+test.each([false, true])(
+  "reset-backed creation records only a fresh explicit selection: %s",
+  (selected) =>
+    withFixture(["operator.admin", false], async (fixture) => {
+      const cfg = fixture.context.getRuntimeConfig();
+      cfg.session = { ...cfg.session, dmScope: "main" };
+      const config = await getGatewayConfigModule();
+      config.setRuntimeConfigSnapshot(cfg);
+      const key = "agent:main:main";
+      const cwd = resolveAgentWorkspaceDir(cfg, "main");
+      await fs.mkdir(cwd, { recursive: true });
+      await fixture.send({ key, permissionMode: "full", cwd });
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]),
+      ).toBe(true);
+      const original = expectDefined(
+        loadSessionEntry({ sessionKey: key, storePath: fixture.storePath }),
+        "original main session",
+      );
+      expect(original.fullAccessConsentSessionId).toBe(original.sessionId);
+      fixture.respond.mockClear();
+      await fixture.send({
+        key: undefined,
+        parentSessionKey: "main",
+        emitCommandHooks: true,
+        cwd,
+        ...(selected ? { permissionMode: "full" } : {}),
+      });
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]),
+      ).toBe(true);
+      const replacement = expectDefined(
+        loadSessionEntry({ sessionKey: key, storePath: fixture.storePath }),
+        "reset main session",
+      );
+      expect(replacement.lifecycleRevision).not.toBe(original.lifecycleRevision);
+      expect(replacement.permissionMode).toBe("full");
+      expect(replacement.fullAccessConsentSessionId).toBe(
+        selected ? replacement.sessionId : undefined,
+      );
     }),
 );

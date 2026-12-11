@@ -1,8 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  sanitizeForPromptLiteral,
-  wrapUntrustedPromptDataBlock,
-} from "../agents/sanitize-for-prompt.js";
+import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
@@ -149,7 +146,7 @@ async function enqueueSessionCreatedNotice(params: {
   // JSON metadata has no literal blank lines, so each wrapped record stays intact.
   // The queue owns the batch lifetime; read it after store preparation, without another await.
   const notices = pending?.text.split("\n\n").slice(1) ?? [];
-  const notice = wrapUntrustedPromptDataBlock({
+  const notice = wrapPromptDataBlock({
     label: "New session created",
     text: JSON.stringify(details),
     maxEscapedChars: 2048,

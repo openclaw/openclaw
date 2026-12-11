@@ -1,11 +1,12 @@
-import { createSignal, Errored, For, Loading, Show } from "solid-js";
-import { ErrorDetails } from "../../components/config-error.tsx";
+import { createSignal, Errored, Loading, Show } from "solid-js";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsLoadingSkeleton, SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerSkillWorkshopEnglish } from "../../i18n/locales/en-skill-workshop.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import "../../styles/chat/text.css";
@@ -32,16 +33,16 @@ export type {
 registerEnglishCatalog(registerSkillWorkshopEnglish);
 
 export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopReads }) {
-  // Turning the plugin on replaces the focused button with the Workshop; keep focus in the panel.
   createPendingFocus(
     () => {
       const plugin = props.view().plugin;
-      return plugin?.status === "off" && plugin.enabling
+      return (plugin?.status === "off" && plugin.enabling) ||
+        (plugin?.status === "checking" && plugin.afterEnable)
         ? "enabling"
         : (plugin?.status ?? "loaded");
     },
     {
-      requested: (next, previous) => previous === "enabling" && next === "loaded",
+      requested: (next, previous) => previous === "enabling" && next !== "enabling",
       focus: () => {
         const panel = document.getElementById(PLUGINS_HUB_PANEL_ID);
         if (panel && (!document.activeElement || document.activeElement === document.body)) {
@@ -69,9 +70,11 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
     return current && current.agentId === props.view().agentId ? current.query : "";
   };
   const setQuery = (value: string) => setSearch({ agentId: props.view().agentId, query: value });
-  // Without a selection (the last draft was discarded, another agent was picked) the list shows.
+  // A named page without a viewer is unavailable, not a request for the start page.
+  const target = () => props.view().pageTarget;
+  const pageRequested = () => Boolean(target().skill || target().draft);
   const detail = () =>
-    props.view().pageOpen && !props.view().plugin && props.view().snapshot && props.view().viewer;
+    pageRequested() && !props.view().plugin && props.view().snapshot && props.view().viewer;
   return (
     <>
       <Show when={!detail()}>
@@ -99,7 +102,7 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
                 when={detail()}
                 fallback={
                   <>
-                    <PageErrors view={props.view} />
+                    <ConfigReadError view={props.view} />
                     <Loading
                       on={props.reads.listRequest()}
                       fallback={!props.view().snapshot && <SettingsLoadingSkeleton carapace />}
@@ -119,13 +122,35 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
                       </Errored>
                     </Loading>
                     <Show when={props.view().snapshot}>
-                      <StartPage
-                        view={props.view}
-                        reads={props.reads}
-                        page={page}
-                        query={query()}
-                        onQuery={setQuery}
-                      />
+                      <Show
+                        when={pageRequested()}
+                        fallback={
+                          <StartPage
+                            view={props.view}
+                            reads={props.reads}
+                            page={page}
+                            query={query()}
+                            onQuery={setQuery}
+                          />
+                        }
+                      >
+                        <InlineAlert
+                          tone="info"
+                          action={
+                            <a
+                              class="btn btn--sm"
+                              href={pathForRoute("skill-workshop", props.view().context.basePath)}
+                              onClick={(event) => handleNavigationClick(event, page.close)}
+                            >
+                              {t("skillWorkshop.backToWorkshop")}
+                            </a>
+                          }
+                        >
+                          {target().draft
+                            ? t("skillWorkshop.missingDraft")
+                            : t("skillWorkshop.missingSkill", { name: target().skill ?? "" })}
+                        </InlineAlert>
+                      </Show>
                     </Show>
                   </>
                 }
@@ -137,7 +162,7 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
                       view={props.view}
                       reads={props.reads}
                       page={page}
-                      errors={<PageErrors view={props.view} />}
+                      errors={<ConfigReadError view={props.view} />}
                     />
                   }
                 >
@@ -145,7 +170,7 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
                     view={props.view}
                     reads={props.reads}
                     page={page}
-                    errors={<PageErrors view={props.view} />}
+                    errors={<ConfigReadError view={props.view} />}
                   />
                 </Show>
               </Show>
@@ -157,23 +182,16 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
   );
 }
 
-function PageErrors(props: { view: WorkshopView }) {
+function ConfigReadError(props: { view: WorkshopView }) {
   return (
-    <>
-      <For
-        each={[props.view().learningError, props.view().modeError, props.view().actionError].filter(
-          Boolean,
-        )}
-      >
-        {(message) => <ErrorBanner message={message ?? ""} />}
-      </For>
-      {props.view().error && (
+    <Show when={props.view().error}>
+      {(message) => (
         <ErrorBanner
-          message={`${t("skillWorkshop.loadError")} ${props.view().error}`}
+          message={`${t("skillWorkshop.loadError")} ${message()}`}
           onRetry={props.view().onRetry}
         />
       )}
-    </>
+    </Show>
   );
 }
 
@@ -183,10 +201,6 @@ function PluginUnavailable(props: { view: WorkshopView }) {
   const off = () => {
     const current = state();
     return current?.status === "off" ? current : undefined;
-  };
-  const failure = () => {
-    const current = state();
-    return current?.status === "error" ? current : undefined;
   };
   const message = () => {
     const status = state()?.status;
@@ -205,7 +219,7 @@ function PluginUnavailable(props: { view: WorkshopView }) {
   return (
     <Show when={state()?.status !== "checking"} fallback={<SettingsLoadingSkeleton carapace />}>
       <Show
-        when={failure()}
+        when={state()?.status === "error"}
         fallback={
           <div class="sw-empty sw-plugin-off oc-settings-group settings-group">
             <span class="sw-empty__icon" aria-hidden="true">
@@ -233,45 +247,45 @@ function PluginUnavailable(props: { view: WorkshopView }) {
                 </Show>
               )}
             </Show>
+            <Show when={state()?.status === "failed"}>
+              <a
+                class="btn"
+                href={pathForRoute("plugins", props.view().context.basePath)}
+                onClick={(event) =>
+                  handleNavigationClick(event, () => props.view().context.navigate("plugins"))
+                }
+              >
+                {t("skillWorkshop.plugin.openPlugins")}
+              </a>
+            </Show>
             <Show when={state()?.status === "reload"}>
               <button type="button" class="btn primary" onClick={() => location.reload()}>
                 {t("common.reload")}
               </button>
             </Show>
-            <Show when={off()?.error} keyed>
-              {(error) => (
-                <ErrorBanner message={t("skillWorkshop.plugin.enableFailed")} error={error} />
-              )}
-            </Show>
           </div>
         }
       >
-        {(current) => (
-          <ErrorBanner
-            message={t("skillWorkshop.plugin.checkFailed")}
-            error={current().error}
-            onRetry={props.view().onRetryPlugin}
-          />
-        )}
+        <ErrorBanner
+          message={t("skillWorkshop.plugin.checkFailed")}
+          onRetry={props.view().onRetryPlugin}
+        />
       </Show>
     </Show>
   );
 }
 
-function ErrorBanner(props: { message: string; error?: unknown; onRetry?: () => void }) {
+function ErrorBanner(props: { message: string; onRetry: () => void }) {
   return (
     <InlineAlert
       tone="danger"
       action={
-        props.onRetry && (
-          <button type="button" class="btn btn--sm" onClick={() => props.onRetry?.()}>
-            {t("skillWorkshop.retry")}
-          </button>
-        )
+        <button type="button" class="btn btn--sm" onClick={() => props.onRetry()}>
+          {t("skillWorkshop.retry")}
+        </button>
       }
     >
       {props.message}
-      {props.error != null && <ErrorDetails error={props.error} />}
     </InlineAlert>
   );
 }

@@ -7,8 +7,8 @@ import { rememberBoundedKey } from "../infra/dedupe.js";
 import { isFrozenTemplateToolAllowPolicy } from "../templates/tool-policy-runtime.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { CORE_TOOL_GROUPS, isKnownCoreToolId, isRunGrantedCoreToolId } from "./core-tool-facts.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import { auditToolPolicyFilter } from "./tool-policy-audit.js";
-import { filterToolsByPolicy } from "./tool-policy-match.js";
 import {
   analyzeAllowlistByToolType,
   buildPluginToolGroups,

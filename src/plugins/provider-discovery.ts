@@ -12,6 +12,7 @@ import {
 } from "./provider-catalog-result.js";
 import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./provider-catalog.types.js";
 import { PROVIDER_CATALOG_ORDERS as DISCOVERY_ORDER } from "./provider-catalog.types.js";
+import { readProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 import type { PluginRegistry } from "./registry-types.js";
 import type { PluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
 import type { ProviderCatalogOrder, ProviderPlugin } from "./types.js";
@@ -146,7 +147,9 @@ export async function runProviderCatalog(params: {
   if (!hook) {
     return undefined;
   }
+  const manifestModelDefaults = readProviderManifestModelDefaults(params.provider);
   const result = await hook.run({
+    ...(manifestModelDefaults ? { manifestModelDefaults } : {}),
     config: params.config,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
@@ -179,9 +182,11 @@ export function runProviderStaticCatalog(params: {
   providerIds?: readonly string[];
 }) {
   params.signal?.throwIfAborted();
+  const manifestModelDefaults = readProviderManifestModelDefaults(params.provider);
   return params.provider.staticCatalog?.run({
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.providerIds ? { providerIds: params.providerIds } : {}),
+    ...(manifestModelDefaults ? { manifestModelDefaults } : {}),
     config: {},
     env: {},
     resolveProviderApiKey: () => ({

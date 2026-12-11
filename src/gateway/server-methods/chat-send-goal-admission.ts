@@ -40,8 +40,8 @@ export function requiresRuntimeApprovedChatInput(
   return hasGlobalHooks("before_agent_run") || isAcpBridgeClient(client);
 }
 
-/** Codex Goal input stays pending until its native writer admits it. */
-export function resolveCodexGoalAdmission(
+/** External-runtime and worker Goal input stays pending until its runtime admits it. */
+export function resolveRuntimeGoalAdmission(
   params: ChatSendAdmissionParams,
   current: { entry?: SessionEntry; canonicalKey: string },
   placement: WorkerSessionPlacementRecord | undefined,
@@ -49,39 +49,48 @@ export function resolveCodexGoalAdmission(
 ): "local" | "worker" | undefined {
   const { session, request, context, client } = params;
   const cfg = context.getRuntimeConfig();
-  const harness = getRegisteredAgentHarness("codex")?.harness;
   const local = !placement || placement.state === "local";
-  const eligible = Boolean(
-    request.goalOperation &&
-    current.entry &&
-    isDirectGatewayUserClient(client) &&
-    harness &&
-    (local
-      ? !cfg.cloudWorkers?.requiredProfile
-      : placement.executionMode === "remote-exec" &&
-        harness.cloudPlacement?.mode === "remote-exec") &&
-    isDirectChatGoalSession({
+  if (
+    !request.goalOperation ||
+    !current.entry ||
+    !isDirectGatewayUserClient(client) ||
+    !isDirectChatGoalSession({
       entry: current.entry,
-      allowAborted: request.goalOperation.action === "resume",
+      allowAborted: true,
       allowVisibleSpawn: true,
       acpMeta,
       requestedSessionId: session.requestedSessionId,
       sessionKey: current.canonicalKey,
-    }) &&
-    session.resolvedSessionModel !== undefined &&
-    resolveEffectiveAgentRuntime({
-      cfg,
-      agentId: session.agentId,
-      sessionKey: current.canonicalKey,
-      sessionEntry: current.entry,
-      provider: session.resolvedSessionModel.provider,
-      modelId: session.resolvedSessionModel.model,
-    }) === "codex",
-  );
-  return eligible ? (local ? "local" : "worker") : undefined;
+    }) ||
+    !session.resolvedSessionModel
+  ) {
+    return undefined;
+  }
+  const runtime = resolveEffectiveAgentRuntime({
+    cfg,
+    agentId: session.agentId,
+    sessionKey: current.canonicalKey,
+    sessionEntry: current.entry,
+    provider: session.resolvedSessionModel.provider,
+    modelId: session.resolvedSessionModel.model,
+    placementRuntime:
+      !local && placement.executionMode === "worker-turn" ? OPENCLAW_AGENT_RUNTIME_ID : undefined,
+  });
+  if (runtime === OPENCLAW_AGENT_RUNTIME_ID) {
+    return !local && placement.executionMode === "worker-turn" ? "worker" : undefined;
+  }
+  const harness = runtime === "codex" ? getRegisteredAgentHarness("codex")?.harness : undefined;
+  return harness &&
+    (local
+      ? !cfg.cloudWorkers?.requiredProfile
+      : placement.executionMode === "remote-exec" && harness.cloudPlacement?.mode === "remote-exec")
+    ? local
+      ? "local"
+      : "worker"
+    : undefined;
 }
 
-export function isDirectChatGoalSession(params: {
+function isDirectChatGoalSession(params: {
   allowAborted?: boolean;
   allowVisibleSpawn?: boolean;
   entry?: SessionEntry;
@@ -140,7 +149,7 @@ export function isLocalChatInputAdmission(
       acpMeta,
       sessionKey: current.canonicalKey,
       requestedSessionId: session.requestedSessionId,
-      allowAborted: request.goalOperation?.action === "resume",
+      allowAborted: Boolean(request.goalOperation),
       allowVisibleSpawn: Boolean(request.goalOperation),
     }) ||
     (entry.agentHarnessId !== undefined && entry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID)
@@ -204,7 +213,7 @@ export function createChatSendGoalCommitGuard(
   > & {
     admission: {
       initialSessionEntry?: SessionEntry;
-      codexGoalAdmission?: "local" | "worker";
+      runtimeGoal?: "local" | "worker";
       assertInitialSkillSelection?: () => void;
       activeRunAbort: Pick<ReturnType<typeof registerChatAbortController>, "controller">;
       lifecycleGeneration: ReturnType<typeof getAgentEventLifecycleGeneration>;
@@ -270,7 +279,7 @@ export function createChatSendGoalCommitGuard(
     sessionMutationAuthorization?.assertAdmittedInputCurrent ??
       sessionMutationAuthorization?.assertCurrent,
   ];
-  const assertCurrent = admission.codexGoalAdmission
+  const assertCurrent = admission.runtimeGoal
     ? composeSessionSourceAssertion(sources, check)
     : () => check(() => sources.forEach((source) => source?.()));
   return { assertCurrent, routingPredicate };

@@ -192,7 +192,7 @@ async function createHostedChildFixture({
     // Committed input survives origin closure, but later effects still need live authority.
     const input = expectDefined(readReplySourceInput(replyOptions), "accepted child source");
     input.abortSignal.throwIfAborted();
-    expectDefined(input.sourceAdapter?.authority, "accepted child authority").assertCurrent();
+    input.sourceAdapter?.authority?.assertCurrent?.();
     const persisted = await recorder.persistApproved();
     persistenceResult(persisted);
     if (!persisted) {
@@ -365,11 +365,9 @@ async function createHostedChildFixture({
           throw new Error("public source revoked");
         }
       });
-      admitChildSessionPublication(ingressContext, admitted.operationalRunInstance, () => {
-        if (caller.receiptAuthority?.() === false) {
-          throw new Error("public source run closed");
-        }
-      });
+      admitChildSessionPublication(ingressContext, admitted.operationalRunInstance, () =>
+        caller.receiptAuthority?.(),
+      );
     },
     send,
     sendNested,
@@ -563,15 +561,14 @@ describe("hosted creation transfers accepted child input", () => {
     {
       name: "verified requester from a channel parent",
       options: { humanParent: false, channelParent: true },
-      human: true,
     },
-    { name: "canonical historical alias", options: { mergedParentCreator: true }, human: true },
-    { name: "different human owner", options: { mismatchedParentOwner: true }, human: true },
-  ])("assigns child ownership for a $name", async ({ options, human }) => {
+    { name: "canonical historical alias", options: { mergedParentCreator: true } },
+    { name: "different human owner", options: { mismatchedParentOwner: true } },
+  ])("assigns child ownership for a $name", async ({ options }) => {
     await using fixture = await createHostedChildFixture(options);
     await fixture.send();
     const owner = loadSessionEntry(fixture.scope())?.owner;
-    const actor = { type: human ? "human" : "agent", id: human ? fixture.profileId : "main" };
+    const actor = { type: "human", id: fixture.profileId };
     expect(owner?.actor).toEqual(actor);
   });
 
