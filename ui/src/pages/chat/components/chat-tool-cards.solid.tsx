@@ -15,18 +15,18 @@ import {
   type ToolCardOutput,
 } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
+import { liveToolDisplays } from "../../../lib/chat/tool-live-output.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectSource } from "../../../lib/reactive/projection.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
-import { liveToolDisplay } from "../chat-run-presentation.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { ToolIcon } from "./chat-tool-card-chrome.tsx";
+import { LoadingToolRow, ToolIcon } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
@@ -152,60 +152,47 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
       (item) => resolveToolCardOutcome(item, props.options.runActive) === "running",
     );
   return (
-    <button
-      class={[
-        "chat-inline-disclosure chat-tool-msg-summary chat-tool-row",
-        { "chat-tool-row--running": running() },
-      ]}
-      type="button"
-      disabled
-      aria-busy="true"
-    >
-      <span
-        class="chat-tool-msg-summary__icon"
-        role="img"
-        aria-label={display().name}
-        title={display().name}
-      >
+    <LoadingToolRow
+      iconLabel={display().name}
+      running={running()}
+      icon={
         <ToolIcon
           name={display().icon}
           tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
         />
-      </span>
-      <span class="chat-tool-disclosure__content">
-        <Show
-          when={verb() && input().path}
-          fallback={
-            <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
-              {/* The row import owns recovery; only its optional busy label can be pending. */}
-              <Loading on={props.card}>
-                <Errored fallback={() => null}>
-                  {operationCopy.label(
-                    props.card,
-                    outcome(),
-                    addressedSession(
-                      props.card,
-                      props.options.subagents?.subagentSessions,
-                      props.options.subagents?.recordedStopNames,
-                    ),
-                  )}
-                </Errored>
-              </Loading>
-            </span>
-          }
-        >
-          <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>{verb()}</span>
-          <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
-          <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>
+      }
+      outcome={
+        <Show when={!props.options.expanded}>
+          <ToolOutcomeSummary card={props.card} />
         </Show>
-      </span>
-      <Show when={!props.options.expanded}>
-        <ToolOutcomeSummary card={props.card} />
+      }
+    >
+      <Show
+        when={verb() && input().path}
+        fallback={
+          <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
+            {/* The row import owns recovery; only its optional busy label can be pending. */}
+            <Loading on={props.card}>
+              <Errored fallback={() => null}>
+                {operationCopy.label(
+                  props.card,
+                  outcome(),
+                  addressedSession(
+                    props.card,
+                    props.options.subagents?.subagentSessions,
+                    props.options.subagents?.recordedStopNames,
+                  ),
+                )}
+              </Errored>
+            </Loading>
+          </span>
+        }
+      >
+        <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>{verb()}</span>
+        <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
+        <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>
       </Show>
-      <span class="chat-tool-row__chevron" aria-hidden="true">
-        <Icon name="chevronRight" />
-      </span>
-    </button>
+    </LoadingToolRow>
   );
 }
 
@@ -295,7 +282,10 @@ export function ChatToolCard(props: ToolCardProps) {
         ? props.options.retainGroupedToolOutput
         : undefined;
     const invocation = projectSource(source, {
-      read: (messages) => messages.readToolMessage(runId, callId)?.[liveToolDisplay],
+      read: (messages) => {
+        const message = messages.readToolMessage(runId, callId);
+        return message && liveToolDisplays.get(message);
+      },
       subscribe: (messages, notify) => {
         const stop = messages.subscribeToolMessage(runId, callId, notify);
         const release = retain?.();

@@ -32,7 +32,7 @@ import { readLiveToolOutput } from "./tool-live-output.ts";
 
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
-export type ToolCardOutput = Pick<ToolCard, "outputText" | "liveOutput">;
+export type { ToolCardOutput } from "./tool-live-output.ts";
 
 const projectedStopNames = Symbol("projectedStopNames");
 type ProjectedToolMessage = Record<string, unknown> & {

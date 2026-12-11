@@ -8,7 +8,7 @@ import {
   isRoutineWidgetReceipt,
   resolveToolCardOutcome,
 } from "../../../lib/chat/tool-cards.ts";
-import { liveToolDisplay } from "../chat-run-presentation.ts";
+import { liveToolDisplays } from "../../../lib/chat/tool-live-output.ts";
 import { publishedToolMessage } from "../tool-stream.test-helpers.ts";
 
 const assistantCards = (content: unknown[], metadata: Record<string, unknown> = {}) =>
@@ -215,7 +215,7 @@ it.each([
     const message = publishedToolMessage({ name: "bash", output: text, resultReceived: received });
     const cards = extractToolCards(message);
     expect(cards).toMatchObject([{ live: true, completed: received, outputText: text }]);
-    expect(message[liveToolDisplay]).toEqual(
+    expect(liveToolDisplays.get(message)).toEqual(
       received ? undefined : { outputText: text, liveOutput: undefined },
     );
     expect(

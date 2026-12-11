@@ -1,7 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readToolStreamCanvasPreview } from "../../lib/chat/tool-cards.ts";
-import { chatRunPresentation, liveToolDisplay } from "./chat-run-presentation.ts";
+import { liveToolDisplays } from "../../lib/chat/tool-live-output.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
@@ -54,9 +55,6 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
   }
   const running = !entry.resultReceived && !itemEnded;
   entry.message = {
-    [liveToolDisplay]: running
-      ? { outputText: entry.output, liveOutput: entry.liveOutput }
-      : undefined,
     role: "assistant",
     toolCallId: entry.toolCallId,
     runId: entry.runId,
@@ -84,6 +82,9 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
     __openclawToolStreamReceivedAt: entry.receivedAt,
     ...(entry.afterUserSendId ? { openclawToolStreamAfterSendId: entry.afterUserSendId } : {}),
   };
+  if (running) {
+    liveToolDisplays.set(entry.message, { outputText: entry.output, liveOutput: entry.liveOutput });
+  }
   entry.messageDirty = undefined;
 }
 

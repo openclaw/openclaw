@@ -15,7 +15,11 @@ import {
   normalizeRoleForGrouping,
 } from "../../../lib/chat/message-normalizer.ts";
 import { transcriptSkillReferences } from "../../../lib/chat/skill-references.ts";
-import { extractToolCardsCached, isToolCardError } from "../../../lib/chat/tool-cards.ts";
+import {
+  resolveToolCardOutcome,
+  extractToolCardsCached,
+  isToolCardError,
+} from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
@@ -513,6 +517,13 @@ export function prepareGroupedMessage(
     empty,
     toolMessageDisclosureId,
     toolMessageExpanded,
+    inspectedImage:
+      toolMessageExpanded &&
+      singleImageTool &&
+      hasImages &&
+      resolveToolCardOutcome(singleToolCard, opts.runActive) === "succeeded"
+        ? singleToolCard
+        : null,
     singleToolCard,
     bodyMarkdown,
     renderInOrder,
