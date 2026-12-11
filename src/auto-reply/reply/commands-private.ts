@@ -26,8 +26,8 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/private", match: (body) => matchCommandPrefix(body, "/private") },
   async (params, rawMode) => {
     const mode = rawMode.trim().toLowerCase();
-    if (mode !== "" && mode !== "on" && mode !== "off") {
-      return commandReply("Usage: /private on|off");
+    if (mode !== "" && mode !== "on" && mode !== "off" && mode !== "status") {
+      return commandReply("Usage: /private on|off|status");
     }
     if (params.isGroup) {
       return commandReply("/private works only in direct messages.");
@@ -41,7 +41,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
     ) {
       return commandReply(SHARED_MAIN_REPLY);
     }
-    if (mode === "") {
+    if (mode === "" || mode === "status") {
       return commandReply(
         params.sessionEntry?.privateSession
           ? "This session is private: nothing said here is saved to memory. Send /private off to leave it."

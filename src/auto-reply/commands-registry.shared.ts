@@ -530,7 +530,7 @@ export function buildBuiltinChatCommands(
       {
         activeRunSafe: true,
         modelIndependent: "always",
-        ...choiceMenu("mode", "on or off", ["on", "off"]),
+        ...choiceMenu("mode", "on, off, or status", ["on", "off", "status"]),
       },
     ),
     defineBuiltinCommand("name", "Name or rename the current session.", "session", "standard", {

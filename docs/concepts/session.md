@@ -241,7 +241,7 @@ On multi-user gateways, incognito threads are visible only to admin-scope connec
 
 ## Private DM sessions
 
-In a direct message, `/private on` starts a fresh private session. The agent still reads and uses existing memory, but nothing said in the private session is ever saved to memory, and other sessions cannot find or read it. `/private off` seals the private session for good and starts a fresh normal session. `/private` with no argument reports the current state, and `/status` marks a private session.
+In a direct message, `/private on` starts a fresh private session. The agent still reads and uses existing memory, but nothing said in the private session is ever saved to memory, and other sessions cannot find or read it. `/private off` seals the private session for good and starts a fresh normal session. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
 
 - Both `on` and `off` end the current session the way `/new` does.
 - `/new` and `/reset` inside a private session keep it private.

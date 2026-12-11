@@ -23,6 +23,7 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveCommandArgMenuAsync } from "../commands-registry.js";
 import { buildBuiltinChatCommands } from "../commands-registry.shared.js";
 import type { MsgContext } from "../templating.js";
 import { handlePrivateCommand } from "./commands-private.js";
@@ -162,6 +163,21 @@ it("allows /private where a route binding isolates DMs under a shared-main defau
   expect(result?.reply?.text).toBe(
     "This session is not private. Send /private on to start a private session.",
   );
+});
+
+it("reports private state from the native menu's status choice without rolling the session", async () => {
+  const command = buildBuiltinChatCommands().find((c) => c.key === "private");
+  if (!command) {
+    throw new Error("missing /private");
+  }
+  const menu = await resolveCommandArgMenuAsync({ command, cfg: isolatedDms });
+  expect(menu?.choices.map((choice) => choice.value)).toEqual(["on", "off", "status"]);
+  expect(resetCommand("/private status", isolatedDms).matchedResetTriggerLower).toBeUndefined();
+  const result = await handlePrivateCommand(params("/private status", isolatedDms), true);
+  expect(result?.reply?.text).toBe(
+    "This session is not private. Send /private on to start a private session.",
+  );
+  expect(records).toEqual([]);
 });
 
 it("refuses /private where DMs share the main session", async () => {
