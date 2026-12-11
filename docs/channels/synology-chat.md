@@ -96,6 +96,7 @@ Config values override env vars.
 
 - Supported `dmPolicy` values: `allowlist` (default), `open`, and `disabled`. Synology Chat has no pairing flow; approve senders by adding their numeric Synology user IDs to `allowedUserIds`.
 - `allowedUserIds` accepts a list (or comma-separated string) of Synology user IDs.
+- If an older config uses `dmPolicy: "pairing"`, run `openclaw doctor --fix` to switch it to `allowlist` without changing `allowedUserIds`.
 - In `allowlist` mode, an empty `allowedUserIds` list is treated as misconfiguration and the webhook route will not start.
 - `dmPolicy: "open"` allows public DMs only when `allowedUserIds` includes `"*"`; with restrictive entries, only matching users can chat. `open` with an empty `allowedUserIds` list also refuses to start the route.
 - `dmPolicy: "disabled"` blocks DMs.

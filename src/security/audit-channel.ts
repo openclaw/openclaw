@@ -227,6 +227,7 @@ export async function collectChannelSecurityFindingsCore(params: {
     policyPath?: string;
     allowFromPath: string;
     approveHint: string;
+    supportsPairing: boolean;
     normalizeEntry?: (raw: string) => string;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
@@ -248,7 +249,7 @@ export async function collectChannelSecurityFindingsCore(params: {
         severity: "critical",
         title: `${input.label} DMs are open`,
         detail: `${policyPath}="open" allows anyone to DM the bot.`,
-        remediation: `Use pairing/allowlist; if you really need open DMs, check that ${allowFromKey} includes "*".`,
+        remediation: `Use ${input.supportsPairing ? "pairing/allowlist" : "allowlist"}; if you really need open DMs, check that ${allowFromKey} includes "*".`,
       });
       if (!hasWildcard) {
         findings.push({
@@ -275,7 +276,7 @@ export async function collectChannelSecurityFindingsCore(params: {
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
         title: `${input.label} DMs are locked`,
-        detail: `${policyPath}="${input.dmPolicy}" has no admitted senders; unknown senders are blocked or receive a pairing code.`,
+        detail: `${policyPath}="${input.dmPolicy}" has no admitted senders; unknown senders ${input.supportsPairing && input.dmPolicy === "pairing" ? "can request a pairing code" : "are blocked"}.`,
         remediation: input.approveHint,
       });
     }
@@ -397,6 +398,7 @@ export async function collectChannelSecurityFindingsCore(params: {
           policyPath: dmPolicy.policyPath,
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
+          supportsPairing: Boolean(plugin.pairing),
           normalizeEntry: dmPolicy.normalizeEntry,
         });
         if (dmPolicy.policy !== "disabled") {
