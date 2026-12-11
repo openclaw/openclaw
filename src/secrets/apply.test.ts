@@ -428,12 +428,15 @@ describe("secrets apply", () => {
       });
       await fs.rename(fixture.configPath, sourcePath);
       await fs.symlink(sourcePath, fixture.configPath);
+      const plan = targetPlan(createOpenAiProviderTarget());
+      if (migrated) {
+        await expect(apply(plan)).resolves.toMatchObject({ changed: false });
+      }
       await writeJsonFile(`${sourcePath}.bak`, {
         models: { providers: { openai: createOpenAiProviderConfig("root-alias-plaintext") } },
       });
       const paths = [sourcePath, `${sourcePath}.bak`];
       const before = await Promise.all(paths.map(readText));
-      const plan = targetPlan(createOpenAiProviderTarget());
       await apply(plan, false);
 
       await expect(apply(plan)).rejects.toThrow("Config writes need a regular file");
@@ -445,16 +448,15 @@ describe("secrets apply", () => {
     await writeConfig({
       models: { providers: { openai: createOpenAiProviderConfig(OPENAI_API_KEY_ENV_REF) } },
     });
+    const plan = targetPlan(createOpenAiProviderTarget());
+    fixture.env.OPENCLAW_CONFIG_READONLY = "1";
+    await expect(apply(plan)).resolves.toMatchObject({ changed: false });
     const backupPath = `${fixture.configPath}.bak`;
     await writeJsonFile(backupPath, {
       models: { providers: { openai: createOpenAiProviderConfig("managed-backup-plaintext") } },
     });
     const before = await readText(backupPath);
-    fixture.env.OPENCLAW_CONFIG_READONLY = "1";
-
-    await expect(apply(targetPlan(createOpenAiProviderTarget()))).rejects.toThrow(
-      "externally managed",
-    );
+    await expect(apply(plan)).rejects.toThrow("externally managed");
     expect(await readText(backupPath)).toBe(before);
   });
 

@@ -241,10 +241,6 @@ async function projectPlanState(params: {
   const changedFiles = new Set<string>();
   const warnings: string[] = [];
   const configPath = resolveUserPath(snapshot.path);
-  if (params.write) {
-    assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });
-    captureConfigRootWriteTarget(snapshot.path, fs);
-  }
 
   const providerConfigChanged = applyProviderPlanMutations({
     config: nextConfig,
@@ -377,6 +373,10 @@ async function projectPlanState(params: {
     write: false,
   })) {
     changedFiles.add(backupPath);
+  }
+  if (params.write && changedFiles.size > 0) {
+    assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });
+    captureConfigRootWriteTarget(snapshot.path, fs);
   }
   const checkFullRuntime = params.write ? changedFiles.size > 0 : params.allowExecInDryRun;
   const { env, write, allowExecInDryRun } = params;

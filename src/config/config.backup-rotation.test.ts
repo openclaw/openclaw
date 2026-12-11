@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { useConfigCliIntegrationHarness } from "../cli/config-cli.integration.test-harness.js";
-import { createPreUpdateConfigSnapshot, prepareConfigFileWrite } from "./backup-rotation.js";
+import {
+  createPreUpdateConfigSnapshot,
+  prepareConfigFileWrite,
+  rewriteConfigBackups,
+} from "./backup-rotation.js";
 import { withExecutor } from "./config-executor.test-support.js";
 import {
   expectPosixMode,
@@ -68,6 +72,21 @@ const createSnapshot = (
   });
 
 describe("config backup rotation", () => {
+  it.skipIf(IS_WINDOWS)("preserves parent permissions when rewriting a backup", async () => {
+    await withTempHome(async () => {
+      const configPath = resolveConfigPathFromTempState();
+      const directory = path.dirname(configPath);
+      const backupPath = `${configPath}.bak`;
+      await fs.chmod(directory, 0o755);
+      await fs.writeFile(backupPath, "original", { mode: 0o600 });
+
+      rewriteConfigBackups(configPath, () => "scrubbed", true);
+
+      await expectFile(backupPath, "scrubbed", 0o600);
+      expectPosixMode((await fs.stat(directory)).mode, 0o755);
+    });
+  });
+
   it("preserves recovery history when the backup transform refuses staging", async () => {
     await withTempHome(async () => {
       const configPath = resolveConfigPathFromTempState();

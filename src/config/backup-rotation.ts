@@ -74,7 +74,7 @@ export function rewriteConfigBackups(
         filePath: backupPath,
         content,
         mode: 0o600,
-        dirMode: 0o700,
+        dirMode: "preserve",
         destinationHardlinks: "reject",
         allowDrvfsRenameRecovery: true,
         throwOnCleanupError: true,
