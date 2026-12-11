@@ -373,7 +373,8 @@ extension OpenClawChatView {
             isAttachmentInputEnabled: self.isAttachmentInputEnabled && !self.viewModel.usesSuggestionComposer,
             messagePlaceholder: self.viewModel.usesSuggestionComposer ? String(localized: "Suggest a message") : self
                 .messagePlaceholder,
-            compactMessagePlaceholder: self.compactMessagePlaceholder,
+            compactMessagePlaceholder: self.viewModel.usesSuggestionComposer ? String(localized: "Suggestion") : self
+                .compactMessagePlaceholder,
             talkControl: self.viewModel.usesSuggestionComposer ? nil : self.talkControl,
             dictationControl: self.dictationControl,
             voiceNoteControl: self.viewModel.usesSuggestionComposer ? nil : self.voiceNoteControl,
