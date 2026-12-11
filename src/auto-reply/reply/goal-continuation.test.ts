@@ -49,6 +49,7 @@ import {
   finishGoalContinuationSettlement,
   adoptGoalContinuationReturn,
   revokeGoalContinuationReturn,
+  readGoalToolBinding,
 } from "./goal-continuation-return.js";
 import {
   enqueueTurnSuccessor,

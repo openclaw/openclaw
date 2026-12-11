@@ -207,6 +207,13 @@ export function bindCreatedGoalContinuation(
 export function readGoalToolBinding(
   params: Omit<GoalToolContinuation, "goalId">,
 ): { id: string; objective: string } | undefined {
+  const settlement = params.runId
+    ? currentGoalSettlement({ runId: params.runId, sessionKey: params.sessionKey })
+    : undefined;
+  if (settlement?.admitted && settlement.owner.params.storePath === params.storePath) {
+    const goal = settlement.entry?.goal;
+    return goal && { id: goal.id, objective: goal.objective };
+  }
   const owner = activeGoalReturnForTool(params);
   return owner?.continuation && owner.boundObjective !== undefined
     ? { id: owner.continuation.goalId, objective: owner.boundObjective }
