@@ -197,13 +197,18 @@ export class ExecApprovalManager<
       if (decision !== "deny" && !localEntry) {
         return { outcome: "not-found" };
       }
-      if (decision === "allow-always" && localEntry?.record.persistAllowAlways) {
+      if (
+        decision === "allow-always" &&
+        localEntry?.record.persistAllowAlways &&
+        localEntry.record.resolvedAtMs === undefined
+      ) {
         await localEntry.record.persistAllowAlways({
           assertCurrent: () => {
             this.assertNotRetired();
             options.guard?.assertCurrent();
             options.assertCurrent?.();
             if (
+              localEntry.record.resolvedAtMs !== undefined ||
               this.pending.get(recordId) !== localEntry ||
               localEntry.record.expiresAtMs <= Date.now()
             ) {
