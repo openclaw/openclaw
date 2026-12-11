@@ -330,6 +330,27 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           result: readSessionArchivePruningInWorker(request),
         };
       }
+      if (request.kind === "session-maintenance-usage") {
+        const { withOpenClawAgentDatabaseReadOnly } =
+          await import("../../state/openclaw-agent-db-readonly.js");
+        const { readSessionEntryCount } =
+          await import("./session-accessor.sqlite-entry-inventory.js");
+        const count = withOpenClawAgentDatabaseReadOnly(
+          (database) => readSessionEntryCount(database, { includeArchived: false }),
+          { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+        );
+        if (!count.found) {
+          throw new Error("Session maintenance usage could not read the database");
+        }
+        const diskBytes = request.measureDisk
+          ? (
+              await (
+                await import("./disk-budget-files.js")
+              ).readSessionPhysicalDiskUsage(request.storePath)
+            ).totalBytes
+          : undefined;
+        return { kind: request.kind, unarchived: count.value, diskBytes };
+      }
       if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };

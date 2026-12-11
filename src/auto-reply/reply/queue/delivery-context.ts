@@ -449,6 +449,12 @@ function collectReplyDisposition(
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
+        onYielded: deliver?.onYielded
+          ? (runId: string) =>
+              Promise.all(
+                [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
+              )
+          : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },
     ),

@@ -183,6 +183,7 @@ async function executeClaim(
       controllerInput: source.controllerInput,
       controllerClaim: claim,
       turnAdoptionLifecycle: {
+        abortSignal: aggregateOwner?.turnAdoptionLifecycle?.abortSignal,
         admission: "cancel-only",
         cronCreatorAuthorityUnavailable: sources.find(
           (item) => item.turnAdoptionLifecycle?.cronCreatorAuthorityUnavailable,
