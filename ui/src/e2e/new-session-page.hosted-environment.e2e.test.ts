@@ -174,8 +174,10 @@ suite.define(() => {
       expect(
         await page.locator('[data-value="runtime:agentsapi"]').getAttribute("aria-pressed"),
       ).toBe("true");
-      expect(await page.locator('[data-value="gateway"]').getAttribute("aria-disabled")).toBe(
-        "true",
+      const local = page.locator('[data-value="gateway"]');
+      expect(await local.getAttribute("aria-disabled")).toBe("true");
+      expect(await local.getAttribute("aria-description")).toBe(
+        "Choose a model that can run outside a hosted workspace to use this option.",
       );
     }));
 });

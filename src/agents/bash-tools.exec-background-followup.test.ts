@@ -683,14 +683,31 @@ test("tells a woken conversation to end its wait and names its other running com
     // A second waiter in the same turn sees the first; the turn-start snapshot cannot.
     const second = runningSession((await exec("second-waiter", waitForRelease(release))).details);
     expect(second.followUp).toContain(`Also running in this conversation: ${first.sessionId} (`);
-    const idle = await createProcessTool({ scopeKey: sessionKey }).execute("idle-poll", {
-      action: "poll",
-      sessionId: first.sessionId,
-    });
-    expect(idle.content).toContainEqual({
-      type: "text",
-      text: expect.stringContaining("end this turn instead of polling."),
-    });
+    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const idlePollText = async (sessionId: string) => {
+      const result = await processTool.execute("idle-poll", { action: "poll", sessionId });
+      return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    };
+    const idle = await idlePollText(first.sessionId);
+    expect(idle).toContain("end this turn instead of polling.");
+    expect(idle).not.toContain("in a row");
+    // A second empty poll of the same command is the agent waiting by polling.
+    expect(await idlePollText(first.sessionId)).toContain(
+      "Process still running. Nothing new in 2 polls in a row. Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now instead of polling; further polls of this command return nothing new until it prints or exits.",
+    );
+    // Without an exit wake, polling is the way to wait.
+    const manual = runningSession(
+      (
+        await backgroundExec(sessionKey, { agentId: "main", notifyOnExit: false })(
+          "manual-waiter",
+          waitForRelease(release),
+        )
+      ).details,
+    );
+    await idlePollText(manual.sessionId);
+    const manualIdle = await idlePollText(manual.sessionId);
+    expect(manualIdle).toContain("Process still running.");
+    expect(manualIdle).not.toContain("in a row");
   } finally {
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -905,8 +922,9 @@ test("does not promise a hidden subagent without sessions_yield an exit wake", a
       sessionId: started.sessionId,
     });
     expect(idle.details).toMatchObject({
-      followUp: expect.stringContaining("poll with a timeout"),
+      output: expect.stringContaining("poll with a timeout"),
     });
+    expect(idle.details).not.toHaveProperty("followUp");
   } finally {
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -1031,12 +1049,11 @@ test("reports manual collection after destination capture fails, then recovers o
           sessionId: handle.sessionId,
         });
         if (!recovered) {
-          const expected = {
-            sessionId: handle.sessionId,
-            followUp: expect.stringContaining("before ending the turn"),
-          };
+          const guidance = expect.stringContaining("before ending the turn");
           expect(running.details).toMatchObject(
-            action === "list" ? { sessions: [expected] } : expected,
+            action === "list"
+              ? { sessions: [{ sessionId: handle.sessionId, followUp: guidance }] }
+              : { sessionId: handle.sessionId, output: guidance },
           );
         }
       }

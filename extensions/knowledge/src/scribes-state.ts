@@ -168,11 +168,11 @@ const STATUS_LINE =
   /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
 /**
- * The last `Scribe status:` line in one reply or run summary. Bold, code and quote marks are
- * ignored; underscores only at the line's ends, so names like `America/Los_Angeles` survive.
+ * Read the last status on its own line or after a sentence, keeping the full summary.
+ * Strip Markdown at the edges so names like `America/Los_Angeles` survive.
  */
 export function statusFromText(text: string): ScribeResult | undefined {
-  for (const line of text.split("\n").toReversed()) {
+  for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
         .replace(/[*`>]/g, "")

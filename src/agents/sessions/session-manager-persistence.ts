@@ -151,7 +151,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           event: entry,
           ...(appendIntent ? { appendIntent } : {}),
           expectedMutationAt:
-            expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt,
+            expectedMutationAt !== undefined || appendIntent === "active-branch"
+              ? expectedMutationAt
+              : this.transcriptMutationAt,
+          expectedVersion: this.transcriptVersion,
           ...(initialWriter && !initialWriter.committedFence ? { initializeEntry: true } : {}),
         }),
       ).catch((error: unknown) => {

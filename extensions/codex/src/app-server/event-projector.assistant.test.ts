@@ -26,8 +26,12 @@ function candidate(itemId: string, status: string, progressText: string, hidden 
   });
 }
 
-function assistantEvent(itemId: string, text: string, delta = text) {
-  return { stream: "assistant", data: { itemId, text, delta, occurrenceId: expect.any(String) } };
+function assistantEvent(itemId: string, text: string, delta = text, assistantAppendBase = "") {
+  return {
+    stream: "assistant",
+    assistantAppendBase,
+    data: { itemId, text, delta, occurrenceId: expect.any(String) },
+  };
 }
 
 function terminalReply(text: string) {
@@ -343,7 +347,7 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     ]);
     expect(fixture.events(onAgentEvent, "assistant")).toEqual([
       assistantEvent("msg-1", "hel"),
-      assistantEvent("msg-1", "hello", "lo"),
+      assistantEvent("msg-1", "hello", "lo", "hel"),
     ]);
     expect(result.assistantTexts).toEqual(["hello"]);
     expect(result.messagesSnapshot.map((message) => message.role)).toEqual(["user", "assistant"]);

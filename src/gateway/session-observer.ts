@@ -364,9 +364,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
               headline: modelDigest.headline,
               ...(modelDigest.assessment ? { assessment: modelDigest.assessment } : {}),
               health: final ? (state.terminalHealth ?? modelDigest.health) : modelDigest.health,
-              ...((state.planProgress ?? modelDigest.planProgress)
-                ? { planProgress: state.planProgress ?? modelDigest.planProgress }
-                : {}),
+              ...(state.planProgress ? { planProgress: state.planProgress } : {}),
             };
             const previous = state.previousDigest?.health;
             const next = digest.health;

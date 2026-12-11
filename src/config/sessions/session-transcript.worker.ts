@@ -335,7 +335,10 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
         return request.kind === "cold-metadata"
           ? cold.readSessionColdMetadataInWorker(options, request.sessionId, request.readCustody)
-          : { kind: request.kind, ...cold.readSessionColdStorageInventoryInWorker(options) };
+          : {
+              kind: request.kind,
+              ...cold.readSessionColdStorageInventoryInWorker(options, request.detachPreview),
+            };
       }
       if (request.kind === "session-target-prepare" || request.kind === "session-store-target") {
         const { readSessionStoreTargetWorkerRequest } =
@@ -423,7 +426,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const { readSessionEntryList } = await import("./session-entry-list.worker.js");
         return {
           kind: "session-entry-list" as const,
-          ...(await readSessionEntryList(request)),
+          ...readSessionEntryList(request),
         };
       }
       if (request.kind === "session-store-projection") {

@@ -71,6 +71,8 @@ Archives and fresh installations are verified by content digest, rather than ver
 
 Device command changes that require reconnecting wait until bundle installation and workspace registration finish. If the device disconnects during provisioning, OpenClaw waits up to 45 seconds for its next connection and retries bundle installation and workspace registration once. The replacement connection must use the same device pairing. Recovery ends sooner if provider inspection reports that the lease is gone. If recovery fails, the existing cleanup retires the reserve so the pool can refill.
 
+Crabbox runtime downloads that make no network progress for 15 seconds, including while waiting for response headers, are retried from the bytes already received. Repeated attempts without progress end the provisioning attempt so provider cleanup can retire the reserve and the pool can refill. Destroying an unused reserve records cancellation and aborts its active provisioning before waiting for cleanup. Downloads that keep progressing retain the existing provisioning deadline.
+
 Recovery stays within the existing provisioning deadline. If recovery fails, the error retains the disconnect cause and tells you to inspect the connection before retrying startup.
 
 When an older runtime is retained, the worker obtains the Gateway's file-digest inventory, copies matching files into private staging, and downloads missing files in one resumable archive request. Copied bytes are hashed as they are written; downloaded files are checked against the same inventory. The assembled inventory must match the Gateway's manifest pin before installation or execution. Retained files and their metadata cannot authorize different content. A cold worker downloads the full archive.

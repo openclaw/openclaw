@@ -3,8 +3,10 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
@@ -125,15 +127,12 @@ function start(
   args = ["gateway", "run"],
   clock?: string,
   env?: NodeJS.ProcessEnv,
+  executable = process.execPath,
 ) {
-  const child = spawn(
-    process.execPath,
-    [...(clock ? ["--import", clock] : []), launcher, ...args],
-    {
-      stdio: "pipe",
-      env: { ...process.env, ...env, NODE_OPTIONS: "" },
-    },
-  );
+  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
+    stdio: "pipe",
+    env: { ...process.env, ...env, NODE_OPTIONS: "" },
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -199,6 +198,30 @@ async function writeManifest(
 }
 
 describe("resident update launcher", () => {
+  it("runs a selected CLI entry that is already awaiting the launcher", async () => {
+    const { prefix, launcher } = await fixture("ready();");
+    const entry = path.join(prefix, "releases", "old", "openclaw", "dist", "entry.js");
+    await fs.writeFile(
+      entry,
+      `
+        if (process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED !== '1') {
+          await import(${JSON.stringify(pathToFileURL(launcher).href)});
+        } else {
+          console.log(JSON.stringify(process.argv.slice(2)));
+        }
+      `,
+    );
+    const run = start(
+      entry,
+      ["update", "status"],
+      undefined,
+      { OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "" },
+      resolveTestNodeExecPath(),
+    );
+    expect(await once(run.child, "close"), run.stderr()).toEqual([0, null]);
+    expect(run.stdout()).toBe('["update","status"]\n');
+  });
+
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);

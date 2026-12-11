@@ -1,6 +1,7 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
+import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
 import {
   SESSION_RESTART_REQUIRED_CODE,
@@ -90,7 +91,9 @@ export function errorShapeFromError(
                 code,
                 held?.holderPid !== undefined
                   ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
-                  : (message ?? formatErrorMessageWithCode(error)),
+                  : isSandboxProvisioningError(error)
+                    ? formatErrorMessageWithCode(error)
+                    : (message ?? formatErrorMessageWithCode(error)),
                 metadata,
               );
   if (outcomeUnknown) {

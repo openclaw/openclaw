@@ -63,12 +63,24 @@ failure to every child that owes a completion, including legacy rows without an
 explicit completion mode. There is no retry ladder, suspension or expiry. The
 entry is not shown as a chat row.
 
-If no requester turn is running at that moment, nothing else would wake the
-parent, so the chat also shows one short line: `Child "<label>" finished, but
-its result couldn't reach this chat: <reason>. Send a message to continue.` The
-line is chat-only (the model reads the entry instead) and carries no result. A
-running requester turn reads the entry on its next model call, so it gets no
-line.
+The same fallback preserves a paused child's unanswered request for instructions
+when its pause notice cannot reach the parent. The child stays paused and still
+owes its completion; only the notice is consumed. The parent can answer the
+request with `sessions_send`. The idle notice says the task needs your input and
+prompts you to send a message. It does not repeat internal delivery errors.
+
+If no requester turn is running at that moment, the Control UI shows a **System**
+row for an undelivered result, a failed child, or a paused child that needs
+input. A successful child without a result leaves no notice. The row does not
+include the result. For recognized AI service failures, it gives a plain reason,
+for example `because the AI service reached its usage limit`, and says the
+status is saved for the next turn. It never repeats the raw delivery error;
+that error is in the Gateway log entry `Subagent status appended to requester
+history`. A running requester reads the history entry on its next model call
+and gets no System row.
+
+A result queued for a busy requester is not a delivery failure. The queue
+delivers it when the requester can accept it, without another user message.
 
 The entry names the child label, session and run, and its status:
 
@@ -79,6 +91,9 @@ The entry names the child label, session and run, and its status:
   "If you still need this work, resume it with sessions_send or start a new child
   with sessions_spawn.";
 - `killed`.
+
+A paused request uses `waiting for instructions`, followed by the child's
+acknowledgment and guidance to reply to it.
 
 The parent reads the entry on its next turn and decides whether to tell the user,
 resume the child, start a new child or ignore it. A yielded requester whose
@@ -353,6 +368,33 @@ should be rewritten in normal assistant voice.
 
 Usage is read once after the child settles. If usage has not been recorded yet,
 the stats line says `tokens unknown`; completion delivery does not wait for it.
+
+### Commands left behind
+
+When a hidden sub-agent's task ends, OpenClaw stops every command it still has
+running (see [Background exec](/gateway/background-process)). The completion the
+requester receives, whether a single announce or a batch of child results after
+`sessions_yield`, then adds a short section that OpenClaw writes from its own
+process records, not from the child's reply:
+
+- Commands still running when the task ended: the command label
+  `process list` shows, how long each ran, and whether the stop has finished
+  (`stopped`), is still in progress (`stopping`), or could not be confirmed
+  (`stop not confirmed`).
+- Commands that exited before the task ended but whose result the child never
+  received (never polled or logged, and its exit notice never reached a turn):
+  the label and exit code.
+
+Each list shows at most five commands and says how many more were left out. The
+section is left out when there is nothing to report. It is read when the
+completion is built and does not wait for the stop to finish. Visible spawned
+sessions keep their commands, so they get no such section. A single announce that
+delivers only frozen terminal facts, without reading the child session, leaves it
+out too.
+
+Command labels come from the child's own command text, so the section is marked
+as child-derived data (`Commands left behind`), the same way as the child's
+result, and each label is flattened to one line.
 
 ### Why prefer `sessions_history`
 

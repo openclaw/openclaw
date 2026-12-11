@@ -1,4 +1,7 @@
-import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  AgentHarnessCompactParams,
+  AgentHarnessV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
@@ -151,6 +154,7 @@ export function createAcpAgentHarness(params: {
 }): AgentHarnessV2 {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
+  const contained = params.agent === "antigravity";
   let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
   const inspectAgent = () =>
     (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
@@ -181,24 +185,88 @@ export function createAcpAgentHarness(params: {
   };
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
+  const findOwnedSessions = async (
+    input: { agentId: string; sessionId: string; sessionKey: string; workspaceDir?: string },
+    variants: readonly string[],
+    assertCurrent: () => void,
+  ) => {
+    const runtime = await runtimeFor(input.workspaceDir);
+    assertCurrent();
+    const handles = [];
+    for (const variant of variants) {
+      const sessionKey = `${resource(input.agentId, input.sessionId)}${variant}`;
+      const handle = await runtime.findSession({
+        sessionKey,
+        agent: params.agent,
+        agentId: input.agentId,
+      });
+      assertCurrent();
+      if (handle) {
+        handles.push({
+          ...handle,
+          bridgeSession: {
+            sessionKey: input.sessionKey,
+            agentId: input.agentId,
+            native: true,
+            ...(variant === ":contained" ? { contained: true } : {}),
+          },
+        });
+      }
+    }
+    return { runtime, handles };
+  };
   const retire = async (
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
   ) => {
-    const runtime = await runtimeFor();
-    assertCurrent();
-    const handle = await runtime.findSession({
-      sessionKey: resource(input.agentId, input.sessionId),
-      agent: params.agent,
-      agentId: input.agentId,
-    });
-    assertCurrent();
-    if (handle) {
-      const ownedHandle = {
-        ...handle,
-        bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
+    const { runtime, handles } = await findOwnedSessions(
+      input,
+      contained ? ["", ":contained"] : [""],
+      assertCurrent,
+    );
+    for (const handle of handles) {
+      await runtime.prepareFreshSession({ handle });
+    }
+  };
+  type SessionRetirementMutation = Parameters<
+    Parameters<NonNullable<AgentHarnessV2["withSessionDeletion"]>>[1]
+  >[0];
+  const withSessionRetirement = async <T>(
+    input: {
+      agentId: string;
+      sessionId: string;
+      previousSessionId?: string;
+      sessionKey: string;
+      assertCurrent: () => void;
+    },
+    run: (mutation: SessionRetirementMutation) => Promise<T>,
+  ): Promise<T> => {
+    input.assertCurrent();
+    const { createNativeSessionCommitFinalizer } =
+      await import("openclaw/plugin-sdk/agent-harness-session-runtime");
+    let committed = false;
+    try {
+      const mutation = {
+        commit: () => {
+          committed = true;
+        },
+        rollback: () => {
+          committed = false;
+        },
       };
-      await runtime.prepareFreshSession({ handle: ownedHandle });
+      return await run(createNativeSessionCommitFinalizer(mutation));
+    } finally {
+      if (committed) {
+        for (const sessionId of new Set([
+          input.sessionId,
+          input.previousSessionId ?? input.sessionId,
+        ])) {
+          await retire(
+            { agentId: input.agentId, sessionId, sessionKey: input.sessionKey },
+            input.assertCurrent,
+          );
+        }
+      }
     }
   };
   return {
@@ -209,9 +277,18 @@ export function createAcpAgentHarness(params: {
     authBootstrap: "harness",
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
+    ...(contained
+      ? {
+          conversationToolPolicySupport: "exact" as const,
+          conversationToolPolicySafeDenyTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
+        }
+      : {}),
     supports: ({ provider, requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
+      }
+      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
+        return { supported: false, reason: `${params.label} does not own the ${provider} route` };
       }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
@@ -224,7 +301,7 @@ export function createAcpAgentHarness(params: {
         modelProvider?.endpointOverrides === "present" ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
-        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds.includes(id))
+        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
       ) {
         return {
           supported: false,
@@ -327,6 +404,12 @@ export function createAcpAgentHarness(params: {
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      const config = contained
+        ? resolveAcpxPluginConfig({
+            rawConfig: params.api.pluginConfig,
+            workspaceDir: input.workspaceDir,
+          })
+        : undefined;
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -335,6 +418,69 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(config
+          ? {
+              containment: {
+                stateDir: params.api.runtime.state.resolveStateDir(),
+                agentProcessEnvAllow: config.agentProcessEnvAllow,
+                agentProcessEnvBlock: config.agentProcessEnvBlock,
+              },
+            }
+          : {}),
+        logger: params.api.logger,
+      });
+    },
+    async compact(input: AgentHarnessCompactParams<2>) {
+      generation.signal.throwIfAborted();
+      if (!params.isEnabled() || inspectAgent()?.launch.kind !== "installed") {
+        return {
+          ok: false,
+          compacted: false,
+          reason: `${params.label} is disabled or not installed.`,
+        };
+      }
+      if (!input.agentId || !input.sessionKey) {
+        return { ok: true, compacted: false, reason: "No chat history to compact." };
+      }
+      const { resolveCompactionTimeoutMs } =
+        await import("openclaw/plugin-sdk/agent-harness-runtime");
+      const signal = input.abortSignal
+        ? AbortSignal.any([generation.signal, input.abortSignal])
+        : generation.signal;
+      const timed = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(resolveCompactionTimeoutMs(input.config)),
+      ]);
+      const assertActive = () => {
+        signal.throwIfAborted();
+        input.hostCapabilities.assertActive();
+      };
+      assertActive();
+      const {
+        runtime,
+        handles: [handle],
+      } = await findOwnedSessions(
+        { ...input, agentId: input.agentId, sessionKey: input.sessionKey },
+        contained &&
+          (input.nativeToolSurface === "host-isolated" ||
+            Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+          ? [":contained"]
+          : [""],
+        assertActive,
+      );
+      if (!handle) {
+        return { ok: true, compacted: false, reason: "No chat history to compact." };
+      }
+      const { sendAcpCompact } = await import("./harness-compact.js");
+      return await sendAcpCompact({
+        runtime,
+        handle,
+        sessionId: input.sessionId,
+        tokensBefore: input.currentTokenCount,
+        label: params.label,
+        focus: input.customInstructions?.trim(),
+        signal: timed,
+        assertActive,
       });
     },
     async reset(input) {
@@ -345,26 +491,8 @@ export function createAcpAgentHarness(params: {
         );
       }
     },
-    async withSessionDeletion(input, run) {
-      const { createNativeSessionCommitFinalizer } =
-        await import("openclaw/plugin-sdk/agent-harness-session-runtime");
-      let committed = false;
-      try {
-        const mutation = {
-          commit: () => {
-            committed = true;
-          },
-          rollback: () => {
-            committed = false;
-          },
-        };
-        return await run(createNativeSessionCommitFinalizer(mutation));
-      } finally {
-        if (committed) {
-          await retire(input, input.assertCurrent);
-        }
-      }
-    },
+    withSessionContextReset: withSessionRetirement,
+    withSessionDeletion: withSessionRetirement,
     async dispose() {
       generation.abort();
       await params.shutdown();

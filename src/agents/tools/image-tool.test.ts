@@ -816,6 +816,19 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://vision.example",
     },
     {
+      name: "model bearer at the inherited image URL",
+      models: [
+        {
+          ...modelEntry,
+          request: { auth: { mode: "authorization-bearer" as const, token: "vision-token" } },
+        },
+      ],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+      headers: { Authorization: "Bearer vision-token" },
+    },
+    {
       name: "model URL after a provider URL",
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
       imageUrl: "https://vision.example",
@@ -836,7 +849,7 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
     },
-  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl }) => {
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -858,7 +871,7 @@ describe("image tool implicit imageModel config", () => {
         await expectImageToolExecOk(tool, imagePath);
         expect(firstImageRequest(describeImage)).toMatchObject({
           timeoutMs,
-          requestEndpoint: { baseUrl },
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });
       });
     });

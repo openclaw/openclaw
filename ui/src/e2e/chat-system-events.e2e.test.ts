@@ -1,4 +1,8 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -47,6 +51,67 @@ const history = [
   message("user", promptText, "user-1"),
   ...events,
   message("assistant", answerText, "assistant-1"),
+];
+
+const viewer = {
+  id: "profile-morgan",
+  name: "Morgan Lee",
+  identity: { type: "profile" as const, id: "profile-morgan" },
+};
+function serverNotice(customType: string, content: string, id: string) {
+  return { ...message("custom", content, id), customType, display: true };
+}
+const serverNoticeScenarios = [
+  {
+    name: "completion-notices",
+    notices: [
+      serverNotice(
+        "subagent-completion-notice",
+        'Task "Fix the parser" finished, but its result couldn\'t reach this chat because the AI service reached its usage limit. Send a message to continue.',
+        "task-finished",
+      ),
+      serverNotice(
+        "subagent-completion-notice",
+        'Task "Fix the parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+        "task-waiting",
+      ),
+    ],
+  },
+  {
+    name: "system-notes",
+    notices: [
+      serverNotice(
+        "openclaw.system-note",
+        "System note: model example/broken failed; reverted to example/steady.",
+        "model-revert",
+      ),
+      serverNotice(
+        "openclaw.system-note",
+        "System note: 1 image attachment could not be loaded; their image contents are unavailable. Tell the user and ask them to resend the image; do not claim inspection.",
+        "image-failure",
+      ),
+      serverNotice(
+        "openclaw.system-note",
+        "A Codex subagent finished with status completed, but its result couldn't be delivered to this chat, and OpenClaw has stopped trying. Its result is in the subagent's Codex thread history (thread 019b2d7e-synthetic, turn turn-synthetic; child session key: codex-thread:019b2d7e-synthetic).",
+        "codex-undelivered",
+      ),
+      serverNotice(
+        "openclaw.system-note",
+        "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.",
+        "restart-refusal",
+      ),
+    ],
+  },
+  {
+    name: "unrecognized-notice",
+    notices: [
+      serverNotice(
+        "example.future-notice",
+        "The nightly export finished with 2 warnings.",
+        "future-notice",
+      ),
+    ],
+  },
 ];
 
 suite.define(() => {
@@ -168,6 +233,92 @@ suite.define(() => {
           expect(await thread.getByText(command, { exact: true }).isVisible()).toBe(true);
         }
       }
+    });
+  });
+
+  it("shows server notices in SYSTEM rows, including types without their own renderer", async () => {
+    const prompt = {
+      ...history[0]!,
+      __openclaw: {
+        id: "user-1",
+        senderId: viewer.id,
+        senderIdentity: viewer.identity,
+        senderName: viewer.name,
+      },
+    };
+    type Notices = Array<ReturnType<typeof serverNotice>>;
+    // Each transcript needs its own page: a reload restores the mock Gateway's first history.
+    const withNotices = (
+      notices: Notices,
+      run: (thread: Locator, last: Locator, page: Page) => Promise<void>,
+    ) =>
+      suite.withPage(pageOptions, async ({ page }) => {
+        await installMockGateway(page, {
+          historyMessages: [prompt, history.at(-1)!, ...notices],
+          presenceUsers: [{ ...viewer, self: true }],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = page.locator(".chat-thread");
+        const last = thread.getByText(notices.at(-1)!.content, { exact: true });
+        await last.waitFor();
+        await run(thread, last, page);
+      });
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      for (const scenario of serverNoticeScenarios) {
+        await withNotices(scenario.notices, async (thread, last, page) => {
+          for (const viewport of [
+            { name: "desktop", width: 1280, height: 900 },
+            { name: "mobile", width: 390, height: 844 },
+          ]) {
+            const frame = await takeControlUiScreenshotFrame(page, thread, [last], {
+              animations: "disabled",
+              viewport,
+            });
+            await writeFile(
+              path.join(suite.artifactDir, `${scenario.name}-${viewport.name}.png`),
+              frame.png,
+            );
+          }
+        });
+      }
+    }
+    const notices = serverNoticeScenarios.flatMap((scenario) => scenario.notices);
+    await withNotices(notices, async (thread) => {
+      const rows = thread.locator(".chat-notice");
+      await expect.poll(() => rows.count()).toBe(notices.length);
+      expect(await rows.locator(".chat-divider__title").allTextContents()).toEqual(
+        notices.map(() => "System"),
+      );
+      const bodies = await rows.locator(".chat-notice__body").allTextContents();
+      expect(bodies.map((body) => body.trim())).toEqual(notices.map((entry) => entry.content));
+      expect(await thread.locator(".chat-group.other").count()).toBe(0);
+    });
+  });
+
+  it("keeps a custom preview image alongside its caption", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const caption = "Export preview";
+      const imageData =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=";
+      await installMockGateway(page, {
+        historyMessages: [
+          {
+            ...serverNotice("example.preview", caption, "preview"),
+            content: [
+              { type: "text", text: caption },
+              { type: "image", data: imageData, mimeType: "image/png" },
+            ],
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      await thread.getByText(caption, { exact: true }).waitFor();
+      expect(
+        await thread
+          .locator(`img.chat-message-image[src="data:image/png;base64,${imageData}"]`)
+          .count(),
+      ).toBe(1);
     });
   });
 

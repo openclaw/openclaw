@@ -398,7 +398,7 @@ suite.define(() => {
         expect(await pane.getByText(unrelated, { exact: true }).isVisible()).toBe(false);
         expect(await highlight.getByText(final, { exact: true }).isVisible()).toBe(false);
         expect(
-          await page.getByText("The original message is unavailable.", { exact: true }).isVisible(),
+          await page.getByText("Couldn’t open the original message.", { exact: true }).isVisible(),
         ).toBe(false);
         await page.reload();
         await pane.getByText(final, { exact: true }).waitFor();

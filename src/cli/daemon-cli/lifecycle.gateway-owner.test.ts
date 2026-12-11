@@ -215,20 +215,37 @@ it("restarts the selected foreground owner before reporting healthy recovery", a
   expect(after).toBeLessThan(lifecycleTestRuntime.writeJson.mock.invocationCallOrder[0]!);
 });
 
-it("hands the update restart to the native service after its startup maintenance", async () => {
-  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
-  service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
-  service.restart.mockResolvedValue({ outcome: "scheduled" });
-  mocks.readOwner.mockReturnValue(undefined).mockImplementationOnce(() => {
-    throw new StateDatabaseOfflineMaintenanceError(
-      "gateway.sqlite",
-      "startup maintenance",
-      owner.pid,
-      true,
-    );
-  });
+it.each(["scheduled", "failed"] as const)(
+  "hands the update restart to the native service after its startup maintenance (%s)",
+  async (outcome) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+    service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+    if (outcome === "scheduled") {
+      service.restart.mockResolvedValue({ outcome });
+    } else {
+      service.restart.mockRejectedValue(new Error("native restart failed"));
+    }
+    mocks.readOwner.mockReturnValue(undefined).mockImplementationOnce(() => {
+      throw new StateDatabaseOfflineMaintenanceError(
+        "gateway.sqlite",
+        "startup maintenance",
+        owner.pid,
+        true,
+      );
+    });
 
-  const { runDaemonRestart } = await import("./lifecycle.js");
-  await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
-  expect(service.restart).toHaveBeenCalledOnce();
-});
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    const restart = runDaemonRestart({ json: true });
+    if (outcome === "scheduled") {
+      await expect(restart).resolves.toBe(true);
+    } else {
+      await expect(restart).rejects.toThrow("__exit__:1");
+      expect(JSON.parse(lifecycleRuntimeLogs.at(-1) ?? "null")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("native restart failed"),
+      });
+    }
+    expect(mocks.readOwner).toHaveBeenCalledTimes(2);
+    expect(service.restart).toHaveBeenCalledOnce();
+  },
+);
