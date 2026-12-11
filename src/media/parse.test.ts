@@ -992,5 +992,5 @@ it("lets a Markdown file link own its nested image without overlapping extractio
     { extractMarkdownImages: true },
   );
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
-  expect(parsed.text).toBe("![preview](https://example.com/preview.png)");
+  expect(parsed.text).toBe("");
 });
