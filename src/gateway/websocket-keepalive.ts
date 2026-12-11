@@ -115,7 +115,7 @@ export function startWebSocketKeepalive(
       // A flushed ping needs a pong regardless of unrelated incoming traffic.
       if (
         writeTimeoutActive ||
-        controlUiPongTimer !== undefined ||
+        (options?.controlUiOperator && awaitingPong.pingWriteState === "completed") ||
         (pongDeadline !== undefined && performance.now() < pongDeadline)
       ) {
         return;
@@ -150,6 +150,7 @@ export function startWebSocketKeepalive(
               if (!error) {
                 if (options?.controlUiOperator) {
                   controlUiPongTimer = setTimeout(() => {
+                    controlUiPongTimer = undefined;
                     if (awaitingPong === attempt && socket.readyState === 1 /* OPEN */) {
                       reportMissedPong();
                     }

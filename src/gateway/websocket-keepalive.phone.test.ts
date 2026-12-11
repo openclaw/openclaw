@@ -119,6 +119,8 @@ it("lets a queued browser ping flush after 30 seconds of progressing writes", ()
     expect(missed).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ pingWriteState: "completed" }),
     );
+    vi.advanceTimersByTime(25_000);
+    expect(missed).toHaveBeenCalledTimes(1);
   } finally {
     stop();
     transport.setTimeout(0);
