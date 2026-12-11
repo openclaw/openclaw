@@ -678,7 +678,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       });
       return projectConversationToolNames({ capabilityProfile: p, toolNames: names, warn() {} });
     }
-    config.agents.entries.worker.tools.allow.push("apply_patch");
+    config.agents.entries.worker.tools.allow = names;
     expect(offered()).toEqual(active);
     config.agents.entries.front.subagents.delegateToolsTo = [];
     expect(offered()).toEqual(ordinary);
