@@ -13,6 +13,7 @@ import {
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -207,7 +208,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
             typingMode: "instant",
             opts: {
               runId,
-              toolsAllow: queuedRun.toolsAllow,
+              ...projectToolGrant(queuedRun.toolsAllow),
 
               onDeliberateSilentTerminalReply: params.onDeliberateSilentTerminalReply,
               onObservedReplyDelivery: params.onObservedReplyDelivery,
