@@ -130,7 +130,7 @@ async function inspectMemorySource(
   const text = Buffer.from(observation);
   const diary = file === "DREAMS.md" && needle.length > 0;
   const quoteOffset = diary ? needle.indexOf(text) : 0;
-  if (diary && (!text.length || quoteOffset < 0 || needle.indexOf(text, quoteOffset + 1) >= 0)) {
+  if (diary && (!text.length || quoteOffset < 0 || needle.includes(text, quoteOffset + 1))) {
     throw new Error("Give a passage that contains the quoted observation exactly once.");
   }
   const sourceHash = createHash("sha256");
@@ -150,7 +150,7 @@ async function inspectMemorySource(
     const from = Math.max(0, tail.length - needle.length + 1);
     const match = window.indexOf(needle, from);
     if (match >= 0) {
-      if (diary && (observationStart >= 0 || window.indexOf(needle, match + 1) >= 0)) {
+      if (diary && (observationStart >= 0 || window.includes(needle, match + 1))) {
         throw new Error(ambiguousPassage);
       }
       observationStart = size - tail.length + match + quoteOffset;

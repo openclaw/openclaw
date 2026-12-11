@@ -34,8 +34,7 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
   expect(mode("knowledge_status")).toBeUndefined();
 });
 
-async function registeredDiary() {
-  const fixture = await registered();
+function selectDiary(fixture: Awaited<ReturnType<typeof registered>>) {
   const { f, context, tool } = fixture;
   const checkpoints = new Map<string, string>();
   context.workspaceDir = f.stateRoot;
@@ -54,7 +53,7 @@ async function registeredDiary() {
 }
 
 it("rechecks only legacy diary checkpoints and verifies hashless observations before writing", async () => {
-  const { f, context, checkpoints, progress, diaryPath, tool } = await registeredDiary();
+  const { f, context, checkpoints, progress, diaryPath, tool } = selectDiary(await registered());
   const observation = "Copper labels seemed clearer.";
   const diary = {
     path: "DREAMS.md",
@@ -86,7 +85,8 @@ it("rechecks only legacy diary checkpoints and verifies hashless observations be
 });
 
 it("recognizes a legacy diary claim and preserves its withdrawal after upgrade", async () => {
-  const { f, write, attach, tool, ui, progress, diaryPath } = await registeredDiary();
+  const fixture = await registered();
+  const { f, write, attach, tool, ui } = fixture;
   const text = "Amber labels seemed clearer at dusk.";
   const original = `# Diary\n${text}\n`;
   const legacy = await write("knowledge_create_claim", {
@@ -98,6 +98,7 @@ it("recognizes a legacy diary claim and preserves its withdrawal after upgrade",
     attribution: "Diary entry",
     evidence: [await attach(original, "Dream diary", "DREAMS.md")],
   });
+  const { progress, diaryPath } = selectDiary(fixture);
   writeFileSync(diaryPath, original);
   const save = () =>
     progress({
@@ -119,7 +120,7 @@ it("recognizes a legacy diary claim and preserves its withdrawal after upgrade",
 });
 
 it("replays a month-dated observation by its diary entry across quote widths and withdrawal", async () => {
-  const { diaryPath, progress, tool, write } = await registeredDiary();
+  const { diaryPath, progress, tool, write } = selectDiary(await registered());
   const observation = "The gate stuck during rehearsal.";
   const first = `---\n\n*December 1, 2026*\n\n${observation}`;
   const second = first.replace("December 1", "December 2");
@@ -153,7 +154,7 @@ it("replays a month-dated observation by its diary entry across quote widths and
 it.each([true, false])(
   "keeps identical diary observations on distinct subjects (linked: %s)",
   async (linked) => {
-    const { diaryPath, checkpoints, progress, write, tool } = await registeredDiary();
+    const { diaryPath, checkpoints, progress, write, tool } = selectDiary(await registered());
     const subjects = ["Birch", "Cedar"];
     const observation = "It seemed delayed.";
     const passages = subjects.map((subject) => `${subject}: ${observation}`);
