@@ -476,7 +476,7 @@ it.each([false, true])(
   async (replacement) => {
     const consumed = queuedInput("Already delivered", 1);
     const retained = queuedInput("Still waiting", 22);
-    const entered = createDeferred<void>();
+    const entered = createDeferred();
     const reply = createDeferred<{ sessionId: string; pendingInputs: ChatPendingInputsPage }>();
     const host = makeHost((params: { pendingBefore?: number }) => {
       expect(params.pendingBefore).toBe(21);
