@@ -394,8 +394,6 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return `Unknown model: ${ref.value}`;
     }
     const { provider, model } = resolvedRef;
-    // A catalog row describes what a harness offers, not whether it accepts this route.
-    // Consult the scoped runtime before accepting a native-only row in authored config.
     const policyScope = { provider, modelId: model, config, agentId: targetAgentId };
     const registry = lease.pluginGeneration.pluginRegistry;
     const runtimeId = registry

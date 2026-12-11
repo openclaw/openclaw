@@ -469,7 +469,6 @@ module.exports = { id: "harness-fixture", register() {} };`,
         config.plugins!.entries![id] = { enabled: true };
         const ref = `pin-alpha/${modelId}`;
         config.agents!.defaults!.model = { primary: ref };
-        // Another binding loads the harness catalog even when this ref selects another runtime.
         config.agents!.defaults!.models = {
           "pin-alpha/harness-anchor": { agentRuntime: { id } },
           [ref]: { agentRuntime: { id: runtime } },
