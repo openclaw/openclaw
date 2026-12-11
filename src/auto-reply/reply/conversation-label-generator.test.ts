@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -93,6 +94,82 @@ describe("generateConversationLabel", () => {
     });
     expectCompletion({ provider: "local", model: "chat", authProfileId: "local:session" });
   });
+
+  it("keeps the pinned session's CLI runtime on its derived small title model", async () => {
+    const cfg = {
+      agents: {
+        defaults: {
+          model: "other/main",
+          models: { "anthropic/chat": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "anthropic",
+          modelCatalog: { providers: { anthropic: { defaultUtilityModel: "small", models: [] } } },
+        },
+      ],
+    });
+    await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
+      generate({
+        cfg,
+        agentId: "main",
+        sessionEntry: {
+          providerOverride: "anthropic",
+          modelOverride: "chat",
+          authProfileOverride: "anthropic:owner",
+        },
+      }),
+    );
+    expectCompletion({
+      provider: "anthropic",
+      model: "small",
+      authProfileId: "anthropic:owner",
+      agentHarnessRuntimeOverride: "claude-cli",
+    });
+  });
+
+  it.each([false, true])(
+    "keeps title fallback within the owner's permitted routes (utility refused: %s)",
+    async (refused) => {
+      const cfg: OpenClawConfig = {
+        agents: {
+          entries: { main: {} },
+          defaults: {
+            model: "other/main",
+            utilityModel: { fallbacks: ["forbidden/utility", "backup/small"] },
+          },
+        },
+      };
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "owner",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: {
+            sourceAgent: "main",
+            allow: refused ? ["local/chat"] : ["backup/small", "local/chat"],
+          },
+          manifestPlugins: [],
+        }),
+      });
+      await generate({
+        cfg,
+        agentId: "main",
+        operatorAuthority,
+        sessionEntry: {
+          providerOverride: "local",
+          modelOverride: "chat",
+          authProfileOverride: "local:owner",
+        },
+      });
+      expect(attemptedRoutes("provider", "model", "authProfileId")).toEqual([
+        refused ? ["local", "chat", "local:owner"] : ["backup", "small", undefined],
+      ]);
+    },
+  );
 
   it("uses utility backups for implicit thread and topic labels", async () => {
     runIsolatedCompletion

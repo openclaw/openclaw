@@ -51,7 +51,11 @@ export type ConversationLabelParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-type ConversationLabelFallbackParams = ConversationLabelParams & {
+type RoutedLabelParams = ConversationLabelParams & {
+  sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
+};
+
+type ConversationLabelFallbackParams = RoutedLabelParams & {
   utilityModelRef?: string;
   regularModelRef: string;
   preferredProfile?: string;
@@ -87,7 +91,7 @@ function resolveRawModelProvider(modelRef: string | undefined): string | undefin
 }
 
 function resolveAttemptPlan(
-  params: ConversationLabelParams & { agentId: string },
+  params: RoutedLabelParams & { agentId: string },
   attempt: ConversationLabelAttempt,
   dispatched?: UtilityCompletionAttempt,
 ) {
@@ -106,6 +110,7 @@ function resolveAttemptPlan(
         agentId: params.agentId,
         utilityProvider: selection.provider,
         utilityModelId: selection.modelId,
+        sessionPrimary: params.sessionPrimary,
       });
       runtime = automaticRuntime === "claude-cli" ? automaticRuntime : undefined;
     }
@@ -127,7 +132,7 @@ function resolveAttemptPlan(
 }
 
 async function runLabelAttempts(
-  params: ConversationLabelParams & {
+  params: RoutedLabelParams & {
     agentId: string;
     attempts: readonly ConversationLabelAttempt[];
     /** Selections that must not run even when an attempt resolves onto them. */
@@ -259,22 +264,30 @@ export async function generateConversationLabel(
         ...primary,
         modelPolicy: params.operatorAuthority?.modelPolicy,
       });
-  if (primary && utility) {
+  const roleRefusesUtility = utility && "disabled" in utility && utility.disabled === "role-policy";
+  if (params.modelRef || roleRefusesUtility) {
+    return await runLabelAttempts({
+      ...params,
+      agentId,
+      sessionPrimary: primary,
+      attempts: [
+        { modelRef: params.modelRef || primary?.primaryModelRef, phase: "primary fallback" },
+      ],
+    });
+  }
+  if (primary) {
     return await generateConversationLabelWithFallback({
       ...params,
       agentId,
-      utilityModelRef: "modelRef" in utility ? utility.modelRef : undefined,
+      sessionPrimary: primary,
+      utilityModelRef: utility && "modelRef" in utility ? utility.modelRef : undefined,
       regularModelRef: primary.primaryModelRef,
     });
   }
-  // A refusing role gets no utility attempt; the primary pass is its own permitted model.
-  const roleRefusesUtility = utility && "disabled" in utility && utility.disabled === "role-policy";
-  const attempts: ConversationLabelAttempt[] = params.modelRef
-    ? [{ modelRef: params.modelRef, phase: "primary fallback" }]
-    : [
-        ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
-        { useUtilityModel: false, phase: "primary fallback" },
-      ];
+  const attempts: ConversationLabelAttempt[] = [
+    { useUtilityModel: true, phase: "utility" },
+    { useUtilityModel: false, phase: "primary fallback" },
+  ];
   return await runLabelAttempts({ ...params, agentId, attempts });
 }
 

@@ -87,6 +87,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
       agentId,
       sessionPrimary: resolveSessionUtilityPrimary(cfg, agentId, entry),
       useUtilityModel: "required",
+      modelPolicy: admission.operatorAuthority?.modelPolicy,
     });
     if (!(await hasAvailableUtilityCompletionAuth(prepared))) {
       return undefined;

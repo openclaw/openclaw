@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
+import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
 import { normalizePersistedSessionEntryShape } from "../commands/doctor/shared/session-entry-shape.js";
 import {
@@ -271,6 +272,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   ] as const)(
     "routes a pinned session's recap with utility setting %s",
     async (utilityModel, provider, model, authProfileId) => {
+      mockPublishedUtilityModel("local", "chat", "local:session");
       cfg = { agents: { defaults: { model: "primary/chat", utilityModel } } };
       setRuntimeConfigSnapshot(cfg);
       prepare.mockImplementation(utilityCompletion.prepareUtilityCompletionForAgent);

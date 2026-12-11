@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
+import { mockPublishedUtilityModel } from "../../agents/test-helpers/published-utility-model.js";
 import {
   generateNarrationWithUtilityModel,
   prepareNarrationModel,
@@ -33,6 +34,8 @@ beforeEach(() => {
 });
 
 it("sends the progress request and tool notes to the pinned session account in Auto", async () => {
+  mockPublishedUtilityModel("local", "chat", "local:session");
+
   complete.mockResolvedValue({ text: "Checking the invoice." });
   const onNarrationUpdate = vi.fn();
   const opts = attachProgressNarratorToReplyOptions({

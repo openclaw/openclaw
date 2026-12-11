@@ -180,6 +180,45 @@ describe("resolveUtilityModelRefForAgent", () => {
       primaryModelRef: "openai/gpt-5.5@work",
       expected: "openai/gpt-5.6-luna@work",
     },
+    {
+      name: "pinned ordinary provider only when its chat model is listed",
+      cfg: { agents: { defaults: { model: "other/main" } } },
+      primaryProvider: "local",
+      primaryModelRef: "local/chat",
+      catalog: { entries: [{ provider: "local", id: "chat" }] },
+      expected: "local/chat",
+    },
+    {
+      name: "configured utility fallback before listed pinned chat",
+      cfg: {
+        agents: {
+          defaults: { model: "other/main", utilityModel: { fallbacks: ["other/helper"] } },
+        },
+      },
+      primaryProvider: "local",
+      primaryModelRef: "local/chat",
+      catalog: {
+        entries: [
+          { provider: "local", id: "chat" },
+          { provider: "other", id: "helper" },
+        ],
+      },
+      expected: "other/helper",
+    },
+    {
+      name: "pinned router cannot promote a listed frontier chat without its small model",
+      cfg: { agents: { defaults: { model: "other/main" } } },
+      primaryProvider: "router",
+      primaryModelRef: "router/google/pro",
+      catalog: { entries: [{ provider: "router", id: "google/pro" }] },
+    },
+    {
+      name: "pinned chat cannot use retained rows from a degraded catalog",
+      cfg: { agents: { defaults: { model: "other/main" } } },
+      primaryProvider: "local",
+      primaryModelRef: "local/chat",
+      catalog: { authoritative: false, entries: [{ provider: "local", id: "chat" }] },
+    },
     { name: "no provider default", cfg: { agents: { defaults: { model: "ollama/llama-4-70b" } } } },
     { name: "agent opt-out", cfg: sharedWithOptOut, agentId: "ops" },
     { name: "shared model for others", cfg: sharedWithOptOut, expected: "openai/gpt-5.4-mini" },

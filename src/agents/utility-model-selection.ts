@@ -227,13 +227,9 @@ export function resolveAutomaticUtilityModel(
   if (roleRefused) {
     return { disabled: "role-policy" };
   }
-  const primaryOffered =
-    primaryModelId && isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile);
   const sessionProviderDiffers =
     params.agentId &&
-    primaryModelId &&
     primary &&
-    primaryOffered !== false &&
     provider !==
       resolveDefaultModelForAgent({
         cfg: params.cfg,
@@ -241,8 +237,10 @@ export function resolveAutomaticUtilityModel(
         manifestPlugins: snapshot?.plugins,
       })?.provider;
   if (
+    !routed &&
     primaryModelId &&
-    ((!routed && declaredRef && primaryOffered === true) || sessionProviderDiffers)
+    (declaredRef || sessionProviderDiffers) &&
+    isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile) === true
   ) {
     return refused({ provider, model: primaryModelId })
       ? { disabled: "role-policy" }

@@ -49,6 +49,38 @@ describeTelegramDispatch("DM topic label recovery", () => {
     await turn.drain();
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
   });
+  it("labels the first reply using the session model committed during dispatch", async () => {
+    const pin = {
+      sessionId: "s1",
+      providerOverride: "local",
+      modelOverride: "chat",
+      authProfileOverride: "local:owner",
+    };
+    mockDefaultSessionEntry({
+      sessionId: "s1",
+      providerOverride: "old",
+      modelOverride: "old-chat",
+    });
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(
+      async ({ dispatcherOptions }) => {
+        mockDefaultSessionEntry(pin);
+        await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+        return { queuedFinal: true };
+      },
+    );
+    generateTopicLabel.mockResolvedValue("Invoice review");
+    await dispatchWithContext({
+      context: topicContext("Review invoice", "New Thread"),
+      bot: createBot(),
+      streamMode: "off",
+    });
+    await vi.waitFor(() =>
+      expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionEntry: expect.objectContaining(pin) }),
+      ),
+    );
+  });
+
   it("preserves an explicit topic-edit after failed labeling without a service-message echo", async () => {
     const cfg = {
       ...http.cfg,

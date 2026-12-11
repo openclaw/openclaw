@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { completeComposerPrediction } from "./composer-prediction-completion.js";
 
@@ -45,6 +46,8 @@ beforeEach(() => {
 it("sends an Auto utility prediction to the pinned session model and account", async () => {
   const params = input("utility", { model: "primary/chat" });
   params.entry.providerOverride = "local";
+  mockPublishedUtilityModel("local", "conversation", "profile:chosen");
+
   await completeComposerPrediction(params);
   expect(completion).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

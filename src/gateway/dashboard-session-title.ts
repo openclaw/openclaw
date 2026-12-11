@@ -310,6 +310,7 @@ async function generateDashboardSessionTitle(params: {
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
         ...(utilityModelRef ? { utilityModelRef } : {}),
         regularModelRef,
+        sessionPrimary: primary,
         ...(preferredProfile ? { preferredProfile } : {}),
         normalizeLabel: normalizeDashboardSessionTitle,
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
