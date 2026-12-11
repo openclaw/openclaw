@@ -1,5 +1,6 @@
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import type { SessionsRewindResult } from "../../api/types.ts";
 import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
@@ -164,12 +165,12 @@ export function generateAttachmentId(): string {
 const RESTORED_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
 
-export function replaceChatAttachmentsFromEditor(
-  current: readonly ChatAttachment[],
-  restored: readonly { mimeType: string; data: string; fileName?: string }[] = [],
-): ChatAttachment[] {
+export function restoreChatEditorDraft(
+  { editorText = "", editorAttachments = [], editorAttachmentsIncomplete }: SessionsRewindResult,
+  current?: readonly ChatAttachment[],
+) {
   releaseChatAttachmentPayloads(current);
-  return restored.flatMap(({ mimeType, data, fileName }) => {
+  const attachments = editorAttachments.flatMap(({ mimeType, data, fileName }) => {
     const bytes = estimateBase64DecodedBytes(data);
     const limit =
       mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
@@ -190,6 +191,13 @@ export function replaceChatAttachmentsFromEditor(
       },
     ];
   });
+  return {
+    draft: editorText,
+    attachments,
+    ...(editorAttachmentsIncomplete || attachments.length < editorAttachments.length
+      ? { editorAttachmentsIncomplete: true }
+      : {}),
+  };
 }
 
 export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachment[] = []): void {

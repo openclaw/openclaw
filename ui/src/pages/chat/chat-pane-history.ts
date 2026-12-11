@@ -19,7 +19,7 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
+import { restoreChatEditorDraft } from "./attachment-payload-store.ts";
 import {
   hasAutomationActivity,
   loadAutomationProjection,
@@ -571,24 +571,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected showIncompleteEditorRestore(): void {
-    const source = this.chatState.composerDraft;
-    const restored = source.read();
     const changed = new AbortController();
-    const signal = AbortSignal.any([this.headerSessionDraftAbortController.signal, changed.signal]);
-    const unsubscribe = source.subscribe(() => {
-      const current = source.read();
-      if (current.draft !== restored.draft || current.attachments !== restored.attachments) {
-        changed.abort();
-      }
-    });
     showToast({
       message: t("chat.outboxRecoveryAttachmentMissing"),
       anchor: this.composerShell ?? this.element,
-      placement: "top-center",
       severity: "warning",
       durationMs: null,
-      signal,
-      onDismiss: unsubscribe,
+      signal: AbortSignal.any([this.headerSessionDraftAbortController.signal, changed.signal]),
+      onDismiss: this.chatState.composerDraft.subscribe(() => changed.abort()),
     });
   }
 
@@ -611,38 +601,27 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const state = scope.state;
     const sourceKey = state.sessionKey;
     const agentParams = scopedAgentParamsForSession(state, sourceKey);
+    const isCurrent = () =>
+      this.ownsHeaderOutcomeScope(scope) &&
+      visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
-      const editorText = result.editorText ?? "";
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
         return;
       }
+      const draft = restoreChatEditorDraft(result);
       persistChatComposerState(state, result.sessionKey, {
         agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
-        draft: editorText,
+        draft: draft.draft,
         mentions: [],
         replyTarget: null,
       });
-      const attachments = replaceChatAttachmentsFromEditor([], result.editorAttachments);
-      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
-        attachments,
-        draft: editorText,
-        ...(result.editorAttachmentsIncomplete ||
-        attachments.length < (result.editorAttachments?.length ?? 0)
-          ? { editorAttachmentsIncomplete: true }
-          : {}),
-      });
+      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, draft);
     } catch (error) {
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       state.lastError = formatUiError(error);

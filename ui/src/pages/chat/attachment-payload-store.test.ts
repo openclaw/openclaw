@@ -17,7 +17,7 @@ import {
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
-  replaceChatAttachmentsFromEditor,
+  restoreChatEditorDraft,
 } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
@@ -212,10 +212,11 @@ it("retains a pending video poster when a local message projects the same payloa
 
 it("restores a 6 MiB PDF with its name and contents", () => {
   const data = Buffer.alloc(6 * 1024 * 1024, 0xab).toString("base64");
-  const [restored] = replaceChatAttachmentsFromEditor(
-    [],
-    [{ mimeType: "application/pdf", data, fileName: "notes.pdf" }],
-  );
+  const {
+    attachments: [restored],
+  } = restoreChatEditorDraft({
+    editorAttachments: [{ mimeType: "application/pdf", data, fileName: "notes.pdf" }],
+  });
   owned.push(restored!);
   expect(restored?.fileName).toBe("notes.pdf");
   expect(getChatAttachmentDataUrl(restored!)).toBe(`data:application/pdf;base64,${data}`);
@@ -224,13 +225,12 @@ it("restores a 6 MiB PDF with its name and contents", () => {
 it("preserves the restored-image ceiling even when upload admits a larger image", () => {
   const image = Buffer.alloc(5 * 1024 * 1024, 0x41).toString("base64");
   const larger = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41).toString("base64");
-  const restored = replaceChatAttachmentsFromEditor(
-    [],
-    [
+  const { attachments: restored } = restoreChatEditorDraft({
+    editorAttachments: [
       { mimeType: "image/png", data: image, fileName: "within.png" },
       { mimeType: "image/png", data: larger, fileName: "above.png" },
     ],
-  );
+  });
   owned.push(...restored);
   expect(restored.map(({ fileName }) => fileName)).toEqual(["within.png"]);
   expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:image/png;base64,${image}`);

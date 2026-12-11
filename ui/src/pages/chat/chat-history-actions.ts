@@ -4,7 +4,7 @@ import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
+import { restoreChatEditorDraft } from "./attachment-payload-store.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -177,19 +177,14 @@ export async function rewindChatHistory(
     }
     state.chatGoalDraftMode = null;
     state.chatReplyTarget = null;
-    state.chatAttachments = replaceChatAttachmentsFromEditor(
-      state.chatAttachments,
-      result.editorAttachments,
-    );
-    state.handleChatDraftChange(editorText, []);
+    const restored = restoreChatEditorDraft(result, state.chatAttachments);
+    state.chatAttachments = restored.attachments;
+    state.handleChatDraftChange(restored.draft, []);
     // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
     }
-    if (
-      result.editorAttachmentsIncomplete ||
-      state.chatAttachments.length < (result.editorAttachments?.length ?? 0)
-    ) {
+    if (restored.editorAttachmentsIncomplete) {
       onIncompleteRestore?.();
     }
     await reload();
