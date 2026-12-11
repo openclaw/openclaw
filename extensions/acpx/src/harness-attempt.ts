@@ -4,7 +4,10 @@ import type {
   AcpRuntimeEvent as AcpxRuntimeEvent,
   AcpRuntimeTurnInput as AcpxRuntimeTurnInput,
 } from "acpx/runtime";
-import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
+import {
+  consumeAcpTurnStream,
+  createLazyAcpElicitationHandler,
+} from "openclaw/plugin-sdk/acp-runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   AgentHarnessPreflightError,
@@ -21,6 +24,7 @@ import {
   resolveAgentHarnessBeforePromptBuildResult,
   runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
+  toolPolicy,
   type AgentHarnessAttemptParamsV2,
   type EmbeddedRunAttemptResult,
   type AgentMessage,
@@ -35,6 +39,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
@@ -44,6 +49,15 @@ type ToolLoopback = NonNullable<
   >
 >;
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
+const CONTAINED_HOST_OWNED_TOOLS = [
+  "ls",
+  "read",
+  "write",
+  "edit",
+  "apply_patch",
+  "exec",
+  "process",
+];
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -53,6 +67,11 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  containment?: {
+    stateDir: string;
+    agentProcessEnvAllow?: readonly string[];
+    agentProcessEnvBlock?: readonly string[];
+  };
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
@@ -175,14 +194,22 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
+    const contained =
+      params.containment &&
+      (input.pluginHarnessToolPolicyRestricted === true ||
+        Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
+        : undefined;
+    assertActive();
+    const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
     const target = {
       agentId,
-      sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
+      sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
       agent: params.agent,
-      agentCommand: params.command,
+      agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
       bridgeSession: { agentId, sessionKey, native: true },
-      cwd: input.cwd ?? input.workspaceDir,
+      cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
@@ -190,6 +217,7 @@ export async function runAcpHarnessAttempt(params: {
     if (await runtime.advertisesHttpMcp({ handle })) {
       assertActive();
       loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
         excludedTools: ["sessions_yield"],
       });
       assertActive();
@@ -223,6 +251,9 @@ export async function runAcpHarnessAttempt(params: {
     }
     const status = await runtime.getStatus({ handle });
     assertActive();
+    if (contained) {
+      await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
+    }
     const modelChanged = status.models?.currentModelId !== input.modelId;
     if (modelChanged) {
       await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
@@ -365,7 +396,13 @@ export async function runAcpHarnessAttempt(params: {
       },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
     });
-    if (built.toolsAllow) {
+    const promptToolsAllowed = built.toolsAllow
+      ? toolPolicy.createToolPolicyMatcher({ allow: built.toolsAllow })
+      : undefined;
+    if (
+      promptToolsAllowed &&
+      !(contained && (loopback?.toolNames ?? []).every((name) => promptToolsAllowed(name)))
+    ) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
     const promptParts = [
@@ -463,10 +500,16 @@ export async function runAcpHarnessAttempt(params: {
         LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
       ),
     );
-    const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
-      fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
-        ? { outcome: "allow_once" }
-        : requestApproval(request, context);
+    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      if (openclawToolTitles.has(request.raw.toolCall.title ?? "")) {
+        return { outcome: "allow_once" };
+      }
+      if (contained) {
+        denied = true;
+        return { outcome: "reject_once" };
+      }
+      return fullAccess ? { outcome: "allow_once" } : requestApproval(request, context);
+    };
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
@@ -499,6 +542,15 @@ export async function runAcpHarnessAttempt(params: {
       signal,
       assertActive,
       onPermissionRequest,
+      onElicitation: createLazyAcpElicitationHandler({
+        sourceSessionKey: sessionKey,
+        targetSessionKey: sessionKey,
+        outerRequestId: requestId,
+        agentId,
+        runId: input.runId,
+        delivery: input,
+        isActive: () => !signal.aborted,
+      }),
       ...(images.length
         ? {
             attachments: images.map((image) => ({

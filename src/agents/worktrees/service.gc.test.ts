@@ -15,6 +15,8 @@ import * as backoff from "../../infra/backoff.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as execOutput from "../../process/exec-output.js";
+import * as commandRunner from "../../process/exec-runner.js";
+import { SpawnBrokerError } from "../../process/spawn-broker/protocol.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -224,6 +226,36 @@ describe("ManagedWorktreeService garbage collection", () => {
       }
     },
   );
+
+  it("retries retired checkout deletion after the spawn broker recovers", async () => {
+    const fingerprint = path.join(stateDir, "worktrees", "fingerprint");
+    const name = ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab";
+    const retired = path.join(fingerprint, name);
+    const rollback = path.join(fingerprint, name.replace(/b$/, "c"));
+    await fs.mkdir(retired, { recursive: true });
+    await fs.writeFile(path.join(retired, "README.md"), "retired checkout");
+    await fs.mkdir(rollback);
+    await fs.writeFile(path.join(rollback, ".git"), "gitdir: interrupted removal\n");
+
+    const run = commandRunner.runCommandWithTimeout;
+    let unavailable = true;
+    using cleanup = vi
+      .spyOn(commandRunner, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (unavailable && argv.at(-1)?.startsWith(fingerprint + path.sep)) {
+          throw new SpawnBrokerError("Spawn broker is unavailable");
+        }
+        return run(argv, options);
+      });
+    expect(await service.gc()).toMatchObject({ orphansDeleted: 0, failedCount: 1 });
+    unavailable = false;
+    expect(await service.gc()).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+    expect(
+      cleanup.mock.calls.filter(([argv]) => argv.at(-1)?.startsWith(fingerprint + path.sep)),
+    ).toHaveLength(2);
+    await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
+  });
 
   it("reports a failed orphan once, cleans its siblings, and retries only on request", async () => {
     const fingerprint = path.join(stateDir, "worktrees", "fingerprint");
