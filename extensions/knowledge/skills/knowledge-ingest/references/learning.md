@@ -132,8 +132,9 @@ Use the selected files in the agent’s workspace. Leave the originals intact.
    when `completed` lists `DREAMS.md`. If the entire diary contains
    only reflections or diary-status notes, finish with
    `{"operation":"no_grounded_observations","sha256":"<checked hash>","reason":"<why no observation qualified>"}`.
-   If a quotation cannot be verified or a retained citation is ambiguous, leave
-   the diary pending and report why.
+   When a call returns a retry ID, include it as `retryOf` when correcting that
+   observation. Other observations can still save. The diary stays pending until
+   each rejected observation is resolved.
 3. For `MEMORY.md` and daily notes, retain durable decisions, preferences, facts,
    commitments and lessons. A daily note’s filename dates its facts unless the
    text gives another date. Include both `memory/YYYY-MM-DD.md` and the

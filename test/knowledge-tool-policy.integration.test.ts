@@ -68,7 +68,11 @@ it("advertises both diary write operations to llama.cpp", async () => {
   const work = new MemoryScribeWork(["memory-md", "dreams"]);
   const inventory = { files: [{ path: "MEMORY.md", sha256: "b".repeat(64) }, file], completed: [] };
   await work.observe(inventory);
-  const saved = { operation: "record_observation", ...observation };
+  const saved = {
+    operation: "record_observation",
+    retryOf: "4cf78e70-6f34-4363-88b6-68875b935346",
+    ...observation,
+  };
   const next = await work.observe({ completed: [] }, undefined, undefined, undefined, saved);
   expect(await work.observe(inventory)).toBe(next);
   const finish = JSON.parse(expectDefined(next, "pending diary continuation").split("\n").at(-1)!);

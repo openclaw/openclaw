@@ -93,11 +93,24 @@ const operatorOnly = () =>
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
 
+type PendingDiaryAttempt = { reason: string; observation: string; about: string; locator: string };
+type MemoryImportCheckpoint =
+  | string
+  | { sha256?: string; completed?: string; pending: Record<string, PendingDiaryAttempt> };
+const retryWords = (text: string) => text.trim().replaceAll("’", "'").replaceAll(/\s+/gu, " ");
+
+function diaryRetryNotice(pending: Record<string, PendingDiaryAttempt>) {
+  const first = Object.entries(pending)[0];
+  return (
+    first &&
+    `${first[1].reason} Retry ${JSON.stringify(first[1].observation)} with retryOf "${first[0]}". DREAMS.md is still pending.`
+  );
+}
+
 export function createKnowledgeService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<typeof contract>,
 ): Handlers {
-  const rejectedDiaryQuotes = new WeakMap<object, DiaryQuoteMismatch>();
   // Metadata-only registration has no runtime entry and never starts storage.
   if (api.runtimeSource) {
     locatePluginFiles(api.runtimeSource);
@@ -382,12 +395,6 @@ export function createKnowledgeService(
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const scribeRun =
-          typeof observe === "function"
-            ? observe
-            : hasMemorySourceSelection(selection)
-              ? selection
-              : undefined;
         const finishing = input.operation === "check" ? undefined : memoryImportWrite(input);
         const decision = finishing?.result;
         const checkpointHash = finishing?.checkpointHash;
@@ -401,7 +408,6 @@ export function createKnowledgeService(
           selection,
           finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
         );
-        let verifiedDiaryHash: string | undefined;
         const result = await withStore(
           context,
           learning ? "write" : "progress",
@@ -412,47 +418,20 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let verified = learning;
-            let entry: DiaryPosition | undefined;
-            if (finishing && decision) {
-              if (!hasMemorySourceSelection(selection)) {
-                throw new Error("Use the file-only import workflow for this source.");
-              }
-              const source = await verifyMemoryImportSource(
-                tool,
-                finishing.file,
-                learning?.excerpt,
-                context.signal,
-                input.operation === "record_observation"
-                  ? { text: input.observation, about: input.about }
-                  : undefined,
-              );
-              verifiedDiaryHash = source.entry?.sha256;
-              const excerpt = source.excerpt;
-              entry = source.entry;
-              if (learning && excerpt !== undefined && excerpt !== learning.excerpt) {
-                verified = { ...learning, excerpt };
-              }
-            }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<string>(
+              const progress = api.runtime.state.openKeyedStoreV2<MemoryImportCheckpoint>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
               const key = (path: string) =>
-                JSON.stringify([
-                  runtime.vaultId,
-                  access.agentId,
-                  scopeKey(access.scope),
-                  ...(path === "DREAMS.md" && hasMemorySourceSelection(selection)
-                    ? ["verified-diary"]
-                    : []),
-                  path,
-                ]);
+                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                const previous = await progress.lookup(sourceKey);
+                const partial = previous && typeof previous !== "string" ? previous : undefined;
+                const completed = typeof previous === "string" ? previous : partial?.completed;
+                if (!decision && sha256 && completed === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (!decision && hasMemorySourceSelection(selection)) {
@@ -460,19 +439,115 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Use the result described by the file check.`,
                   );
                 }
+                const attempt = input.operation === "record_observation" ? input : undefined;
+                const pending = { ...partial?.pending };
+                const submitted = attempt && {
+                  about: attempt.about.trim(),
+                  observation: retryWords(attempt.observation),
+                  locator: publicationRequestId(attempt.excerpt ?? attempt.observation),
+                };
+                const ownId = attempt
+                  ? publicationRequestId(
+                      canonical([
+                        attempt.about,
+                        attempt.observation,
+                        attempt.excerpt ?? attempt.observation,
+                        attempt.occurred_at,
+                      ]),
+                    )
+                  : "";
+                const id = attempt?.retryOf && pending[attempt.retryOf] ? attempt.retryOf : ownId;
+                if (attempt?.retryOf && !pending[attempt.retryOf] && diaryRetryNotice(pending)) {
+                  throw new Error(`That retry ID is not pending. ${diaryRetryNotice(pending)}`);
+                }
+                let verified = learning;
+                let entry: DiaryPosition | undefined;
+                if (decision) {
+                  if (!hasMemorySourceSelection(selection)) {
+                    throw new Error("Use the file-only import workflow for this source.");
+                  }
+                  const source = await verifyMemoryImportSource(
+                    tool,
+                    finishing.file,
+                    learning?.excerpt,
+                    context.signal,
+                    attempt && { text: attempt.observation, about: attempt.about },
+                  ).catch(async (error: unknown) => {
+                    const failedHash = error instanceof DiaryQuoteMismatch ? error.sha256 : sha256;
+                    if (submitted && (!failedHash || completed !== failedHash)) {
+                      const reason =
+                        error instanceof DiaryQuoteMismatch
+                          ? error.message
+                          : "The selected diary or quotation could not be verified.";
+                      pending[id] ??= { ...submitted, reason };
+                      await progress.register(sourceKey, {
+                        completed,
+                        sha256: failedHash ?? partial?.sha256,
+                        pending,
+                      });
+                      throw new Error(
+                        `${error instanceof Error ? error.message : reason} Retry that observation with retryOf "${id}".`,
+                        { cause: error },
+                      );
+                    }
+                    throw error;
+                  });
+                  entry = source.entry;
+                  const original = pending[id];
+                  if (entry && submitted && original && id !== ownId) {
+                    const sameSubject = original.about === submitted.about;
+                    const sameWords = original.observation === submitted.observation;
+                    if (
+                      !(sameSubject && original.observation.includes(submitted.observation)) &&
+                      !(sameWords && (entry.uniqueQuote || original.locator === submitted.locator))
+                    ) {
+                      throw new Error(
+                        "That retry ID belongs to a different observation. Save this finding separately and retry the original.",
+                      );
+                    }
+                  }
+                  if ((sha256 && completed === sha256) || (entry && completed === entry.sha256)) {
+                    return { completed: [path], unchanged: true as const };
+                  }
+                  if (learning && source.excerpt !== undefined) {
+                    verified = { ...learning, excerpt: source.excerpt };
+                  }
+                }
                 let counts;
                 if (verified) {
                   const requestId = publicationRequestId(
-                    canonical(
-                      entry
-                        ? ["memory-import", sourceKey, entry.sha256, entry.start, entry.end]
-                        : ["memory-import", sourceKey, sha256, verified],
-                    ),
+                    canonical([
+                      "memory-import",
+                      sourceKey,
+                      entry ? [entry.sha256, entry.start, entry.end] : sha256,
+                      verified,
+                    ]),
                   );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...verified, attribution: path, requestId },
-                    diaryEntry: entry,
-                  });
+                  if (entry && submitted && !pending[id]) {
+                    pending[id] = {
+                      ...submitted,
+                      reason: "A diary observation has not finished saving.",
+                    };
+                    await progress.register(sourceKey, {
+                      completed,
+                      sha256: entry.sha256,
+                      pending: { ...pending },
+                    });
+                  }
+                  const saved = await runtime.client
+                    .call("remember", access, {
+                      value: { ...verified, attribution: path, requestId },
+                      diaryEntry: entry,
+                    })
+                    .catch((error: unknown) => {
+                      if (entry && error instanceof Error) {
+                        throw new Error(
+                          `${error.message} Retry that observation with retryOf "${id}".`,
+                          { cause: error },
+                        );
+                      }
+                      throw error;
+                    });
                   if (
                     saved.items.length !== verified.items.length ||
                     ((entry || saved.receipt) && saved.receipt?.state !== "published")
@@ -483,29 +558,36 @@ export function createKnowledgeService(
                   }
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  if (entry) {
+                    delete pending[id];
+                    const nextAction = diaryRetryNotice(pending);
+                    if (nextAction || !checkpointHash) {
+                      await progress.register(sourceKey, {
+                        completed,
+                        sha256: entry.sha256,
+                        pending,
+                      });
+                      return { completed: [], ...counts, ...(nextAction && { nextAction }) };
+                    }
+                  }
                 }
                 if (!checkpointHash) {
                   return { completed: [], ...counts };
                 }
-                if (reviewed && "noGroundedObservations" in reviewed) {
-                  const rejected = scribeRun && rejectedDiaryQuotes.get(scribeRun);
-                  if (rejected && rejected.sha256 === checkpointHash) {
-                    throw rejected;
+                if (
+                  !verified &&
+                  partial &&
+                  (!partial.sha256 || partial.sha256 === checkpointHash)
+                ) {
+                  const retry = diaryRetryNotice(pending);
+                  if (retry) {
+                    throw new Error(retry);
                   }
-                  const empty = await runtime.client.call("reviewEmptyDiary", access, {
-                    path,
-                    sha256: checkpointHash,
-                  });
-                  if (empty.resumed) {
-                    runtime.client.invalidate();
-                  }
-                  if (empty.recorded) {
-                    return {
-                      completed: [],
-                      nextAction:
-                        "DREAMS.md already has a saved observation for this hash. Complete it with its final record_observation call.",
-                    };
-                  }
+                  return {
+                    completed: [],
+                    nextAction:
+                      "DREAMS.md already has a saved observation for this hash. Complete it with its final record_observation call.",
+                  };
                 }
                 await progress.register(sourceKey, checkpointHash);
                 return {
@@ -525,37 +607,32 @@ export function createKnowledgeService(
               }
               const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
               const completed: string[] = [];
+              let nextAction: string | undefined;
               for (const [index, file] of files.entries()) {
                 const current = hashes[index]!;
                 if (!current.ok) {
                   throw current.error;
                 }
-                if (file.sha256 !== undefined && current.value === file.sha256) {
+                const value = current.value;
+                if (
+                  file.sha256 !== undefined &&
+                  (typeof value === "string" ? value : value?.completed) === file.sha256
+                ) {
                   completed.push(file.path);
+                } else if (value && typeof value !== "string") {
+                  nextAction ??= diaryRetryNotice(value.pending);
                 }
               }
               return {
                 ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
+                ...(nextAction && { nextAction }),
                 files,
                 completed,
               };
             });
           },
           { requiredVisibility: "private" },
-        ).catch((error: unknown) => {
-          if (scribeRun && error instanceof DiaryQuoteMismatch) {
-            rejectedDiaryQuotes.set(scribeRun, error);
-          } else if (scribeRun && verifiedDiaryHash) {
-            rejectedDiaryQuotes.set(
-              scribeRun,
-              new DiaryQuoteMismatch(
-                verifiedDiaryHash,
-                "The diary has an unconfirmed observation. Retry it before completing the diary.",
-              ),
-            );
-          }
-          throw error;
-        });
+        );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
@@ -564,12 +641,14 @@ export function createKnowledgeService(
               : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
-            input.operation === "record_observation" && !checkpointHash ? input : undefined,
+            input.operation === "record_observation" && !checkpointHash && !result.nextAction
+              ? input
+              : undefined,
           );
           if (typeof nextAction === "string") {
             return {
               ...result,
-              nextAction: result.nextAction ? `${result.nextAction}\n${nextAction}` : nextAction,
+              nextAction: result.nextAction ?? nextAction,
             };
           }
         }

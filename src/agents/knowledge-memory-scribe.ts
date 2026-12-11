@@ -4,6 +4,7 @@ type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
+  nextAction?: string;
   noDurableFacts?: string;
   noGroundedObservations?: string;
   unchanged?: true;
@@ -95,6 +96,13 @@ export class MemoryScribeWork {
         }
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
       }
+    }
+    if (progress.nextAction) {
+      const diary = this.files.get("DREAMS.md");
+      if (diary) {
+        delete diary.finish;
+      }
+      return progress.nextAction;
     }
     if (savedDiaryObservation) {
       const diary = this.files.get("DREAMS.md");

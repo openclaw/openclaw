@@ -517,25 +517,7 @@ export class StorageIngestion extends StorageLifecycle {
         `Knowledge could not finish this source's accepted write. Check request ${pending.request}.`,
       );
     }
-    return { prefix, resumed: Boolean(pending) };
-  }
-
-  async reviewEmptyDiary(access: VaultAccess, file: { path: string; sha256: string }) {
-    await this.initialize(access);
-    const { prefix, resumed } = this.resumeDiaryPublication(access, file.path);
-    const recorded = this.store.withDatabase((db) =>
-      executeSqliteQueryTakeFirstSync(
-        db,
-        getNodeSqliteKysely<StorageTables>(db)
-          .selectFrom("mutations")
-          .select("request")
-          .where("scope", "=", scopeKey(access.scope))
-          .where("state", "=", "published")
-          .where("intent", "like", `${prefix}${file.sha256}:%`)
-          .limit(1),
-      ),
-    );
-    return { resumed, recorded: Boolean(recorded) };
+    return prefix;
   }
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve
@@ -579,12 +561,8 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
-    const importPrefix = diaryEntry
-      ? this.resumeDiaryPublication(access, value.attribution).prefix
-      : "";
-    const intent = diaryEntry
-      ? `${importPrefix}${diaryEntry.sha256}:${diaryEntry.start}:${diaryEntry.end}`
-      : digest(canonical({ operation: "remember", input }));
+    const importPrefix = diaryEntry ? this.resumeDiaryPublication(access, value.attribution) : "";
+    const intent = importPrefix + digest(canonical({ operation: "remember", input }));
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??
@@ -680,7 +658,12 @@ export class StorageIngestion extends StorageLifecycle {
           planDiaryObservation(
             data,
             withdrawn,
-            { item: input.items[0]!, excerpt: input.excerpt, source: diaryEntry },
+            {
+              item: input.items[0]!,
+              excerpt: input.excerpt,
+              source: diaryEntry,
+              attribution: input.attribution,
+            },
             path.join(this.config.root, scope),
             createdHere,
           ),
@@ -745,6 +728,10 @@ export class StorageIngestion extends StorageLifecycle {
           mediaType,
           attribution: input.attribution,
           size: bytes.length,
+        }),
+        ...(diaryEntry && {
+          attribution: diaryEntry.heading,
+          quote: input.items[0]!.text.trim().replaceAll("\r\n", "\n").replaceAll("\r\n", "\n"),
         }),
         start_line: 1,
         end_line: excerpt.split(/\r?\n/).length,

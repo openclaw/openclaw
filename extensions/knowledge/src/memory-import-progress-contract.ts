@@ -46,6 +46,12 @@ export const MemoryImportProgressInput = Type.Union([
   Type.Object(
     {
       operation: Type.Literal("record_observation"),
+      retryOf: Type.Optional(
+        Type.String({
+          pattern: "^[a-f0-9-]{36}$",
+          description: "ID returned for the rejected observation you are correcting.",
+        }),
+      ),
       sha256: Type.Optional(hash),
       about: Type.String({
         minLength: 1,

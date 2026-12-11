@@ -60,7 +60,7 @@ function matchesClaim(
 export function planDiaryObservation(
   data: Snapshot,
   withdrawn: Set<string>,
-  input: { item: RememberItem; excerpt: string; source: DiaryPosition },
+  input: { item: RememberItem; excerpt: string; source: DiaryPosition; attribution: string },
   root: string,
   createdHere: (id: string) => boolean,
 ): PlannedItem {
@@ -79,7 +79,66 @@ export function planDiaryObservation(
       record.metadata,
       readClaimOccurrence(record.metadata)?.citation,
     );
-    if (!citation || (citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md")) {
+    if (!citation) {
+      continue;
+    }
+    if (citation.filename === "excerpt.txt" && record.metadata.attribution === input.attribution) {
+      const anchored = citation.attribution !== input.attribution;
+      if ((anchored && citation.attribution !== source.heading) || !createdHere(record.id)) {
+        continue;
+      }
+      const oldQuote = (citation.quote ?? record.body).trim().replaceAll("\r\n", "\n");
+      const current = quote.replaceAll("\r\n", "\n");
+      if (!oldQuote.includes(current) && !current.includes(oldQuote)) {
+        continue;
+      }
+      const original = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
+      let support = original.excerpt.trim();
+      let within = support.indexOf(oldQuote);
+      if (
+        original.excerptTruncated ||
+        !support ||
+        within < 0 ||
+        support.includes(oldQuote, within + 1)
+      ) {
+        ambiguous = true;
+        continue;
+      }
+      if (
+        anchored &&
+        source.context.indexOf(support) < 0 &&
+        record.metadata.subject_hint &&
+        oldQuote.includes(record.metadata.subject_hint)
+      ) {
+        support = oldQuote;
+        within = 0;
+      }
+      const at = source.context.indexOf(support);
+      if (
+        !(anchored ? source.coversHeading : source.coversDiary) ||
+        at < 0 ||
+        source.context.includes(support, at + 1)
+      ) {
+        ambiguous = true;
+        continue;
+      }
+      const begin = at + within,
+        end = begin + oldQuote.length;
+      const finish = source.offset + current.length;
+      if (finish <= begin || end <= source.offset) {
+        continue;
+      }
+      if (!(begin <= source.offset && finish <= end)) {
+        ambiguous = true;
+        continue;
+      }
+      if (!withdrawn.has(record.id)) {
+        return { ...subject, duplicateOf: record.id };
+      }
+      withdrawnMatch ??= record.id;
+      continue;
+    }
+    if (citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md") {
       continue;
     }
     const fullFile = citation.sha256 === source.sha256;
@@ -128,7 +187,7 @@ export function planDiaryObservation(
   }
   if (!withdrawnMatch && ambiguous) {
     throw new Error(
-      "The old diary citation does not identify one exact observation. Review its citation before completing DREAMS.md.",
+      "The retained diary passage does not identify one exact observation. Review its citation before completing DREAMS.md.",
     );
   }
   return { ...subject, duplicateOf: withdrawnMatch };

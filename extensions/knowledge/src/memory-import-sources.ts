@@ -96,6 +96,11 @@ export type DiaryPosition = {
   startLine: number;
   endLine: number;
   uniqueQuote: boolean;
+  heading: string;
+  context: string;
+  offset: number;
+  coversHeading: boolean;
+  coversDiary: boolean;
 };
 
 function diaryMarker(line: string, anchor = ""): string | undefined {
@@ -192,13 +197,14 @@ async function* diarySections(chunks: DiaryChunks, hash: ReturnType<typeof creat
   }
 }
 
-function newlines(bytes: Buffer) {
+function occurrences(bytes: Buffer, needle: Buffer, from = 0) {
   let count = 0;
-  for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) {
+  for (let at = bytes.indexOf(needle, from); at >= 0; at = bytes.indexOf(needle, at + 1)) {
     count++;
   }
   return count;
 }
+const newlineByte = Buffer.from("\n");
 
 async function inspectDiary(
   chunks: DiaryChunks,
@@ -217,7 +223,18 @@ async function inspectDiary(
     previous = -1,
     position = 0,
     total = 0;
-  let selected: { start: number; startLine: number; excerpt: string } | undefined;
+  const hitsByHeading = new Map<string, number>();
+  let selected:
+    | {
+        start: number;
+        startLine: number;
+        excerpt: string;
+        anchor: string;
+        entry: number;
+        context: Buffer;
+        offset: number;
+      }
+    | undefined;
   let problem = validLocator
     ? undefined
     : "Give a passage that contains the quoted observation exactly once.";
@@ -229,12 +246,19 @@ async function inspectDiary(
       tail = Buffer.alloc(0);
     }
     const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-    const hit = window.indexOf(quote, Math.max(0, tail.length - quote.length + 1));
-    if (hit >= 0) {
-      const count = window.includes(quote, hit + 1) ? 2 : 1;
-      total += count;
+    if (selected?.entry === entry) {
+      const remaining =
+        selected.offset + quote.length + REMEMBER_EXCERPT_MAX_BYTES - selected.context.length;
+      if (remaining > 0) {
+        selected.context = Buffer.concat([selected.context, bytes.subarray(0, remaining)]);
+      }
     }
-    const at = window.indexOf(needle);
+    const hits = occurrences(window, quote, Math.max(0, tail.length - quote.length + 1));
+    if (hits) {
+      hitsByHeading.set(anchor, (hitsByHeading.get(anchor) ?? 0) + hits);
+      total += hits;
+    }
+    const at = window.indexOf(needle, Math.max(0, tail.length - needle.length + 1));
     if (at >= 0) {
       if (selected || window.includes(needle, at + 1)) {
         problem = ambiguousPassage;
@@ -257,24 +281,47 @@ async function inspectDiary(
           "Copy one contiguous subject phrase exactly as it occurs in the entry. Retry the observation with that phrase in about and a verbatim excerpt containing both.";
       }
       const offset = at + within;
-      const startLine = firstLine - newlines(tail) + newlines(window.subarray(0, offset));
-      selected = { excerpt, start: position - tail.length + offset, startLine };
+      const startLine =
+        firstLine -
+        occurrences(tail, newlineByte) +
+        occurrences(window.subarray(0, offset), newlineByte);
+      const begin = Math.max(0, offset - REMEMBER_EXCERPT_MAX_BYTES);
+      selected = {
+        excerpt,
+        start: position - tail.length + offset,
+        startLine,
+        anchor,
+        entry,
+        context: window.subarray(begin, offset + quote.length + REMEMBER_EXCERPT_MAX_BYTES),
+        offset: offset - begin,
+      };
     }
     previous = entry;
     position += bytes.length;
-    tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+    tail = window.subarray(Math.max(0, window.length - REMEMBER_EXCERPT_MAX_BYTES));
   }
   const sha256 = hash.digest("hex");
   if (!selected || problem) {
     throw new DiaryQuoteMismatch(sha256, problem);
   }
+  const nearbyHits = occurrences(selected.context, quote);
+  const heading =
+    selected.anchor.length > 1000
+      ? createHash("sha256").update(selected.anchor).digest("hex")
+      : selected.anchor;
   const entry: DiaryPosition = {
     sha256,
     start: selected.start,
     end: selected.start + quote.length,
     startLine: selected.startLine,
-    endLine: selected.startLine + newlines(quote),
+    endLine: selected.startLine + occurrences(quote, newlineByte),
     uniqueQuote: total === 1,
+    heading: heading || "DREAMS.md",
+    context: selected.context.toString("utf8").replaceAll("\r\n", "\n"),
+    offset: selected.context.subarray(0, selected.offset).toString("utf8").replaceAll("\r\n", "\n")
+      .length,
+    coversHeading: nearbyHits === hitsByHeading.get(selected.anchor),
+    coversDiary: nearbyHits === total,
   };
   return { path: "DREAMS.md", sha256, excerpt: selected.excerpt, entry };
 }
