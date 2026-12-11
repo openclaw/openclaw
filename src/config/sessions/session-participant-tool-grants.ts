@@ -10,8 +10,9 @@ function isGrant(value: unknown): value is SessionParticipantToolGrant {
     value.tool.length > 0 &&
     typeof value.grantedBy === "string" &&
     value.grantedBy.length > 0 &&
+    typeof value.grantedAt === "number" &&
     Number.isSafeInteger(value.grantedAt) &&
-    (value.grantedAt as number) >= 0
+    value.grantedAt >= 0
   );
 }
 

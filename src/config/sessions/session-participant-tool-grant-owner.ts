@@ -72,8 +72,14 @@ export async function updateSessionParticipantToolGrants(
     scope,
     (entry) => {
       inspected = true;
-      if (entry.sessionId !== params.expectedSessionId || entry.incognito === true) {
+      if (entry.sessionId !== params.expectedSessionId) {
         throw new Error("session changed before participant tool grant change");
+      }
+      if (entry.incognito === true) {
+        if (params.change.kind === "add") {
+          throw new Error("Incognito sessions do not keep participant tool grants.");
+        }
+        return null;
       }
       const current = resolveSessionParticipantToolGrants(entry);
       const next = applyGrantChange(current, params.change);
