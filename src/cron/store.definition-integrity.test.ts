@@ -21,6 +21,7 @@ import {
 import { createStorePathFixture, makeStore } from "./store.test-support.js";
 import { cronStoreKey } from "./store/key.js";
 import { loadCronStoreFromDatabase } from "./store/load.kernel.js";
+import { resolveCronRunToolsAllow } from "./tools-allow.js";
 
 const makeStorePath = createStorePathFixture();
 type Job = Parameters<typeof saveCronStore>[1]["jobs"][number];
@@ -172,6 +173,21 @@ it("round-trips the restrict-only exec target and drops foreign shapes", async (
       tools: restored?.payload.toolsAllow,
     }).toEqual({ target: expectedTarget, tools: toolsAllow });
   }
+});
+
+it("restores a pinned exact exec grant beside a wildcard after reloading", async () => {
+  const { storePath } = await savedAuthority("exact-pinned-exec", {
+    payload: {
+      kind: "agentTurn",
+      message: "scheduled run",
+      toolsAllow: ["*", "exec"],
+      toolsAllowExact: true,
+    },
+    toolsAllowExecTarget: EXEC_TARGET,
+    toolsAllowExecTargetRequirement: { version: 1, target: EXEC_TARGET, grantIndex: 1 },
+  });
+  const reloaded = expectDefined((await loadCronStore(storePath)).jobs[0], "saved job");
+  expect(resolveCronRunToolsAllow(reloaded)).toEqual({ mode: "exact", allow: ["exec"] });
 });
 
 it("never stores broad exec when a required target is already damaged", async () => {

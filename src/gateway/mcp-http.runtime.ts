@@ -10,6 +10,7 @@ import {
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -30,7 +31,6 @@ import {
 } from "../agents/tool-catalog.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
-import { filterToolEntries } from "../agents/tool-operation-policy.js";
 import {
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -44,6 +44,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DirectoryCache } from "../infra/outbound/directory-cache.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
@@ -415,15 +416,14 @@ async function constructMcpLoopbackTools(
           }
           // An unavailable tool can still run part of its work (a scoped read split), so only
           // an inert refusal keeps its own message; anything else outside the grant is refused.
-          return readToolExecutionRefusal(tool.execute)?.pureGate === true
-            ? tool
-            : markAgentToolExecutionUnavailable(
-                gateAgentToolExecution(
+          const refused =
+            readToolExecutionRefusal(tool.execute)?.pureGate === true
+              ? copyAgentToolMetadata(tool, { ...tool })
+              : gateAgentToolExecution(
                   tool,
                   `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
-                ),
-                true,
-              );
+                );
+          return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
   const toolSchema = buildMcpToolSchema(tools);
@@ -494,23 +494,11 @@ function resolveAllowedLoopbackHandles(
   type Entry = (typeof entries)[number];
   const toolOf = ([, tool]: Entry) => tool;
   const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
-  if (mode === "exact") {
-    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
-    return new Map(
-      filterToolEntries(entries, toolOf, withTool, (name) =>
-        allowed.has(normalizeConcreteToolName(name)),
-      ),
-    );
-  }
-  // Only the pre-mint policy path expands groups, globs, plugin IDs and coding aliases.
+  const candidates =
+    mode === "policy" ? entries.filter(([, tool]) => readMcpLoopbackToolName(tool)) : entries;
+  const grant = mode === "exact" ? exactToolGrant(toolsAllow) : toolsAllow;
   return new Map(
-    applyEmbeddedToolEntryCap(
-      entries.filter(([, tool]) => readMcpLoopbackToolName(tool)),
-      toolsAllow,
-      toolOf,
-      withTool,
-      { toolMeta: getPluginToolMeta },
-    ),
+    applyEmbeddedToolEntryCap(candidates, grant, toolOf, withTool, { toolMeta: getPluginToolMeta }),
   );
 }
 

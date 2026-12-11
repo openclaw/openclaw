@@ -139,6 +139,7 @@ export function stripCronPinnedExecGrant(params: {
 /** Rehydrates canonical exec only after the persisted grant and restriction agree. */
 export function restoreCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
+  toolsAllowExact?: boolean;
   requirement?: unknown;
   execTarget?: unknown;
 }): string[] | undefined {
@@ -146,11 +147,14 @@ export function restoreCronPinnedExecGrant(params: {
     return undefined;
   }
   const requirement = resolveMatchingCronExecTarget(params);
-  if (!requirement || params.toolsAllow.includes("exec") || params.toolsAllow.includes("*")) {
-    return [...params.toolsAllow];
-  }
   const restored = [...params.toolsAllow];
-  restored.splice(Math.min(requirement.grantIndex, restored.length), 0, "exec");
+  if (
+    requirement &&
+    !restored.includes("exec") &&
+    (params.toolsAllowExact || !restored.includes("*"))
+  ) {
+    restored.splice(Math.min(requirement.grantIndex, restored.length), 0, "exec");
+  }
   return restored;
 }
 

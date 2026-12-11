@@ -57,7 +57,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const {
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
-    effectiveToolGrant: effectiveToolsAllow,
+    effectiveToolsAllow,
     fixedListing,
     inheritedToolAllowlist,
     additionalInheritedToolNamesRef,

@@ -7,7 +7,6 @@ import {
 } from "../../../infra/diagnostic-trace-context.js";
 import type { PluginHookLlmInputEvent } from "../../../plugins/hook-types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
-import type { ToolGrant } from "../../../shared/tool-grant.js";
 import {
   type createTrajectoryRuntimeRecorder,
   toTrajectoryToolDefinitions,
@@ -63,7 +62,7 @@ export function createPromptBuildToolPolicy<
     catalogEntries: [...(params.catalogRef?.current?.entries ?? [])],
   });
   let baseline = captureBaseline();
-  let toolsAllow: ToolGrant | undefined;
+  let toolsAllow: string[] | undefined;
   let decisionPruned = false;
   const current = {
     activeToolNames: [...baseline.activeToolNames],
@@ -140,7 +139,7 @@ export function applyPromptBuildToolsAllow<
   TTool extends NamedTool,
 >(params: {
   session: Pick<AgentSession, "getActiveToolNames" | "getToolDefinition" | "setActiveToolsByName">;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   baseline: PromptBuildToolPolicyBaseline;
   effectiveTools: TEffectiveTool[];
   uncompactedEffectiveTools: TUncompactedTool[];

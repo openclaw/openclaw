@@ -9,10 +9,11 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { readToolAllowlistIntersection, copyToolGrant } from "../tool-policy-shared.js";
-import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
+import { copyToolGrant } from "../tool-policy-shared.js";
+import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 /**
@@ -47,11 +48,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (params.cliToolAvailability !== undefined) {
       throw new Error(`CLI backend ${input.backendId} received conflicting runtime tool policies`);
     }
-    if (
-      !isExactToolGrant(params.toolsAllow) &&
-      !readToolAllowlistIntersection(params.toolsAllow) &&
-      params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
-    ) {
+    if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
       runtimeToolsAllowPolicy = copyToolGrant(params.toolsAllow);
@@ -223,7 +220,7 @@ export function resolveCliBootstrapFileAccess(input: {
 /** Apply a `before_prompt_build` tool cap to native tools (by name or conferred capability) and mediated tools. */
 export function capCliToolAvailability(
   params: RunCliAgentParams,
-  toolsAllow: ToolGrant | undefined,
+  toolsAllow: string[] | undefined,
   projectNativeToolAuthority?: ResolvedCliBackend["projectNativeToolAuthority"],
 ): RunCliAgentParams {
   const availability = params.cliToolAvailability;

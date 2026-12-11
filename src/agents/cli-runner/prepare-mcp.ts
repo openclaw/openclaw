@@ -84,10 +84,12 @@ export async function prepareCliMcpToolProjection(
   },
 ) {
   const requestedToolsAllow =
-    options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw;
+    options.runtimeToolsAllowPolicy !== undefined
+      ? toolGrantNames(options.runtimeToolsAllowPolicy)
+      : params.cliToolAvailability?.openClaw.slice();
   const context =
     requestedToolsAllow !== undefined
-      ? { ...options.context, toolsAllow: [...toolGrantNames(requestedToolsAllow)] }
+      ? { ...options.context, toolsAllow: requestedToolsAllow }
       : options.context;
   const resolveTools =
     options.runtimeToolsAllowPolicy !== undefined &&

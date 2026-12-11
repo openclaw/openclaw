@@ -156,7 +156,6 @@ export async function buildDynamicTools(
     : params;
   const toolRunContext = buildEmbeddedAttemptToolRunContext({
     ...params,
-    toolsAllow: params.exactToolGrant ?? params.toolsAllow,
     forceMessageTool: shouldForceMessageTool(messagePolicyParams),
   });
   if (params.disableTools) {

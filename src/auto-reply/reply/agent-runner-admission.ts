@@ -14,6 +14,7 @@ import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -157,14 +158,25 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       deferredLifecycle,
       scheduledMessageActionTurnCapability: cronAdmission?.messageActionTurnCapability,
       async close() {
+        const trace = {
+          config: params.followupRun.run.config,
+          attributes: { runId },
+          omitErrorMessage: true,
+        };
         try {
           markReplyRunStep(params.replyOperation, "deferred-lifecycle");
-          await deferredLifecycle.complete();
+          await measureDiagnosticsTimelineSpan(
+            "reply.execution_close.deferred_lifecycle",
+            () => deferredLifecycle.complete(),
+            trace,
+          );
         } finally {
           markReplyRunStep(params.replyOperation, "terminal-writes");
-          await drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance).finally(
-            closeAdmission,
-          );
+          await measureDiagnosticsTimelineSpan(
+            "reply.execution_close.terminal_writes",
+            () => drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance),
+            trace,
+          ).finally(closeAdmission);
         }
       },
     };

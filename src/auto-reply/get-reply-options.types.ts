@@ -3,6 +3,7 @@ import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outco
 /** Public option types for reply generation callbacks, streaming, and delivery policy. */
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
+import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
 import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
@@ -499,6 +500,10 @@ export type GetReplyOptions = ToolGrantOptions & {
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
   onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
+  adoptQueuedFollowupProgressDraft?: (
+    payload: ReplyPayload,
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
   /** Allow channel-owned progress UI while final/source reply delivery remains message-tool-only. */
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;
   /** Called when a suppressed source reply mode observes visible delivery through another path. */

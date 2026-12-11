@@ -1,3 +1,4 @@
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import {
   exactToolGrant,
   isExactToolGrant,
@@ -36,8 +37,8 @@ export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
 }
 
 function matchExactToolNames(names: readonly string[]): (name: string) => boolean {
-  const allowed = new Set(names.map((name) => name.trim().toLowerCase()));
-  return (name) => allowed.has(name.trim().toLowerCase());
+  const allowed = new Set(names.map(normalizeConcreteToolName).filter(Boolean));
+  return (name) => allowed.has(normalizeConcreteToolName(name));
 }
 
 /** Snapshot one synchronous filtering operation; execution checks must prepare current policy. */
