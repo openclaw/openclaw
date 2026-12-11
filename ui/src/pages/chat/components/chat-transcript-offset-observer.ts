@@ -289,8 +289,6 @@ export function observeTranscriptOffset(
   const recordVirtualizerScroll = (before: number, after: number, maintenance: boolean) => {
     if (!maintenance) {
       owner.state.inputTargetsStart = false;
-      owner.state.nativeInputActive = false;
-      inputGesture = false;
     }
     // Measurement retries can move the old end after the grown range commits.
     // Layout/composer receipts already carry their anchor correction separately.

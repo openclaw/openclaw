@@ -130,7 +130,13 @@ function createWheelForecastObserver() {
         motionSettled: () => {},
         canFollowEnd: () => false,
         isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-        cancelScroll: () => {},
+        cancelScroll: () => {
+          if (state.hasPendingCommand) {
+            state.scrollCommand = null;
+            state.pendingScrollOffset = null;
+            state.recordProgrammaticScroll?.(element.scrollTop, element.scrollTop, false);
+          }
+        },
         onLayoutCorrection: () => {},
         invalidate: () => {},
         onOffset,
@@ -149,14 +155,11 @@ function createWheelForecastObserver() {
   return { element, state, virtualizer, onWheel, onOffset };
 }
 
-it("retires the old input gesture when an explicit smooth command has not moved yet", () => {
+it("preserves fresh input through the no-op write that cancels a smooth command", () => {
   const { element, state } = createWheelForecastObserver();
-  element.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, bubbles: true }));
-  expect(state.nativeInputActive).toBe(true);
   state.scrollCommand = { target: "end", behavior: "smooth", offset: 4700 };
-  state.recordProgrammaticScroll?.(1000, 1000, false);
-  expect(state.nativeInputActive).toBe(false);
   element.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, bubbles: true }));
+  expect(state.scrollCommand).toBeNull();
   expect(state.nativeInputActive).toBe(true);
 });
 
