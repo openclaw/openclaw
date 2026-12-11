@@ -5,6 +5,7 @@ import {
   promptCacheKeepWarmState,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
 import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -154,13 +155,17 @@ async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
               nextRegistrySweepAtMs,
               (scope?.now() ?? Date.now()) + 60_000,
             );
-            const reason = isAgentDatabaseDeletionSnapshotChangedError(error)
-              ? "agent-database-snapshot-changed"
-              : error instanceof SessionTargetDiscoveryRevokedError ||
-                  error instanceof AgentDatabaseExecutionAdmissionClosedError
-                ? "agent-database-closing"
-                : undefined;
-            if (!reason) {
+            let reason: string;
+            if (isAgentDatabaseDeletionSnapshotChangedError(error)) {
+              reason = "agent-database-snapshot-changed";
+            } else if (
+              error instanceof SessionTargetDiscoveryRevokedError ||
+              error instanceof AgentDatabaseExecutionAdmissionClosedError
+            ) {
+              reason = "agent-database-closing";
+            } else if (error instanceof SessionAncestryChangedError) {
+              reason = "session-ancestry-changed";
+            } else {
               throw error;
             }
             log.warn("Session registry maintenance deferred", {
