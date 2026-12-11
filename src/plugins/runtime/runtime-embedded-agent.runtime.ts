@@ -17,6 +17,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
+import { ordinaryRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { delegateMemoryAudience, isHostMemoryAudience } from "../memory-audience.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import type { PluginRuntime } from "./types.js";
@@ -164,6 +165,7 @@ async function runPluginEmbeddedAgentTurn(
     }
     const result = await runEmbeddedAgentCore({
       ...runParams,
+      toolsAllow: ordinaryRuntimeToolList(runParams.toolsAllow),
       memoryAudience: delegated?.audience,
       config,
       preparedRunAdmission,

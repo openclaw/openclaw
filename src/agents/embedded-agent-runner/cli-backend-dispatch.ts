@@ -8,7 +8,12 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
+import {
+  isExactToolAllowlist,
+  exactToolAllowlist,
+  exactToolAllowlistNames,
+  ordinaryToolPolicyNames,
+} from "../../shared/runtime-tool-allowlist.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
 import {
@@ -62,14 +67,21 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   }
   // Only tools that may execute reach the CLI: a session fork lists every session tool but runs
   // only its own. An empty list is a tool-free run.
-  const runNames = toolGrantNames(params.toolsAllow);
+  const exact = isExactToolAllowlist(params.toolsAllow);
+  const cap =
+    params.toolsAllow &&
+    (exact
+      ? exactToolAllowlistNames(params.toolsAllow)
+      : ordinaryToolPolicyNames(params.toolsAllow));
   const allowed =
-    params.toolExecutionAllow?.filter((tool) => !runNames || runNames.includes(tool)) ?? runNames;
+    params.toolExecutionAllow?.filter(
+      (tool) => !cap || cap.includes(exact ? tool.trim().toLowerCase() : tool),
+    ) ?? cap;
   if (!allowed) {
     return undefined;
   }
-  const names = isExactToolGrant(params.toolsAllow)
-    ? allowed
+  const names = exact
+    ? allowed.map((name) => name.trim().toLowerCase())
     : allowed.map(normalizeToolPolicyName);
   if (names.some((name) => !name || name.includes("*"))) {
     return undefined;
@@ -160,10 +172,13 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         forkCliSessionOnResume: true,
         cliSessionResumeAt: nativeFork.resumeAt,
         toolExecutionAllow: toolsAllow,
+        ...(exact && { toolsAllow: exactToolAllowlist(toolsAllow) }),
         cwd: sourceCwd,
       }
     : {
-        cliToolAvailability: { native: [], openClaw: toolsAllow },
+        ...(exact
+          ? { toolsAllow: exactToolAllowlist(toolsAllow) }
+          : { cliToolAvailability: { native: [], openClaw: toolsAllow } }),
         // No implicit message sends without an explicit target.
         requireExplicitMessageTarget: true,
       };

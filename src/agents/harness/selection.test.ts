@@ -15,6 +15,7 @@ import {
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import {
   resetAgentRunRegistryForTest,
@@ -1853,7 +1854,14 @@ describe("runAgentHarnessAttempt", () => {
     for (const toolsAllow of [
       undefined,
       ["Read", "Bash"],
-      { mode: "exact" as const, allow: ["read"] },
+      resolveCronRunToolsAllow({
+        payload: {
+          kind: "agentTurn",
+          message: "Inventory",
+          toolsAllow: ["read"],
+          toolsAllowExact: true,
+        },
+      }),
     ]) {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),

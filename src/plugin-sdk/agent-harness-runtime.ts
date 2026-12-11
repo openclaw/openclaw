@@ -1,7 +1,4 @@
 import { shouldLoadRequesterScopedMcpHarnessRuntime } from "../agents/agent-bundle-mcp-runtime-shared.js";
-// Lightweight runtime surface for plugin-owned agent harnesses.
-// Keep heavyweight tool construction out of this module so harness imports can
-// register quickly inside gateway startup and Docker e2e runs.
 import {
   mergeAgentRunAttemptTerminal,
   normalizeAgentRunAttemptTerminal,
@@ -12,8 +9,12 @@ import type {
   CodexBundleMcpThreadConfig,
   LoadCodexBundleMcpThreadConfigParams,
 } from "../agents/codex-mcp-config.types.js";
+// Lightweight runtime surface for plugin-owned agent harnesses.
+// Keep heavyweight tool construction out of this module so harness imports can
+// register quickly inside gateway startup and Docker e2e runs.
 import { log as runnerLog } from "../agents/embedded-agent-runner/logger.js";
-import { buildEmbeddedAttemptToolRunContext as buildToolRunContext } from "../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
+import { resolveEmbeddedAttemptToolConstructionPlan as buildConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { buildEmbeddedAttemptToolRunContext as buildRunContext } from "../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import type {
   EmbeddedRunAttemptParams as CoreEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
@@ -63,6 +64,11 @@ import {
   resolveActiveSessionRunId as resolveActiveEmbeddedRunSessionId,
 } from "../sessions/session-controller.queries.js";
 import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
+import {
+  harnessRuntimeToolList,
+  projectHarnessToolSurface,
+  type HarnessToolGrant,
+} from "../shared/runtime-tool-allowlist.js";
 
 export type {
   AgentExecutorBinding,
@@ -196,7 +202,6 @@ export type { AgentHarnessUserInputPromptOptions } from "../agents/harness/user-
 export type { AgentHarnessQuestionGatewayCall } from "../agents/harness/gateway-question-dispatch.js";
 type EmbeddedRunAttemptParamsBase = Omit<
   CoreEmbeddedRunAttemptParams,
-  | "toolsAllow"
   | "thinkingExplicit"
   | "admittedRunContext"
   | "disableToolSearch"
@@ -207,13 +212,13 @@ type EmbeddedRunAttemptParamsBase = Omit<
   | "onContextEngineTurnCandidate"
   | "pluginHarnessToolPolicySafeDeniedTools"
   | "trajectoryRecorder"
-> &
-  import("../shared/tool-grant.js").ToolGrantOptions & {
-    /** Per-model context cap authored by the operator and forwarded to harness runtimes. */
-    authoredContextTokenCap?: number;
-    /** Audited exact denies that the plugin harness must enforce against native equivalents. */
-    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
-  };
+> & {
+  exactToolGrant?: import("../shared/runtime-tool-allowlist.js").ExactToolGrant;
+  /** Per-model context cap authored by the operator and forwarded to harness runtimes. */
+  authoredContextTokenCap?: number;
+  /** Audited exact denies that the plugin harness must enforce against native equivalents. */
+  pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+};
 /**
  * @deprecated Use EmbeddedRunAttemptParamsV2. The optional capability keeps
  * existing harness source compatible through 2026-10-12.
@@ -391,21 +396,28 @@ export { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 export { normalizeQuestionTimeoutSeconds } from "../agents/tools/ask-user-tool-normalization.js";
 export { resolveAttemptFsWorkspaceOnly } from "../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";
 export { resolveAttemptSpawnWorkspaceDir } from "../agents/embedded-agent-runner/run/attempt-thread-helpers.js";
-type ToolRunContextParams = Parameters<typeof buildToolRunContext>;
-type ToolRunContext = ReturnType<typeof buildToolRunContext>;
-
 export function buildEmbeddedAttemptToolRunContext(
-  params: ToolRunContextParams[0] & { toolsAllow?: string[] },
-  overrides?: ToolRunContextParams[1],
-): Omit<ToolRunContext, "runtimeToolAllowlist"> & { runtimeToolAllowlist?: string[] };
-export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext;
-export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext {
-  return buildToolRunContext(...args);
+  params: Parameters<typeof buildRunContext>[0] & HarnessToolGrant,
+  overrides?: Parameters<typeof buildRunContext>[1],
+) {
+  return projectHarnessToolSurface(
+    buildRunContext(
+      { ...params, toolsAllow: harnessRuntimeToolList(params.toolsAllow, params.exactToolGrant) },
+      overrides ?? params,
+    ),
+  );
 }
-export {
-  applyEmbeddedAttemptToolsAllow,
-  resolveEmbeddedAttemptToolConstructionPlan,
-} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+export function resolveEmbeddedAttemptToolConstructionPlan(
+  params: Parameters<typeof buildConstructionPlan>[0] & HarnessToolGrant,
+) {
+  return projectHarnessToolSurface(
+    buildConstructionPlan({
+      ...params,
+      toolsAllow: harnessRuntimeToolList(params.toolsAllow, params.exactToolGrant),
+    }),
+  );
+}
+export { applyPublicAttemptToolsAllow as applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 export { getPluginToolMeta, getPluginToolSideEffectOwnerKey } from "../plugins/tool-metadata.js";
 export {
   attachModelProviderRequestTransport,
@@ -583,11 +595,14 @@ export async function loadAgentHarnessMcpConfig(
 
 /** Load Codex bundle MCP thread config without forcing the heavy config module into SDK imports. */
 export async function loadCodexBundleMcpThreadConfig(
-  params: LoadCodexBundleMcpThreadConfigParams,
+  params: LoadCodexBundleMcpThreadConfigParams & HarnessToolGrant,
 ): Promise<CodexBundleMcpThreadConfig> {
   const { loadCodexBundleMcpThreadConfigCore: load } =
     await import("../agents/codex-mcp-config.js");
-  return load(params);
+  return load({
+    ...params,
+    toolsAllow: harnessRuntimeToolList(params.toolsAllow, params.exactToolGrant),
+  });
 }
 
 export { decodeHeaderEnvPlaceholder } from "../agents/bundle-mcp-adapter.js";
@@ -669,7 +684,8 @@ export async function prepareHarnessNativeMcpAppPreview(params: {
 export async function materializeRequesterScopedMcpToolsForHarnessRun(
   params: Parameters<
     typeof import("../agents/agent-bundle-mcp-harness.js").materializeRequesterScopedMcpToolsForHarnessRunCore
-  >[0],
+  >[0] &
+    HarnessToolGrant,
 ): Promise<
   Awaited<
     ReturnType<
@@ -682,7 +698,10 @@ export async function materializeRequesterScopedMcpToolsForHarnessRun(
   }
   const { materializeRequesterScopedMcpToolsForHarnessRunCore: materialize } =
     await import("../agents/agent-bundle-mcp-harness.js");
-  return materialize(params);
+  return materialize({
+    ...params,
+    toolsAllow: harnessRuntimeToolList(params.toolsAllow, params.exactToolGrant),
+  });
 }
 
 export { resolveSandboxContext } from "../agents/sandbox/context.js";

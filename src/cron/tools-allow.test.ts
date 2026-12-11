@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyPublicAttemptToolsAllow,
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
-import { exactToolGrant } from "../shared/tool-grant.js";
+import { exactToolAllowlist } from "../agents/tool-policy-shared.js";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { assertCronScriptToolScopes } from "./script-activation.js";
 import { cronJobNeedsCreatorReauthorization, resolveCronRunToolsAllow } from "./tools-allow.js";
@@ -150,19 +151,27 @@ it("resolves an exact cap to its concrete names before the default shortcut", ()
     },
     scheduledToolPolicy: { version: 1, mode: "trusted" },
   });
-  expect(toolsAllow).toEqual(exactToolGrant(["write"]));
+  expect(toolsAllow).toEqual(exactToolAllowlist(["write"]));
 });
 
-it("admits a read-only condition with an exact session tool grant", () => {
-  const grant = resolveCronRunToolsAllow({
+it("checks the actual tool names in an exact condition grant", () => {
+  const cap = resolveCronRunToolsAllow({
     payload: {
       kind: "agentTurn",
-      message: "Check sessions",
+      message: "Check",
       toolsAllow: ["sessions_list"],
       toolsAllowExact: true,
     },
   });
   expect(() =>
-    assertCronScriptToolScopes({ scopes: ["operator.sessions.read"] }, grant),
+    assertCronScriptToolScopes({ scopes: ["operator.sessions.read"] }, cap),
   ).not.toThrow();
+});
+
+it("keeps literal selectors private across a copied cap and a public SDK call", () => {
+  const tools = ["read", "skills_read", "=read"].map((name) => ({ name }));
+  const grant = exactToolAllowlist(["read"]);
+  expect(applyEmbeddedAttemptToolsAllow(tools, [...grant])).toEqual([tools[0]]);
+  expect(applyEmbeddedAttemptToolsAllow(tools, [...grant, "skills_read"])).toEqual([tools[0]]);
+  expect(applyPublicAttemptToolsAllow(tools, ["=read"])).toEqual([tools[2]]);
 });

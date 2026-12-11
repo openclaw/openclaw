@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
+import { ordinaryRuntimeToolList } from "../agents/tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
@@ -234,15 +235,16 @@ export function createHookRunner(
     return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : [];
   };
 
-  const readHookToolsAllowRestrictions = (value: unknown): string[][] => {
+  const readHookToolsAllowRestrictions = (value: unknown, fromPlugin = false): string[][] => {
     const normalized = normalizeHookList(value);
     if (normalized === undefined) {
       return [];
     }
     const attached = Array.isArray(value) ? readToolAllowlistIntersection(value) : undefined;
-    return attached
+    const lists = attached
       ? attached.map((restriction) => normalizeHookList(restriction) ?? [])
       : [normalized];
+    return fromPlugin ? lists.map((list) => ordinaryRuntimeToolList(list) ?? []) : lists;
   };
 
   const intersectToolsAllow = (left: string[] | undefined, right: string[]): string[] => {
@@ -276,7 +278,7 @@ export function createHookRunner(
     const { prependSystemContext, appendSystemContext } = limitSystemContext(next, pluginId, ctx);
     const toolRestrictions = [
       ...readHookToolsAllowRestrictions(acc?.toolsAllow),
-      ...readHookToolsAllowRestrictions(next.toolsAllow),
+      ...readHookToolsAllowRestrictions(next.toolsAllow, true),
     ];
     const toolsAllow =
       toolRestrictions.length === 0

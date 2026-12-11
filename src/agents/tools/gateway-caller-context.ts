@@ -33,7 +33,6 @@ import type { SessionControllerWatchdogAttempt } from "../../sessions/session-co
 // Ambient trusted caller context for model-mediated Gateway tool calls.
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
@@ -74,7 +73,7 @@ type GatewayToolCallerIdentity = {
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
-  sessionEventToolsAllow?: ToolGrant<readonly string[]>;
+  sessionEventToolsAllow?: readonly string[];
   /** The surface restates this caller session's own policy; follow-ups to that session skip it. */
   sessionEventToolsAllowSessionScoped?: true;
   /** The surface is a host-prepared capture, so it travels the producer-policy trust rule. */

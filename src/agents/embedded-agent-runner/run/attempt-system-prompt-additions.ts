@@ -6,7 +6,6 @@ import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasPairedCardRenderer } from "../../../infra/device-pairing.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
-import type { ToolGrant } from "../../../shared/tool-grant.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.js";
 import {
   readAdmittedRunOperatorAuthority,
@@ -38,7 +37,7 @@ export async function prepareAttemptSystemPromptAdditions(params: {
   sessionId: string;
   sessionKey?: string;
   storePath?: string;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   entry?: InternalSessionEntry;
   senderIsOwner?: boolean;
   admittedRunContext?: AdmittedRunContext;

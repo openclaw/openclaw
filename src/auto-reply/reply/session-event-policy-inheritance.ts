@@ -1,7 +1,7 @@
 import { intersectSessionPermissionModes } from "../../agents/session-permission-mode.js";
-import { intersectRuntimeToolGrants } from "../../agents/tool-policy-match.js";
+import { intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
+import { isExactToolAllowlist } from "../../agents/tool-policy-shared.js";
 import { intersectSessionToolOverrides } from "../../config/sessions/session-tool-overrides.js";
-import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 
 /** A delayed producer can retain restrictions, never replace current session authority. */
@@ -23,14 +23,14 @@ export function inheritSessionEventToolPolicy(
   identity: {
     agentId: string;
     sessionKey: string;
-    sessionEventToolsAllow?: ToolGrant<readonly string[]>;
+    sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
     sessionEventToolsAllowHostPrepared?: true;
   },
   owner?: {
     agentId: string;
     sessionKey: string;
-    sessionEventToolsAllow?: ToolGrant<readonly string[]>;
+    sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
     sessionEventToolsAllowHostPrepared?: true;
   },
@@ -38,14 +38,14 @@ export function inheritSessionEventToolPolicy(
   return {
     sessionEventToolsAllow:
       identity.sessionEventToolsAllow && owner?.sessionEventToolsAllow
-        ? isExactToolGrant(identity.sessionEventToolsAllow) ||
-          isExactToolGrant(owner.sessionEventToolsAllow)
-          ? intersectRuntimeToolGrants(
+        ? isExactToolAllowlist(identity.sessionEventToolsAllow) ||
+          isExactToolAllowlist(owner.sessionEventToolsAllow)
+          ? intersectSessionEventToolsAllow(
               identity.sessionEventToolsAllow,
               owner.sessionEventToolsAllow,
             )
           : identity.sessionEventToolsAllow.filter((name) =>
-              toolGrantNames(owner.sessionEventToolsAllow)!.includes(name),
+              owner.sessionEventToolsAllow!.includes(name),
             )
         : (identity.sessionEventToolsAllow ?? owner?.sessionEventToolsAllow),
     // A merged ceiling stays prepared only while every contributing surface was prepared.

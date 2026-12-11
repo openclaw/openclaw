@@ -29,7 +29,6 @@ import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-re
 import type { ChannelRouteRef } from "../../plugin-sdk/channel-route.js";
 import type { PluginJsonValue as SessionPluginJsonValue } from "../../plugins/host-hook-json.js";
 import type { SessionBoardFace } from "../../shared/session-types.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { SavedSkillPresentation } from "../../skills/library/authoring-presentation.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
@@ -468,7 +467,8 @@ type SessionEntryCore = SessionEntryProvenance &
       ownerLifecycleGeneration?: string;
       /** CLI backend whose native session must exist before media work detaches. */
       cliExecutionProvider?: string;
-      toolsAllow?: ToolGrant;
+      exactToolGrant?: import("../../shared/runtime-tool-allowlist.js").ExactToolGrant;
+      toolsAllow?: string[];
       toolsAllowIsDefault?: boolean;
       /** Exact server-stamped authority provenance copied from the owning cron job. */
       scheduledToolPolicy?: CronScheduledToolPolicy;

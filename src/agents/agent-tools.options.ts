@@ -175,4 +175,5 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
 export type PluginCodingToolsOptions = Omit<
   OpenClawCodingToolsOptions,
   "sessionReadScopeKey" | "onProgressCardPlanSaved" | "onWebSearchConfiguration"
->;
+> &
+  import("../shared/runtime-tool-allowlist.js").HarnessToolGrant;

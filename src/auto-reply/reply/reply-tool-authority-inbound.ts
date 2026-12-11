@@ -32,7 +32,6 @@ import type {
   ReplyToolAuthorityRequester,
 } from "../../sessions/session-controller.contracts.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import { internalSessionConversationId } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -383,7 +382,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
   sessionEntry?: Pick<SessionEntry, "permissionMode" | "spawnedBy" | "toolOverrides">;
   senderIsOwner: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   disableTools: boolean;
 }): ReplyToolAuthorityOverlay {
   const { ctx } = params;

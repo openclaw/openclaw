@@ -1,4 +1,3 @@
-import type { ToolGrant } from "../../../shared/tool-grant.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -14,7 +13,7 @@ import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan
  */
 export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
   tools: T[],
-  toolsAllow?: ToolGrant,
+  toolsAllow?: string[],
   options?: { toolMeta?: (tool: T) => { pluginId: string } | undefined },
 ): T[] {
   return applyEmbeddedAttemptToolsAllow(tools, toolsAllow, {

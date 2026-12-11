@@ -59,7 +59,6 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
@@ -150,7 +149,7 @@ type PrepareTriggerRuntime = (params: {
   runtimeConfig: OpenClawConfig;
   jobId: string;
   agentId?: string;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   callerOrigin?: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;

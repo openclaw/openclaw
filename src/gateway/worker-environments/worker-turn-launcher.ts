@@ -14,6 +14,7 @@ import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js"
 import { markDiagnosticRunProgress } from "../../logging/diagnostic-run-activity.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { harnessRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
@@ -94,14 +95,14 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
         assertCurrent,
       });
     },
-    async executeTurn(claim, inputTurn, runLocal, onAdmitted, assertRunCurrent) {
-      const sessionlessModelRun = inputTurn.modelRun === true && !claim.sessionKey?.trim();
-      if (!inputTurn.replyOperation && !sessionlessModelRun) {
+    async executeTurn(claim, publicTurn, runLocal, onAdmitted, assertRunCurrent) {
+      const sessionlessModelRun = publicTurn.modelRun === true && !claim.sessionKey?.trim();
+      if (!publicTurn.replyOperation && !sessionlessModelRun) {
         return await admitWorkerTurn(
           {
             placements: options.placements,
             claim,
-            turn: inputTurn,
+            turn: publicTurn,
             runLocal,
             onAdmitted,
             assertCurrent: assertRunCurrent,
@@ -109,6 +110,10 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           provider.executeTurn,
         );
       }
+      const inputTurn = {
+        ...publicTurn,
+        toolsAllow: harnessRuntimeToolList(publicTurn.toolsAllow, publicTurn.exactToolGrant),
+      };
       const previous = activeWorkerTurns.get(claim.sessionId);
       const reply = await workerTurnOwner.prepareWorkerTurnReplyDelivery(previous, inputTurn);
       // The reply can arrive before workspace and context-engine settlement finish.

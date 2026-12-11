@@ -17,7 +17,6 @@ import type { BundleMcpConfig, BundleMcpServerConfig } from "../../plugins/bundl
 import type { CliBackendConfig, CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import type { CliBundleMcpMode } from "../../plugins/types.js";
 import { mapNestedStrings } from "../../shared/map-nested-strings.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
@@ -367,7 +366,7 @@ export async function prepareCliBundleMcpConfig(params: {
     sessionId: string;
     sessionKey?: string;
     capabilityProfile: ResolvedConversationCapabilityProfile;
-    runtimeToolsAllow?: ToolGrant;
+    runtimeToolsAllow?: string[];
   };
 }): Promise<PreparedCliBundleMcpConfig> {
   const nativeWebSearchEnabled = resolveCliNativeWebSearchEnabled(params, {

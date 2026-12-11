@@ -8,12 +8,12 @@ import {
 import type { ResolvedConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "../agents/embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { exactToolAllowlistNames } from "../agents/tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 
 export type CronScriptMcpTools = {
   /** Settles once the named servers have connected and listed tools, or names each that failed. */
@@ -30,7 +30,7 @@ type AcquireCronScriptMcpToolsParams = {
   config: OpenClawConfig;
   workspaceDir: string;
   agentDir: string;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   capabilityProfile: ResolvedConversationCapabilityProfile;
   reservedToolNames: readonly string[];
   hookContext: HookContext;
@@ -47,7 +47,7 @@ type AcquireCronScriptMcpToolsParams = {
 export function acquireCronScriptMcpTools(
   params: AcquireCronScriptMcpToolsParams,
 ): CronScriptMcpTools | undefined {
-  const allowed = (toolGrantNames(params.toolsAllow) ?? []).map(normalizeToolPolicyName);
+  const allowed = exactToolAllowlistNames(params.toolsAllow ?? []).map(normalizeToolPolicyName);
   const explicitToolDenylist = params.capabilityProfile.policy.explicitToolDenylist;
   // Metadata only: no transport starts until acquisition below.
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({

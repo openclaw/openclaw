@@ -1,3 +1,4 @@
+import { harnessRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { runHostPreparedIsolatedCompletion } from "../host-prepared-isolated-completion.js";
@@ -92,7 +93,7 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
     runAttempt: async (params) => {
       const attempt = {
         ...(params as EmbeddedRunAttemptParams),
-        toolsAllow: params.exactToolGrant ?? params.toolsAllow,
+        toolsAllow: harnessRuntimeToolList(params.toolsAllow, params.exactToolGrant),
         supportsTurnScopedToolRestrictions: harnessSupportsTurnScopedToolRestrictions(harness),
       };
       // Isolated completions never need the full runner. Capture invocation state before loading it.

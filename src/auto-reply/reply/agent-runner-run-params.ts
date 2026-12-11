@@ -16,7 +16,6 @@ import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fall
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
@@ -198,7 +197,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     suppressNextUserMessagePersistence: params.suppressQueuedUserPersistenceForCandidate,
     onUserMessagePersisted: params.notifyUserMessagePersisted,
     prepareAssistantTranscriptMessage: turn.opts?.prepareAssistantTranscriptMessage,
-    toolsAllow: readToolGrant(turn.opts),
+    toolsAllow: turn.opts?.toolsAllow,
     disableTools: turn.opts?.disableTools,
     bootstrapContextMode: turn.opts?.bootstrapContextMode,
     bootstrapContextRunKind: params.bootstrapContextRunKind,
