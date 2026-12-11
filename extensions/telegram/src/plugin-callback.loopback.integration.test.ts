@@ -41,19 +41,24 @@ async function withApi(
   run: (apiRoot: string, requests: CapturedRequest[]) => Promise<void>,
 ): Promise<void> {
   const requests: CapturedRequest[] = [];
-  const server = createServer(async (request, response) => {
-    const method = (request.url ?? "/").split("/").at(-1) ?? "";
-    const payload = await readJsonBody(request);
-    requests.push({ method, payload });
-    if (
-      method === "editMessageText" ||
-      method === "sendMessage" ||
-      method === "answerCallbackQuery"
-    ) {
-      sendJson(response, method === "answerCallbackQuery" ? true : { message_id: 77, date: 0 });
-      return;
-    }
-    sendJson(response, true);
+  const server = createServer((request, response) => {
+    void readJsonBody(request)
+      .then((payload) => {
+        const method = (request.url ?? "/").split("/").at(-1) ?? "";
+        requests.push({ method, payload });
+        if (
+          method === "editMessageText" ||
+          method === "sendMessage" ||
+          method === "answerCallbackQuery"
+        ) {
+          sendJson(response, method === "answerCallbackQuery" ? true : { message_id: 77, date: 0 });
+          return;
+        }
+        sendJson(response, true);
+      })
+      .catch((error: unknown) => {
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
+      });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -104,10 +109,11 @@ async function pressPluginButton(apiRoot: string, edit: CallbackEdit = { text: "
   const handled = await handleTelegramInteractiveCallback({
     accountId: "default",
     callback,
-    ctx: { me: bot.botInfo, getFile: bot.api.getFile, update } as unknown as Pick<
-      TelegramContext,
-      "me" | "getFile" | "update"
-    >,
+    ctx: {
+      me: bot.botInfo,
+      getFile: bot.api.getFile.bind(bot.api),
+      update,
+    } as unknown as Pick<TelegramContext, "me" | "getFile" | "update">,
     callbackMessage: message,
     data: "proof:next",
     pluginCallbackData: "proof:next",
