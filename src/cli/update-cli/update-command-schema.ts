@@ -10,7 +10,6 @@ import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/co
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
-import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
@@ -37,7 +36,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { readServingInstallation } from "../../update/installation-identity.js";
+import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
@@ -214,14 +213,12 @@ export async function previewUpdateCommand(params: {
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const serving = preflight.releaseTag
-      ? await readServingInstallation(target.root, opts.run?.env)
+      ? await readGitPinInstallation(target.root, opts.run?.env)
       : null;
-    const currentVersion = serving?.version ?? run?.before?.version ?? target.currentVersion;
+    const currentVersion = serving
+      ? serving.version
+      : (run?.before?.version ?? target.currentVersion);
     const targetVersion = preflight.releaseVersion ?? target.targetVersion;
-    const pinnedVersionOrder =
-      preflight.releaseVersion && currentVersion
-        ? compareSemverStrings(currentVersion, preflight.releaseVersion)
-        : null;
     const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
@@ -248,9 +245,7 @@ export async function previewUpdateCommand(params: {
       targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
       downgradeRisk: preflight.releaseTag
-        ? pinnedVersionOrder === null
-          ? null
-          : pinnedVersionOrder > 0
+        ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
       actions,
       notes,
@@ -267,7 +262,9 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preview.currentVersion) {
+      if (preflight.releaseTag && !preview.currentVersion) {
+        defaultRuntime.log("  Current version: unknown");
+      } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
       }
       if (preview.targetVersion) {
@@ -275,7 +272,13 @@ export async function previewUpdateCommand(params: {
       } else if (preview.targetVersionReason) {
         defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
       }
-      if (preview.downgradeRisk) {
+      if (preview.downgradeRisk === null) {
+        defaultRuntime.log(
+          theme.warn(
+            "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
+          ),
+        );
+      } else if (preview.downgradeRisk) {
         defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
       }
 

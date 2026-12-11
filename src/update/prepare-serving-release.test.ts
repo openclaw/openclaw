@@ -21,6 +21,7 @@ import {
   isolateGitIdentity,
   writeFixtureFiles,
 } from "../infra/update-runner-git-candidate.test-support.js";
+import * as processExec from "../process/exec.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -567,39 +568,65 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it("refuses a pin that became a downgrade before preparation acquired the lock", async () => {
-    const fixture = await selectedRelease();
-    const next = path.join(fixture.prefix, "releases", "next", "openclaw");
-    await fixture.git("worktree", "add", "--detach", next, fixture.targetSha);
-    await switchLink(next);
-    const run = await createUpdateRunAsync({ trigger: "cli", before: { version: servingVersion } });
-    const saveChannel = vi.fn(async () => {});
-    const result = await prepareUpdate({
-      runId: run.runId,
-      runningRoot: fixture.checkout,
-      runningVersion: servingVersion,
-      channel: "dev",
-      sha: fixture.servingSha,
-      unconfirmedGitPin: { version: servingVersion, saveChannel },
-      node,
-    });
-    expect(result).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
-    expect(saveChannel).not.toHaveBeenCalled();
-    expect(await readTrial()).toBeNull();
-  });
+  it.each(["switched", "unreadable", "confirmed"])(
+    "decides Git pin consent after the locked tag lookup (%s)",
+    async (scenario) => {
+      const fixture = await selectedRelease();
+      const tag = `v${servingVersion}`;
+      await fixture.git("tag", tag, fixture.servingSha);
+      await fixture.git("push", "origin", `refs/tags/${tag}`);
+      const next = path.join(fixture.prefix, "releases", "next", "openclaw");
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const actual = processExec.runCommandWithTimeout;
+      if (scenario === "switched") {
+        await fixture.git("worktree", "add", "--detach", next, fixture.targetSha);
+      } else {
+        vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+          root: fixture.serving,
+          version: null,
+        });
+      }
+      const allocate = vi.spyOn(updateStore, "allocateStaging");
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (...args) => {
+        const result = await actual(...args);
+        if (args[0].includes("ls-remote")) {
+          expect(await readUpdateLock()).toMatchObject({ runId: run.runId });
+          if (scenario === "switched") {
+            await switchLink(next);
+          }
+        }
+        return result;
+      });
+      const result = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: fixture.checkout,
+        runningVersion: servingVersion,
+        channel: "dev",
+        requestedChannel: "dev",
+        gitPin: { tag, json: true, yes: scenario === "confirmed" },
+        node,
+      });
+      if (scenario === "confirmed") {
+        expect(result).toMatchObject({
+          status: "pending",
+          record: { target: { sha: fixture.servingSha } },
+        });
+        return;
+      }
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: "downgrade-confirmation-required",
+        record: { status: "skipped" },
+      });
+      expect(allocate).not.toHaveBeenCalled();
+      expect(await readTrial()).toBeNull();
+    },
+  );
 
-  it.each(["serving", "updater", "checkout", "first conversion"] as const)(
+  it.each(["serving", "updater", "checkout"] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {
       const fixture = await selectedRelease();
-      if (invoker === "first conversion") {
-        await fs.unlink(path.join(fixture.prefix, "openclaw"));
-        vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue({
-          root: fixture.serving,
-          version: servingVersion,
-          buildId: "serving-build",
-        });
-      }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
       if (invoker === "checkout") {
@@ -627,7 +654,7 @@ describe("preparing the selected Git release", () => {
 
       const result = await prepareUpdate({
         runId: run.runId,
-        runningRoot: invoker === "first conversion" ? fixture.updater : fixture[invoker],
+        runningRoot: fixture[invoker],
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
@@ -641,7 +668,7 @@ describe("preparing the selected Git release", () => {
       expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fixture.serving);
       expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
         version: servingVersion,
-        sha: invoker === "first conversion" ? null : fixture.servingSha,
+        sha: fixture.servingSha,
         buildId: "serving-build",
       });
       expect(await fs.readFile(fixture.packagePath)).toEqual(ownerContents);

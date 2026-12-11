@@ -8,7 +8,6 @@ import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
-import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -60,8 +59,12 @@ export function resolveGitReleaseTag({
   const input = tag.trim();
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
   if (!version) {
-    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(input) || isFullGitObjectId(input);
-    const namedAlias = !versionLike && /^[\w.!~*'()-]+$/u.test(input) && validRange(input) === null;
+    const revision =
+      /^[a-f\d]{4,64}$/iu.test(input) ||
+      /~\d*(?:[~^:]|$)|\.\.|^(?:HEAD|[A-Z_]+_HEAD|AUTO_MERGE)$/u.test(input);
+    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(input);
+    const namedAlias =
+      !revision && !versionLike && /^[\w.!~*'()-]+$/u.test(input) && validRange(input) === null;
     const packageSpec =
       !canResolveRegistryVersionForPackageTarget(input) &&
       (!input.includes("#") || /^[^#]*[:/]/u.test(input));

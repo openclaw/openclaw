@@ -3,7 +3,6 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { git, gitIdentity } from "../agents/worktrees/git-fixture.test-support.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
@@ -80,10 +79,11 @@ vi.mock("../cli/update-cli/shared.js", async (importOriginal) => ({
 }));
 vi.mock("./target.js", async (importOriginal) => ({
   ...(await importOriginal<typeof TargetModule>()),
-  resolveTarget: async ({ kind, checkout }: Parameters<typeof TargetModule.resolveTarget>[0]) =>
-    kind === "git"
-      ? { kind, checkout, sha: "a".repeat(40), version: packageTarget.version }
-      : { kind, spec: `openclaw@${packageTarget.version}`, version: packageTarget.version },
+  resolveTarget: async () => ({
+    kind: "package",
+    spec: `openclaw@${packageTarget.version}`,
+    version: packageTarget.version,
+  }),
 }));
 vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-install-status.js")>()),
@@ -885,62 +885,27 @@ it("restarts the local Gateway after preparing an explicit package tag and follo
 });
 
 it.each([
-  { kind: "package", yes: false, decision: "confirmation-required", code: 1 },
-  { kind: "package", yes: false, decision: "cancelled", code: 0 },
-  { kind: "package", yes: true, decision: "confirmed", code: 0 },
-  {
-    kind: "git",
-    yes: false,
-    decision: "confirmation-required",
-    code: 1,
-    servingVersion: "2026.12.2",
-  },
-  { kind: "git", yes: false, decision: "confirmed", code: 0 },
+  { yes: false, decision: "confirmation-required", code: 1 },
+  { yes: false, decision: "cancelled", code: 0 },
+  { yes: true, decision: "confirmed", code: 0 },
 ] as const)(
-  "requires $kind downgrade consent before admission (yes=$yes, decision=$decision)",
-  async (entry) => {
-    const { kind, yes, decision, code } = entry;
-    install.kind = kind;
-    if ("servingVersion" in entry) {
-      const serving = path.join(resolvePrefix(), "releases", "serving", "openclaw");
-      await fs.writeFile(
-        path.join(root, "package.json"),
-        JSON.stringify({ name: "openclaw", version: VERSION }),
-      );
-      await git(root, "add", "package.json");
-      await git(root, ...gitIdentity, "commit", "--quiet", "-m", "release");
-      await git(root, "worktree", "add", "--quiet", "--detach", serving);
-      await fs.writeFile(
-        path.join(serving, "package.json"),
-        JSON.stringify({ name: "openclaw", version: entry.servingVersion }),
-      );
-      await switchLink(serving);
-    } else {
-      packageTarget.version = "2000.1.1";
-    }
+  "requires downgrade consent before admission (yes=$yes, decision=$decision)",
+  async ({ yes, decision, code }) => {
+    install.kind = "package";
+    packageTarget.version = "2000.1.1";
     confirmDowngrade.mockResolvedValueOnce(decision);
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     await runReleaseUpdateCli({
       json: true,
       restart: false,
-      runningRoot: root,
-      ...(kind === "git" ? { channel: "dev", tag: "v2099.1.1" } : { channel: "beta" }),
+      runningRoot: "/tmp/openclaw-package",
+      channel: "beta",
       yes,
     });
     expect(process.exitCode).toBe(code);
-    if (!yes) {
-      expect(confirmDowngrade).toHaveBeenCalledWith(
-        expect.objectContaining({
-          currentVersion: "servingVersion" in entry ? entry.servingVersion : VERSION,
-          targetVersion: packageTarget.version,
-        }),
-      );
-    }
     if (yes) {
       expect(confirmDowngrade).not.toHaveBeenCalled();
       expect(prepared).toHaveLength(1);
-    } else if (decision === "confirmed") {
-      expect(prepared).toMatchObject([{ sha: "a".repeat(40) }]);
     } else {
       expect(createRun).not.toHaveBeenCalled();
       expect(mutateConfig).not.toHaveBeenCalled();
@@ -952,6 +917,19 @@ it.each([
     }
   },
 );
+
+it("hands a Git pin to preparation before writing the requested channel", async () => {
+  const gitTag = "v2026.12.8";
+  await runReleaseUpdateCli({
+    json: true,
+    restart: false,
+    runningRoot: root,
+    gitTag,
+    channel: "dev",
+  });
+  expect(prepared).toMatchObject([{ gitPin: { tag: gitTag } }]);
+  expect(mutateConfig).not.toHaveBeenCalled();
+});
 
 it("prepares locally when the local Gateway has no usable credentials", async () => {
   missingCredentials.enabled = true;

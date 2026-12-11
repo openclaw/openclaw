@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { git, gitIdentity } from "../../agents/worktrees/git-fixture.test-support.js";
+import { git } from "../../agents/worktrees/git-fixture.test-support.js";
 import type * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
@@ -9,7 +9,10 @@ import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import type * as ReleaseCliModule from "../../update/cli.js";
-import { checkUpdateInstallationSlot } from "../../update/installation-identity.js";
+import {
+  checkUpdateInstallationSlot,
+  readGitPinInstallation,
+} from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
 import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
 import type * as SharedModule from "./shared.js";
@@ -279,7 +282,7 @@ it.each([
 ])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {
   facts.kind = "git";
   await updateCommand({ ...options(), tag });
-  expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: expected }));
+  expect(release).toHaveBeenCalledWith(expect.objectContaining({ gitTag: expected }));
 });
 
 it.each([
@@ -292,6 +295,9 @@ it.each([
   "~2026.12.7",
   "refs/tags/v2026.12.7",
   "abcdef0123456789abcdef0123456789abcdef01",
+  "b63f2a870855",
+  "HEAD~1",
+  "main..stable",
 ])("rejects malformed Git release %s before updating the channel", async (tag) => {
   facts.kind = "git";
   await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
@@ -316,37 +322,20 @@ it.each(["service", "foreground"])(
   },
 );
 
-it("reads the live Git worktree's version before launcher conversion", async () => {
+it("reads the live Git worktree's version only for pins and preserves an unreadable result", async () => {
   await git(facts.root, "init", "--quiet");
-  await git(facts.root, "add", ".");
-  await git(facts.root, ...gitIdentity, "commit", "--quiet", "-m", "release");
   facts.gateway = false;
-  facts.liveRoot = path.join(home.home, "serving");
-  await git(facts.root, "worktree", "add", "--quiet", "--detach", facts.liveRoot);
+  facts.liveRoot = facts.root;
   await fs.writeFile(
-    path.join(facts.liveRoot, "package.json"),
-    JSON.stringify({ name: "openclaw", version: "2026.12.9" }),
-  );
-  await fs.mkdir(path.join(facts.liveRoot, "dist"), { recursive: true });
-  await fs.writeFile(
-    path.join(facts.liveRoot, "dist/build-info.json"),
+    path.join(facts.root, "dist/build-info.json"),
     JSON.stringify({ version: "2026.12.10" }),
   );
-  const probe = vi.spyOn(gatewayProbe, "confirmGatewayReachable").mockResolvedValue({
-    reachable: true,
-    gatewayVersion: "2026.12.11",
-    gatewayBuildId: "live",
-    activatedPluginErrors: [],
-    unavailablePlugins: [],
-    channelProbeErrors: [],
-  });
-  await expect(checkUpdateInstallationSlot(facts.root)).resolves.toMatchObject({
-    version: "2026.12.11",
-  });
-  probe.mockRejectedValueOnce(new Error("Gateway unavailable"));
-  await expect(checkUpdateInstallationSlot(facts.root)).resolves.toMatchObject({
-    version: "2026.12.10",
-  });
+  const probe = vi
+    .spyOn(gatewayProbe, "confirmGatewayReachable")
+    .mockRejectedValue(new Error("Gateway unavailable"));
+  await checkUpdateInstallationSlot(facts.root);
+  expect(probe).not.toHaveBeenCalled();
+  await expect(readGitPinInstallation(facts.root)).resolves.toMatchObject({ version: null });
 });
 
 it.each(["missing", "existing"])(

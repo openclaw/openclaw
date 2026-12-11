@@ -1239,11 +1239,12 @@ version-like selector or a missing tag stops the update. Ordinary package aliase
 such as `latest` keep the Git channel selection. Use either `--tag` or `--sha`
 to pin a Git update.
 
-For a pinned Git release, `--dry-run` compares the tagged commit's version with
-the release selected for the Gateway, even when you run the command from another
-worktree. If the tagged manifest is unavailable locally, JSON reports an unknown
-downgrade risk (`null`). Installing an older version requires confirmation or `--yes`. During
-preparation, the updater also checks that the commit supports release updates.
+For a pinned Git release, `--dry-run` compares the tagged manifest with the
+serving Gateway, including from another worktree. If the Gateway is live but
+its version cannot be read, or the tagged manifest is unavailable, JSON
+reports `downgradeRisk: null`. Installing an older release or one whose risk
+is unknown requires confirmation or `--yes`. Git revision expressions and short
+commit IDs are rejected by `--tag`. Use a full commit ID with `--sha`.
 
 `--tag` applies to one update. The saved `update.channel` continues to govern
 later foreground and automatic updates. Use `--channel` to change that policy.

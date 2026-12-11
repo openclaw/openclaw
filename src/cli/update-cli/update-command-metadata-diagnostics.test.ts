@@ -13,10 +13,11 @@ import * as exec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
-import { resolvePrefix, switchLink } from "../../update/store.js";
+import * as installationIdentity from "../../update/installation-identity.js";
 import { expectGitMetadataPreview } from "../update-cli-invocation.test-support.js";
 import * as shared from "./shared.js";
 import { installFreshUpdateFixture, targetMetadata } from "./update-command-fresh.test-support.js";
+import * as gitTarget from "./update-command-git.js";
 import * as packageUpdate from "./update-command-package.js";
 import * as commandRun from "./update-command-run.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
@@ -364,40 +365,24 @@ it("previews unreadable Git target metadata with its reason and next step", asyn
   expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
 });
 
-it("previews the pinned Git manifest against the serving worktree", async () => {
-  const git = (...args: string[]) =>
-    execFileSync("git", [
-      "-C",
-      fixture.root,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      ...args,
-    ]);
-  git("init", "--quiet", "--initial-branch=main");
-  git("add", "package.json");
-  git("commit", "--quiet", "-m", "release");
-  git("tag", "v2026.8.2");
-  git("remote", "add", "origin", fixture.root);
-  const serving = path.join(resolvePrefix(), "releases", "serving", "openclaw");
-  git("worktree", "add", "--quiet", "--detach", serving);
-  fs.writeFileSync(
-    path.join(serving, "package.json"),
-    JSON.stringify({ name: "openclaw", version: "2026.10.1" }),
-  );
-  await switchLink(serving);
-  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
-  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
-  await updateCommand({ dryRun: true, json: true, tag: "v2026.8.2" });
-  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-    currentVersion: "2026.10.1",
-    targetVersion: "2026.9.3",
-    downgradeRisk: true,
-  });
-  await updateCommand({ dryRun: true, json: true, tag: "v2026.8.3" });
-  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-    targetVersion: null,
-    downgradeRisk: null,
-  });
-});
+it.each([
+  { currentVersion: "2026.10.1", targetVersion: "2026.9.3", downgradeRisk: true },
+  { currentVersion: null, targetVersion: "2026.9.3", downgradeRisk: null },
+  { currentVersion: "2026.10.1", targetVersion: null, downgradeRisk: null },
+])(
+  "previews the pinned Git manifest against the serving version: $currentVersion → $targetVersion",
+  async (expected) => {
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+    vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+    vi.spyOn(gitTarget, "inspectGitDryRunTargetSchemaVersions").mockResolvedValue({
+      version: expected.targetVersion ?? undefined,
+    });
+    vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+      root: fixture.root,
+      version: expected.currentVersion,
+    });
+    await updateCommand({ dryRun: true, json: true, tag: "v2026.8.2" });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
+  },
+);

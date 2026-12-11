@@ -63,7 +63,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     const restartMethod = options.restartMethod ?? "update.run";
     const { home, root, localRun, useWireGateway } = context();
     useWireGateway.enabled = true;
-    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue(undefined);
+    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue();
     const tag = restartMethod === "gateway.restart.request" ? VERSION : undefined;
     const updateOptions = { json: true, restart: true, runningRoot: root, tag, yes: true };
     if (tag) {

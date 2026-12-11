@@ -8,7 +8,7 @@ import {
   capturePackageReleaseSlot,
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
-import { readBuiltRuntimeCommit, readServingBuildVersion } from "../infra/update-git-runtime.js";
+import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -17,7 +17,6 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import {
   resolveUpdateInstallationIdentity,
-  type ServingInstallation,
   updateInstallationMismatch,
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
@@ -49,7 +48,6 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
 export async function captureServingRelease(params: {
   runningRoot: string;
   runningVersion: string;
-  installation?: ServingInstallation;
   prefix: string;
   trial: Trial | null;
   env: NodeJS.ProcessEnv;
@@ -81,16 +79,11 @@ export async function captureServingRelease(params: {
         "The release trial has no valid selected release. Repair its selection before updating.",
       );
     }
-    const invokingRoot = await fs.realpath(params.runningRoot);
-    const root = params.installation ? await fs.realpath(params.installation.root) : invokingRoot;
     return {
-      root,
-      version: params.installation?.version ?? params.runningVersion,
-      sha: root === invokingRoot ? resolveLoadedCommitHash() : null,
-      schemas:
-        root === invokingRoot
-          ? { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION }
-          : await readSchemas(root),
+      root: await fs.realpath(params.runningRoot),
+      version: params.runningVersion,
+      sha: resolveLoadedCommitHash(),
+      schemas: { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
     };
   }
   const capture = await capturePackageReleaseSlot(slot);
@@ -119,9 +112,7 @@ export async function captureServingRelease(params: {
   }
   return {
     root: capture.release.path,
-    version:
-      (params.installation && (await readServingBuildVersion(capture.release.path))) ??
-      capture.release.version,
+    version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
     selection: { slot, capture },

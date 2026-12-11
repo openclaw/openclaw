@@ -12,6 +12,7 @@ import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js"
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
@@ -29,8 +30,6 @@ import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { VERSION } from "../version.js";
 import { resolvePrefix } from "./store.js";
-
-export type ServingInstallation = { root: string; version: string | null; buildId?: string };
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
@@ -161,7 +160,7 @@ async function sameUpdateStateDirectory(left: string, right: string): Promise<bo
 export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
-) {
+): Promise<void> {
   const currentDatabasePath = resolveManagedUpdateLeaseDatabasePath();
   const key = resolveUpdateInstallRoot(root);
   for (const databasePath of [
@@ -197,15 +196,13 @@ export async function checkUpdateInstallationSlot(
       );
     }
   }
-  return await readServingInstallation(root, env);
+  await inspectInstallationOwner(root, env);
 }
 
-export async function readServingInstallation(
-  root: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<ServingInstallation | undefined> {
+async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
+  const prefix = resolvePrefix(env);
   const target = await fs
-    .realpath(servingGitReleaseSlot(resolvePrefix(env)))
+    .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
     .catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -213,9 +210,7 @@ export async function readServingInstallation(
       return undefined;
     });
   const installedRoots: string[] = [];
-  let livePort: number | undefined;
-  let liveVersion: string | null = null;
-  let liveBuildId: string | undefined;
+  let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
     installedRoots.push(target);
   } else {
@@ -231,17 +226,14 @@ export async function readServingInstallation(
     ) {
       installedRoots.push(layout.packageRootReal);
     }
-    const owner = await readActiveGatewayLockIdentity({
+  }
+  if (!target || forPin) {
+    owner = await readActiveGatewayLockIdentity({
       env,
       requireInspection: true,
       timeoutMs: 10_000,
     });
     if (owner) {
-      if (owner.pid === process.pid) {
-        liveVersion = VERSION;
-      } else {
-        livePort = owner.port;
-      }
       const argv =
         owner.pid === process.pid
           ? process.argv
@@ -268,24 +260,36 @@ export async function readServingInstallation(
       throw new Error(mismatch);
     }
   }
-  if (!("gitCommonDir" in checkout)) {
+  return { root: servingRoot, owner };
+}
+
+export function gitPinDowngradeRisk(
+  current: string | null | undefined,
+  target: string | null | undefined,
+) {
+  const order = current && target ? compareSemverStrings(current, target) : null;
+  return order === null ? null : order > 0;
+}
+
+export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEnv = process.env) {
+  const installation = await inspectInstallationOwner(root, env, true);
+  if (!installation) {
     return undefined;
   }
-  if (livePort) {
-    const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
-    const hello = await confirmGatewayReachable({
-      port: livePort,
-      env,
-      allowHttpVerification: false,
-    }).catch(ignoreNonCleanupCommandError);
-    liveVersion = hello?.gatewayVersion ?? null;
-    liveBuildId = hello?.gatewayBuildId ?? undefined;
+  const { owner } = installation;
+  if (!owner) {
+    return { root: installation.root, version: await readServingBuildVersion(installation.root) };
   }
-  return {
-    root: servingRoot,
-    version: liveVersion ?? (await readServingBuildVersion(servingRoot)),
-    buildId: liveBuildId,
-  };
+  if (owner.pid === process.pid) {
+    return { root: installation.root, version: VERSION };
+  }
+  const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
+  const hello = owner.port
+    ? await confirmGatewayReachable({ port: owner.port, env, allowHttpVerification: false }).catch(
+        ignoreNonCleanupCommandError,
+      )
+    : undefined;
+  return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */
