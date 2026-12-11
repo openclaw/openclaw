@@ -10,14 +10,14 @@ it("tabs past inline failures and reaches only the admitted recovery in the card
   const view = render(() => (
     <>
       <button type="button">Before</button>
-      <ChatRunFailureNotice curatedTitle="The session ended before the reply was saved." />
       <ChatRunFailureNotice
-        presentation={{
-          title: "The reply stopped.",
-          details: "Synthetic diagnostic that must not be mounted",
-          recoveries: ["retry"],
-        }}
-        onRetry={onRetry}
+        title="The session ended before the reply was saved."
+        actions={[{ id: "retry", run: onRetry }]}
+      />
+      <ChatRunFailureNotice
+        title="The reply stopped."
+        description="Your earlier reply is still here."
+        actions={[{ id: "retry", run: onRetry }]}
       />
       <button type="button">After</button>
     </>

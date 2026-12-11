@@ -7,7 +7,11 @@ import {
   formatProviderCyberPolicyText,
 } from "./assistant-error-format.js";
 import { resolveProviderFailure, resolveProviderFailureNotice } from "./provider-failure-notice.js";
-import { formatRunFailurePresentationText, type RunFailureRecovery } from "./run-failure-notice.js";
+import {
+  formatRunFailurePresentationText,
+  type RunFailurePresentation,
+  type RunFailureRecovery,
+} from "./run-failure-notice.js";
 
 type FailoverReason = (typeof FAILOVER_REASONS)[number];
 /** The existing wire fields distinguish an inline sentence from a card. Only cards have actions. */
@@ -23,6 +27,19 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
+
+export const HARNESS_UPDATE_PRESENTATION = {
+  title: "Harness update required",
+  description:
+    "This model needs a newer version of the harness. Start a new session for help updating it.",
+  recoveries: ["start_new_session"],
+} satisfies RunFailurePresentation;
+
+export function describeRunFailureRecovery(presentation: RunFailurePresentation | undefined) {
+  return (
+    presentation?.description || "An unexpected error stopped the reply before it was complete."
+  );
+}
 
 const SIGN_IN_GUIDANCE =
   "Sign in again under Models in the OpenClaw app or run `openclaw configure`.";

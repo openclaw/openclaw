@@ -1,11 +1,19 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { createMemo, createSignal } from "solid-js";
-import { readProviderRunFailurePresentation } from "../../../../../src/shared/provider-run-failure-presentation.js";
-import { HARNESS_UPDATE_REQUIRED_CODE } from "../../../../../src/shared/run-failure-notice.js";
-import { getLocale } from "../../../lib/reactive/i18n.ts";
+import {
+  describeRunFailureRecovery,
+  HARNESS_UPDATE_PRESENTATION,
+  readProviderRunFailurePresentation,
+} from "../../../../../src/shared/provider-run-failure-presentation.js";
+import {
+  HARNESS_UPDATE_REQUIRED_CODE,
+  type RunFailureRecovery,
+} from "../../../../../src/shared/run-failure-notice.js";
+import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
+import { getLocale, t } from "../../../lib/reactive/i18n.ts";
 import { createInterval } from "../../../lib/reactive/timers.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
-import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
+import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
 
 export { readModelProviderSettingsLink } from "../../model-providers/settings-link.ts";
 export {
@@ -42,7 +50,13 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   const resolvedPresentation = createMemo(() => {
     resetTick();
     const { cause, presentation, summaryAsTitle } = failure();
-    if (!cause || cause.code === HARNESS_UPDATE_REQUIRED_CODE) {
+    if (cause?.code === HARNESS_UPDATE_REQUIRED_CODE) {
+      return (
+        presentation ??
+        (activeRecovery()?.onStartNewSession ? HARNESS_UPDATE_PRESENTATION : undefined)
+      );
+    }
+    if (!cause) {
       return presentation;
     }
     const catalog = props.modelCatalog;
@@ -97,7 +111,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     resetTick();
     const recovery = activeRecovery();
     if (!recovery) {
-      return undefined;
+      return [];
     }
     // Bind the displayed failure: an open confirmation must not retarget a newer run.
     const notice = failure();
@@ -106,25 +120,67 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       notice.cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? notice.summary : undefined;
     const providerModelRecovery =
       notice.cause?.failoverReason === "rate_limit" || notice.cause?.failoverReason === "billing";
-    return {
-      onRetry:
+    const presentation = resolvedPresentation();
+    const requested: readonly RunFailureRecovery[] = presentation
+      ? (presentation.recoveries ?? [])
+      : ["retry"];
+    const handler = {
+      retry:
         !providerModelRecovery && recovery.onRetryRun && (props.item.repeatCount ?? 1) === 1
           ? () => activeRecovery()?.onRetryRun?.(initialRunId)
           : undefined,
-      onContinue: providerModelRecovery ? recovery.providerFailureContinue?.(notice) : undefined,
-      onChooseModel:
-        (providerModelRecovery || resolvedPresentation()?.recoveries?.includes("choose_model")) &&
+      continue: providerModelRecovery ? recovery.providerFailureContinue?.(notice) : undefined,
+      choose_model:
+        (providerModelRecovery || requested.includes("choose_model")) &&
         recovery.onChooseRunFailureModel
           ? () => activeRecovery()?.onChooseRunFailureModel?.(initialRunId)
           : undefined,
-      onStartNewSession: recovery.onStartNewSession
+      start_new_session: recovery.onStartNewSession
         ? () => activeRecovery()?.onStartNewSession?.(initialRunId, initialUpdateSummary)
         : undefined,
-      onRefresh: recovery.onRefreshRunFailure
+      refresh: recovery.onRefreshRunFailure
         ? () => activeRecovery()?.onRefreshRunFailure?.(initialRunId)
         : undefined,
     };
+    const actions: ChatRunFailureAction[] = [];
+    const add = (id: keyof typeof handler) => {
+      const run = handler[id];
+      if (run) {
+        actions.push({ id, run });
+      }
+    };
+    add("choose_model");
+    add("continue");
+    const chatAction = requested.find(
+      (id) => id !== "open_models" && id !== "choose_model" && Boolean(handler[id]),
+    );
+    if (chatAction && chatAction !== "open_models") {
+      add(chatAction);
+    }
+    const link = requested.includes("open_models") ? modelsLink() : undefined;
+    if (link) {
+      actions.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
+    }
+    return actions;
   });
+  const title = () => {
+    const presentation = resolvedPresentation();
+    if (presentation) {
+      return presentation.title;
+    }
+    const { summaryAsTitle, summary } = failure();
+    const curated = summaryAsTitle
+      ? formatWebUiIconErrorText(summary).trim().split(/\r?\n/u, 1)[0]
+      : undefined;
+    return curated && curated.length <= 240 ? curated : t("chat.recovery.failedTitle");
+  };
+  const description = () => {
+    if (props.recovery && !activeRecovery()) {
+      return undefined;
+    }
+    const presentation = resolvedPresentation();
+    return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
+  };
   return (
     <div
       class="chat-group assistant chat-run-failure-row"
@@ -133,22 +189,10 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       data-run-failure={failure().runId}
     >
       <ChatRunFailureNotice
-        historical={Boolean(props.recovery) && !activeRecovery()}
         feedback={feedback()}
-        curatedTitle={failure().summaryAsTitle ? failure().summary : undefined}
-        cause={failure().cause}
-        presentation={resolvedPresentation()}
-        providerPresentation={props.modelCatalog?.find(
-          (model) => model.provider === failure().cause?.provider,
-        )}
-        onRetry={actions()?.onRetry}
-        onContinue={actions()?.onContinue}
-        onChooseModel={actions()?.onChooseModel}
-        onStartNewSession={actions()?.onStartNewSession}
-        modelsLink={
-          resolvedPresentation()?.recoveries?.includes("open_models") ? modelsLink() : undefined
-        }
-        onRefresh={actions()?.onRefresh}
+        title={title()}
+        description={description()}
+        actions={actions()}
       />
     </div>
   );

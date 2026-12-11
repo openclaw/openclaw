@@ -203,7 +203,7 @@ it("preserves a curated legacy title without rendering its diagnostic tail", () 
   expect(query(disclosureTarget)).toBeNull();
 });
 
-it("replaces the canonical failed run row with a title and only admitted actions", async () => {
+it("describes an unclassified failed reply and offers only admitted actions", async () => {
   const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const message = {
     role: "custom",
@@ -219,7 +219,10 @@ it("replaces the canonical failed run row with a title and only admitted actions
   }
   const onRetry = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
-  expect(container.textContent).toContain("Couldn’t finish this reply");
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("description")?.textContent).toBe(
+    "An unexpected error stopped the reply before it was complete.",
+  );
   expect(container.textContent).not.toContain("⚠");
   expect(query(disclosureTarget)).toBeNull();
   expect(container.textContent).not.toContain("The AI service needs a short break");
@@ -299,6 +302,9 @@ it("shows only the structured title when no recovery can run", () => {
   expect(container.textContent).not.toContain("Legacy provider text");
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: vi.fn() });
   expect(query(".chat-run-failure--card")).not.toBeNull();
+  expect(part("description")?.textContent).toBe(
+    "An unexpected error stopped the reply before it was complete.",
+  );
   expect(part("actions")?.textContent).toBe("Try again");
 });
 
@@ -493,7 +499,7 @@ it("renders structured descriptions and only runnable, native actions", () => {
   expect(part("actions")).toBeNull();
   expect(query(".chat-run-failure--card")).toBeNull();
   expect(part("title")?.textContent).toBe("The AI service stopped.");
-  expect(part("description")?.textContent).toBe("Your earlier reply is still here.");
+  expect(part("description")).toBeNull();
   const onStartNewSession = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onStartNewSession });
   expect(part("action")?.textContent).toBe("Start a new session");
@@ -560,6 +566,9 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
   expect(start()).toBeUndefined();
   drawNotice(updateItem, recovery);
   expect(start()?.classList.contains("chat-run-failure__action")).toBe(true);
+  expect(part("description")?.textContent).toBe(
+    "This model needs a newer version of the harness. Start a new session for help updating it.",
+  );
   expect(container.querySelectorAll(".chat-run-failure__action")).toHaveLength(1);
   start()?.click();
   await waitForSolid(() => expect(open).toHaveBeenCalledExactlyOnceWith("agent:cx:update-session"));

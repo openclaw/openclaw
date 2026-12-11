@@ -2,7 +2,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
-import { readProviderRunFailurePresentation } from "../shared/provider-run-failure-presentation.js";
+import {
+  HARNESS_UPDATE_PRESENTATION,
+  readProviderRunFailurePresentation,
+} from "../shared/provider-run-failure-presentation.js";
 import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
@@ -35,12 +38,7 @@ export function projectSessionRunFailurePresentation(params: {
   const harnessUpdate =
     (observation?.providerErrorCode ?? observation?.code) === HARNESS_UPDATE_REQUIRED_CODE;
   if (harnessUpdate) {
-    return {
-      title: "Harness update required",
-      description:
-        "This model needs a newer version of the harness. Start a new session for help updating it.",
-      recoveries: ["start_new_session"],
-    };
+    return HARNESS_UPDATE_PRESENTATION;
   }
   if (
     params.summary &&
