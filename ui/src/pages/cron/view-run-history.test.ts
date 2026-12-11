@@ -292,4 +292,28 @@ describe("cron view run history", () => {
     expect(facts.textContent).not.toContain("abcdefghijkl");
     expect(facts.querySelector("img")).toBeNull();
   });
+
+  it("shows how long a run in progress has taken and the model it pins", async () => {
+    const now = Date.UTC(2026, 11, 11, 7, 5);
+    vi.useFakeTimers({ now });
+    try {
+      const container = await renderView(
+        {
+          editingJob: createCronViewJob("job-1", {
+            payload: { kind: "agentTurn", message: "review", model: "openai/gpt-5.5" },
+            state: { runningAtMs: now - 5 * 60_000 },
+          }),
+          runsState: "ready",
+        },
+        "job",
+      );
+      const running = getElement(container, ".cron-run-entry--running", HTMLElement);
+      expect(entryText(running, "facts")).toBe("5m · openai/gpt-5.5");
+      // The elapsed time keeps advancing while the run stays in progress.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(entryText(running, "facts")).toBe("6m · openai/gpt-5.5");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

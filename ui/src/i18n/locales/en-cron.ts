@@ -112,6 +112,8 @@ const enCron = {
     },
     attention: {
       title: "Last run failed",
+      previousRunFailed: "Previous run failed",
+      previousRunResult: "Previous run: {result}",
       autoDisabledTitle: "Automatically stopped",
       causeUnknown:
         "No failure details were recorded. Review the run history for available evidence.",
