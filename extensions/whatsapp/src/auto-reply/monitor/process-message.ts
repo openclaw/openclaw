@@ -370,13 +370,13 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  if (turnAdmission.kind === "dispatch" && visibleRows?.length) {
+  if (turnAdmission.kind === "dispatch" && visibleGroupHistory?.length) {
     bindGroupHistoryRows(
       params.groupHistories,
       params.groupHistoryKey,
       historyVisibility.authDir,
       inbound.message.inboundHistory ?? [],
-      visibleRows.map(({ entry }) => entry),
+      visibleGroupHistory,
     );
   }
   const transport = buildWhatsAppInboundTransportContext(params.msg);
