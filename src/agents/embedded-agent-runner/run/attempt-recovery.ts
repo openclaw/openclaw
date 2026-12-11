@@ -299,6 +299,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   // A tool-free retry has no new settlement evidence. It neither erases a
   // proven batch nor makes an earlier unproven effect safe to hand off.
+  input.contextRecoveryState.includeToolFailureInstruction ||= Boolean(attempt.lastToolError);
   const settledRunTools = input.contextRecoveryState.observeToolSettlement(
     currentAttemptReplaySafe && attempt.itemLifecycle.startedCount === 0
       ? undefined
@@ -501,7 +502,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
-      includeToolFailureInstruction: Boolean(attempt.lastToolError),
+      includeToolFailureInstruction: input.contextRecoveryState.includeToolFailureInstruction,
     });
     await emitRetryStatus({
       attempt: 1,
@@ -590,7 +591,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
-      includeToolFailureInstruction: Boolean(attempt.lastToolError),
+      includeToolFailureInstruction: input.contextRecoveryState.includeToolFailureInstruction,
       // Native snapshots contain only this attempt; embedded retries reload their full transcript.
       // Accumulating embedded snapshots retains another history on every provider rejection.
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
@@ -699,7 +700,12 @@ export async function recoverEmbeddedRunAttempt(input: {
       recordRecoveryDecision("rejected", "replay_unsafe");
       return { action: "proceed" };
     }
-    const continuation = { unsettledTail: !rejectedWithoutOutput };
+    const continuation = {
+      unsettledTail: !rejectedWithoutOutput,
+      ...(input.contextRecoveryState.includeToolFailureInstruction
+        ? { includeToolFailureInstruction: true }
+        : {}),
+    };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
     }

@@ -26,7 +26,7 @@ type ActivePrompt = {
   override?: string;
   persisted: boolean;
   internal: boolean;
-  replayCurrentTranscript?: true;
+  replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
   resumeAfterEngineCompaction?: true;
 };
 
@@ -205,7 +205,9 @@ export async function createEmbeddedRunSessionPromptState(input: {
   // whose tail is not a request to resend, continues through the hidden prompt.
   const continueTranscript = (unsettledTail: boolean, includeToolFailureInstruction?: boolean) => {
     if (!unsettledTail && canReplayCurrentUserTurn()) {
-      activePrompt.replayCurrentTranscript = true;
+      activePrompt.replayCurrentTranscript = includeToolFailureInstruction
+        ? "with_tool_failure_instruction"
+        : true;
       return;
     }
     activateInternalPrompt(
@@ -228,7 +230,10 @@ export async function createEmbeddedRunSessionPromptState(input: {
     params.modelRun !== true &&
     params.promptMode !== "none"
   ) {
-    continueTranscript(handedOffTranscript.unsettledTail);
+    continueTranscript(
+      handedOffTranscript.unsettledTail,
+      handedOffTranscript.includeToolFailureInstruction,
+    );
   }
 
   return {

@@ -9,6 +9,7 @@ import {
   streamMocks,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
 
 registerAgentSessionLoopTestLifecycle();
@@ -18,7 +19,7 @@ it("resends a turn a context engine imported during mid-turn compaction without 
     true,
     async (fixture) => {
       // Mid-turn compact_only recovery retries by resending the admitted turn in place.
-      fixture.attempt.replayCurrentTranscript = true;
+      fixture.attempt.replayCurrentTranscript = "with_tool_failure_instruction";
       const admission = fixture.attempt.userTurnTranscriptRecorder!.getAdmissionReceipt();
       if (!admission) {
         throw new Error("Expected an admitted current turn");
@@ -76,7 +77,9 @@ it("resends a turn a context engine imported during mid-turn compaction without 
           expect(session.getLastAssistantText()).toBe("Resumed after compaction.");
           expect(requests).toHaveLength(1);
           expect(JSON.stringify(requests[0]).split(fixture.attempt.prompt)).toHaveLength(2);
+          expect(JSON.stringify(requests[0]?.at(-1))).toContain(TOOL_FAILURE_INSTRUCTION);
           const persisted = await SessionManager.openAsync(fixture.target);
+          expect(JSON.stringify(persisted.getBranch())).not.toContain(TOOL_FAILURE_INSTRUCTION);
           const keyedUsers = persisted
             .getBranch()
             .filter(

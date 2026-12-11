@@ -1,7 +1,7 @@
 // Exercises ordered provider faults through the embedded runner failover boundary.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, assert, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ContextEngine } from "../context-engine/types.js";
@@ -876,13 +876,14 @@ it.each([
             }
           : undefined;
       const repairFailedTool = retryFirst && tool === "settled";
-      const reply = repairFailedTool ? "The deploy failed." : "The deploy finished.";
+      const failedTool = repairFailedTool || next === "assistant";
+      const reply = failedTool ? "The deploy failed." : "The deploy finished.";
       const executed = {
         ...makeTextToolResult(
           "exec-once",
           "exec",
-          approval ? "Approval required." : repairFailedTool ? "Deploy failed." : "Deployed.",
-          repairFailedTool,
+          approval ? "Approval required." : failedTool ? "Deploy failed." : "Deployed.",
+          failedTool,
           3,
         ),
         ...(approval ? { details: approval } : {}),
@@ -907,6 +908,22 @@ it.each([
       const sameModel = lastModel || repairSettings;
       const winner = sameModel ? ["openai", "mock-1"] : ["groq", "mock-2"];
       writeProfiles(agentDir, { openai: lastModel ? 3 : status === 401 ? 2 : 1, groq: !lastModel });
+      const accountExchanges: string[] = [];
+      if (repairSettings) {
+        const exchange = vi.mocked(
+          (await import("../plugins/provider-runtime.js")).prepareProviderRuntimeAuth,
+        );
+        exchange.mockImplementation(async ({ context }) => {
+          if (context.profileId === "openai:p1" || context.profileId === "openai:p2") {
+            accountExchanges.push(context.profileId);
+            return { apiKey: `synthetic-access-${accountExchanges.length}` };
+          }
+          return undefined;
+        });
+        onTestFinished(() => {
+          exchange.mockReset();
+        });
+      }
       runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
         for (const message of messages) {
           await appendMessage({ ...target, message });
@@ -918,9 +935,7 @@ it.each([
           lastAssistant: firstLimit,
           providerRetryMaxDelayMs: 60_000,
           toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
-          lastToolError: repairFailedTool
-            ? { toolName: "exec", error: "Deploy failed." }
-            : undefined,
+          lastToolError: failedTool ? { toolName: "exec", error: "Deploy failed." } : undefined,
           didSendDeterministicApprovalPrompt: Boolean(approval),
           itemLifecycle: {
             startedCount: 1,
@@ -936,8 +951,10 @@ it.each([
         assistant: typeof limited | undefined,
         fields: Partial<EmbeddedRunAttemptResult>,
       ) => {
-        if (repairFailedTool && params.provider === "openai") {
-          expect(params.prompt).toContain(TOOL_FAILURE_INSTRUCTION);
+        if (failedTool) {
+          expect
+            .soft(params.prompt, `${params.provider} continuation`)
+            .toContain(TOOL_FAILURE_INSTRUCTION);
         }
         expect(params.prompt).not.toBe(user.content);
         expect(params.suppressNextUserMessagePersistence).toBe(true);
@@ -964,7 +981,7 @@ it.each([
           replayMetadata: replayMetadataFromState(params.initialReplayState),
         };
       };
-      if (repairFailedTool) {
+      if (repairFailedTool || repairSettings) {
         runEmbeddedAttemptMock.mockImplementationOnce((params) =>
           continueWithoutTools(
             params,
@@ -972,6 +989,17 @@ it.each([
             {},
           ),
         );
+      }
+      if (repairSettings) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          expect(params.authProfileId).toBe("openai:p1");
+          expect(params.thinkLevel).toBe("minimal");
+          return continueWithoutTools(params, limited, {});
+        });
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          expect(params.authProfileId).toBe("openai:p2");
+          return continueWithoutTools(params, limited, {});
+        });
       }
       if (retryFirst || status === 401) {
         runEmbeddedAttemptMock.mockImplementationOnce((params) => {
@@ -1026,14 +1054,16 @@ it.each([
       if (lastModel) {
         config.auth = { order: { openai: ["openai:p1", "openai:p2", "openai:p3"] } };
       }
-      const outcome = expectResult(
-        await runScenario({
-          agentDir,
-          workspaceDir,
-          config,
-          runId,
-        }),
-      );
+      const result = await runScenario({ agentDir, workspaceDir, config, runId });
+      if (repairSettings) {
+        expect(accountExchanges, "initial exchange and one reactive refresh per account").toEqual([
+          "openai:p1",
+          "openai:p1",
+          "openai:p2",
+          "openai:p2",
+        ]);
+      }
+      const outcome = expectResult(result);
 
       expect(retryDelays()).toEqual(retryFirst ? [1_000] : []);
       if (approval) {
@@ -1045,7 +1075,7 @@ it.each([
         ["openai", "mock-1"],
         ...(retryFirst || status === 401 ? [["openai", "mock-1"]] : []),
         ...(repairFailedTool ? [["openai", "mock-1"]] : []),
-        ...(repairSettings ? [winner] : []),
+        ...(repairSettings ? Array.from({ length: 4 }, () => winner) : []),
         ...(tool === "settled" ? [winner] : []),
       ]);
       const transcript = await readMessages(target);

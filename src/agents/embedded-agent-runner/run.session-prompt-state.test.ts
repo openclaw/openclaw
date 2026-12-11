@@ -555,6 +555,12 @@ describe("embedded run session prompt state", () => {
     ["replays a persisted keyed turn in place", "handoff:user", false, true],
     ["continues an unkeyed turn by internal prompt", undefined, false, false],
     ["continues a turn whose tail holds partial output", "handoff:user", true, false],
+    [
+      "retains failed-tool guidance on a keyed turn",
+      "handoff:user",
+      false,
+      "with_tool_failure_instruction",
+    ],
   ] as const)(
     "starts a fallback candidate in continuation mode after a settled handoff: %s",
     async (_case, key, unsettledTail, replays) => {
@@ -563,6 +569,7 @@ describe("embedded run session prompt state", () => {
       // The handing-off candidate records the fact on the run's live context.
       expectDefined(getAgentRunContext(runId), "run context").transcriptContinuation = {
         unsettledTail,
+        includeToolFailureInstruction: replays === "with_tool_failure_instruction",
       };
       try {
         const message = { ...makeUserMessage(), ...(key ? { idempotencyKey: key } : {}) };
@@ -578,7 +585,7 @@ describe("embedded run session prompt state", () => {
                 override: undefined,
                 persisted: true,
                 internal: false,
-                replayCurrentTranscript: true,
+                replayCurrentTranscript: replays,
               }
             : { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, persisted: true, internal: true },
         );
