@@ -446,39 +446,24 @@ describe("session lifecycle state", () => {
       livenessState: "paused",
       stopReason: "end_turn",
     }),
-  ])("persists $name terminal state and Goal status", async ({ data, status, abortedLastRun }) => {
-    const persisted = await persistLifecycle(
-      goalEntry,
-      lifecycleEvent(data, { runId: "goal-run" }),
-    );
+  ])(
+    "persists $name terminal state without touching the Goal",
+    async ({ data, status, abortedLastRun }) => {
+      const persisted = await persistLifecycle(
+        goalEntry,
+        lifecycleEvent(data, { runId: "goal-run" }),
+      );
 
-    expect(persisted).toMatchObject({
-      status,
-      startedAt: 1_050,
-      endedAt: 1_800,
-      runtimeMs: 750,
-      abortedLastRun,
-    });
-    expect(persisted.goal).toMatchObject(
-      status === "done"
-        ? goalEntry.goal
-        : {
-            ...goalEntry.goal,
-            status: "paused",
-            pausedAt: 1_800,
-            updatedAt: 1_800,
-            lastStatusNote:
-              status === "killed"
-                ? "Paused after an interruption. Resume to continue."
-                : expect.stringContaining("Paused after an error."),
-          },
-    );
-    if (status !== "killed" && data.error) {
-      expect(persisted.goal?.lastStatusNote).toContain(data.error);
-    }
-    const next = await persistLifecycle(persisted, startEvent(2_100, "next-run"));
-    expect(next.goal).toEqual(persisted.goal);
-  });
+      expect(persisted).toMatchObject({
+        status,
+        startedAt: 1_050,
+        endedAt: 1_800,
+        runtimeMs: 750,
+        abortedLastRun,
+      });
+      expect(persisted.goal).toEqual(goalEntry.goal);
+    },
+  );
 
   it("leaves unread activity alone when a visible run ends without a new visible reply", async () => {
     // A run that ended in NO_REPLY added nothing to read; its transcript has no visible reply.

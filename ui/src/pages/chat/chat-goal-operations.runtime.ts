@@ -343,8 +343,14 @@ export async function confirmChatGoalReplacement(
   const runId = host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
   return await mutateChatGoal(
     host,
-    expectedRunId
-      ? { action: "replace", goalId, objective, expectedRunId, expectedGoalUpdatedAt: updatedAt }
+    runId
+      ? {
+          action: "replace",
+          goalId,
+          objective,
+          expectedRunId: runId,
+          expectedGoalUpdatedAt: updatedAt,
+        }
       : { action: "edit", goalId, objective },
   );
 }

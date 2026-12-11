@@ -87,17 +87,14 @@ export function applySessionGoalOperation(
         "Goal changed or was cleared; refresh before trying again.",
       );
     }
-    if (operation.action === "replace") {
-      if (
-        (entry.lifecycleRunId ?? entry.lastRunId) !== operation.expectedRunId ||
-        entry.goal.status === "complete"
-      ) {
-        throw new SessionGoalOperationError(
-          "goal-rebound",
-          "Goal or turn changed before interruption was recorded.",
-        );
-      }
-      return entry.goal;
+    if (
+      operation.action === "replace" &&
+      entry.goal.updatedAt !== operation.expectedGoalUpdatedAt
+    ) {
+      throw new SessionGoalOperationError(
+        "goal-rebound",
+        "Goal changed before replacement; review its current objective.",
+      );
     }
     if (operation.action === "clear") {
       return undefined;
