@@ -13,6 +13,7 @@ import {
 import { resolveModelDisplayName, resolveModelDisplayRef } from "../../model-selection-display.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
+import { resolveSubagentDeliveryStatus } from "./subagent-delivery-state.js";
 import {
   observeSubagentExecution,
   resolveYieldedLeafPausedForMs,
@@ -168,13 +169,6 @@ function buildChildSessionIndex(
   }
 
   return childSessionsByController;
-}
-
-/** Settlement records when a private parent turn consumed the result without user delivery. */
-export function resolveSubagentDeliveryStatus(entry: SubagentRunRecord) {
-  return entry.delivery?.status === "delivered" && entry.delivery.consumedPrivately
-    ? "consumed_privately"
-    : entry.delivery?.status;
 }
 
 export function buildSubagentList(params: {

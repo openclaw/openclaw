@@ -7,7 +7,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../../state/openclaw-state-db.js";
 import { mutateSubagentCompletionInDatabase } from "../completion/subagent-completion-mutation.kernel.js";
-import { resolveSubagentDeliveryStatus } from "./subagent-list.js";
+import { resolveSubagentDeliveryStatus } from "./subagent-delivery-state.js";
 import {
   createSubagentStoreRunFixture,
   saveSubagentRegistryToSqlite,

@@ -235,6 +235,13 @@ export function recordPrivateConsumption(
   }
 }
 
+/** Settlement records when a private parent turn consumed the result without user delivery. */
+export function resolveSubagentDeliveryStatus(entry: SubagentRunRecord) {
+  return entry.delivery?.status === "delivered" && entry.delivery.consumedPrivately
+    ? "consumed_privately"
+    : entry.delivery?.status;
+}
+
 export function clearDeliveryState(entry: SubagentRunRecord): void {
   entry.delivery = {
     status: entry.expectsCompletionMessage === false ? "not_required" : "pending",

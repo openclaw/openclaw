@@ -10,8 +10,10 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import { loadPendingFinalDeliveryPayload } from "../registry/subagent-delivery-state.js";
-import { resolveSubagentDeliveryStatus } from "../registry/subagent-list.js";
+import {
+  loadPendingFinalDeliveryPayload,
+  resolveSubagentDeliveryStatus,
+} from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
