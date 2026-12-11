@@ -706,6 +706,24 @@ async function main() {
     verifyCandidate(root, version);
   } else if (mode === "seed") {
     await seed(p, root);
+  } else if (mode === "probe") {
+    const client = await connect(root);
+    try {
+      await client.call("health");
+      process.stdout.write(
+        `${JSON.stringify({
+          targets: [
+            {
+              url: "ws://127.0.0.1:18789",
+              connect: { ok: true, rpcOk: true },
+              server: client.server,
+            },
+          ],
+        })}\n`,
+      );
+    } finally {
+      await client.close();
+    }
   } else if (mode === "normalized") {
     await assertNormalized(p, root);
   } else if (mode === "prove") {

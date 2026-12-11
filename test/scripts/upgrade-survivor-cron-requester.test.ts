@@ -252,3 +252,108 @@ it.skipIf(process.platform === "win32").each([
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain(error);
 });
+
+it.skipIf(process.platform === "win32").each([
+  ["cron-requester-admission", "candidate-build", "0", true],
+  ["cron-requester-admission", "wrong-build", "0", false],
+  ["cron-requester-admission", "candidate-build", "51", false],
+  ["base", "candidate-build", "0", true],
+] as const)(
+  "keeps first-hop serving verification authenticated for %s (%s/%s)",
+  (scenario, buildId, authStatus, succeeds) => {
+    const root = tempDirs.make("cron-requester-serving-");
+    const state = path.join(root, "state");
+    const version = "2026.12.6";
+    const prepared = {
+      runId: "serving-update",
+      status: "running",
+      phase: "activating",
+      after: { version, buildId: "candidate-build" },
+    };
+    const settled = { ...prepared, phase: "finished", status: "succeeded" };
+    const candidate = { version, buildId: "candidate-build" };
+    const probe = {
+      targets: [
+        {
+          url: "ws://127.0.0.1:18789",
+          connect: { ok: true, rpcOk: true },
+          server: { version, buildId },
+        },
+      ],
+    };
+    mkdirSync(path.join(state, "git-install/releases"), { recursive: true });
+    for (const [name, value] of Object.entries({
+      "update.json": prepared,
+      "status.json": { lastRun: settled },
+      "candidate.json": candidate,
+      "probe.json": probe,
+      "state/git-install/releases/.trial": {
+        ...candidate,
+        phase: "committed",
+        runId: prepared.runId,
+        outcome: { status: "succeeded" },
+      },
+    })) {
+      writeFileSync(path.join(root, name), JSON.stringify(value));
+    }
+    const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
+    const start = source.indexOf("\nactivate_pending_update() {");
+    const end = source.indexOf("\nupdate_candidate() {", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const result = runProcess(
+      "/bin/bash",
+      [
+        "-c",
+        `set -eu
+SCENARIO="$UNIT_SCENARIO"
+OPENCLAW_STATE_DIR="$UNIT_ROOT/state"
+ARTIFACT_ROOT="$UNIT_ROOT"
+COMMAND_TIMEOUT=10
+GATEWAY_AUTH_TOKEN_REF=unit-token
+start_gateway() { :; }
+stop_gateway() { :; }
+node() {
+  if [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ] && [ "$2" = wait ]; then return 0; fi
+  if [ "$1" = scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs ] && [ "$2" = probe ]; then
+    test "$UNIT_SCENARIO" = cron-requester-admission || return 90
+    test "$3" = "$OPENCLAW_STATE_DIR/git-install/openclaw" || return 91
+    test "$UNIT_AUTH_STATUS" = 0 || return "$UNIT_AUTH_STATUS"
+    cat "$UNIT_ROOT/probe.json"
+    return 0
+  fi
+  "$UNIT_NODE" "$@"
+}
+openclaw_e2e_maybe_timeout() {
+  shift
+  if [ "$3" = update ] && [ "$4" = status ]; then cat "$UNIT_ROOT/status.json"; return 0; fi
+  if [ "$3" = gateway ] && [ "$4" = probe ]; then
+    test "$UNIT_SCENARIO" = base || return 92
+    cat "$UNIT_ROOT/probe.json"
+    return 0
+  fi
+  "$@"
+}
+${source.slice(start, end)}
+activate_pending_update "$UNIT_ROOT/update.json" "2026.12.6" "" "$UNIT_ROOT/candidate.json"
+`,
+      ],
+      {
+        ...process.env,
+        UNIT_ROOT: root,
+        UNIT_SCENARIO: scenario,
+        UNIT_AUTH_STATUS: authStatus,
+        UNIT_NODE: process.execPath,
+      },
+      10_000,
+    );
+    if (succeeds) {
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(
+        JSON.parse(readFileSync(path.join(root, "pending-activation.json"), "utf8")),
+      ).toMatchObject({ status: "passed", runId: prepared.runId });
+    } else {
+      expect(result.status).not.toBe(0);
+    }
+  },
+);
