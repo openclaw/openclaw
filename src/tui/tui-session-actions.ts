@@ -400,7 +400,11 @@ export function createSessionActions(context: SessionActionContext) {
   ): boolean => {
     // A reset can legitimately return a replacement key. Reject results using
     // the request's original selection, not the key the response must adopt.
-    if (!result?.entry || !matchesTuiSessionSelection(state, requestSelection)) {
+    if (!matchesTuiSessionSelection(state, requestSelection)) {
+      return false;
+    }
+    onSessionSelection?.();
+    if (!result?.entry) {
       return false;
     }
     // Invalidate same-key history/session-info readers before adopting the replacement epoch.
@@ -646,6 +650,8 @@ export function createSessionActions(context: SessionActionContext) {
     onSessionSelection?.();
     if (changed || !state.historyLoaded) {
       await loadHistory();
+    } else {
+      void rememberSessionKey?.(state.currentSessionKey);
     }
   };
 

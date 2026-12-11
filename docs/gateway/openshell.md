@@ -226,11 +226,16 @@ accepted for upgrade compatibility.
 always receives at least 300 seconds so image builds and first-time provisioning
 are not cut short by the default 120-second command timeout.
 
-`policy` is a file path, not a policy name or ID. Prefer an absolute path such
-as `/etc/openclaw/openshell-policy.yaml`. Relative paths are resolved from the
-agent's local workspace during sandbox creation. An explicit policy overrides
+`policy` is a file path, not a policy name or ID. Relative paths are resolved
+from the directory containing the operator's OpenClaw configuration file.
+Keep policy files outside agent workspaces and mirrored directories. The file
+must be owned by the operator or root and must not be writable by other users
+or hardlinked. An explicit policy overrides
 the OpenShell CLI's `OPENSHELL_SANDBOX_POLICY` environment variable. When
-neither is set, OpenShell uses its normal policy selection and defaults.
+neither is set, OpenShell uses its normal policy selection and defaults. The
+same ownership and configuration-directory rules apply to an inherited
+`OPENSHELL_SANDBOX_POLICY` path and to a local rootfs archive used by `from`.
+Container image references keep their normal OpenShell behavior.
 
 `providers` names existing OpenShell credential providers in the selected
 OpenShell workspace. With `autoProviders: true`, OpenShell may create missing
@@ -390,6 +395,18 @@ OpenClaw keeps a registered sandbox's shipped legacy runtime name after an
 upgrade so its remote workspace remains addressable. Recreating that scope
 deletes the legacy runtime. The next use creates the current 19-character
 runtime name.
+
+OpenClaw records creation-source provenance in OpenShell when it creates a
+sandbox. A sandbox with that record can be reused after a Gateway restart.
+If an older sandbox has no verifiable record, OpenClaw leaves it and its files
+in place and refuses agent execution. Moving its policy file does not establish
+how the sandbox was created. While the original OpenShell gateway and workspace
+are still selected, download any remote-only work from the configured remote
+roots and verify the backup. Stop the OpenClaw Gateway through its service owner,
+wait for state ownership to release, and run the scoped
+`openclaw sandbox recreate` command. The next use creates a sandbox from the
+admitted operator sources. The same source-admission rules apply to
+`openclaw openshell worker create`; its pairing and broker setup remain unchanged.
 
 OpenShell v0.0.92 can still locate a sandbox record created by v0.0.68, but a
 Docker-backed sandbox may remain in a non-Ready phase after the gateway

@@ -197,6 +197,45 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("does not reclassify the held roster when selecting another visible root", async () => {
+    const first = session("first-root", { updatedAt: 3 });
+    const second = session("second-root", { updatedAt: 2 });
+    const worker = session("subagent:hidden-worker");
+    const { sidebar, publish } = await mount([first, second, worker]);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: first.key });
+    const classify = vi.spyOn(sessionKeys, "isSubagentSessionKey");
+    try {
+      for (const selected of [second, first]) {
+        sidebar.sessionKey = selected.key;
+        const navigation = sidebar.getSessionNavigationState();
+        expect(navigation.activeRowKey).toBe(selected.key);
+        expect(navigation.visibleSessionRows.map((row) => row.key)).toEqual([
+          first.key,
+          second.key,
+        ]);
+      }
+      expect(classify.mock.calls.filter(([value]) => value === worker.key)).toHaveLength(0);
+
+      sidebar.sessionKey = worker.key;
+      expect(
+        sidebar.getSessionNavigationState().visibleSessionRows.map((row) => row.key),
+      ).toContain(worker.key);
+      sidebar.sessionKey = first.key;
+      expect(
+        sidebar.getSessionNavigationState().visibleSessionRows.map((row) => row.key),
+      ).not.toContain(worker.key);
+      classify.mockClear();
+      publish([first, { ...second, archived: true }, worker]);
+      await settleLitElement(sidebar);
+      expect(sidebar.getSessionNavigationState().visibleSessionRows.map((row) => row.key)).toEqual([
+        first.key,
+      ]);
+      expect(classify.mock.calls.some(([value]) => value === worker.key)).toBe(true);
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
   it("shares roster visibility across repeated saved-pin consumers", async () => {
     const pins = [session("first-pin"), session("second-pin"), session("third-pin")];
     const other = session("not-pinned");

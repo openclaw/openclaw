@@ -784,11 +784,7 @@ an ONNX model download.
 ## Troubleshooting
 
 - Managed setup: run `openclaw doctor` and `openclaw memory status --deep`.
-- Managed runtime status requires healthy `/health`, `/models`, and `/props`
-  endpoints and no model-load error. Optional `/metrics` can be `unavailable`
-  when a custom server omits `--metrics`; this does not make the runtime failed.
-- Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
-  the model is still loading.
+- Check `/health`, `/models`, and `/props`. Managed status requires healthy endpoints and no model-load error. HTTP 503 means loading; missing optional `/metrics` is harmless.
 - No tools: use a tool-capable Jinja template (`/props`:
   `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
@@ -806,6 +802,7 @@ an ONNX model download.
   not selected as the default. Retry after reviewing its tool support or choose
   another model.
 - Platforms without a verified managed build should use an existing server.
+- For compaction or memory-flush timeouts, see [Local models troubleshooting](/gateway/local-models#troubleshooting).
 - Managed embedding server keeps exiting or is OOM-killed: serve embeddings
   from an external [llmman](/providers/llmman#advanced-configuration) daemon
   instead. It relaunches a dead backend on the next request, and the Gateway

@@ -53,7 +53,7 @@ export async function inspectStaleDoctorGateway(params: {
   root: string;
   env: NodeJS.ProcessEnv;
   before: PreManagedServiceStop;
-  assertCurrent?: () => void;
+  assertCurrent?: () => void | Promise<void>;
 }): Promise<DoctorStaleGateway | undefined> {
   const { before, root, env } = params;
   const legacy = await readLegacyGatewayLockIdentity(
@@ -76,7 +76,7 @@ export async function inspectStaleDoctorGateway(params: {
     readBuiltGatewayBuildId(root),
     service.readCommand(serviceEnv).catch(() => null),
   ]);
-  params.assertCurrent?.();
+  await params.assertCurrent?.();
   if ((!version || !buildId) && !legacy) {
     return undefined;
   }
@@ -92,7 +92,7 @@ export async function inspectStaleDoctorGateway(params: {
         expectedVersion: version,
         expectedBuildId: buildId,
       });
-  params.assertCurrent?.();
+  await params.assertCurrent?.();
   const stale =
     legacy ||
     health?.buildIdMismatch?.actual != null ||

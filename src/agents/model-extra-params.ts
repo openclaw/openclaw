@@ -14,9 +14,10 @@ const FAST_MODE_CUTOFF_MODEL_PARAM_KEYS = new Set([
   "fast_seconds",
 ]);
 
-// Native harnesses receive recognized values as typed run controls. Other value
-// shapes with the same keys remain authored provider request parameters.
 export function isAgentRuntimeModelParam(key: string, value: unknown): boolean {
+  if (key === "repetitionGuard") {
+    return true;
+  }
   if (key === "thinking") {
     return (
       value === false ||
@@ -70,8 +71,8 @@ export function hasAuthoredProviderRequestParams(
 ): boolean {
   const sources = resolveModelExtraParamSources(params);
   if (
-    [sources.defaultParams, sources.agentParams].some(
-      (source) => Object.keys(source ?? {}).length > 0,
+    [sources.defaultParams, sources.agentParams].some((source) =>
+      Object.keys(source ?? {}).some((key) => key !== "repetitionGuard"),
     )
   ) {
     return true;

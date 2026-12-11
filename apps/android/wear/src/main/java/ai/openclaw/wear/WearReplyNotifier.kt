@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
 
 internal class WearReplyNotifier(
   private val context: Context,
@@ -35,11 +36,12 @@ internal class WearReplyNotifier(
     val runId = event.runId
     if (runId != null && isWearNotificationReplyTerminal(runId, event.state)) {
       val app = context.applicationContext as WearApplication
-      app.notificationReplies.resolve(runId, inbound.sourceNodeId, sessionKey, event.gatewayRoute)?.let { pending ->
-        NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
-        if (event.state == "error") {
-          // The new tag gives a confirmed failure a fresh retry ID.
-          showReplyFailure(sessionKey, runId, inbound.sourceNodeId, event.gatewayRoute, pending.text, errorCode = null)
+      synchronized(app.notificationReplies) {
+        app.notificationReplies.resolve(runId, inbound.sourceNodeId, sessionKey, event.gatewayRoute)?.let { pending ->
+          NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
+          if (event.state == "error") {
+            showReplyFailure(sessionKey, runId, inbound.sourceNodeId, event.gatewayRoute, pending.text, errorCode = null)
+          }
         }
       }
     }
@@ -79,6 +81,7 @@ internal class WearReplyNotifier(
     gatewayRoute: String?,
     reply: String,
     errorCode: String?,
+    inputId: String? = null,
   ) {
     notify(notificationTag) {
       if (errorCode == "phone_changed") {
@@ -92,9 +95,30 @@ internal class WearReplyNotifier(
         context.getString(R.string.notification_reply_failed_title),
         context.getString(detail),
         openSessionIntent(sessionKey, notificationTag, phoneNodeId, gatewayRoute),
-      ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply))
-        .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute))
+      ).apply { extras.putString(EXTRA_GATEWAY_ROUTE, gatewayRoute) }
+        .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply, inputId))
+        .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, inputId = "wear-notification-${UUID.randomUUID()}"))
         .build()
+    }
+  }
+
+  fun showCancelledReply(
+    notificationTag: String,
+    inputId: String,
+  ) {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    if (notificationTag != inputId) manager.cancel(notificationTag, NOTIFICATION_ID)
+    val failure = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID && it.tag == inputId }
+    val route = failure?.notification?.extras?.getString(EXTRA_GATEWAY_ROUTE)
+    if (!route.isNullOrBlank()) return
+    notify(inputId) {
+      replyNotification(
+        context.getString(R.string.notification_reply_failed_title),
+        context.getString(R.string.notification_reply_choose_chat),
+        Intent(context, MainActivity::class.java)
+          .setAction("$inputId.chooseChat")
+          .putExtra(extraWearLaunchTarget, WearLaunchTarget.ChooseChat.rawValue),
+      ).build()
     }
   }
 
@@ -137,6 +161,7 @@ internal class WearReplyNotifier(
     phoneNodeId: String,
     gatewayRoute: String?,
     failedReply: String? = null,
+    inputId: String? = null,
   ): NotificationCompat.Action {
     val isRetry = failedReply != null
     val replyIntent =
@@ -146,6 +171,7 @@ internal class WearReplyNotifier(
         putExtra(EXTRA_NOTIFICATION_TAG, notificationTag)
         putExtra(EXTRA_PHONE_NODE_ID, phoneNodeId)
         putExtra(EXTRA_GATEWAY_ROUTE, gatewayRoute)
+        inputId?.let { putExtra(EXTRA_INPUT_ID, it) }
         // RemoteInput choices truncate long text; the retry carries the original.
         failedReply?.let { putExtra(REPLY_RESULT_KEY, it) }
       }
@@ -229,12 +255,11 @@ class WearReplyReceiver : BroadcastReceiver() {
     val sessionKey = intent.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() } ?: return
     val notificationTag = intent.getStringExtra(EXTRA_NOTIFICATION_TAG)?.takeIf { it.isNotBlank() } ?: return
     val phoneNodeId = intent.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() } ?: return
-    val gatewayRoute = intent.getStringExtra(EXTRA_GATEWAY_ROUTE)
+    val gatewayRoute = intent.getStringExtra(EXTRA_GATEWAY_ROUTE)?.takeIf { it.isNotBlank() }
+    val typedReply = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY_RESULT_KEY)
     val reply =
-      (
-        RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY_RESULT_KEY)
-          ?: intent.getStringExtra(REPLY_RESULT_KEY)
-      )?.toString()
+      (typedReply ?: intent.getStringExtra(REPLY_RESULT_KEY))
+        ?.toString()
         ?.trim()
         ?.takeIf { it.isNotEmpty() } ?: return
     val pendingResult = goAsync()
@@ -245,15 +270,36 @@ class WearReplyReceiver : BroadcastReceiver() {
           return
         }
     app.processScope.launch {
-      val runId = notificationReplyIdempotencyKey(sessionKey, notificationTag, reply)
-      val attempt = WearSendAttempt(sessionKey, reply, runId, phoneNodeId, gatewayRoute)
+      val savedId = intent.getStringExtra(EXTRA_INPUT_ID)
+      val inputId = savedId ?: notificationReplyIdempotencyKey(sessionKey, notificationTag, reply)
+      val replyTag = if (typedReply != null && savedId != null) "pending-$savedId" else notificationTag
+      if (replyTag != notificationTag) NotificationManagerCompat.from(context).cancel(notificationTag, NOTIFICATION_ID)
+      var attempt = WearSendAttempt(sessionKey, reply, inputId, phoneNodeId, gatewayRoute)
       val store = app.notificationReplies
       // The terminal event can precede the send acknowledgment or arrive in a fresh watch process.
-      val remembered = store.remember(attempt, notificationTag)
+      var remembered = store.remember(attempt, replyTag)
       try {
-        val outcome = withTimeout(REPLY_BROADCAST_TIMEOUT_MS) { app.gatewayRepository.send(attempt) }
-        if (outcome != null) store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute)
-        NotificationManagerCompat.from(context).cancel(notificationTag, NOTIFICATION_ID)
+        withTimeout(REPLY_BROADCAST_TIMEOUT_MS) {
+          val outcome =
+            try {
+              app.gatewayRepository.send(attempt)
+            } catch (err: WearProxyException) {
+              if (!err.cancelledInput || (gatewayRoute != null && typedReply != null)) throw err
+              synchronized(store) {
+                store.resolve(inputId, phoneNodeId, sessionKey, gatewayRoute)
+                if (gatewayRoute == null) {
+                  WearReplyNotifier(context).showCancelledReply(replyTag, inputId)
+                  return@withTimeout
+                }
+                NotificationManagerCompat.from(context).cancel(inputId, NOTIFICATION_ID)
+              }
+              attempt = attempt.copy(idempotencyKey = notificationReplyIdempotencyKey(sessionKey, inputId, reply))
+              remembered = store.remember(attempt, replyTag)
+              app.gatewayRepository.send(attempt)
+            }
+          if (outcome != null) store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute)
+          NotificationManagerCompat.from(context).cancel(replyTag, NOTIFICATION_ID)
+        }
       } catch (err: Throwable) {
         if (err is CancellationException && err !is TimeoutCancellationException) throw err
         val message = if (err is TimeoutCancellationException) "Wear notification reply timed out" else "Wear notification reply failed"
@@ -262,14 +308,15 @@ class WearReplyReceiver : BroadcastReceiver() {
         val rejected = proxyError != null && (proxyError.definitelyRejectedSend || proxyError.cancelledInput)
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
-          if (!remembered || store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {
+          if (!remembered || store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {
             WearReplyNotifier(context.applicationContext).showReplyFailure(
               sessionKey,
-              notificationTag,
+              replyTag,
               phoneNodeId,
               gatewayRoute,
               reply,
               errorCode = proxyError?.code,
+              inputId = attempt.idempotencyKey,
             )
           }
         }
@@ -280,6 +327,7 @@ class WearReplyReceiver : BroadcastReceiver() {
   }
 }
 
+private const val EXTRA_INPUT_ID = "openclaw_wear_input_id"
 internal const val EXTRA_SESSION_KEY = "openclaw_wear_session_key"
 internal const val EXTRA_NOTIFICATION_TAG = "openclaw_wear_notification_tag"
 internal const val EXTRA_PHONE_NODE_ID = "openclaw_wear_phone_node_id"

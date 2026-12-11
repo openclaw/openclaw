@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import { filterVisibleSessionRows } from "../lib/sessions/navigation.ts";
 import {
   projectSidebarHomeSession,
   type SidebarHomeSession,
@@ -55,6 +56,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
@@ -164,6 +166,7 @@ export function memoizedSidebarSections(
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
+      host.sessionsNestProjectGroups,
       showEmptyOther,
       draggingPinToOther,
       rosterLimits,
@@ -220,6 +223,7 @@ export function memoizedSidebarSections(
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
@@ -255,6 +259,7 @@ export function projectSidebarNavigation(
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number,
   rowProjection: SidebarSessionRowProjection,
   resolveAgentStatusNote: (row: GatewaySessionRow) => string | undefined,
+  filteredRows: SidebarProjectionMemo<GatewaySessionRow[]>,
 ) {
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const routeSessionKey = host.getRouteSessionKey();
@@ -274,6 +279,20 @@ export function projectSidebarNavigation(
     showSystem: host.sessionsShowSystem,
     statusFilter: host.sessionsStatusFilter,
     compareSessions,
+    projectRows: (rows, options) =>
+      filteredRows.read(
+        () => [
+          rows,
+          options.currentSessionKey,
+          options.agentId,
+          options.defaultAgentId,
+          options.filterByAgent,
+          options.showCron,
+          options.showSystem,
+          options.archivedFilter,
+        ],
+        () => filterVisibleSessionRows(rows, options),
+      ),
     highlightCurrentSession: isSessionRouteId(host.activeRouteId) && !creating,
     rowProjection,
     loadingChildSessionKeys: sidebarInitialChildLoading(host.sessionData),

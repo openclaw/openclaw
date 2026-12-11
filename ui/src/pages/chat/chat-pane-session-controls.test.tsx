@@ -384,7 +384,7 @@ describe("chat pane composer controls", () => {
       label: "failed with a snapshot",
       cached: true,
       error: "metadata unavailable",
-      message: "Couldn’t refresh some models. Open Models to try again.",
+      message: "Couldn’t refresh the model list. Reopen the model picker to try again.",
     },
     {
       label: "failed without a snapshot",
