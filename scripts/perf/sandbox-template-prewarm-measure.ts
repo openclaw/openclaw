@@ -241,7 +241,7 @@ const hooks = registerHooks({
         const declaration = `export async function ${fn}(`;
         assert(source.includes(declaration), `Instrumentation must bind ${fn}`);
         source = source.replace(declaration, `async function measured_${fn}(`);
-        source += `\nexport async function ${fn}(...args: Parameters<typeof measured_${fn}>) { return await globalThis[Symbol.for("openclaw.perf.sandbox-template-prewarm")]("${kind}", args[0].baseCommit, () => measured_${fn}(...args)); }\n`;
+        source += `\nexport async function ${fn}(...args: Parameters<typeof measured_${fn}>) { return await globalThis[Symbol.for("openclaw.perf.sandbox-template-prewarm")]("${kind}", args[0].record?.sourceCommit ?? args[0].baseCommit, () => measured_${fn}(...args)); }\n`;
       }
       if (handlers) {
         const inventory = "const items = gatewayPrewarmItems(params.getConfig);";

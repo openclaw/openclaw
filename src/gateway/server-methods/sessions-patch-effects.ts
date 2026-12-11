@@ -1,6 +1,7 @@
 import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SessionEntryCommitContext } from "../../config/sessions/session-accessor.types.js";
+import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { disableCronJobsBoundToSessions } from "../../cron/job-session-bindings.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -69,6 +70,24 @@ export async function publishSessionPatchEffects(params: {
     }
     if (target.fullPatch.archived === true) {
       archivedSessionKeys.add(target.canonicalKey);
+      if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
+        try {
+          await archiveSubagentDescendants({
+            cfg: params.cfg,
+            root: {
+              agentId: target.targetAgentId,
+              sessionKey: target.canonicalKey,
+            },
+          });
+        } catch (error) {
+          sessionLog.warn(
+            "sessions.patch: subagent archive failed for " +
+              target.canonicalKey +
+              ": " +
+              formatErrorMessage(error),
+          );
+        }
+      }
     }
   }
 

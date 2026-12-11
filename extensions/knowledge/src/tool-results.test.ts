@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -89,6 +90,9 @@ it("retains and cites the original workspace file on the first remember call", a
   };
   const save = (extra = {}) => tool("knowledge_remember", { ...input, ...extra });
   const saved = await save();
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", f.root, ...args], { encoding: "utf8" });
+  const commit = git("rev-parse", "HEAD").trim();
   const record = await tool("knowledge_record", { id: saved.items[0].id, includeEvidence: true });
   expect(record.record.attribution).toBe("Document: MEMORY.md");
   expect(record.evidence[0]).toMatchObject({
@@ -104,9 +108,7 @@ it("retains and cites the original workspace file on the first remember call", a
       attribution: { source: record.evidence[0].source, start_line: 1, end_line: 1 },
     }),
   ).rejects.toThrow(/locator/i);
-  expect(readFileSync(path.join(f.root, "private", record.evidence[0].path), "utf8")).toBe(
-    original,
-  );
+  expect(git("show", `${commit}:private/${record.evidence[0].path}`)).toBe(original);
   context.sandboxed = true;
   await expect(save({ requestId: randomUUID() })).rejects.toThrow(/sandbox/i);
   await unlink(file);

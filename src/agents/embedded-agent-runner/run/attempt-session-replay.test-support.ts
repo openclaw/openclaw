@@ -368,6 +368,7 @@ export async function withReplaySession(
     images?: ImageContent[];
     /** Submit outside pending-input custody, as a scheduled run's resend does. */
     withoutPendingInput?: boolean;
+    customTools?: NonNullable<Parameters<typeof createTestSession>[0]>["customTools"];
   } = {},
 ) {
   const { attempt, target, prepare } = fixture;
@@ -395,6 +396,7 @@ export async function withReplaySession(
   };
   const { session } = await createTestSession({
     sessionManager: prepared.sessionManager,
+    customTools: options.customTools,
     resourceLoader: await createResourceLoader(handlers),
     settingsManager: SettingsManager.inMemory({
       compaction: {
