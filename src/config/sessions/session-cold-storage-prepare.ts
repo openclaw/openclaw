@@ -146,7 +146,6 @@ export async function prepareSessionColdBatchInWorker(
     return result;
   }
   result.freePages = selection.value.freePages;
-  result.purgePending = selection.value.purgePending;
   result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
   result.cleanupCursor = selection.value.cleanupCursor;
