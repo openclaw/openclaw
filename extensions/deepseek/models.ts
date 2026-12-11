@@ -25,7 +25,3 @@ const DEEPSEEK_V4_MODEL_IDS = new Set(DEEPSEEK_MODEL_CATALOG.map((model) => mode
 export function isDeepSeekV4ModelId(modelId: string): boolean {
   return DEEPSEEK_V4_MODEL_IDS.has(modelId.toLowerCase());
 }
-
-export function isDeepSeekV4ModelRef(model: { provider?: string; id: string }): boolean {
-  return model.provider === "deepseek" && isDeepSeekV4ModelId(model.id);
-}

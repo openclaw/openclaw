@@ -1,29 +1,29 @@
 /* OpenClaw source: "OpenClaw uses Bluetooth to securely set up a nearby ESP device when you choose device setup." */
 "NSBluetoothAlwaysUsageDescription" = "وقتی راه‌اندازی دستگاه را انتخاب می‌کنید، OpenClaw از بلوتوث برای راه‌اندازی امن یک دستگاه ESP در نزدیکی شما استفاده می‌کند.";
-/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access." */
-"NSCalendarsFullAccessUsageDescription" = "وقتی دسترسی به تقویم را فعال می‌کنید، OpenClaw از تقویم‌های شما برای نمایش رویدادها و اطلاعات مرتبط با زمان‌بندی استفاده می‌کند.";
-/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access." */
-"NSCalendarsUsageDescription" = "وقتی دسترسی به تقویم را فعال می‌کنید، OpenClaw از تقویم‌های شما برای نمایش رویدادها و اطلاعات مرتبط با زمان‌بندی استفاده می‌کند.";
-/* OpenClaw source: "OpenClaw uses your calendars to add events when you enable calendar access." */
-"NSCalendarsWriteOnlyAccessUsageDescription" = "وقتی دسترسی به تقویم را فعال می‌کنید، OpenClaw از تقویم‌های شما برای افزودن رویدادها استفاده می‌کند.";
+/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider." */
+"NSCalendarsFullAccessUsageDescription" = "وقتی دسترسی به تقویم را فعال می‌کنید، OpenClaw از تقویم‌های شما برای نمایش رویدادها و اطلاعات مرتبط با زمان‌بندی استفاده می‌کند. وقتی دستیار شما از جزئیات رویدادها استفاده می‌کند، OpenClaw این جزئیات را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی که پیکربندی کرده‌اید ارسال می‌کند.";
+/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider." */
+"NSCalendarsUsageDescription" = "وقتی دسترسی به تقویم را فعال می‌کنید، OpenClaw از تقویم‌های شما برای نمایش رویدادها و اطلاعات مرتبط با زمان‌بندی استفاده می‌کند. وقتی دستیار شما از جزئیات رویدادها استفاده می‌کند، OpenClaw این جزئیات را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی که پیکربندی کرده‌اید ارسال می‌کند.";
+/* OpenClaw source: "OpenClaw uses your calendars to add events when you enable calendar access. When your assistant adds an event, OpenClaw sends its details through your paired Gateway to your configured AI provider." */
+"NSCalendarsWriteOnlyAccessUsageDescription" = "وقتی دسترسی به تقویم را فعال می‌کنید، OpenClaw از تقویم‌های شما برای افزودن رویدادها استفاده می‌کند. وقتی دستیار شما رویدادی اضافه می‌کند، OpenClaw جزئیات آن را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی که پیکربندی کرده‌اید ارسال می‌کند.";
 /* OpenClaw source: "OpenClaw uses the camera when you scan a Gateway or device setup QR code or ask your paired Gateway or assistant to capture a photo or short video from this iPhone, for example to connect to your Gateway or show your assistant a document, device screen, or workspace." */
 "NSCameraUsageDescription" = "OpenClaw زمانی از دوربین استفاده می‌کند که کد QR راه‌اندازی Gateway یا دستگاهی را اسکن می‌کنید، یا از Gateway جفت‌شده یا دستیار خود می‌خواهید با این iPhone عکس یا ویدیوی کوتاهی بگیرد؛ برای مثال، برای اتصال به Gateway خود یا نشان دادن یک سند، صفحه‌نمایش دستگاه یا فضای کار به دستیار.";
-/* OpenClaw source: "OpenClaw uses your contacts so you can search and reference people while using the assistant." */
-"NSContactsUsageDescription" = "OpenClaw از مخاطبان شما استفاده می‌کند تا هنگام استفاده از دستیار بتوانید افراد را جستجو کنید و به آن‌ها ارجاع دهید.";
+/* OpenClaw source: "OpenClaw uses your contacts so you can search and reference people while using the assistant. When your assistant uses contact details, OpenClaw sends them through your paired Gateway to your configured AI provider." */
+"NSContactsUsageDescription" = "OpenClaw از مخاطبان شما استفاده می‌کند تا بتوانید هنگام استفاده از دستیار، افراد را جستجو کنید و به آن‌ها ارجاع دهید. وقتی دستیار شما از اطلاعات مخاطبان استفاده می‌کند، OpenClaw این اطلاعات را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی پیکربندی‌شدهٔ شما ارسال می‌کند.";
 /* OpenClaw source: "OpenClaw reads your steps, sleep, resting heart rate, and workouts from the Apple Health app to create summaries you request and send them through your Gateway to your configured AI provider." */
 "NSHealthShareUsageDescription" = "OpenClaw اطلاعات گام‌ها، خواب، ضربان قلب در حالت استراحت و تمرین‌های ورزشی شما را از برنامه Apple Health می‌خواند تا خلاصه‌های درخواستی شما را ایجاد کند و آن‌ها را از طریق Gateway شما به ارائه‌دهنده هوش مصنوعی پیکربندی‌شده ارسال کند.";
 /* OpenClaw source: "OpenClaw does not write to the Apple Health app. It uses read-only data to create summaries you request and send them through your Gateway to your configured AI provider." */
 "NSHealthUpdateUsageDescription" = "OpenClaw هیچ داده‌ای در برنامهٔ Apple Health نمی‌نویسد. از داده‌های فقط‌خواندنی برای ایجاد خلاصه‌های درخواستی شما استفاده می‌کند و آن‌ها را از طریق Gateway شما به ارائه‌دهندهٔ هوش مصنوعی پیکربندی‌شدهٔ شما می‌فرستد.";
 /* OpenClaw source: "OpenClaw discovers and connects to your OpenClaw gateway on the local network." */
 "NSLocalNetworkUsageDescription" = "OpenClaw دروازه OpenClaw شما را در شبکه محلی پیدا کرده و به آن متصل می‌شود.";
-/* OpenClaw source: "OpenClaw can share your location in the background when you enable Always." */
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "وقتی گزینهٔ همیشه را فعال کنید، OpenClaw می‌تواند موقعیت مکانی شما را در پس‌زمینه به اشتراک بگذارد.";
-/* OpenClaw source: "OpenClaw uses your location when you allow location sharing." */
-"NSLocationWhenInUseUsageDescription" = "OpenClaw زمانی از موقعیت مکانی شما استفاده می‌کند که اجازهٔ اشتراک‌گذاری آن را بدهید.";
+/* OpenClaw source: "OpenClaw can share your location in the background when you enable Always. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider." */
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "وقتی گزینهٔ Always را فعال کنید، OpenClaw می‌تواند موقعیت مکانی شما را در پس‌زمینه به اشتراک بگذارد. هنگامی که دستیار شما از موقعیت مکانی‌تان استفاده می‌کند، OpenClaw آن را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی که پیکربندی کرده‌اید ارسال می‌کند.";
+/* OpenClaw source: "OpenClaw uses your location when you allow location sharing. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider." */
+"NSLocationWhenInUseUsageDescription" = "وقتی اجازهٔ اشتراک‌گذاری موقعیت مکانی را می‌دهید، OpenClaw از موقعیت مکانی شما استفاده می‌کند. هنگامی که دستیار شما از موقعیت مکانی‌تان استفاده می‌کند، OpenClaw آن را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی که پیکربندی کرده‌اید ارسال می‌کند.";
 /* OpenClaw source: "OpenClaw uses the microphone for realtime chat, voice wake, push-to-talk, and voice notes." */
 "NSMicrophoneUsageDescription" = "OpenClaw برای گفتگوی بی‌درنگ، فعال‌سازی با صدا، فشردن برای صحبت و یادداشت‌های صوتی از میکروفون استفاده می‌کند.";
-/* OpenClaw source: "OpenClaw may use motion data to support device-aware interactions and automations." */
-"NSMotionUsageDescription" = "OpenClaw ممکن است از داده‌های حرکتی برای پشتیبانی از تعامل‌ها و خودکارسازی‌های متناسب با وضعیت دستگاه استفاده کند.";
+/* OpenClaw source: "OpenClaw may use motion data to support device-aware interactions and automations. When your assistant uses motion data, OpenClaw sends it through your paired Gateway to your configured AI provider." */
+"NSMotionUsageDescription" = "OpenClaw ممکن است از داده‌های حرکتی برای پشتیبانی از تعامل‌ها و خودکارسازی‌های متناسب با وضعیت دستگاه استفاده کند. وقتی دستیار شما از داده‌های حرکتی استفاده می‌کند، OpenClaw آن‌ها را از طریق Gateway جفت‌شدهٔ شما به ارائه‌دهندهٔ هوش مصنوعی که پیکربندی کرده‌اید ارسال می‌کند.";
 /* OpenClaw source: "OpenClaw lets your assistant read photos you allow and lets you choose photos to share." */
 "NSPhotoLibraryUsageDescription" = "OpenClaw به دستیار شما اجازه می‌دهد عکس‌هایی را که مجاز کرده‌اید بخواند و به شما امکان می‌دهد عکس‌هایی را برای اشتراک‌گذاری انتخاب کنید.";
 /* OpenClaw source: "OpenClaw uses your reminders to list, add, and complete tasks when you enable reminders access." */

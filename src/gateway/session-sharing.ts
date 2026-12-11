@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import {
   getSessionActorStorageBinding,
@@ -294,9 +295,15 @@ export function resolveSessionMutationAuthorization(
     }
   }
   const bindsOwnProfile = params.sessionScope === "operator.sessions.write";
+  const dictationParams =
+    params.method === "talk.session.create" ? asOptionalRecord(params.requestParams) : undefined;
+  const bindsDictationRecovery =
+    params.method === "talk.dictation.recovery" ||
+    (dictationParams?.mode === "transcription" && dictationParams.recoverDraft === true);
   const bindsLifecycle =
     bindsProgressLifecycle ||
     bindsOwnProfile ||
+    bindsDictationRecovery ||
     params.participationRequired ||
     params.method === "chat.send";
   const ownProfile = resolveOwnSessionProfileAuthorization({
@@ -620,6 +627,9 @@ export function resolveSessionMutationAuthorization(
       committingFacts = previous;
     }
   };
+  const recoveryTarget =
+    bindsDictationRecovery && authorizedTargets.length === 1 ? authorizedTargets[0] : undefined;
+  const recoveryRoute = recoveryTarget?.resolved;
   const authorization: SessionMutationAuthorization = {
     ...participation.admission,
     ...(params.preparedTargets
@@ -687,6 +697,42 @@ export function resolveSessionMutationAuthorization(
       : {}),
     ...(assertAdmittedInputCurrent ? { assertAdmittedInputCurrent } : {}),
     ...(talkSessionTarget ? { talkSessionTarget } : {}),
+    ...(recoveryRoute &&
+    recoveryTarget?.sessionId &&
+    !isIncognitoSessionKey(recoveryRoute.canonicalKey)
+      ? {
+          dictationRecoveryTarget: {
+            identity: JSON.stringify([
+              recoveryRoute.agentId,
+              recoveryRoute.storePath,
+              recoveryRoute.readSource?.databaseIdentity,
+              recoveryRoute.readSource?.databaseBirthtime,
+              recoveryRoute.storeKey,
+              recoveryTarget.sessionId,
+              recoveryTarget.lifecycleRevision,
+            ]),
+            assertCurrent: withPreparedSessionSharingSource({
+              targets: [recoveryTarget],
+              sourceConfig: getCfg(),
+              request: params,
+              talk: undefined,
+              assertTalkTargetCurrent: () => undefined,
+              assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
+                withSelectedStorage(() =>
+                  assertTargetCurrent(
+                    recoveryTarget,
+                    recoveryTarget,
+                    cfg,
+                    undefined,
+                    prepared,
+                    undefined,
+                    false,
+                  ),
+                ),
+            }),
+          },
+        }
+      : {}),
     ...(authorizedTargets.length === 1 &&
     authorizedTargets[0]?.resolved &&
     authorizedTargets[0].sessionId
