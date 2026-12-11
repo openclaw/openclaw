@@ -574,10 +574,18 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   return { command, args };
 }
 
+export function isStopAllCommand(text: string): boolean {
+  return normalizeLowercaseStringOrEmpty(text.trim()) === "/stop all";
+}
+
 /** Stop and approval controls must remain usable while transcript admission is held. */
 export function isChatControlCommand(text: string): boolean {
   const key = parseSlashCommand(text)?.command.key;
-  return normalizeLowercaseStringOrEmpty(text.trim()) === "/stop" || key === "approve";
+  return (
+    normalizeLowercaseStringOrEmpty(text.trim()) === "/stop" ||
+    isStopAllCommand(text) ||
+    key === "approve"
+  );
 }
 
 export function canSubmitBeforeChatHistory(text: string): boolean {

@@ -8,7 +8,11 @@ import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
+import {
+  canSubmitBeforeChatHistory,
+  isStopAllCommand,
+  parseSlashCommand,
+} from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
@@ -288,14 +292,15 @@ export async function handleSendChat(
     // Widget-prompt input is conversational text: skip the local stop-alias abort.
     const stopAliasCommand = !opts?.widgetPrompt && isChatStopCommand(userMessage);
     if (stopAliasCommand && (userMessage.startsWith("/") || hasAbortableSessionRun(host))) {
-      if (host.connected && !requireChatSessionAction(host, "abort")) {
+      const stopAll = isStopAllCommand(userMessage);
+      if ((host.connected || stopAll) && !requireChatSessionAction(host, "abort")) {
         return undefined;
       }
       host.chatRunError = null;
       if (messageOverride == null) {
         recordNonTranscriptInputHistory(host, userMessage);
       }
-      await handleAbortChat(host, { scope: "session" });
+      await handleAbortChat(host, { scope: stopAll ? "session-and-queue" : "session" });
       return undefined;
     }
 

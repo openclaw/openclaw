@@ -9,6 +9,7 @@ import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import type { ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
+import { isStopAllCommand } from "../../lib/chat/commands.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
@@ -269,10 +270,10 @@ export function hasAbortableSessionRun(host: SessionRunHost): boolean {
 }
 
 export function isChatStopCommand(text: string) {
-  return CHAT_STOP_COMMANDS.has(normalizeLowercaseStringOrEmpty(text));
+  return CHAT_STOP_COMMANDS.has(normalizeLowercaseStringOrEmpty(text)) || isStopAllCommand(text);
 }
 
-type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
+type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" | "session-and-queue" };
 
 function ownsChatAbortIntent(state: ChatAbortRunState, intent: ChatAbortIntent): boolean {
   const conversation = resolveUiConversationIdentity(state, state.sessionKey);
@@ -324,14 +325,24 @@ async function settleChatAbortResponse(
   return result.ok;
 }
 
-async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, scope?: "session") {
+async function abortChatRun(
+  state: ChatAbortRunState,
+  intent?: ChatAbortIntent,
+  scope?: ChatAbortOptions["scope"],
+) {
   const client = state.client;
   if (!client || !state.connected) {
     return false;
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   // Session cancellation still answers to the run that owned the Stop action.
-  const target = scope ? currentChatAbortIntent(state, client, scope) : captured;
+  const target = scope
+    ? {
+        ...captured,
+        runId: null,
+        clearQueued: scope === "session-and-queue" ? (true as const) : undefined,
+      }
+    : captured;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   return settleChatAbortResponse(state, captured, result);
 }

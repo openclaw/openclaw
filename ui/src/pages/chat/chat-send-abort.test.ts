@@ -17,6 +17,34 @@ afterEach(() => {
 
 const sessionAbort = { key: "agent:main", userInitiated: true };
 const abortTarget = { runId: "run-main", sessionKey: "agent:main" };
+it("stops the session and cancels accepted follow-ups only on explicit /stop all", async () => {
+  const host = makeChatHost({
+    requestHandlers: { "sessions.abort": { status: "aborted" } },
+    chatRunId: "run-main",
+    chatMessage: "/stop all",
+  });
+  await handleSendChat(host);
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+    ...sessionAbort,
+    clearQueued: true,
+  });
+  expect(host.chatMessage).toBe("");
+});
+
+it("never replays /stop all after reconnect", async () => {
+  const host = makeChatHost({
+    requestHandlers: {},
+    connected: false,
+    chatRunId: "run-main",
+    chatMessage: "/stop all",
+  });
+  await handleSendChat(host);
+  expect(host.request).not.toHaveBeenCalled();
+  expect(host.pendingAbort).toBeFalsy();
+  expect(host.chatMessage).toBe("/stop all");
+  expect(host.chatError).toBeTruthy();
+});
+
 const readOnly = {
   requestHandlers: {},
   hello: gatewayHelloForMethods(["chat.abort"], ["operator.read"]),

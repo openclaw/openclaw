@@ -46,7 +46,7 @@ export async function requestChatAbort(
   client: GatewayBrowserClient,
   intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
     | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
-    | { runId: null }
+    | { runId: null; clearQueued?: true }
   ),
 ): Promise<ChatAbortRequestResult> {
   try {
@@ -62,7 +62,9 @@ export async function requestChatAbort(
               runId: intent.runId,
               ...(intent.discardPendingInput ? { discardPendingInput: true } : {}),
             }
-          : {}),
+          : intent.clearQueued
+            ? { clearQueued: true }
+            : {}),
       }),
     );
     return {
@@ -100,9 +102,8 @@ export function chatAbortTargetSession(
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
-  scope: "run" | "session" = "run",
 ): ChatAbortIntent {
-  const runId = scope === "run" ? (state.chatRunId ?? null) : null;
+  const runId = state.chatRunId;
   const target = {
     sourceClient,
     recoveryScope: state.hello?.auth?.recoveryScope ?? sourceClient.recoveryScope,
