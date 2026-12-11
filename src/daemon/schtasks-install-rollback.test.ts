@@ -1,15 +1,12 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { copyTreeCloseOnExec } from "../../test/helpers/close-on-exec-copy.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runInstallerDisabledGatewayRefresh } from "../cli/daemon-cli/install.js";
 import * as configGuard from "../cli/program/config-guard.js";
-import * as pluginInvocation from "../cli/run-main-plugin-cache.js";
 import * as cliScope from "../cli/runtime-cleanup-scope.js";
 import * as cliCleanup from "../cli/runtime-cleanup.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
@@ -22,7 +19,6 @@ import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-pref
 import * as windowsEncoding from "../infra/windows-encoding.js";
 import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
-import * as processExec from "../process/exec.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureFullEnv } from "../test-utils/env.js";
 import { quoteCmdScriptArg } from "./cmd-argv.js";
@@ -42,8 +38,6 @@ import {
   resolveTaskScriptPath,
 } from "./schtasks-layout.js";
 import * as taskProcess from "./schtasks-process.js";
-import { setScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
-import { buildScheduledTaskXml } from "./schtasks-xml.js";
 import type { GatewayServiceDefinitionTransactionHooks } from "./service-stage.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -52,7 +46,6 @@ import {
 import { mockSystemAccountHome } from "./service.test-helpers.js";
 
 const native = vi.hoisted(() => ({
-  useHostLauncherPaths: false,
   durableUpdate: vi.fn(),
   exec: vi.fn<typeof import("./schtasks-exec.js").execSchtasks>(),
   run: vi.fn<typeof import("./schtasks-control.js").runScheduledTaskOrThrow>(),
@@ -102,17 +95,6 @@ vi.mock("./schtasks-runtime.js", async (original) => ({
   resolveFallbackRuntime: native.runtime,
   waitForScheduledTaskRunningEvidence: native.running,
 }));
-vi.mock("./schtasks-layout.js", async (original) => {
-  const actual = await original<typeof import("./schtasks-layout.js")>();
-  const readCommand: typeof actual.readScheduledTaskCommand = (env, options) =>
-    actual.readScheduledTaskCommand(
-      env,
-      native.useHostLauncherPaths
-        ? { ...options, requireLoaded: false, requireEffective: true }
-        : options,
-    );
-  return { ...actual, readScheduledTaskCommand: readCommand };
-});
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const originalXml =
@@ -519,14 +501,11 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   const root = args.env.USERPROFILE;
   const npm = path.join(root, "npm");
   const checkout = path.join(root, "Git checkout");
-  const previous = path.join(npm, "dist", "entry.js");
+  const previous = path.join(npm, "dist", "index.js");
   const replacement = path.join(checkout, "dist", "entry.js");
-  for (const entry of [previous, replacement]) {
-    const dist = path.dirname(entry);
-    await fs.mkdir(dist, { recursive: true });
-    await fs.writeFile(path.join(dist, "..", "package.json"), '{"name":"openclaw"}');
-    await fs.writeFile(entry, "");
-  }
+  await writePackageRoot(npm, "1.0.0");
+  await writePackageRoot(checkout, "2.0.0");
+  await fs.writeFile(replacement, "");
   const runtimePath = path.join(root, path.basename(process.execPath));
   copyTreeCloseOnExec(process.execPath, runtimePath);
   const shellState = path.join(root, ".openclaw-cutover");
@@ -565,15 +544,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     fs.writeFile(config, '{"gateway":{"mode":"local"}}'),
     fs.writeFile(path.join(root, ".env"), "CUTOVER_BOOTSTRAP_SCOPE=saved\n"),
   ]);
-  const xml = setScheduledTaskXmlEnabled(
-    buildScheduledTaskXml({
-      taskDescription: task,
-      taskUser: "operator",
-      launchPath: scriptPath,
-    }),
-    false,
-  );
-  registration.xml = xml;
+
   const env = {
     ...args.env,
     ...environment,
@@ -606,21 +577,11 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   vi.spyOn(taskProcess, "readBoundedScheduledTaskProcess").mockImplementation(
     async (_env, _deadline, command) => (command ? { port: 19437, pid: null, command } : null),
   );
+
   if (host !== "win32") {
-    const run = processExec.runExec;
-    vi.spyOn(processExec, "runExec").mockImplementation(
-      (command, runtimeArgs, options = 10_000) => {
-        if (path.basename(runtimeArgs[0] ?? "") !== "daemon-runtime-probe.mjs") {
-          return run(command, runtimeArgs, options);
-        }
-        const opts = typeof options === "number" ? { timeoutMs: options } : options;
-        return promisify(execFile)(command, runtimeArgs, {
-          encoding: "utf8",
-          cwd: opts.cwd,
-          env: { ...(opts.baseEnv ?? process.env), ...opts.env },
-          timeout: opts.timeoutMs,
-        });
-      },
+    const readCommand = readScheduledTaskCommand;
+    vi.spyOn(taskLayout, "readScheduledTaskCommand").mockImplementation((taskEnv, options) =>
+      readCommand(taskEnv, { ...options, requireLoaded: false, requireEffective: true }),
     );
   }
   vi.spyOn(windowsEncoding, "resolveWindowsOemCodePage").mockReturnValue(437);
@@ -632,9 +593,6 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   );
   vi.spyOn(cliCleanup, "closeCliResources").mockResolvedValue(undefined);
   vi.spyOn(cliScope, "withCliCommandCleanup").mockImplementation(async (_gateway, run) => run());
-  vi.spyOn(pluginInvocation, "withCliPluginInvocation").mockImplementation(async (_enabled, run) =>
-    run(),
-  );
   const existingUri = nodeSqlite.resolveExistingSqliteFileUri;
   vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
     existingUri(file, host),
@@ -642,12 +600,11 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   mockSystemAccountHome();
   try {
-    native.useHostLauncherPaths = host !== "win32";
     process.argv = [process.execPath, replacement, "gateway", "install", "--force"];
     process.exitCode = 0;
     const scope = { kind: "gateway" as const, env };
     const pin = { runtime: "node" as const, path: runtimePath };
-    const before = await taskLayout.readScheduledTaskCommand(env, { requireLoaded: true });
+    const before = await readScheduledTaskCommand(env, { requireLoaded: true });
     commitDaemonRuntimePin(scope, { expected: readDaemonRuntimePin(scope, before), pin }, before);
     Object.assign(process.env, shell);
     delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
@@ -666,16 +623,15 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       .toEqual([state, config, environment.OPENCLAW_WINDOWS_TASK_NAME, "saved"]);
     const rebound = content.replace(quoteCmdScriptArg(previous), quoteCmdScriptArg(replacement));
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(rebound);
-    const after = await taskLayout.readScheduledTaskCommand(env, { requireLoaded: true });
+    const after = await readScheduledTaskCommand(env, { requireLoaded: true });
     expect(readDaemonRuntimePin(scope, after).pin).toEqual(pin);
     expect(await fs.readFile(launcherPath, "utf8")).toBe("original hidden launcher");
-    expect(registration.xml).toBe(xml);
+    expect(registration.xml).toBe(originalXml);
     expect(native.run).not.toHaveBeenCalled();
     expect(native.stop).not.toHaveBeenCalled();
     expect(native.exec.mock.calls.every(([command]) => command[0] === "/Query")).toBe(true);
     expect(mayRetire).toBe(true);
   } finally {
-    native.useHostLauncherPaths = false;
     await closeStateDatabaseForTest();
     process.argv = callerArgv;
     process.exitCode = exitCode;

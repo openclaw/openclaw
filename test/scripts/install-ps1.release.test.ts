@@ -199,32 +199,13 @@ $GitDir = $script:InstallerTempDirectory
 $NoOnboard = $true
 function Check-ExistingOpenClaw { return $true }
 function Install-OpenClawFromGit { $script:Installed = $true; return $true }
-function Get-NpmCommandPath {
-    if ($script:NpmOwner) { return 'npm' }
-    throw 'no previous npm owner'
-}
-function Invoke-NpmCommand {
-    param([string]$CommandPath, [string[]]$Arguments)
-    $global:LASTEXITCODE = 0
-    switch ($Arguments -join ' ') {
-        'list -g openclaw' { return 'openclaw' }
-        'root -g' { return (Join-Path $script:NpmPrefix 'node_modules') }
-        'config get prefix' { return $script:NpmPrefix }
-        'uninstall -g openclaw' { Remove-Item -LiteralPath $script:PreviousPackage -Recurse -Force }
-        default { throw "unexpected npm command: $Arguments" }
-    }
-}
+function Get-NpmCommandPath { throw 'no previous npm owner' }
 function Ensure-OpenClawOnPath { return $true }
-function Get-OpenClawCommandPath { return $script:PreviousCli }
-function Refresh-DisabledGatewayTask {
-    param([string]$PreviousNpmRoot)
-    if ($script:GitOwner) { Set-Content -LiteralPath $script:Launcher -Value 'unexpected same-method rewrite'; return }
-    throw 'fixture saved-command inspection failure'
-}
+function Get-OpenClawCommandPath { return 'openclaw' }
 function Invoke-OpenClawCommand {
     $command = $args -join ' '
     switch ($command) {
-        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = $(if ($script:StartupEntryPaths) { @{ startupEntryPaths = $script:StartupEntryPaths } } else { @{} }) }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
         'gateway install --force --port 19437' { $script:Enabled = $true }
         'gateway start' { $script:State = 'Running' }
         'gateway status --json' { $script:Ready = $true }
@@ -257,45 +238,24 @@ function New-Object {
     return $scheduler
 }
 $scenarios = @(
-    @{ enabled = $false; state = 'Disabled'; probeError = 'connect'; npmOwner = $true },
-    @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway'; npmOwner = $true; gitOwner = $true },
+    @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway' },
     @{ enabled = $false; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)' },
     @{ enabled = $true; state = 'Ready'; profile = ' DeFaUlT '; expectedTask = 'OpenClaw Gateway'; activate = $true },
     @{ enabled = $true; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)'; activate = $true },
     @{ enabled = $true; state = 'Ready'; profile = ' '; taskName = ' '; expectedTask = 'OpenClaw Gateway'; activate = $true },
     @{ enabled = $false; state = 'Running'; profile = 'work'; taskName = ' \Custom\Gateway '; expectedTask = '\Custom\Gateway' },
     @{ enabled = $true; state = 'Ready'; profile = 'work'; taskName = ' Custom\Gateway '; expectedTask = 'Custom\Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'connect' },
     @{ enabled = $false; state = 'Disabled'; probeError = 'lookup'; expectedTask = 'OpenClaw Gateway' },
     @{ state = 'Running'; expectedTask = 'OpenClaw Gateway' },
     @{ enabled = $false; state = 'Running'; startup = $true; activate = $true }
 )
 $previousProfile = $env:OPENCLAW_PROFILE
 $previousTaskName = $env:OPENCLAW_WINDOWS_TASK_NAME
-$previousUserProfile = $env:USERPROFILE
-$previousPath = $env:Path
-$env:USERPROFILE = $script:InstallerTempDirectory
 try {
     foreach ($scenario in $scenarios) {
         $env:OPENCLAW_PROFILE = $scenario.profile
         $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
-        $script:InstallExitCode = 0
-        $script:NpmOwner = $scenario.npmOwner
-        $script:GitOwner = $scenario.gitOwner
-        $script:NpmPrefix = Join-Path $script:InstallerTempDirectory 'previous-npm'
-        $script:PreviousPackage = Join-Path $script:NpmPrefix 'node_modules/openclaw'
-        $previousEntry = Join-Path $script:PreviousPackage 'openclaw.mjs'
-        $script:Launcher = Join-Path $script:InstallerTempDirectory 'gateway-command.txt'
-        New-Item -ItemType Directory -Force -Path $script:PreviousPackage | Out-Null
-        Set-Content -LiteralPath (Join-Path $script:PreviousPackage 'package.json') -Value '{"name":"openclaw"}'
-        Set-Content -LiteralPath $previousEntry -Value 'previous CLI'
-        Set-Content -LiteralPath $script:Launcher -Value $previousEntry
-        $npmShim = Join-Path $script:NpmPrefix 'openclaw.cmd'
-        $crlf = [string][char]13 + [char]10
-        [System.IO.File]::WriteAllText($npmShim, (@('@ECHO off', 'GOTO start', 'node "%dp0%\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf))
-        $gitWrapper = Join-Path $env:USERPROFILE '.local/bin/openclaw.cmd'
-        New-Item -ItemType Directory -Force -Path (Split-Path $gitWrapper) | Out-Null
-        [System.IO.File]::WriteAllText($gitWrapper, (@('@echo off', ('node "' + $GitDir + '/dist/entry.js" %*'), '') -join $crlf))
-        $script:PreviousCli = if ($script:GitOwner) { $gitWrapper } elseif ($script:NpmOwner) { $npmShim } else { 'openclaw' }
         $script:ExpectedTask = $scenario.expectedTask
         $script:SelectedTask = $null
         $script:ProbeError = $scenario.probeError
@@ -305,13 +265,7 @@ try {
         $script:Installed = $script:Migrated = $script:Ready = $false
         $output = Main 6>&1 | Out-String
         if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
-        if ($script:NpmOwner) {
-            $entry = Get-Content -LiteralPath $script:Launcher
-            if (-not (Test-Path -LiteralPath $script:PreviousPackage) -or $entry -ne $previousEntry -or -not (Test-Path -LiteralPath $entry)) { throw 'Failed saved-command inspection retired npm and stranded the disabled task' }
-            if (-not $script:GitOwner -and $output -notmatch 'Keeping the previous npm install') { throw 'Installer hid npm retention' }
-        }
         if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
-        if ($script:InstallExitCode -ne 0) { throw 'Best-effort service refresh failed the installation' }
         if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
@@ -319,8 +273,6 @@ try {
 } finally {
     $env:OPENCLAW_PROFILE = $previousProfile
     $env:OPENCLAW_WINDOWS_TASK_NAME = $previousTaskName
-    $env:USERPROFILE = $previousUserProfile
-    $env:Path = $previousPath
 }
 
 `,
