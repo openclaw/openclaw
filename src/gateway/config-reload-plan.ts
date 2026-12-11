@@ -3,6 +3,7 @@ import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
@@ -89,7 +90,9 @@ type GatewayReloadPlanOptions = {
   candidateCompareConfig?: OpenClawConfig;
 };
 
-const PLUGIN_INSTALL_TIMESTAMP_KEYS = ["installedAt", "resolvedAt"] as const;
+const PLUGIN_INSTALL_TIMESTAMP_PATH = new RegExp(
+  `^plugins\\.installs\\..+\\.(?:${PLUGIN_INSTALL_TIMESTAMP_KEYS.join("|")})$`,
+);
 const AUTH_CREDENTIAL_PATHS = ["gateway.auth.token", "gateway.auth.password"];
 const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
   GATEWAY_CONFIG_SELECTION_ENV_KEYS,
@@ -540,7 +543,7 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
 function isPluginInstallTimestampPath(path: string): boolean {
   // Legacy compatibility only: new plugin install metadata lives in the
   // managed plugin index, but old config writes may still touch this path.
-  return /^plugins\.installs\..+\.(installedAt|resolvedAt)$/.test(path);
+  return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 
 function getPluginInstallRecords(config: unknown): Record<string, unknown> {
