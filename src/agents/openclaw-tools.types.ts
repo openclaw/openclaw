@@ -1,3 +1,4 @@
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -8,6 +9,7 @@ import type { ToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
+import type { MemoryFlushToolRunContext } from "./agent-tools.memory-flush.types.js";
 import type {
   AgentRunClientContext,
   AgentRunMessageContext,
@@ -51,10 +53,11 @@ export type OpenClawSharedToolsOptions = {
   toolBindings?: Readonly<Record<string, unknown>>;
   /** Trusted runtime-only authorization for one bounded cross-conversation recall pass. */
   conversationRecall?: ConversationRecallContext;
+  getCurrentUserMessages?: () => readonly AgentMessage[];
   /** Host-resolved memory partition shared by plugin tools for this turn. */
   memoryAudience?: MemoryAudience;
   /** Stable mutation identity supplied only for a provider-owned memory flush. */
-  memoryFlush?: { flushId: string };
+  memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "resolveUserMessageExcerpt">;
   /** Trusted platform-native conversation id for the active inbound turn. */
   nativeChannelId?: string;
   /** Producer-authored bare upload handles mapped to exact sandbox paths. */

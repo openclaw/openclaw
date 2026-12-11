@@ -138,6 +138,7 @@ export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
 ) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
+  onYielded?: (runId: string) => void;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;
 };
 
@@ -254,9 +255,8 @@ export type GetReplyOptions = ToolGrantOptions & {
     options?: ReplyDispatchRun,
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
-  /** Reports the terminal agent-run classification to the shared dispatch owner. */
   onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
-  /** Retains source-owned delivery when this turn is queued behind an active run. */
+  /** Delivers queued replies and, when the source opts into yield handoff, the final reply to a direct turn. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   /** Source-owned implicit target for queued answers, never for a host notice. */
   queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
