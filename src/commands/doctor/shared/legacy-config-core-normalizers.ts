@@ -116,9 +116,14 @@ function migrateUnblockedLegacyRuntimeModelRef(
     : migrateLegacyRuntimeModelRef(modelRef);
 }
 
+type LegacyAgents = NonNullable<OpenClawConfigWithLegacyRoster["agents"]>;
+type LegacyAgentDefaults = NonNullable<LegacyAgents["defaults"]>;
+type ScopeModelMap = NonNullable<LegacyAgentDefaults["models"]>;
+type ModelScope = Record<string, unknown> & { models?: ScopeModelMap };
+
 function* agentScopes(
-  agents: unknown,
-): Generator<[path: string, agent: Record<string, unknown>, agentId?: string]> {
+  agents: LegacyAgents | undefined,
+): Generator<[path: string, agent: ModelScope, agentId?: string]> {
   if (!isRecord(agents)) {
     return;
   }
@@ -324,7 +329,7 @@ function resolveScopeModelRef(params: {
   ref: string;
   aliasIndex: ModelAliasIndex;
   agentId?: string;
-  agentModels?: Record<string, unknown>;
+  agentModels?: ScopeModelMap;
   defaultProvider?: string;
 }): string {
   const { cfg, ref, aliasIndex, agentId, agentModels, defaultProvider = DEFAULT_PROVIDER } = params;
@@ -349,7 +354,7 @@ function resolveScopeModelRef(params: {
           },
           ...(agentId && agentModels ? { entries: { [agentId]: { models: agentModels } } } : {}),
         },
-      } as OpenClawConfig,
+      },
       defaultProvider,
       agentId,
     });
@@ -365,7 +370,7 @@ function resolveScopeModelRefs(params: {
   refs: string[];
   aliasIndex: ModelAliasIndex;
   agentId?: string;
-  agentModels?: Record<string, unknown>;
+  agentModels?: ScopeModelMap;
   defaultProvider?: string;
 }): string[] {
   return params.refs.map((ref) => resolveScopeModelRef({ ...params, ref }));
@@ -387,7 +392,7 @@ function* routeGroups(
   const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
   const defaultAliases = buildModelAliasIndex({ cfg, defaultProvider: DEFAULT_PROVIDER });
   const agentAliasesById = new Map<string, ModelAliasIndex>();
-  const agentModelsById = new Map<string, Record<string, unknown>>();
+  const agentModelsById = new Map<string, ScopeModelMap>();
   for (const [, agent, agentId] of agentScopes(agents)) {
     if (agentId && isRecord(agent.models)) {
       agentModelsById.set(agentId, agent.models);
@@ -682,11 +687,11 @@ export function normalizeLegacyRuntimeModelRefs(
       : null;
   }).value as OpenClawConfigWithLegacyRoster; // SAFETY: The ref rewriter preserves config containers and value types.
   if (externalPins.length) {
-    const agents = isRecord(rewritten.agents) ? rewritten.agents : {};
-    const defaults = isRecord(agents.defaults) ? agents.defaults : {};
+    const agents: LegacyAgents = isRecord(rewritten.agents) ? rewritten.agents : {};
+    const defaults: LegacyAgentDefaults = isRecord(agents.defaults) ? agents.defaults : {};
     if (ensureSelectedModelRuntimePolicies(defaults, externalPins)) {
       agents.defaults = defaults;
-      rewritten.agents = agents as OpenClawConfig["agents"];
+      rewritten.agents = agents;
       const runtimes = [...new Set(externalPins.map((pin) => pin.runtime))].join(", ");
       changes.push(
         `Selected ${runtimes} runtime for agents.defaults.models entries migrated from channel or hook overrides.`,
