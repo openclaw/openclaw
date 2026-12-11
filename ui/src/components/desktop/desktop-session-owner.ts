@@ -9,8 +9,8 @@ import { t } from "../../i18n/index.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { loadDesktopEnvironments } from "./desktop-inventory.ts";
 import {
-  loadDesktopEnvironments,
   resolveChatPaneDesktopTarget,
   sameDesktopTarget,
   type DesktopTarget,

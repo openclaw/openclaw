@@ -11,6 +11,7 @@ import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { createDockLayout } from "../dock-layout.ts";
 import type { DesktopPanelToggleDetail } from "../panel-toggle-contract.ts";
 import * as desktopTransport from "./desktop-client.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-inventory.ts";
 import {
   DesktopConnectionHandoff,
   releaseDesktopObservation,
@@ -28,11 +29,7 @@ import {
 import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state.ts";
 import { projectDesktopPanelView } from "./desktop-panel-view-data.ts";
 import { DesktopSessionOwner } from "./desktop-session-owner.ts";
-import {
-  desktopSourceForEnvironment,
-  sameDesktopTarget,
-  sandboxDesktopSource,
-} from "./desktop-source.ts";
+import { sameDesktopTarget } from "./desktop-source.ts";
 import { createDesktopHostSetupOwner } from "./host-desktop-setup.ts";
 
 registerDesktopEnglish();
