@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import type { Context } from "../../../llm/types.js";
 import { readSessionTranscriptReplayGroups } from "../../../plugin-sdk/context-engine-transcript-runtime.js";
@@ -198,8 +198,10 @@ it.each([false, true])(
     expect(requests[1]).toContainEqual(
       expect.objectContaining({ role: "toolResult", toolCallId: "original-write", isError: true }),
     );
-    expect(JSON.stringify(requests[2].at(-1))).toContain(TOOL_FAILURE_INSTRUCTION);
-    const last = requests[3].at(-1);
+    const [, , replayRequest, resultRequest] = requests;
+    assert(replayRequest && resultRequest, "Expected both provider requests for the retried write");
+    expect(JSON.stringify(replayRequest.at(-1))).toContain(TOOL_FAILURE_INSTRUCTION);
+    const last = resultRequest.at(-1);
     if (!succeeds) {
       expect(JSON.stringify(last)).toContain(TOOL_FAILURE_INSTRUCTION);
     } else if (last?.role === "user") {
