@@ -12,14 +12,15 @@ import type {
   GatewayServiceControlArgs,
   GatewayServiceEnv,
 } from "../../daemon/service-types.js";
-import { resolveGatewayService, restoreAppGatewayLauncher } from "../../daemon/service.js";
-import { installDaemonServiceAndEmit } from "./response.js";
-import { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } from "./shared.js";
 
 export async function repairAppGatewayInstall(json?: boolean): Promise<boolean> {
+  const { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } =
+    await import("./shared.js");
   if (process.env.OPENCLAW_WRAPPER?.trim() || resolveDaemonInstallBlockMessage("gateway")) {
     return false;
   }
+  const { resolveGatewayService, restoreAppGatewayLauncher } =
+    await import("../../daemon/service.js");
   const { stdout, warnings, emit, fail } = createDaemonInstallActionContext(json);
   try {
     if (!(await restoreAppGatewayLauncher(process.env))) {
@@ -30,6 +31,7 @@ export async function repairAppGatewayInstall(json?: boolean): Promise<boolean> 
     return true;
   }
   const service = resolveGatewayService();
+  const { installDaemonServiceAndEmit } = await import("./response.js");
   await installDaemonServiceAndEmit({
     serviceNoun: "Gateway",
     service,

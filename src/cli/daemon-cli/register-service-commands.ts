@@ -104,7 +104,6 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .addOption(updateExecutorOption())
     .action(async (cmdOpts, command) => {
       await runUpdateCommand(cmdOpts.updateExecutor, "install", async () => {
-        const { runDaemonInstall } = await import("./install.js");
         const parentForce = inheritOptionFromParent<boolean>(command, "force");
         const parentPort = inheritOptionFromParent<string>(command, "port");
         const parentToken = inheritOptionFromParent<string>(command, "token");
@@ -131,6 +130,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
             return;
           }
         }
+        const { runDaemonInstall } = await import("./install.js");
         await runDaemonInstall(options);
       });
     });
