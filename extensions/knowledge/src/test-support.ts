@@ -223,7 +223,8 @@ export function withUserMessage(context: ReturnType<typeof toolContext>, message
     ...context,
     tool: {
       ...context.tool,
-      hasUserMessageExcerpt: (excerpt: string) => message.includes(excerpt),
+      resolveUserMessageExcerpt: (excerpt: string) =>
+        message.includes(excerpt) ? excerpt : undefined,
     },
   };
 }

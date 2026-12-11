@@ -128,7 +128,7 @@ it("checks authored quotes from two steering submissions consumed in one native 
       api.registerTool(ctx => ({
         name: "quote_probe", label: "Quote", description: "Check a quote",
         parameters: { type: "object", properties: { text: {type: "string"} }, required: ["text"] },
-        execute: async (_, {text}) => ({content: [{type: "text", text: String(await ctx.hasUserMessageExcerpt(text))}]})
+        execute: async (_, {text}) => ({content: [{type: "text", text: String(ctx.resolveUserMessageExcerpt(text) !== undefined)}]})
       }), {name: "quote_probe"});
     }
   };`,

@@ -87,7 +87,7 @@ export const operations = {
     input: {
       value: In<Storage["remember"]>;
       legacyFlushRequestId?: string;
-      recoverOnly?: boolean;
+      authoredExcerpt?: string | null;
       workspace?: string;
     },
   ) =>
@@ -96,7 +96,7 @@ export const operations = {
       a,
       "agent",
       input.legacyFlushRequestId,
-      input.recoverOnly,
+      input.authoredExcerpt,
       input.workspace,
     ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),

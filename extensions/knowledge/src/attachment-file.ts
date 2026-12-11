@@ -3,11 +3,7 @@ import { closeSync, fstatSync, type Stats } from "node:fs";
 import path from "node:path";
 import { readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
-import {
-  describeRootFileOpenFailure,
-  isPathInside,
-  openRootFile,
-} from "openclaw/plugin-sdk/file-access-runtime";
+import { Check } from "typebox/value";
 import { attachmentWorkspace } from "./access.js";
 import {
   ATTACHMENT_CHUNK_BYTES,
@@ -15,6 +11,12 @@ import {
   type AttachInput,
   type AttachOutput,
 } from "./attachment-contract.js";
+import { evidencePassageReader, inspectEvidence } from "./evidence-files.js";
+import { Evidence } from "./model.js";
+import { publicationRequestId } from "./publication-request-id.js";
+import { REMEMBER_EXCERPT_MAX_BYTES, type RememberInput } from "./remember-contract.js";
+import { expandEvidence } from "./source-descriptors.js";
+import { readSourceDescriptor } from "./source-records.js";
 
 /** Stream one host-workspace original through the existing durable upload owner. */
 export async function attachWorkspaceFile(
@@ -36,7 +38,7 @@ export async function attachWorkspaceFile(
   );
 }
 
-export async function withWorkspaceFile<T>(
+async function withWorkspaceFile<T>(
   workspace: string | undefined,
   relative: string,
   use: (fd: number, stat: Stats, filePath: string) => Promise<T>,
@@ -46,6 +48,8 @@ export async function withWorkspaceFile<T>(
       "File attachment requires a host workspace. Use knowledge_attach for sandbox files.",
     );
   }
+  const { describeRootFileOpenFailure, isPathInside, openRootFile } =
+    await import("openclaw/plugin-sdk/file-access-runtime");
   const filePath = path.resolve(workspace, relative);
   if (!isPathInside(workspace, filePath)) {
     throw new Error(
@@ -76,7 +80,7 @@ export async function withWorkspaceFile<T>(
   }
 }
 
-export async function attachOpenedFile(
+async function attachOpenedFile(
   input: AttachFileInput,
   fd: number,
   stat: Stats,
@@ -127,4 +131,66 @@ export async function attachOpenedFile(
   }
   current();
   return completed ?? (await attach({ ...metadata, offset, data: "", final: true }));
+}
+
+export async function retainRememberDocument(
+  document: Exclude<RememberInput["attribution"], string>,
+  excerpt: string,
+  root: string,
+  workspace: string | undefined,
+  current: () => void,
+  attach: (chunk: AttachInput) => Promise<AttachOutput>,
+) {
+  const range = { start_line: document.start_line, end_line: document.end_line };
+  const quote = excerpt.replace(/\r\n/g, "\n");
+  const result = (original: Evidence, passage: ReturnType<typeof inspectEvidence>) => ({
+    evidence: {
+      ...original,
+      ...range,
+      attribution: `Document: ${original.filename ?? path.basename(original.path)}`,
+      ...(Check(Evidence.properties.quote, quote) ? { quote } : {}),
+    },
+    passage: passage.excerptTruncated ? undefined : passage.excerpt,
+  });
+  if ("source" in document) {
+    const original = expandEvidence(document, (file) => readSourceDescriptor(root, file));
+    return result(
+      original,
+      inspectEvidence(root, { ...original, quote }, REMEMBER_EXCERPT_MAX_BYTES),
+    );
+  }
+  current();
+  const filename = path.basename(document.filePath);
+  const readPassage = evidencePassageReader(
+    {
+      ...range,
+      path: document.filePath,
+      filename,
+      quote,
+      sha256: document.sha256 ?? null,
+    },
+    REMEMBER_EXCERPT_MAX_BYTES,
+  );
+  return withWorkspaceFile(workspace, document.filePath, async (fd, stat, filePath) => {
+    const passage = readPassage(fd, stat.size);
+    const upload = await attachOpenedFile(
+      {
+        filePath: document.filePath,
+        filename,
+        sha256: passage.sha256,
+        requestId: publicationRequestId(
+          JSON.stringify(["remember-file", filePath, passage.sha256]),
+        ),
+        attribution: `Document: ${filename}`,
+      },
+      fd,
+      stat,
+      current,
+      attach,
+    );
+    if (!upload.evidence) {
+      throw new Error("The original file was not retained.");
+    }
+    return result(upload.evidence, passage);
+  });
 }

@@ -56,7 +56,7 @@ export type OpenClawSharedToolsOptions = {
   /** Host-resolved memory partition shared by plugin tools for this turn. */
   memoryAudience?: MemoryAudience;
   /** Stable mutation identity supplied only for a provider-owned memory flush. */
-  memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "hasUserMessageExcerpt">;
+  memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "resolveUserMessageExcerpt">;
   /** Trusted platform-native conversation id for the active inbound turn. */
   nativeChannelId?: string;
   /** Producer-authored bare upload handles mapped to exact sandbox paths. */

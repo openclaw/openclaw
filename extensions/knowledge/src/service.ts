@@ -325,13 +325,14 @@ export function createKnowledgeService(
         const request = rememberRequest(input, context);
         try {
           return await use(context, "write", async (runtime, access) => {
-            const recoverOnly =
-              (typeof input.attribution === "string" ||
-                input.items.some((item) => item.origin === "user_belief")) &&
-              context.tool.hasUserMessageExcerpt?.(input.excerpt) !== true;
+            const authoredExcerpt =
+              typeof input.attribution === "string" ||
+              input.items.some((item) => item.origin === "user_belief")
+                ? (context.tool.resolveUserMessageExcerpt?.(input.excerpt) ?? null)
+                : undefined;
             return runtime.client.call("remember", access, {
               ...request,
-              recoverOnly,
+              authoredExcerpt,
               workspace:
                 typeof input.attribution !== "string" && "filePath" in input.attribution
                   ? attachmentWorkspace(context.tool)

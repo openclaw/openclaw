@@ -371,7 +371,7 @@ export class StorageIngestion extends StorageLifecycle {
     access: VaultAccess,
     actor: string,
     legacyFlushRequestId?: string,
-    recoverOnly = false,
+    authoredExcerpt?: string | null,
     workspace?: string,
   ): Promise<RememberOutput> {
     if (
@@ -470,8 +470,16 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    if (recoverOnly) {
+    if (authoredExcerpt === null) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
+    }
+    const sourceExcerpt =
+      typeof input.attribution === "string" ? (authoredExcerpt ?? input.excerpt) : input.excerpt;
+    if (
+      sourceExcerpt !== input.excerpt &&
+      Buffer.byteLength(sourceExcerpt) > REMEMBER_EXCERPT_MAX_BYTES
+    ) {
+      throw new Error("The source passage exceeds 16 KiB. Cite a shorter passage.");
     }
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,
@@ -481,7 +489,7 @@ export class StorageIngestion extends StorageLifecycle {
         if (typeof input.attribution === "string") {
           sourceLabel = input.attribution;
         } else {
-          const { retainRememberDocument } = await import("./remember-document.js");
+          const { retainRememberDocument } = await import("./attachment-file.js");
           document = await retainRememberDocument(
             input.attribution,
             input.excerpt,
@@ -505,7 +513,7 @@ export class StorageIngestion extends StorageLifecycle {
             {
               items: input.items,
               attribution: sourceLabel,
-              excerpt: document ? document.passage : input.excerpt,
+              excerpt: document ? document.passage : sourceExcerpt,
             },
             withdrawn,
           ),
@@ -542,7 +550,7 @@ export class StorageIngestion extends StorageLifecycle {
           mediaType,
           attribution,
           offset: 0,
-          data: Buffer.from(input.excerpt).toString("base64"),
+          data: Buffer.from(sourceExcerpt).toString("base64"),
           final: true,
         };
         if (inserts.length) {
@@ -560,7 +568,7 @@ export class StorageIngestion extends StorageLifecycle {
       if (!fingerprint) {
         throw new Error("The ontology is unavailable; nothing was remembered.");
       }
-      const bytes = Buffer.from(input.excerpt);
+      const bytes = Buffer.from(sourceExcerpt);
       const excerpt = bytes.toString("utf8");
       const evidence = documentEvidence ?? {
         ...(recovered?.evidence ?? {

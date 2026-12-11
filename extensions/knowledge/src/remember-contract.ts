@@ -7,7 +7,7 @@ export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 /** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
-const excerptGuidance = "Copy one continuous passage verbatim, including punctuation.";
+const excerptGuidance = "Use one continuous passage from the source.";
 const userQuoteSource =
   "Quote the current user message, including steering, or a user message in the prepared flush.";
 const claimGrouping =

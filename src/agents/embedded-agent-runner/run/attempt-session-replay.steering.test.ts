@@ -112,10 +112,12 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
                   followUp
                     .persistApproved()
                     .then(() => {
-                      expect(context.hasUserMessageExcerpt?.("Reply with EDGE-ALIVE-PINE")).toBe(
-                        true,
-                      );
-                      expect(context.hasUserMessageExcerpt?.(fixture.attempt.prompt)).toBe(false);
+                      expect(
+                        context.resolveUserMessageExcerpt?.("Reply  with EDGE—ALIVE PINE!"),
+                      ).toBe("Reply with EDGE-ALIVE-PINE");
+                      expect(
+                        context.resolveUserMessageExcerpt?.(fixture.attempt.prompt),
+                      ).toBeUndefined();
                     })
                     .finally(answer.release),
                 ]),

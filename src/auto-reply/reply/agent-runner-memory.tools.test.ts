@@ -312,8 +312,8 @@ describe("provider-owned memory flush", () => {
         memoryFlushTools: params.memoryFlushTools,
       });
       const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
-      expect(context.hasUserMessageExcerpt?.(retained)).toBe(true);
-      expect(context.hasUserMessageExcerpt?.(pending)).toBe(false);
+      expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
+      expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
       expect(params.sessionId).not.toBe(entry.sessionId);
       expect(isInternalSessionEffectsKey(params.sessionKey ?? "")).toBe(true);
       expect(params.memoryFlushWritePath).toBeUndefined();

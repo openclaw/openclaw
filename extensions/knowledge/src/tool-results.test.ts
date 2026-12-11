@@ -19,10 +19,11 @@ const registered = createToolResultsFixture();
 it("checks the excerpt source independently of its display attribution and replays an accepted save", async () => {
   const { context, tool } = await registered();
   const excerpt = "We meet on Thursday, in York.";
-  context.hasUserMessageExcerpt = (text: string) => text === excerpt;
+  const submitted = "We meet on Thursday — in York!";
+  context.resolveUserMessageExcerpt = (text: string) => (text === submitted ? excerpt : undefined);
   const input = {
     attribution: "Ada in this conversation",
-    excerpt,
+    excerpt: submitted,
     items: [
       { kind: "fact", text: "We meet on Thursday." },
       { kind: "fact", text: "We meet in York." },
@@ -44,7 +45,12 @@ it("checks the excerpt source independently of its display attribution and repla
   const request = { requestId: randomUUID() };
   const accepted = await save(request);
   expect(accepted.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
-  context.hasUserMessageExcerpt = () => false;
+  const detail = await tool("knowledge_record", {
+    id: accepted.items[0].id,
+    includeEvidence: true,
+  });
+  expect(detail.evidence[0].excerpt).toBe(excerpt);
+  context.resolveUserMessageExcerpt = () => undefined;
   expect(await save(request)).toEqual(accepted);
 });
 
@@ -173,7 +179,8 @@ it("distinguishes redelivery, receipt replay and a fresh save after withdrawal",
   };
   const save = async (callId: string, extra = {}) =>
     (await call("knowledge_remember", { ...input, ...extra }, callId)).value;
-  context.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
+  context.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const first = await save("first");
   const receipt = first.receipt;
   expect(first.items[0]).toMatchObject({ status: "inserted", id: receipt.id });
@@ -223,8 +230,8 @@ it("distinguishes redelivery, receipt replay and a fresh save after withdrawal",
 
 it("recovers a hold retirement submitted with the lift's already-published request ID", async () => {
   const { tool, write, context } = await registered();
-  context.hasUserMessageExcerpt = (excerpt: string) =>
-    ["Pause packing.", "Packing can proceed."].includes(excerpt);
+  context.resolveUserMessageExcerpt = (excerpt: string) =>
+    ["Pause packing.", "Packing can proceed."].includes(excerpt) ? excerpt : undefined;
   const page = await write("knowledge_save_page", {
     title: "Orchid",
     type: "project",
@@ -322,8 +329,8 @@ it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
   "a duplicate-only flush remember leaves a distinct %s writable and replayable",
   async (next) => {
     const { tool, context } = await registered({ flushId: "compaction-1" });
-    context.hasUserMessageExcerpt = (excerpt: string) =>
-      "We agreed: Meet Tuesday.".includes(excerpt);
+    context.resolveUserMessageExcerpt = (excerpt: string) =>
+      "We agreed: Meet Tuesday.".includes(excerpt) ? excerpt : undefined;
     const text = "Meet Tuesday.";
     const original = {
       attribution: "Meeting notes",

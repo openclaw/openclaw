@@ -168,7 +168,7 @@ optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
 For user quotes, pass the speaker’s name as `attribution` and copy their words from the active message, including
-steering received during the turn. A pre-compaction flush can cite a user message
+steering received during the turn. When punctuation or spacing differs, Knowledge retains the original passage from the message. A pre-compaction flush can cite a user message
 from its prepared conversation. An item marked `user_belief` always needs the
 user's own words.
 

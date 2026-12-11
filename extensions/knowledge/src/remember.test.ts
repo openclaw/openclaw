@@ -311,7 +311,8 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   await expect(readOnly.remember(input, f.owner)).rejects.toThrow(
     "Knowledge writes are disabled. This call used request ID",
   );
-  flush.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
+  flush.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const saved = await f.service.remember(input, flush),
     retried = await f.service.remember(input, flush);
   expect(saved.items[0]!.status).toBe("inserted");
@@ -384,7 +385,8 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
     receipt.requestId,
   );
-  f.owner.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
+  f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const fresh = await f.retry({
     ...input,
     requestId: randomUUID(),
@@ -466,8 +468,8 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
       "interrupted",
     );
     const before = duplicate ? f.files() : undefined;
-    f.owner.tool.hasUserMessageExcerpt = (excerpt: string) =>
-      [input.excerpt, "Other bytes."].includes(excerpt);
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      [input.excerpt, "Other bytes."].includes(excerpt) ? excerpt : undefined;
     const retry = (changes = {}) => f.retry({ ...input, ...changes });
     await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
     await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
@@ -669,7 +671,8 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   let originalFiles: string[] = [];
   writer.run = async (access, operation) => {
     const planned = await scan(access, operation);
-    f.owner.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === text;
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpt === text ? excerpt : undefined;
     await f.service.remember({ ...input, requestId: randomUUID() }, f.owner);
     winner = await f.retry(input);
     originalFiles = f.files();

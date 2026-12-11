@@ -10,7 +10,7 @@ import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
-import { captureUserMessageExcerptMatcher } from "./tools/user-message-excerpt.js";
+import { captureUserMessageExcerptResolver } from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -172,11 +172,11 @@ export function resolveOpenClawPluginToolInputs(params: {
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
       memoryFlush: options?.memoryFlush && { flushId: options.memoryFlush.flushId },
-      hasUserMessageExcerpt: options?.memoryFlush
-        ? options.memoryFlush.hasUserMessageExcerpt
+      resolveUserMessageExcerpt: options?.memoryFlush
+        ? options.memoryFlush.resolveUserMessageExcerpt
         : getCurrentUserMessages &&
           ((excerpt: string) =>
-            captureUserMessageExcerptMatcher(getCurrentUserMessages())(excerpt)),
+            captureUserMessageExcerptResolver(getCurrentUserMessages())(excerpt)),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

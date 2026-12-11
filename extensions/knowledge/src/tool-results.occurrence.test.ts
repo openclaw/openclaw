@@ -67,7 +67,8 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
     const otherExcerpt = "Separate minutes confirm the opening.";
     const retainedExcerpt = "The planning board recorded the opening.";
     const excerpts = [input.excerpt, retainedExcerpt, otherExcerpt];
-    context.hasUserMessageExcerpt = (excerpt: string) => excerpts.includes(excerpt);
+    context.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpts.includes(excerpt) ? excerpt : undefined;
     const saved = await tool("knowledge_remember", input);
     const id = saved.items[0].id;
     expect((await tool("knowledge_record", { id })).record.date).toBe("2025-01");
@@ -238,7 +239,7 @@ it.each(["agent read", "oversize passage"])(
       expect(r.metadata.evidence[0].source).toBe(describeSource(minimal).id);
       return;
     }
-    context.hasUserMessageExcerpt = (quote: string) => quote === excerpt;
+    context.resolveUserMessageExcerpt = (quote: string) => (quote === excerpt ? quote : undefined);
     const originalInput = {
       attribution: assertion.attribution,
       excerpt,
@@ -309,7 +310,8 @@ it.each(["retained", "forwarded"] as const)(
       excerpt: "The workshop opened in January.",
       items: [{ text, kind: "event", occurred_at: "2025-01" }],
     };
-    context.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
+    context.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpt === input.excerpt ? excerpt : undefined;
     const { receipt: first } = await write("knowledge_remember", input);
     await write("knowledge_annotate", {
       ...fence(first),
