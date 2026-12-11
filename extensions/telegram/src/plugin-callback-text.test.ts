@@ -78,7 +78,7 @@ describe("deliverPluginCallbackText", () => {
     expect(sendHtml).toHaveBeenCalledWith(expect.stringContaining("|---|---|"));
   });
 
-  it("falls back to plain text when Telegram rejects the entities", async () => {
+  it("falls back to the visible text when Telegram rejects the entities", async () => {
     const { sendHtml, sendPlain } = actions();
     sendHtml.mockRejectedValueOnce(
       new Error("Bad Request: can't parse entities: Unsupported start tag"),
@@ -89,7 +89,21 @@ describe("deliverPluginCallbackText", () => {
       sendHtml,
       sendPlain,
     });
-    expect(sendPlain).toHaveBeenCalledWith("<b>Page 2</b>");
+    expect(sendPlain).toHaveBeenCalledWith("Page 2");
+  });
+
+  it("falls back to the visible text for rejected markdown", async () => {
+    const { sendHtml, sendPlain } = actions();
+    sendHtml.mockRejectedValueOnce(
+      new Error("Bad Request: can't parse entities: Unmatched end tag at byte offset 12"),
+    );
+    await deliverPluginCallbackText({
+      text: "**Page 2** of 3",
+      textMode: "markdown",
+      sendHtml,
+      sendPlain,
+    });
+    expect(sendPlain).toHaveBeenCalledWith("Page 2 of 3");
   });
 
   it("rethrows errors that are not entity parse failures", async () => {

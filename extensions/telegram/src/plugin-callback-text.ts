@@ -1,5 +1,5 @@
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
-import { renderTelegramHtmlText } from "./format.js";
+import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
 import { isTelegramHtmlParseError } from "./rich-plain-fallback.js";
 
 export type PluginCallbackTextMode = "markdown" | "html";
@@ -25,6 +25,6 @@ export async function deliverPluginCallbackText(params: {
     if (!isTelegramHtmlParseError(error)) {
       throw error;
     }
-    await params.sendPlain(params.text);
+    await params.sendPlain(telegramHtmlToPlainTextFallback(html));
   }
 }
