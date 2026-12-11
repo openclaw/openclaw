@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
@@ -691,6 +691,22 @@ it("resumes a bulk create stopped after its durable marker and before installati
     code: "ENOENT",
   });
   const reopened = new KnowledgeStorage(f.config, f.store);
+  const claim = path.join(f.root, "private/claims/second.md");
+  const unavailable = vi.spyOn(PublicationFiles.prototype, "sync").mockImplementation((dir) => {
+    if (dir === path.dirname(claim) && existsSync(claim)) {
+      throw Object.assign(new Error("Claim directory sync failed"), { code: "EIO" });
+    }
+    syncKnowledgeDirectory(dir);
+  });
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => reopened.resume(access, inputs[1]!.requestId)).toThrow(
+        "Claim directory sync failed",
+      );
+    }
+  } finally {
+    unavailable.mockRestore();
+  }
   expect(reopened.resume(access, inputs[1]!.requestId).state).toBe("published");
   expect(await reopened.run(access, async (v) => (await v.scan()).records.length)).toBe(2);
 });

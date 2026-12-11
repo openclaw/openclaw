@@ -163,8 +163,8 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
   });
 }
 
-// Files up to this size are read once and checked in memory; larger originals
-// keep the bounded-memory streaming check for every citation.
+// Share this buffer budget across one inspection. Further originals use the
+// streaming verifier regardless of their individual size.
 const BUFFERED_EVIDENCE_BYTES = 16 * 1024 * 1024;
 type LoadedEvidence = {
   size: number;
@@ -197,12 +197,14 @@ export type VerifiedEvidence = Map<
 >;
 
 /** Verifies many citations within one operation. Each retained file is read,
- * hashed and decoded at most once; every citation of it is then checked against
+ * hashed and decoded at most once within the buffer budget. Other originals
+ * stream through the same verifier. Buffered citations are checked against
  * that single read with the same rules and errors as `inspectEvidence`. An
  * inspector holds file contents, so it must not outlive its operation. With a
  * shared `verified` map, a citation whose file is unchanged is not re-read. */
 export class EvidenceInspector {
   private readonly files = new Map<string, LoadedEvidence | "stream" | Error>();
+  private bufferedBytes = 0;
   /** File stamps taken before each file was read, for callers that reuse results. */
   readonly stamps = new Map<string, string>();
   /** Citation keys this inspector checked, so an owner can drop stale outcomes. */
@@ -366,7 +368,7 @@ export class EvidenceInspector {
         this.root,
         relative,
         (fd, size): LoadedEvidence | "stream" => {
-          if (size > BUFFERED_EVIDENCE_BYTES) {
+          if (this.bufferedBytes + size > BUFFERED_EVIDENCE_BYTES) {
             return "stream";
           }
           const bytes = Buffer.alloc(size);
@@ -377,6 +379,7 @@ export class EvidenceInspector {
             }
             used += n;
           }
+          this.bufferedBytes += size;
           return { size, sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
         },
       );

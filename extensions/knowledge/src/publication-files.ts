@@ -237,16 +237,29 @@ export class PublicationFiles {
     }
   }
 
-  /** Check the actual no-replace operation before an unsupported mount can acquire a bulk journal. */
-  checkBulkCreate(scope: string) {
-    const dir = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
+  /** Exercise each planned destination before a mount boundary can strand the journal. */
+  checkBulkCreate(scope: string, changes: FileChange[]) {
+    const parents = new Set(changes.map((change) => path.dirname(this.guard(change.path, true))));
+    const staging = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
     try {
-      const source = path.join(dir, "stage");
-      fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
-      this.moveCreate(source, path.join(dir, "installed"));
+      const source = path.join(staging, "stage");
+      for (const parent of parents) {
+        const target = fs.mkdtempSync(path.join(parent, ".knowledge-probe-"));
+        try {
+          fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
+          this.moveCreate(source, path.join(target, "installed"));
+        } finally {
+          fs.rmSync(target, { recursive: true, force: true });
+        }
+      }
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(staging, { recursive: true, force: true });
     }
+  }
+
+  private syncInstall(change: FileChange) {
+    this.sync(path.dirname(this.guard(change.path)));
+    this.sync(path.dirname(this.guard(change.stage)));
   }
   publish(change: FileChange, checkpoint: (stage: string) => void, protectCreate = false) {
     this.repairStageLink(change);
@@ -263,6 +276,11 @@ export class PublicationFiles {
         (ready !== "" || this.read(change.stage, true, publicationRole(change.path)) !== null)
       ) {
         throw new Error("conflict");
+      }
+      if (protectCreate) {
+        // The move can be visible after a failed directory sync. Finish the
+        // durability fence on resume before any member can report publication.
+        this.syncInstall(change);
       }
       return;
     }
@@ -334,8 +352,7 @@ export class PublicationFiles {
       checkpoint("after-link");
       fs.unlinkSync(this.guard(change.stage));
     }
-    this.sync(path.dirname(this.guard(change.path)));
-    this.sync(path.dirname(this.guard(change.stage)));
+    this.syncInstall(change);
     checkpoint("after-install");
     if (
       this.read(change.path) !== change.after ||
