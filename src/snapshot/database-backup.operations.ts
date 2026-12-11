@@ -35,6 +35,7 @@ import { requireDirectorySync, syncDirectory } from "../infra/directory-durabili
 import { ignoreMissingPath } from "../infra/errno.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
 import { createVerifiedSqliteSnapshot } from "../infra/sqlite-snapshot.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
@@ -197,9 +198,9 @@ async function hasPostgresHistoryTable(client: Client, namespace: string): Promi
 
 function hasPortableHistoryTable(directory: string): boolean {
   using image = openNodeSqliteDatabase(path.join(directory, "database.sqlite"), { readOnly: true });
-  const row = image
-    .prepare("SELECT type FROM main.sqlite_schema WHERE name = 'update_runs' COLLATE NOCASE")
-    .get();
+  const row = readSqliteSchemaObjects(image).find(
+    ({ name }) => typeof name === "string" && name.toLowerCase() === "update_runs",
+  );
   if (row && row.type !== "table") {
     throw new Error("PostgreSQL rollback requires captured update_runs to be an ordinary table.");
   }
