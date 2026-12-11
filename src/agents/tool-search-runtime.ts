@@ -5,7 +5,6 @@ import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
-  getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -561,27 +560,24 @@ export class ToolSearchRuntime {
     const executeTool =
       this.ctx.executeTool ??
       (async (params: Parameters<ToolSearchCatalogToolExecutor>[0]) => {
-        let result;
-        try {
-          result = await params.tool.execute(
-            params.toolCallId,
-            params.input,
-            params.signal,
-            params.onUpdate,
-            undefined as never,
-          );
-        } catch (error) {
-          params.onToolError?.(error);
-          throw error;
-        }
+        const result = await params.tool.execute(
+          params.toolCallId,
+          params.input,
+          params.signal,
+          params.onUpdate,
+          undefined as never,
+        );
         return await params.acceptResultBeforeProjection(result);
       });
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
     let excludeNetworkContent = false;
+    let toolExecuting = false;
+    let returnedToolError = false;
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
     let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
+      toolExecuting = false;
       frameDelivery ??= readComputerFrameDelivery(rawResult);
       const source = getInternalToolResultContentSource(rawResult);
       if (source === "network") {
@@ -621,6 +617,12 @@ export class ToolSearchRuntime {
         // objects with it, and middleware may mutate by reference.
         const guestBefore =
           entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
+        returnedToolError =
+          !refusal &&
+          (("isError" in rawResult && rawResult.isError === true) ||
+            ((entry.mcp?.operation ?? "tool") === "tool" &&
+              isRecord(guestBefore) &&
+              guestBefore.isError === true));
         const update = await this.applyToolResultMiddleware({
           ...middlewareEvent,
           result: candidate,
@@ -677,17 +679,24 @@ export class ToolSearchRuntime {
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,
-      onToolError: getInternalToolExecutionPreparer(executionTool)
-        ? undefined
-        : options.onToolError,
       acceptResultBeforeProjection,
     });
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
-        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
-          executeTool(invocation),
-        );
+        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", async () => {
+          toolExecuting = true;
+          try {
+            return await executeTool(invocation);
+          } catch (error) {
+            if (toolExecuting) {
+              options.onToolError?.(error);
+            }
+            throw error;
+          } finally {
+            toolExecuting = false;
+          }
+        });
       if (entry.tool.resultContentSource !== "network") {
         return await execute();
       }
@@ -729,7 +738,6 @@ export class ToolSearchRuntime {
               }
             },
             runExecution,
-            options.onToolError,
           )
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
@@ -760,6 +768,9 @@ export class ToolSearchRuntime {
         }
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
+      }
+      if (returnedToolError && !readToolExecutionRefusal(acceptedResult)) {
+        options.onToolError?.(new Error("Tool returned an error result."));
       }
       return {
         tool: compactToolSearchCatalogEntry(entry),

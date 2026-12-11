@@ -179,18 +179,13 @@ export function createSubscribedToolSearchExecutor(params: {
                 const preparer = getInternalToolExecutionPreparer(toolParams.tool);
                 if (!preparer) {
                   onImplementationStart();
-                  try {
-                    // SAFETY: toClientToolDefinitions pre-binds client dispatch to the native execution contract.
-                    return await (toolParams.tool as AnyAgentTool).execute(
-                      toolParams.toolCallId,
-                      input,
-                      signal,
-                      toolParams.onUpdate,
-                    );
-                  } catch (error) {
-                    toolParams.onToolError?.(error);
-                    throw error;
-                  }
+                  // SAFETY: toClientToolDefinitions pre-binds client dispatch to the native execution contract.
+                  return await (toolParams.tool as AnyAgentTool).execute(
+                    toolParams.toolCallId,
+                    input,
+                    signal,
+                    toolParams.onUpdate,
+                  );
                 }
                 const prepared = await preparer({
                   toolCallId: toolParams.toolCallId,

@@ -52,7 +52,6 @@ export type ToolSearchCatalogToolExecutor = (params: {
   input: unknown;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
-  onToolError?: ToolSearchCallOptions["onToolError"];
   acceptResultBeforeProjection: (
     result: AgentToolResult<unknown>,
   ) => Promise<AgentToolResult<unknown>>;

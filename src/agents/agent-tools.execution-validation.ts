@@ -7,7 +7,6 @@ type ToolExecutionValidator = (params: unknown) => void | Promise<void>;
 type ScopedToolExecutionValidator = {
   toolCallId: string;
   validate: ToolExecutionValidator;
-  onToolError?: (error: unknown) => void;
 };
 
 // SDK and host chunks must validate through the same per-invocation context.
@@ -25,15 +24,13 @@ export async function runWithToolExecutionValidation<T>(
   toolCallId: string,
   validator: ToolExecutionValidator,
   execute: () => Promise<T>,
-  onToolError?: (error: unknown) => void,
 ): Promise<T> {
-  const scope: ScopedToolExecutionValidator = { toolCallId, validate: validator, onToolError };
+  const scope = { toolCallId, validate: validator };
   try {
     return await executionValidators.run(scope, execute);
   } finally {
     // Sockets and timers inherit this frame; retire the run closure without bypassing validation.
     scope.validate = rejectClosedToolExecutionValidation;
-    scope.onToolError = undefined;
   }
 }
 
@@ -45,13 +42,6 @@ export async function validateToolExecutionParams(
   const scopedValidator = executionValidators.getStore();
   if (scopedValidator?.toolCallId === toolCallId) {
     await scopedValidator.validate(params);
-  }
-}
-
-export function reportToolImplementationError(toolCallId: string, error: unknown): void {
-  const scope = executionValidators.getStore();
-  if (scope?.toolCallId === toolCallId) {
-    scope.onToolError?.(error);
   }
 }
 

@@ -69,10 +69,7 @@ import {
   createInternalExecutionPreparer,
   readInternalExecutionControl,
 } from "./agent-tools.execution-preparer.js";
-import {
-  reportToolImplementationError,
-  validateToolExecutionParams,
-} from "./agent-tools.execution-validation.js";
+import { validateToolExecutionParams } from "./agent-tools.execution-validation.js";
 import {
   bindBeforeToolCallMetadata,
   clearBeforeToolCallWrappedMarker,
@@ -477,7 +474,6 @@ export function wrapToolWithBeforeToolCallHook(
       const startedAt = Date.now();
       try {
         let result: Awaited<ReturnType<ForwardedToolExecution>>;
-        let sourceRejection: { error: unknown } | undefined;
         try {
           const reportUpdate: typeof onUpdate =
             onUpdate && watchdogAttempt
@@ -535,14 +531,9 @@ export function wrapToolWithBeforeToolCallHook(
                 if (timeoutMs !== undefined) {
                   recordDiagnosticToolExecutionDeadline(executionStartedAt + timeoutMs);
                 }
-                return skillUseScope.run(async () => {
+                return skillUseScope.run(() => {
                   attempt?.start();
-                  try {
-                    return await (execute as ForwardedToolExecution)(...args);
-                  } catch (error) {
-                    sourceRejection = { error };
-                    throw error;
-                  }
+                  return (execute as ForwardedToolExecution)(...args);
                 });
               });
             });
@@ -550,16 +541,11 @@ export function wrapToolWithBeforeToolCallHook(
             ? await invoke()
             : await runWithGenericToolActionDecision(tool, toolCallId, invoke);
         } catch (error) {
-          const failure =
-            hookOptions.protectNetworkErrors !== false &&
+          throw hookOptions.protectNetworkErrors !== false &&
             tool.resultContentSource === "network" &&
             getBeforeToolCallFailureDisposition(error) === undefined
-              ? protectNetworkToolExecutionError(error, "Tool execution failed.", signal)
-              : error;
-          if (sourceRejection && Object.is(sourceRejection.error, error)) {
-            reportToolImplementationError(toolCallId, failure);
-          }
-          throw failure;
+            ? protectNetworkToolExecutionError(error, "Tool execution failed.", signal)
+            : error;
         }
         const durationMs = Date.now() - startedAt;
         const preparedTerminalPresentation = prepareToolTerminalPresentation({
