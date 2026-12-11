@@ -34,6 +34,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/provider-local-service-fallback.integration.test.ts",
   "src/agents/clawrouter-hosted-search.integration.test.ts",
   "src/auto-reply/reply/agent-runner-event-handler.socket-retry.integration.test.ts",
+  "src/auto-reply/reply/whatsapp-ingress-recovery.test.ts",
   "src/infra/backup-local-companion.test.ts",
   "src/commands/backup-verify-completeness.test.ts",
   "src/infra/approval-session-audience.sqlite.test.ts",
