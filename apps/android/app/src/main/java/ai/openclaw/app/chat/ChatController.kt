@@ -1778,9 +1778,13 @@ class ChatController internal constructor(
             mutationLease = mutationLease,
           )
       if (!branchApplied) recoverOutboxAfterSessionMutationRefreshFailure(snapshot, mutationLease)
+      val attachments = parseSessionEditorAttachments(root?.get("editorAttachments"))
       SessionRewindResult(
         editorText = editorText,
-        editorAttachments = parseSessionEditorAttachments(root?.get("editorAttachments")),
+        editorAttachments = attachments,
+        editorAttachmentsIncomplete =
+          root?.get("editorAttachmentsIncomplete").asBooleanOrNull() == true ||
+            attachments.size < (root?.get("editorAttachments").asArrayOrNull()?.size ?: 0),
       )
     }
   }
@@ -1809,10 +1813,14 @@ class ChatController internal constructor(
       val createdKey = root.nonBlankString("sessionKey") ?: return@runOutboxSessionMutation null
       if (snapshot.gatewayScope != currentCacheScope()) return@runOutboxSessionMutation null
       if (!isCurrentSessionAction(snapshot)) refreshSessionsForCurrentWindow()
+      val attachments = parseSessionEditorAttachments(root?.get("editorAttachments"))
       SessionForkResult(
         sessionKey = createdKey,
         editorText = root?.get("editorText").asStringOrNull(),
-        editorAttachments = parseSessionEditorAttachments(root?.get("editorAttachments")),
+        editorAttachments = attachments,
+        editorAttachmentsIncomplete =
+          root?.get("editorAttachmentsIncomplete").asBooleanOrNull() == true ||
+            attachments.size < (root?.get("editorAttachments").asArrayOrNull()?.size ?: 0),
       )
     }
   }

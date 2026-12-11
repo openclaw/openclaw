@@ -893,6 +893,7 @@ struct ChatViewModelSessionActionTests {
 
     @Test func `rewind seeds editor and refreshes history`() async {
         let imageData = Data("rewound image".utf8)
+        let documentData = Data(repeating: 0x41, count: 6 * 1024 * 1024)
         let transport = SessionActionTransport(
             rewindEditorText: "edit this turn",
             rewindEditorAttachments: [
@@ -900,6 +901,10 @@ struct ChatViewModelSessionActionTests {
                     mimeType: "image/png",
                     data: imageData.base64EncodedString()),
                 OpenClawChatEditorAttachment(mimeType: "image/png", data: "%%%"),
+                OpenClawChatEditorAttachment(
+                    mimeType: "application/pdf",
+                    data: documentData.base64EncodedString(),
+                    fileName: "report.pdf"),
             ])
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.input = "old draft"
@@ -915,9 +920,12 @@ struct ChatViewModelSessionActionTests {
 
         #expect(viewModel.transcriptMessages.isEmpty)
         #expect(viewModel.input == "edit this turn")
-        #expect(viewModel.attachments.count == 1)
+        #expect(viewModel.attachments.count == 2)
+        #expect(viewModel.attachments.last?.data == documentData)
+        #expect(viewModel.attachments.last?.fileName == "report.pdf")
         #expect(viewModel.attachments.first?.data == imageData)
         #expect(viewModel.attachments.first?.mimeType == "image/png")
+        #expect(viewModel.errorText?.contains("Some attachments could not be restored.") == true)
         #expect(await transport.rewoundMessages().map { [$0.sessionKey, $0.entryID] } == [["main", "message-42"]])
         #expect(await transport.historySessionKeys() == ["main"])
     }
@@ -1369,6 +1377,7 @@ struct ChatViewModelSessionActionTests {
 
     @Test func `fork at message switches and seeds editor`() async {
         let imageData = Data("forked image".utf8)
+        let documentData = Data(repeating: 0x41, count: 6 * 1024 * 1024)
         let transport = SessionActionTransport(
             forkAtMessageSessionKey: "agent:main:forked",
             forkAtMessageEditorText: "continue here",
@@ -1376,7 +1385,7 @@ struct ChatViewModelSessionActionTests {
                 mimeType: "image/webp",
                 data: imageData.base64EncodedString()), OpenClawChatEditorAttachment(
                 mimeType: "application/pdf",
-                data: Data("%PDF-1.4".utf8).base64EncodedString(),
+                data: documentData.base64EncodedString(),
                 fileName: "report.pdf")])
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
 
@@ -1388,8 +1397,27 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.attachments.first?.data == imageData)
         #expect(viewModel.attachments.first?.mimeType == "image/webp")
         #expect(viewModel.attachments.last?.fileName == "report.pdf")
-        #expect(viewModel.attachments.last?.data == Data("%PDF-1.4".utf8))
+        #expect(viewModel.attachments.last?.data == documentData)
         #expect(await transport.forkedMessages().map { [$0.sessionKey, $0.entryID] } == [["main", "message-42"]])
+    }
+
+    @Test func `editor restore keeps a batch above the per-file limit and reports omissions`() {
+        let data = Data(repeating: 0x41, count: 3 * 1024 * 1024)
+        let attachments = ["one.pdf", "two.pdf"].map {
+            OpenClawChatEditorAttachment(
+                mimeType: "application/pdf",
+                data: data.base64EncodedString(),
+                fileName: $0)
+        }
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: SessionActionTransport())
+        let limits = GatewayAttachmentLimits(maxBytes: 4 * 1024 * 1024, maxImageBytes: 4 * 1024 * 1024)
+        viewModel.restoreEditorAttachments(attachments, limits: limits)
+        #expect(viewModel.attachments.map(\.fileName) == ["one.pdf", "two.pdf"])
+        #expect(viewModel.errorText == nil)
+
+        viewModel.restoreEditorAttachments(attachments, limits: limits, incomplete: true)
+        #expect(viewModel.attachments.count == 2)
+        #expect(viewModel.errorText?.contains("Some attachments could not be restored.") == true)
     }
 
     @Test func `fork at message completion does not override newer navigation`() async {

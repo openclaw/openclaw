@@ -122,6 +122,7 @@ const imageAttachment = {
 };
 const editorReply = {
   editorText: "edit me",
+  editorAttachmentsIncomplete: true,
   editorAttachments: [
     { mimeType: "image/png", data: "aW1hZ2U=" },
     imageAttachment,
@@ -535,6 +536,90 @@ describe("session message-cut methods", () => {
     expect((await entries()).map((row) => row.sessionKey).toSorted()).toEqual(
       [sessionKey, forkKey ?? ""].toSorted(),
     );
+  });
+
+  it.each(["sessions.fork", "sessions.rewind"] as const)(
+    "%s restores an admitted document above the image limit byte-for-byte",
+    async (method) => {
+      const { readMediaBuffer, saveMediaBuffer } =
+        await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+      mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+      const bytes = Buffer.alloc(6 * 1024 * 1024, 0x41);
+      const saved = await saveMediaBuffer(
+        bytes,
+        "application/pdf",
+        "inbound",
+        bytes.length,
+        "notes.pdf",
+      );
+      await appendTranscriptMessage(transcriptScope, {
+        eventId: "document-entry",
+        parentId: "assistant-entry",
+        message: {
+          role: "user",
+          content: "Keep these notes",
+          __openclaw: {
+            media: [
+              {
+                url: `media://inbound/${saved.id}`,
+                contentType: "application/pdf",
+                fileName: "notes.pdf",
+              },
+            ],
+          },
+        },
+      });
+      await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+
+      const restricted = await invoke("sessions.fork", "document-entry", {
+        context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb: 4 } } }),
+      });
+      expectReplyFields(restricted, {
+        editorText: "Keep these notes",
+        editorAttachmentsIncomplete: true,
+      });
+      expect(restricted.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
+
+      const respond = await invoke(method, "document-entry");
+      expectReplyFields(respond, { editorText: "Keep these notes" });
+      const payload = respond.mock.calls[0]?.[1] as {
+        editorAttachments: typeof editorReply.editorAttachments;
+      };
+      expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
+      expect(payload.editorAttachments).toHaveLength(1);
+      const restored = payload.editorAttachments[0]!;
+      expect(restored.mimeType).toBe("application/pdf");
+      expect(restored.fileName).toBe("notes.pdf");
+      expect(Buffer.from(restored.data, "base64").equals(bytes)).toBe(true);
+    },
+  );
+
+  it("bounds combined inline and stored editor attachments to one frame", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    const { resolveEditorMediaAttachments } = await import("./session-rewind-editor-media.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const bytes = Buffer.alloc(6 * 1024 * 1024, 0x41);
+    const refs = [];
+    for (const fileName of ["one.txt", "two.txt", "overflow.txt"]) {
+      const saved = await saveMediaBuffer(bytes, "text/plain", "inbound", bytes.length, fileName);
+      refs.push({ path: `media://inbound/${saved.id}`, contentType: "text/plain", fileName });
+    }
+    const inline = {
+      mimeType: "image/png",
+      data: Buffer.alloc(4 * 1024 * 1024).toString("base64"),
+    };
+    const { attachments: restored, incomplete } = await resolveEditorMediaAttachments(refs, cfg, [
+      inline,
+    ]);
+    expect(incomplete).toBe(true);
+    expect(restored.map(({ fileName }) => fileName)).toEqual([undefined, "one.txt", "two.txt"]);
+    expect(
+      restored.reduce(
+        (total, attachment) => total + Buffer.from(attachment.data, "base64").length,
+        0,
+      ),
+    ).toBe(16 * 1024 * 1024);
   });
 
   it("rechecks archived state after waiting for the session lifecycle lock", async () => {

@@ -687,6 +687,7 @@ class ChatControllerSessionActionsTest {
         SessionRewindResult(
           editorText = "restore me",
           editorAttachments = listOf(SessionEditorAttachment(mimeType = "image/png", data = "aW1hZ2U=")),
+          editorAttachmentsIncomplete = true,
         ),
         controller.rewindSessionAtEntryResult("main", "entry-user"),
       )
@@ -719,7 +720,7 @@ class ChatControllerSessionActionsTest {
       val gateway = ScriptedGateway(json)
       gateway.respondWith(
         "sessions.fork",
-        """{"sessionKey":"agent:main:forked","editorText":"continue here","editorAttachments":[{"mimeType":"image/webp","data":"Zm9yaw=="},{"mimeType":"application/pdf","data":"JVBERi0=","fileName":"report.pdf"}]}""",
+        """{"sessionKey":"agent:main:forked","editorText":"continue here","editorAttachmentsIncomplete":true,"editorAttachments":[{"mimeType":"image/webp","data":"Zm9yaw=="},{"mimeType":"application/pdf","data":"JVBERi0=","fileName":"report.pdf"}]}""",
       )
       val controller = controller(this, gateway)
       controller.handleGatewayEvent(
@@ -731,6 +732,7 @@ class ChatControllerSessionActionsTest {
         SessionForkResult(
           sessionKey = "agent:main:forked",
           editorText = "continue here",
+          editorAttachmentsIncomplete = true,
           editorAttachments =
             listOf(
               SessionEditorAttachment(mimeType = "image/webp", data = "Zm9yaw=="),

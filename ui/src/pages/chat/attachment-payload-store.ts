@@ -9,6 +9,7 @@ import {
   revokeObjectUrl,
   type AttachmentPayload,
 } from "./attachment-payload-lifecycle.ts";
+import type { ChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 
 export {
   releaseChatAttachmentPayload,
@@ -161,29 +162,40 @@ export function generateAttachmentId(): string {
 }
 
 const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
-const RESTORED_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
-const RESTORED_ATTACHMENT_MAX_BASE64_CHARS = Math.ceil(RESTORED_ATTACHMENT_MAX_BYTES / 3) * 4;
 
 export function replaceChatAttachmentsFromEditor(
   current: readonly ChatAttachment[],
   restored: readonly { mimeType: string; data: string; fileName?: string }[] = [],
+  limits?: ChatAttachmentLimits,
 ): ChatAttachment[] {
   releaseChatAttachmentPayloads(current);
-  return restored.flatMap(({ mimeType, data, fileName }) =>
-    RESTORED_ATTACHMENT_MIME.test(mimeType) &&
-    data.length <= RESTORED_ATTACHMENT_MAX_BASE64_CHARS &&
-    isValidBase64(data) &&
-    estimateBase64DecodedBytes(data) <= RESTORED_ATTACHMENT_MAX_BYTES
-      ? [
-          {
-            id: generateAttachmentId(),
-            mimeType,
-            ...(fileName ? { fileName } : {}),
-            dataUrl: `data:${mimeType};base64,${data}`,
-          },
-        ]
-      : [],
-  );
+  let remaining = limits?.maxBatchBytes ?? Infinity;
+  return restored.flatMap(({ mimeType, data, fileName }) => {
+    const limit = Math.min(
+      (mimeType.startsWith("image/") ? limits?.maxImageBytes : limits?.maxBytes) ?? Infinity,
+      remaining,
+    );
+    if (
+      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
+      data.length > Math.ceil(limit / 3) * 4 ||
+      !isValidBase64(data)
+    ) {
+      return [];
+    }
+    const bytes = estimateBase64DecodedBytes(data);
+    if (bytes > limit) {
+      return [];
+    }
+    remaining -= bytes;
+    return [
+      {
+        id: generateAttachmentId(),
+        mimeType,
+        ...(fileName ? { fileName } : {}),
+        dataUrl: `data:${mimeType};base64,${data}`,
+      },
+    ];
+  });
 }
 
 export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachment[] = []): void {

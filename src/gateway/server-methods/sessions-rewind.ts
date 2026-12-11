@@ -612,19 +612,16 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
-        const editorAttachments =
+        const editor =
           action === "switch"
-            ? []
-            : [
-                ...("editorAttachments" in committedResult
-                  ? (committedResult.editorAttachments ?? [])
-                  : []),
-                ...(await resolveEditorMediaAttachments(
-                  "editorMediaRefs" in committedResult
-                    ? committedResult.editorMediaRefs
-                    : undefined,
-                )),
-              ];
+            ? { attachments: [], incomplete: false }
+            : await resolveEditorMediaAttachments(
+                "editorMediaRefs" in committedResult ? committedResult.editorMediaRefs : undefined,
+                cfg,
+                "editorAttachments" in committedResult
+                  ? committedResult.editorAttachments
+                  : undefined,
+              );
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
@@ -646,7 +643,8 @@ async function mutatePreparedSessionAtMessage({
                 ...("editorText" in committedResult && committedResult.editorText
                   ? { editorText: committedResult.editorText }
                   : {}),
-                ...(editorAttachments.length > 0 ? { editorAttachments } : {}),
+                ...(editor.attachments.length > 0 ? { editorAttachments: editor.attachments } : {}),
+                ...(editor.incomplete ? { editorAttachmentsIncomplete: true } : {}),
               },
           undefined,
         );

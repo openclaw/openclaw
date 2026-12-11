@@ -41,6 +41,23 @@ export function resolveChatAttachmentLimits(
   return limits;
 }
 
+export function reportAttachmentRestoreOmission(
+  restored: readonly ChatAttachment[],
+  response: { editorAttachments?: readonly unknown[]; editorAttachmentsIncomplete?: boolean },
+): void {
+  if (
+    response.editorAttachmentsIncomplete ||
+    restored.length < (response.editorAttachments?.length ?? 0)
+  ) {
+    showToast({
+      message: t("chat.attachments.restoreIncomplete"),
+      placement: "top-center",
+      severity: "error",
+      durationMs: null,
+    });
+  }
+}
+
 export function admitAttachmentFiles(
   candidates: readonly File[],
   limits: ChatAttachmentLimits | undefined,

@@ -208,10 +208,11 @@ internal class ChatComposerStateStore(
     owner: ChatComposerOwner,
     text: String?,
     attachments: List<SessionEditorAttachment>,
+    incomplete: Boolean = false,
   ) {
     synchronized(lock) {
       if (textDrafts[owner].isNotEmpty() || attachmentStore.get(owner).isNotEmpty() || hasPendingGatewaySwitchWork(owner)) return
-      restoreSessionEditor(textDrafts.captureForRestore(owner), text, attachments)
+      restoreSessionEditor(textDrafts.captureForRestore(owner), text, attachments, incomplete)
     }
   }
 
@@ -219,13 +220,15 @@ internal class ChatComposerStateStore(
     guard: ChatDraftTextGuard,
     text: String?,
     attachments: List<SessionEditorAttachment>,
+    incomplete: Boolean = false,
   ) {
     synchronized(lock) {
       val owner = textDrafts.takeRestoreOwner(guard) ?: return
       textDrafts[owner] = text.orEmpty()
       // Rewind replaces the whole prompt, including images staged during the round trip.
-      val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
-      recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image)
+      val pending = attachments.toPendingAttachments()
+      val omitted = attachmentStore.replace(owner, pending) + attachments.size - pending.size + if (incomplete) 1 else 0
+      recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment)
     }
   }
 

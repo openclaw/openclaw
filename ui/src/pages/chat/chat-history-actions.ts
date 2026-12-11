@@ -13,6 +13,10 @@ import { loadChatHistory } from "./chat-history.ts";
 import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
+import {
+  reportAttachmentRestoreOmission,
+  resolveChatAttachmentLimits,
+} from "./components/chat-attachment-admission.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
   captureChatComposerReplacement,
@@ -179,7 +183,9 @@ export async function rewindChatHistory(
     state.chatAttachments = replaceChatAttachmentsFromEditor(
       state.chatAttachments,
       result.editorAttachments,
+      resolveChatAttachmentLimits(state.hello?.policy),
     );
+    reportAttachmentRestoreOmission(state.chatAttachments, result);
     state.handleChatDraftChange(editorText, []);
     // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {

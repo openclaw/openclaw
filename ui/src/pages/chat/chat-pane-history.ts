@@ -52,6 +52,10 @@ import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
+import {
+  reportAttachmentRestoreOmission,
+  resolveChatAttachmentLimits,
+} from "./components/chat-attachment-admission.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
   captureChatSessionScrollPosition,
@@ -604,10 +608,16 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         mentions: [],
         replyTarget: null,
       });
+      const attachments = replaceChatAttachmentsFromEditor(
+        [],
+        result.editorAttachments,
+        resolveChatAttachmentLimits(state.hello?.policy),
+      );
       preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
-        attachments: replaceChatAttachmentsFromEditor([], result.editorAttachments),
+        attachments,
         draft: editorText,
       });
+      reportAttachmentRestoreOmission(attachments, result);
     } catch (error) {
       if (
         !this.ownsHeaderOutcomeScope(scope) ||

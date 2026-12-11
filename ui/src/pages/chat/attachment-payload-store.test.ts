@@ -210,23 +210,41 @@ it("retains a pending video poster when a local message projects the same payloa
   expect(new Set(revoked)).toEqual(new Set(created.keys()));
 });
 
-it.each([
-  ["image/png", 0],
-  ["image/png", 1],
-  ["application/pdf", 0],
-  ["application/pdf", 1],
-] as const)("restores %s within the 5 MiB cap (extra bytes: %i)", (mimeType, extra) => {
-  const data = Buffer.alloc(5 * 1024 * 1024 + extra, 0xab).toString("base64");
-  const restored = replaceChatAttachmentsFromEditor(
-    [],
-    [{ mimeType, data, fileName: "attachment.bin" }],
-  );
-  owned.push(...restored);
-  if (extra) {
-    expect(restored).toEqual([]);
-  } else {
+it.each(["application/pdf", "text/plain"])(
+  "restores an admitted 6 MiB %s document without applying the image limit",
+  (mimeType) => {
+    const data = Buffer.alloc(6 * 1024 * 1024, 0xab).toString("base64");
+    const restored = replaceChatAttachmentsFromEditor(
+      [],
+      [{ mimeType, data, fileName: "attachment.bin" }],
+      { maxBytes: 8 * 1024 * 1024, maxImageBytes: 5 * 1024 * 1024, maxBatchBytes: 8 * 1024 * 1024 },
+    );
+    owned.push(...restored);
     expect(restored).toHaveLength(1);
     expect(restored[0]!.fileName).toBe("attachment.bin");
     expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:${mimeType};base64,${data}`);
-  }
+  },
+);
+
+it("retains validation and the advertised image, file and batch limits on restored attachments", () => {
+  const attachment = (fileName: string, mimeType: string, bytes: number) => ({
+    fileName,
+    mimeType,
+    data: Buffer.alloc(bytes, 0xab).toString("base64"),
+  });
+  const restored = replaceChatAttachmentsFromEditor(
+    [],
+    [
+      attachment("large-image", "image/png", 6),
+      attachment("large-file", "application/pdf", 9),
+      { fileName: "bad-bytes", mimeType: "application/pdf", data: "%%%" },
+      { fileName: "bad-mime", mimeType: "invalid", data: "YQ==" },
+      attachment("image", "image/png", 5),
+      attachment("document", "application/pdf", 8),
+      attachment("overflow", "text/plain", 1),
+    ],
+    { maxBytes: 8, maxImageBytes: 5, maxBatchBytes: 13 },
+  );
+  owned.push(...restored);
+  expect(restored.map(({ fileName }) => fileName)).toEqual(["image", "document"]);
 });
