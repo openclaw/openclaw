@@ -367,10 +367,7 @@ export async function readCorrespondingLaunchAgentCommandForProbe(params: {
   ) {
     return null;
   }
-  if (
-    probe.workingDirectory !== undefined &&
-    (plist.WorkingDirectory || undefined) !== probe.workingDirectory
-  ) {
+  if ((plist.WorkingDirectory || "/") !== (probe.workingDirectory ?? "/")) {
     return null;
   }
   if (

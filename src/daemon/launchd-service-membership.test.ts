@@ -920,6 +920,59 @@ describe("launchd process ancestry guards", () => {
   );
 
   it.each([
+    ["matching loaded root cwd", "/", true],
+    ["matching only edited saved WorkingDirectory", "/tmp/scratch", false],
+  ] as const)(
+    "ignores saved-only WorkingDirectory edits when loaded job omits WorkingDirectory (%s)",
+    async (_case, descendantCwd, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setLegacyGatewayLaunchAgentPlist(
+        PLIST,
+        ["    <key>WorkingDirectory</key>", "    <string>/tmp/scratch</string>"],
+        ["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"],
+      );
+      state.printOutput = [
+        "state = running",
+        "pid = 4242",
+        "arguments = {",
+        "\t/usr/local/bin/node",
+        "\t/opt/openclaw/dist/index.js",
+        "\tgateway",
+        "}",
+        "environment = {",
+        "\tHOME => /Users/test",
+        "\tOPENCLAW_STATE_DIR => Users/test/prod-state",
+        "}",
+      ].join("\n");
+
+      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(descendantCwd);
+      try {
+        const descendantEnv = {
+          ...ENV,
+          OPENCLAW_STATE_DIR: "Users/test/prod-state",
+        };
+        using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+        await expect(parkCurrentLaunchAgentForMaintenance({ port: 18789 })).resolves.toBe(
+          shouldPark,
+        );
+
+        if (shouldPark) {
+          expectServiceCalls("print", "disable");
+          expect(park).toHaveBeenCalledWith({
+            env: descendantEnv,
+            waitForPid: process.pid,
+          });
+        } else {
+          expectServiceCalls("print");
+          expect(park).not.toHaveBeenCalled();
+        }
+      } finally {
+        cwdSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     ["config gateway.port", JSON.stringify({ gateway: { port: 18789 } }), 29674, false],
     ["default gateway port without config", null, 29674, false],
     ["matching config gateway.port", JSON.stringify({ gateway: { port: 18789 } }), 18789, true],
