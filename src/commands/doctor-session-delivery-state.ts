@@ -240,7 +240,6 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           });
         } finally {
           if (!wasOpen) {
-            // Drain resource revocation before the next repair reopens this database.
             await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
           }
         }
