@@ -97,6 +97,9 @@ export async function runLinuxMemoryCommand(
           );
         }
       }
+      // Kernel reads and their ENOENT/inactive alternative can finish after
+      // the manager query. Only the complete, timely observation is custody.
+      empty = empty && Date.now() <= scopeDeadline;
       if (empty) {
         break;
       }
@@ -107,7 +110,7 @@ export async function runLinuxMemoryCommand(
     } while (Date.now() < deadline);
     // A failed scope can still contain descendants after a SIGKILL timeout.
     // Only kernel extinction or manager-confirmed removal releases admission.
-    if (!empty) {
+    if (!empty || Date.now() > scopeDeadline) {
       throw Object.assign(
         new Error("Memory scope cleanup could not be verified: " + unit, { cause: failure }),
         {

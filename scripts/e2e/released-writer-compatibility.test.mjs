@@ -267,3 +267,130 @@ test("exact CID removal requires a timely independent absence observation", asyn
     fs.rmSync(dir, { recursive: true });
   }
 });
+
+async function runExtinctionObservation({
+  kind,
+  late = false,
+  noDeadline = false,
+  realClock = false,
+}) {
+  const { runManagedCommand } = await import("../lib/managed-child-process.mts");
+  const { createVitestResourceOwner } = await import("../lib/vitest-resource-ownership.mts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "released-writer-extinction-"));
+  const readFile = fs.readFileSync;
+  const now = Date.now;
+  const deadlineAt = realClock ? now() + 31_000 : 1_000_000;
+  let clock = 0;
+  let managerClockReads = 0;
+  let kernelReads = 0;
+  try {
+    fs.writeFileSync(
+      path.join(dir, "events"),
+      kind === "populated" ? "populated 1\n" : "populated 0\n",
+    );
+    fs.writeFileSync(path.join(dir, "systemd-run"), `#!${process.execPath}\nprocess.exit(0);\n`, {
+      mode: 0o755,
+    });
+    fs.writeFileSync(
+      path.join(dir, "systemctl"),
+      `#!${process.execPath}\nconst fs=require('node:fs');const a=process.argv.slice(2);if(a.includes('show')){if(!a.includes('--property=ControlGroup'))console.log('LoadState=not-found');else if(process.env.KIND==='manager'){fs.writeFileSync(process.env.MARKER,'observed');console.log('LoadState=not-found');}else console.log('LoadState=loaded\\nActiveState=inactive\\nControlGroup=/user.slice/'+a.at(-1));}\n`,
+      { mode: 0o755 },
+    );
+    const marker = path.join(dir, "manager-observed");
+    if (!realClock) {
+      Date.now = () => {
+        if (kind === "manager" && late && fs.existsSync(marker)) {
+          return ++managerClockReads === 1 ? deadlineAt - 1 : deadlineAt + 1;
+        }
+        return clock;
+      };
+    }
+    fs.readFileSync = function (file, ...args) {
+      if (String(file).startsWith("/sys/fs/cgroup/") && String(file).endsWith("/cgroup.events")) {
+        kernelReads++;
+        if (realClock && late) {
+          Atomics.wait(
+            new Int32Array(new SharedArrayBuffer(4)),
+            0,
+            0,
+            Math.max(0, deadlineAt - now() + 25),
+          );
+        } else if (!realClock) {
+          clock = late ? deadlineAt + 1 : 100;
+        }
+        if (kind === "missing" || kind === "error") {
+          throw Object.assign(new Error("kernel observation fixture"), {
+            code: kind === "missing" ? "ENOENT" : "EACCES",
+          });
+        }
+        return readFile.call(fs, path.join(dir, "events"), ...args);
+      }
+      return readFile.call(fs, file, ...args);
+    };
+    const owner = createVitestResourceOwner(dir);
+    let status;
+    let failure;
+    try {
+      status = await runManagedCommand({
+        bin: "unused",
+        platform: "linux",
+        memoryLimitBytes: 1,
+        ...(noDeadline ? {} : { deadlineAt }),
+        env: { PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir, KIND: kind, MARKER: marker },
+        stdio: "ignore",
+      });
+    } catch (error) {
+      failure = error;
+    }
+    let released = true;
+    try {
+      owner.assertReleased();
+    } catch {
+      released = false;
+    }
+    return {
+      status,
+      failure,
+      released,
+      kernelReads,
+      completedAt: realClock ? now() : clock,
+      deadlineAt,
+    };
+  } finally {
+    fs.readFileSync = readFile;
+    Date.now = now;
+    fs.rmSync(dir, { recursive: true });
+  }
+}
+
+test("a real late kernel read cannot release the managed resource claim", async () => {
+  const result = await runExtinctionObservation({ kind: "empty", late: true, realClock: true });
+  assert.equal(result.kernelReads, 1);
+  assert.ok(result.completedAt > result.deadlineAt);
+  assert.equal(result.status, undefined);
+  assert.equal(result.failure?.code, "EPROCESSGROUP_CLEANUP_FAILED");
+  assert.equal(result.failure?.processTreeState, "indeterminate");
+  assert.equal(result.released, false);
+});
+
+test("complete extinction evidence controls cleanup and resource-claim release", async () => {
+  for (const kind of ["empty", "missing", "manager"]) {
+    const timely = await runExtinctionObservation({ kind });
+    assert.equal(timely.status, 0, kind);
+    assert.equal(timely.released, true, kind);
+    const late = await runExtinctionObservation({ kind, late: true });
+    assert.equal(late.status, undefined, kind);
+    assert.equal(late.failure?.code, "EPROCESSGROUP_CLEANUP_FAILED", kind);
+    assert.equal(late.failure?.processTreeState, "indeterminate", kind);
+    assert.equal(late.released, false, kind);
+    const legacy = await runExtinctionObservation({ kind, late: true, noDeadline: true });
+    assert.equal(legacy.status, 0, `no-deadline ${kind}`);
+    assert.equal(legacy.released, true, `no-deadline ${kind}`);
+  }
+  for (const kind of ["populated", "error"]) {
+    const result = await runExtinctionObservation({ kind, late: true });
+    assert.equal(result.failure?.code, "EPROCESSGROUP_CLEANUP_FAILED", kind);
+    assert.equal(result.failure?.processTreeState, "indeterminate", kind);
+    assert.equal(result.released, false, kind);
+  }
+});
