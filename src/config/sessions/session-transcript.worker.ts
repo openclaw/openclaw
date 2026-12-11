@@ -335,7 +335,10 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
         return request.kind === "cold-metadata"
           ? cold.readSessionColdMetadataInWorker(options, request.sessionId, request.readCustody)
-          : { kind: request.kind, ...cold.readSessionColdStorageInventoryInWorker(options) };
+          : {
+              kind: request.kind,
+              ...cold.readSessionColdStorageInventoryInWorker(options, request.detachPreview),
+            };
       }
       if (request.kind === "session-target-prepare" || request.kind === "session-store-target") {
         const { readSessionStoreTargetWorkerRequest } =

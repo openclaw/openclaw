@@ -40,6 +40,7 @@ import type { ScanResult } from "./scan-result.js";
 import {
   hydrateMetadata,
   readSourceDescriptor,
+  recordSourceDependencies,
   sourceDescriptorStamper,
 } from "./source-records.js";
 import { temporalProblems } from "./temporal.js";
@@ -61,6 +62,7 @@ function sameScope(a: unknown, b: Scope): boolean {
 export type { ScanResult };
 /** A null stamp retains link ownership but never admits a cached record read. */
 type ParsedFile = {
+  validated?: boolean;
   stamp: string | null;
   descriptors: Map<string, string>;
   record?: LoadedRecord;
@@ -83,6 +85,37 @@ export type ScanCache = {
   files?: Map<string, ParsedFile>;
   evidence?: VerifiedEvidence;
 };
+/** Seed only the record parses whose installed document and descriptor bytes the journal verified. */
+export function cachePublishedRecords(
+  cache: ScanCache,
+  records: LoadedRecord[],
+  verified: Map<string, string>,
+  descriptorBytes: Record<string, string>,
+) {
+  const files = (cache.files ??= new Map());
+  for (const record of records) {
+    const stamp = verified.get(record.path);
+    if (!stamp) {
+      continue;
+    }
+    const sources = recordSourceDependencies(record, (p) => descriptorBytes[p]!);
+    const descriptors = new Map<string, string>();
+    for (const p of Object.keys(sources)) {
+      const sourceStamp = verified.get(p);
+      if (sourceStamp) {
+        descriptors.set(p, sourceStamp);
+      }
+    }
+    if (descriptors.size === Object.keys(sources).length) {
+      files.set(record.path, {
+        validated: record.valid,
+        stamp,
+        descriptors,
+        record: { ...record, metadata: freeze(record.metadata) },
+      });
+    }
+  }
+}
 export type Overlay = {
   record?: LoadedRecord;
   records?: LoadedRecord[];
@@ -240,6 +273,11 @@ export class VaultScanner {
     const verifiedOccurrenceExcerpts = new Map<string, string>();
     const sources: OntologySource[] = [await bundledOntology(issues)];
     let visited = 0;
+    const visit = () => {
+      if (++visited > MAX_ENTRIES) {
+        throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
+      }
+    };
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
     // Record and auxiliary sizes are independently bounded by the guarded reader.
@@ -260,9 +298,7 @@ export class VaultScanner {
           symlinks: "reject",
         });
       for await (const entry of entries) {
-        if (++visited > MAX_ENTRIES) {
-          throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
-        }
+        visit();
         const file = dir + entry.name;
         if (entry.isSymbolicLink) {
           add(file, "unsafe-path", "Symbolic links are not read.");
@@ -277,6 +313,9 @@ export class VaultScanner {
           continue;
         }
         if (entry.isDirectory) {
+          if (overlay) {
+            seen.add(file);
+          }
           if (file !== "artifacts" && file !== ".knowledge-history") {
             await walk(file + "/", depth + 1);
           }
@@ -437,11 +476,35 @@ export class VaultScanner {
       }
     }
     if (overlay) {
-      for (const record of overlay.records ?? (overlay.record ? [overlay.record] : [])) {
-        const old = records.findIndex((r) => r.path === record.path);
-        if (old >= 0) {
-          records.splice(old, 1);
+      // The next scan also sees the new records, their directories and the
+      // journal directory. Refuse a publication that would make its scope unreadable.
+      const countPath = (file: string) => {
+        for (
+          let entry = file;
+          entry !== "." && !seen.has(entry);
+          entry = path.posix.dirname(entry)
+        ) {
+          seen.add(entry);
+          visit();
         }
+      };
+      countPath(".knowledge-history");
+      if (Object.keys(overlay.artifacts).some((file) => file.startsWith("artifacts/"))) {
+        countPath("artifacts");
+      }
+      const replacements = new Map<string, LoadedRecord>();
+      for (const record of overlay.records ?? (overlay.record ? [overlay.record] : [])) {
+        countPath(record.path);
+        replacements.set(record.path, record);
+      }
+      for (let i = 0; i < records.length; i++) {
+        const replacement = replacements.get(records[i]!.path);
+        if (replacement) {
+          records[i] = replacement;
+          replacements.delete(replacement.path);
+        }
+      }
+      for (const record of replacements.values()) {
         records.push(record);
       }
     }
@@ -466,7 +529,10 @@ export class VaultScanner {
     }
     for (const r of records) {
       const m = r.metadata;
-      const metadataValidated = validatedMetadata.has(m);
+      const previouslyValidated = validatedMetadata.has(m);
+      const installed = parsed?.get(r.path);
+      const metadataValidated =
+        previouslyValidated || (installed?.validated && installed.record?.metadata === m);
       const problem = (code: string, message: string) => {
         r.valid = false;
         add(r.path, code, message);
@@ -581,7 +647,7 @@ export class VaultScanner {
       for (const message of annotationProblems(m, (id) => byId.get(id) ?? [])) {
         problem("invalid-annotation", message);
       }
-      const approval = metadataValidated ? previous?.recall.get(r.id) : approvedRecall(m.recall);
+      const approval = previouslyValidated ? previous?.recall.get(r.id) : approvedRecall(m.recall);
       if (approval) {
         recall.set(r.id, approval);
       } else if (m.recall !== undefined) {

@@ -41,7 +41,9 @@ export function buildHarnessVisibleReplyGuidance(params: {
 }): string {
   if (!hasMessageToolSourceConversation(params.currentConversation)) {
     return [
-      "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
+      messageToolOwnsVisibleReply(params)
+        ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
+        : "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
       params.messageToolAvailable ? buildMessageToolTargetGuidance(true) : undefined,
       "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.",
       params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
