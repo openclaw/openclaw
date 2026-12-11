@@ -81,6 +81,13 @@ function requestWithoutInput(request: ResponsesContinuationRequest): ResponsesCo
     tools: _tools,
     ...rest
   } = request;
+  if (
+    isRecord(rest.reasoning) &&
+    isRecord(rest.reasoning.experimental) &&
+    isRecord(rest.reasoning.experimental.persistent)
+  ) {
+    delete rest.service_tier;
+  }
   if (!isRecord(rest.metadata)) {
     return rest;
   }

@@ -381,6 +381,7 @@ export async function createResponsesStreamWithRecovery(params: {
     initialAttempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>,
   ) => {
     let attempt = initialAttempt;
+    let retryingRejectedTier = false;
     for (;;) {
       const cappedRequest = limitTier(attempt.request);
       if (cappedRequest !== attempt.request) {
@@ -393,7 +394,11 @@ export async function createResponsesStreamWithRecovery(params: {
       });
       const bodyOptions = await encodeBody(attempt.request);
       if (params.persistentReasoning) {
-        if (params.persistentReasoning.started && !attempt.request.previous_response_id) {
+        if (
+          params.persistentReasoning.started &&
+          !attempt.request.previous_response_id &&
+          !retryingRejectedTier
+        ) {
           throw new ResponsesPersistentChainError();
         }
         params.persistentReasoning.started = true;
@@ -417,8 +422,12 @@ export async function createResponsesStreamWithRecovery(params: {
             : data;
         return { stream, response, attempt };
       } catch (error) {
+        const tierRetry = !responseAccepted ? recoverServiceTier(attempt, error) : undefined;
+        retryingRejectedTier = Boolean(
+          tierRetry && isRecord(error) && (error.status === 400 || error.status === 422),
+        );
         let nextAttempt =
-          (!responseAccepted ? recoverServiceTier(attempt, error) : undefined) ??
+          tierRetry ??
           (await resolveNextResponsesEncryptedContentAttempt(attempt, error, {
             buildItemConflictRequest: params.buildItemConflictRequest,
           }));

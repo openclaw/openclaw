@@ -436,6 +436,28 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests).toHaveLength(1);
   });
 
+  it("retries an explicit initial Persistent Fast HTTP rejection at Standard before acceptance", async () => {
+    const rejection = Object.assign(new Error("Invalid service_tier argument"), {
+      status: 400,
+      error: { type: "invalid_request_error", param: "service_tier" },
+    });
+    sseState.outcomes.push(rejection, sdkUncitedCompletion("resp_standard", "done"));
+    const result = await run(
+      { messages: [userMessage("task")] },
+      {
+        persistentReasoning: { started: false },
+        onPayload: (payload) => ({ ...payload, store: true, service_tier: "priority" }),
+      },
+      { ...astra, id: "gpt-6.3-astra" },
+    );
+    expect(result.stopReason, result.errorMessage).toBe("stop");
+    expect(sseState.requests.map((request) => request.service_tier)).toEqual([
+      "priority",
+      "default",
+    ]);
+    expect(sseState.requests[1]).toEqual({ ...sseState.requests[0], service_tier: "default" });
+  });
+
   it.each([false, true])("Persistent tool continuation (reopened: %s)", async (reopened) => {
     const persistentModel = { ...astra, id: "gpt-6.3-astra" };
     const tool = { ...wireCall("lookup", "lookup"), status: "completed" };
@@ -472,7 +494,12 @@ describe("native OpenAI Responses SSE continuation", () => {
       sdkCompletion("resp_done", "done"),
       sdkCompletion("resp_normal", "normal"),
     );
-    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: true });
+    let fast = true;
+    const onPayload = (payload: Record<string, unknown>) => ({
+      ...payload,
+      store: true,
+      ...(fast ? { service_tier: "priority" } : {}),
+    });
     const options = { persistentReasoning: { started: false }, onPayload };
     const tools = [functionTool("lookup")];
     const messages: Context["messages"] = [userMessage("lookup", 1)];
@@ -521,6 +548,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       isError: false,
       timestamp: 2,
     });
+    fast = false;
     const answer = await run({ messages, tools }, options, persistentModel);
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
     for (const request of sseState.requests) {
@@ -531,6 +559,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       ]);
       expect(request).not.toHaveProperty("background");
     }
+    expect(sseState.requests[0]?.service_tier).toBe("priority");
+    expect(sseState.requests[1]).not.toHaveProperty("service_tier");
     expect(sseState.requests[0]).not.toHaveProperty("previous_response_id");
     const task = { role: "user", content: [{ type: "input_text", text: "lookup" }] };
     expect(sseState.requests[0]?.input).toMatchObject(
