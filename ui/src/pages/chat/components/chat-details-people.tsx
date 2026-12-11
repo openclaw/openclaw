@@ -28,6 +28,7 @@ export type ChatDetailsPeopleProps = ChatDetailsPeopleFacts & {
   toolGrants?: ReadonlyMap<string, readonly ChatSessionToolGrantRow[]>;
   revokeToolGrantDisabledReason?: string;
   onRevokeToolGrant?: (identityId: string, tool: string) => void;
+  onMakeToolGrantsPermanent?: (identityId: string, tools: readonly string[]) => void;
 };
 
 export type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {

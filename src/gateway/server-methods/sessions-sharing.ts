@@ -39,6 +39,7 @@ import {
   type PublicSessionShareTokenCodec,
 } from "../control-ui-public-session-token.js";
 import { getGatewayLocalUserIngress } from "../local-user-ingress.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { projectSessionActor } from "../session-identity-projection.js";
 import {
   higherSessionMemberAccess,
@@ -82,6 +83,7 @@ import type {
 } from "./types.js";
 import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
 
+const ROLE_ADMIN_METHODS = ["config.patch", "users.setRole"] as const;
 const UNKNOWN_SHARING_ACTOR_STORAGE_REF = "actor-evidence:unknown";
 const UNATTRIBUTED_SHARING_ACTOR_STORAGE_REF = "actor-evidence:unattributed";
 const LEGACY_SYNTHETIC_SHARING_ACTOR_STORAGE_REFS = new Set(["local-operator", "operator.admin"]);
@@ -141,8 +143,14 @@ function projectLegacySessionMember(member: SessionMemberEvidence): SessionMembe
 function projectSessionMemberToolGrants(
   entry: Parameters<typeof resolveSessionParticipantToolGrants>[0],
   members: readonly SessionMemberEvidence[],
+  viewerScopes: readonly string[],
 ): SessionMemberToolGrant[] {
   const people = new Set(members.map((member) => member.identityId));
+  const actions: SessionMemberToolGrant["actions"] = ROLE_ADMIN_METHODS.every(
+    (method) => authorizeOperatorScopesForMethod(method, viewerScopes).allowed,
+  )
+    ? ["revoke", "makePermanent"]
+    : ["revoke"];
   return resolveSessionParticipantToolGrants(entry).flatMap((grant) => {
     const identityId = sessionMemberProfileId(grant.profileId);
     return people.has(identityId)
@@ -152,7 +160,7 @@ function projectSessionMemberToolGrants(
             tool: grant.tool,
             grantedBy: sessionMemberProfileId(grant.grantedBy),
             grantedAt: grant.grantedAt,
-            actions: ["revoke" as const],
+            actions,
           },
         ]
       : [];
@@ -312,7 +320,11 @@ function createSessionMembersListHandler(
             identities,
             ...(evidenceAware
               ? {
-                  toolGrants: projectSessionMemberToolGrants(entry, evidenceMembers),
+                  toolGrants: projectSessionMemberToolGrants(
+                    entry,
+                    evidenceMembers,
+                    client?.connect.scopes ?? [],
+                  ),
                   permissions: projectSessionMemberPermissions({
                     cfg: context.getCommittedRuntimeConfig?.() ?? currentCfg,
                     client,

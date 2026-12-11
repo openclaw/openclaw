@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { ROLES_PERMANENT_PERSON_PARAM, ROLES_PERMANENT_TOOL_PARAM } from "../../app-route-paths.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   RetryAction,
@@ -29,7 +30,13 @@ export function RolesPage() {
   onSettled(() =>
     context.router.subscribe(() => setSearch(context.router.getState().location.search)),
   );
-  const selected = createMemo(() => new URLSearchParams(search()).get("role") ?? "");
+  const params = createMemo(() => new URLSearchParams(search()));
+  const selected = createMemo(() => params().get("role") ?? "");
+  const permanent = createMemo((): RoleDialog | null => {
+    const person = params().get(ROLES_PERMANENT_PERSON_PARAM);
+    const tools = params().getAll(ROLES_PERMANENT_TOOL_PARAM).filter(Boolean);
+    return person && tools.length ? { kind: "make-permanent", person, tools } : null;
+  });
   const [dialog, setDialog] = createSignal<RoleDialog | null>(null);
   const open = (name: string) => {
     roles.clearMessages();
@@ -84,7 +91,7 @@ export function RolesPage() {
             <Show when={roles.state().notice}>
               {(notice) => <InlineAlert tone="success">{notice()}</InlineAlert>}
             </Show>
-            <Show when={!dialog() && roles.state().error}>
+            <Show when={!dialog() && !permanent() && roles.state().error}>
               {(error) => <InlineAlert tone="danger">{error()}</InlineAlert>}
             </Show>
             <Show when={roles.peopleError()}>
@@ -106,6 +113,16 @@ export function RolesPage() {
               onCreate={() => setDialog({ kind: "create" })}
               onEnableDefault={(role) => setDialog({ kind: "enable-default", role })}
             />
+            <Show when={!dialog() && permanent()}>
+              {(current) => (
+                <RoleDialogs
+                  roles={roles}
+                  dialog={current()}
+                  onClose={() => open("")}
+                  onOpen={open}
+                />
+              )}
+            </Show>
           </Match>
         </Switch>
       </SettingsWorkspace>

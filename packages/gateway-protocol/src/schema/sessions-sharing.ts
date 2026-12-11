@@ -113,7 +113,10 @@ export const SessionMemberToolGrantSchema = closedObject({
   tool: NonEmptyString,
   grantedBy: NonEmptyString,
   grantedAt: Type.Integer({ minimum: 0 }),
-  actions: Type.Array(stringLiteralUnion(["revoke"]), { maxItems: 1, uniqueItems: true }),
+  actions: Type.Array(stringLiteralUnion(["revoke", "makePermanent"]), {
+    maxItems: 2,
+    uniqueItems: true,
+  }),
 });
 
 export const SessionMembersListEvidenceResultSchema = closedObject({

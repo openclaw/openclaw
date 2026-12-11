@@ -472,6 +472,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                                 props.props?.revokeToolGrantDisabledReason
                               }
                               onRevokeToolGrant={props.props?.onRevokeToolGrant}
+                              onMakeToolGrantsPermanent={props.props?.onMakeToolGrantsPermanent}
                             />
                           </ChatLazyBoundary>
                           <Show when={count() > people().length}>

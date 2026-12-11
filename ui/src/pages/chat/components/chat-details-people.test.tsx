@@ -146,7 +146,12 @@ it("shows no grant section or Revoke action without grants or a revoke owner", (
     <ChatDetailsPeople
       people={[carol]}
       toolGrants={
-        new Map([["carol", [{ tool: "write", grantedBy: "Alex", grantedAt: 1, revocable: true }]]])
+        new Map([
+          [
+            "carol",
+            [{ tool: "write", grantedBy: "Alex", grantedAt: 1, revocable: true, permanent: true }],
+          ],
+        ])
       }
     />
   ));
@@ -155,4 +160,35 @@ it("shows no grant section or Revoke action without grants or a revoke owner", (
   cleanupSolid();
   const empty = mountSolid(() => <ChatDetailsPeople people={[carol]} toolGrants={new Map()} />);
   expect(empty.queryByText("Allowed for this session")).toBeNull();
+});
+
+it("offers making a participant's grants permanent only for grants that allow it", () => {
+  const carol: SessionParticipant = { identity: { type: "profile", id: "carol" }, label: "Carol" };
+  const result = (actions: ("revoke" | "makePermanent")[]) =>
+    projectChatSessionToolGrants({
+      sessionKey: "agent:main:shared",
+      members: [{ identityId: "carol", addedAt: 1, access: "send" }],
+      identities: [{ type: "human", id: "carol", label: "Carol" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+      toolGrants: [
+        { identityId: "carol", tool: "write", grantedBy: "alex", grantedAt: 2, actions },
+        { identityId: "carol", tool: "exec", grantedBy: "alex", grantedAt: 3, actions },
+      ],
+    });
+  const makePermanent = vi.fn();
+  const [grants, setGrants] = createSignal(result(["revoke"]));
+  const view = mountSolid(() => (
+    <ChatDetailsPeople
+      people={[carol]}
+      toolGrants={grants()}
+      onMakeToolGrantsPermanent={makePermanent}
+    />
+  ));
+  const label = "Make Carol’s session tools permanent with a role";
+  expect(view.queryByRole("button", { name: label })).toBeNull();
+  setGrants(result(["revoke", "makePermanent"]));
+  flush();
+  view.getByRole("button", { name: label }).click();
+  expect(makePermanent).toHaveBeenCalledExactlyOnceWith("carol", ["exec", "write"]);
 });

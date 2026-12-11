@@ -589,6 +589,19 @@ which change Gateway configuration. Plugin reload is also denied because it can
 approve new plugin capabilities. Tool policy belongs to the role, not the individual invitation. To give one
 person a different tool policy, duplicate the role and assign that person to it.
 
+To keep a participant's session grants beyond the session, a role administrator
+can select **Make permanent…** in the same People section. Settings → Team →
+Roles opens a copy of the participant's current role with only that person
+selected for assignment. The copy keeps every setting of the original and adds
+only the tools in that person's grant rows to the role's explicit
+`sessions.invitedTools` list, or to `sessions.invitedAlsoAllow` when the role
+uses the default tools. Creating the copy assigns it with `users.setRole`, which
+reconnects the participant. If the role is created but the assignment fails, the
+dialog says so and retries only the assignment. The session grants stay until
+they are revoked or end; once the participant has the new role they are
+redundant. `session.members.listEvidence` offers this as the `makePermanent`
+grant action only to viewers who can call `config.patch` and `users.setRole`.
+
 Participant skill tools read only installed skills eligible for that agent, including
 text companions bounded to each skill directory. `invitedTools` can remove these
 tools; enabling them does not expand the file tools' session root. Participant exec

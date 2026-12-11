@@ -536,10 +536,82 @@ suite.define(() => {
     });
   });
 
+  it("copies a person's role with their session-allowed tools and assigns it to them", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(
+        page,
+        undefined,
+        "?permanent=p-maya&tool=browser&tool=canvas",
+      );
+      const dialog = page.locator(".roles-dialog");
+      await dialog.getByText("Make Maya Chen’s tools permanent").first().waitFor();
+      await expect
+        .poll(() => dialog.getByLabel("Role name").inputValue())
+        .toBe("collaborator-maya-chen");
+      expect(await dialog.locator(".roles-permanent-tools li").allTextContents()).toEqual([
+        "browser",
+        "canvas",
+      ]);
+      expect(await dialog.getByRole("checkbox", { name: /Maya Chen/ }).isChecked()).toBe(true);
+      await proof(page, "roles-make-permanent");
+      await dialog.getByRole("button", { name: "Create and assign" }).click();
+      await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      expect(JSON.parse(request.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              "collaborator-maya-chen": {
+                ...rolesConfig().gateway.roles.definitions.collaborator,
+                sessions: {
+                  others: "invited",
+                  maxInvitedAccess: "send",
+                  invitedAlsoAllow: ["browser", "canvas"],
+                },
+              },
+            },
+          },
+        },
+      });
+      const [assigned] = await gateway.getRequests("users.setRole");
+      expect(assigned?.params).toEqual({ profileId: "p-maya", role: "collaborator-maya-chen" });
+      await expect.poll(() => new URL(page.url()).search).toBe("?role=collaborator-maya-chen");
+    });
+  });
+
+  it("reports a created role whose assignment failed and retries only the assignment", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page, undefined, "?permanent=p-maya&tool=exec");
+      const dialog = page.locator(".roles-dialog");
+      await expect
+        .poll(() => dialog.getByLabel("Role name").inputValue())
+        .toBe("collaborator-maya-chen");
+      await gateway.setMethodResponse("users.setRole", {
+        __mockError: { code: "UNAVAILABLE", message: "directory busy" },
+      });
+      await dialog.getByRole("button", { name: "Create and assign" }).click();
+      await dialog
+        .getByText("collaborator-maya-chen was created, but not everyone you chose has it yet.", {
+          exact: false,
+        })
+        .waitFor();
+      await dialog.getByText("directory busy", { exact: false }).waitFor();
+      expect(await dialog.getByLabel("Role name").isDisabled()).toBe(true);
+      await proof(page, "roles-make-permanent-partial");
+      await gateway.setMethodResponse("users.setRole", {});
+      await dialog.getByRole("button", { name: "Retry assignment" }).click();
+      await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(2);
+      expect((await gateway.getRequests("config.patch")).length).toBe(1);
+      await expect.poll(() => new URL(page.url()).search).toBe("?role=collaborator-maya-chen");
+    });
+  });
+
   it("tells non-administrators that only administrators manage roles", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
-      await openRoles(page, ["operator.read", "operator.write"]);
+      await openRoles(page, ["operator.read", "operator.write"], "?permanent=p-maya&tool=exec");
       await page.getByText("Only administrators can manage roles.").waitFor();
+      expect(await page.locator(".roles-dialog").count()).toBe(0);
       await expect
         .poll(() => page.locator(".settings-sidebar").getByText("Team", { exact: true }).count())
         .toBe(0);

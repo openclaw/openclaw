@@ -64,6 +64,11 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
                         ? (tool) => props.onRevokeToolGrant?.(person().identity.id, tool)
                         : undefined
                     }
+                    onMakePermanent={
+                      props.onMakeToolGrantsPermanent
+                        ? (tools) => props.onMakeToolGrantsPermanent?.(person().identity.id, tools)
+                        : undefined
+                    }
                   />
                 )}
               </Show>
