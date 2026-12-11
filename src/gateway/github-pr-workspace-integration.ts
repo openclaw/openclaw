@@ -316,12 +316,15 @@ async function integrate(
   const cwd = owner.worktree.path;
   // The guest's Git is read inside the sandbox, never by the host, and only to refuse.
   const guest = await readSandboxGitState(workspace);
+  const hostHead = (await runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim();
   if (
     input.initial &&
-    (guest.dirty || guest.head !== (await runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim()) &&
+    hostHead !== source &&
+    (guest.dirty || guest.head !== hostHead) &&
     !(await readPendingIntegration(owner))
   ) {
-    // Refuse before the lease synchronizes guest edits into the host worktree.
+    // Refuse before the lease synchronizes guest edits into the host worktree. A host HEAD
+    // already at the source is an interrupted import; the lease confirms it below.
     throw new Error(PRISTINE_ERROR);
   }
   const attribution = await resolveGitCoauthorAttribution({
@@ -413,7 +416,11 @@ async function integrate(
       }
       const indexOnlyWork = indexOnly.length > 0;
       if (!pending) {
-        if (input.initial) {
+        // A restart after an initial import installed the source, but before its completion
+        // was recorded, leaves host HEAD and the projection at the source. That import is
+        // current; the caller records it and restages, keeping later guest edits.
+        const recovered = head === source && state.current().base_commit === source;
+        if (input.initial && !recovered) {
           const headTree = await git(["rev-parse", "HEAD^{tree}"]);
           if ((await snapshot()) !== headTree || guest.head !== head || guest.dirty) {
             throw new Error(PRISTINE_ERROR);
