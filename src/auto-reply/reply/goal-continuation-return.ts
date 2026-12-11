@@ -26,6 +26,7 @@ type GoalReturnParams = {
   storePath: string;
   expectedSession: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   initialGoalId?: string;
+  initialGoalObjective?: string;
   operation: ReplyOperation;
   context: (
     continuation: GoalContinuation,
@@ -43,6 +44,7 @@ type GoalReturnParams = {
 type GoalReturn = {
   params: GoalReturnParams;
   continuation?: GoalContinuation;
+  boundObjective?: string;
   generation: string;
   signal: AbortSignal;
   sourceRunId?: string;
@@ -125,6 +127,7 @@ function createGoalReturn(params: GoalReturnParams): GoalReturn {
     continuation: params.initialGoalId
       ? { ...params.expectedSession, goalId: params.initialGoalId }
       : undefined,
+    boundObjective: params.initialGoalId ? params.initialGoalObjective : undefined,
     signal: sourceSignal
       ? AbortSignal.any([params.operation.abortSignal, sourceSignal])
       : params.operation.abortSignal,
@@ -167,7 +170,9 @@ function currentGoalExecution(runId: string): GoalReturn | undefined {
     : undefined;
 }
 
-function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | undefined {
+function activeGoalReturnForTool(
+  params: Omit<GoalToolContinuation, "goalId">,
+): GoalReturn | undefined {
   const owner = params.runId && currentGoalExecution(params.runId);
   if (
     !owner ||
@@ -182,7 +187,9 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
 }
 
 /** A Goal created by this execution can use its admitted chat return, never another command's. */
-export function bindCreatedGoalContinuation(params: GoalToolContinuation): void {
+export function bindCreatedGoalContinuation(
+  params: GoalToolContinuation & { objective: string },
+): void {
   const owner = activeGoalReturnForTool(params);
   if (!owner) {
     return;
@@ -193,7 +200,18 @@ export function bindCreatedGoalContinuation(params: GoalToolContinuation): void 
   );
   if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
+    owner.boundObjective = params.objective;
   }
+}
+
+/** The goal revision this execution started on; a later edit or replacement makes it stale. */
+export function readGoalToolBinding(
+  params: Omit<GoalToolContinuation, "goalId">,
+): { id: string; objective: string } | undefined {
+  const owner = activeGoalReturnForTool(params);
+  return owner?.continuation && owner.boundObjective !== undefined
+    ? { id: owner.continuation.goalId, objective: owner.boundObjective }
+    : undefined;
 }
 
 /** Only the committed completion of this return's goal permits its next explicit creation. */

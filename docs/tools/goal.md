@@ -214,7 +214,9 @@ achievement.
 
 `update_goal` should mark a goal `complete` only when the objective is
 verified against the full objective with no required work remaining. A nearly
-exhausted budget does not justify marking unfinished work complete.
+exhausted budget does not justify marking unfinished work complete. A turn that
+started on an earlier objective cannot complete or block the goal after you edit
+or replace it; the next turn works on the new objective.
 
 The agent keeps working while it can make meaningful progress within the
 session's authorization. If a confirmed authorization limit prevents a required

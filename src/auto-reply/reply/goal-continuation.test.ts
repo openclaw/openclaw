@@ -539,6 +539,7 @@ describe("Goal return from committed child custody", () => {
         agentId: mode === "other agent" ? "other" : "main",
         storePath: mode === "other store" ? "/other/sessions.json" : f.params.storePath,
         goalId: identity.goalId,
+        objective: "Finish the checklist",
       };
       bindCreatedGoalContinuation(created);
       if (mode === "replacement Goal") {

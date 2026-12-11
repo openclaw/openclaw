@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import {
   bindCreatedGoalContinuation,
+  readGoalToolBinding,
   releaseCompletedGoalContinuation,
 } from "../../auto-reply/reply/goal-continuation-return.js";
 import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
@@ -117,7 +118,12 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
-      bindCreatedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
+      bindCreatedGoalContinuation({
+        ...scope,
+        runId: options.runId,
+        goalId: goal.id,
+        objective: goal.objective,
+      });
       return jsonResult({ status: "created", goal });
     },
   };
@@ -150,6 +156,7 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           actor: { type: "agent", id: scope.sessionKey },
           status,
           ...(note ? { note } : {}),
+          expected: readGoalToolBinding({ ...scope, runId: options.runId }),
         });
         if (goal.status === "complete") {
           releaseCompletedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
@@ -166,7 +173,7 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
             status: "error",
             error: err.message,
             nextAction:
-              "Do not retry update_goal. No active goal requires a status change — continue this turn and provide your response to the user.",
+              "Do not retry update_goal. Call get_goal if you need the current goal, then continue this turn and provide your response to the user.",
           });
         }
         throw err;

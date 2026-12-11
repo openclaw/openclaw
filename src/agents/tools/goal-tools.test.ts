@@ -2,6 +2,7 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { updateSessionGoalStatus } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -49,6 +50,7 @@ async function createStoreConfig(runSessionKey = "global", entry: Partial<Sessio
     { sessionId: "sess-global", updatedAt: 1, ...entry },
   );
   return {
+    storePath,
     options: { agentSessionKey: "global", runSessionKey, sessionAgentId: "research", config },
     readGoal: (agentId?: string) =>
       loadSessionEntry({
@@ -201,6 +203,23 @@ describe("goal tools", () => {
       goal: { id: "goal-1", objective: "ship", status: "complete" },
       nextAction: expect.stringContaining("provide the requested visible final response"),
     });
+  });
+
+  it("refuses a status change bound to an edited goal revision", async () => {
+    const { storePath, readGoal } = await createStoreConfig("global", {
+      goal: makeGoal({ objective: "ship v2" }),
+    });
+    const update = (objective: string) =>
+      updateSessionGoalStatus({
+        storePath,
+        sessionKey: "global",
+        status: "complete",
+        expected: { id: "goal-1", objective },
+      });
+
+    await expect(update("ship")).rejects.toThrow("goal changed after this turn started");
+    expect(readGoal()).toMatchObject({ objective: "ship v2", status: "active" });
+    await expect(update("ship v2")).resolves.toMatchObject({ status: "complete" });
   });
 
   it("keeps missing-session failures on the generic error path", async () => {

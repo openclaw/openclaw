@@ -163,6 +163,7 @@ type GoalContinuationParams = {
   base: FollowupRun;
   result: EmbeddedAgentRunResult;
   initialGoalId?: string;
+  initialGoalObjective?: string;
   expectedSession: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   sessionKey: string;
   storePath: string;
@@ -487,6 +488,7 @@ function goalReturnParams(
       lifecycleRevision: params.expectedSession.lifecycleRevision,
     },
     initialGoalId: params.initialGoalId,
+    initialGoalObjective: params.initialGoalObjective,
     operation: params.operation,
     context: (continuation, entry, existing) =>
       isGoalActive(continuation, entry) ? refreshActiveGoalContext(existing, entry) : undefined,

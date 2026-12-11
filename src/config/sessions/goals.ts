@@ -8,6 +8,7 @@ import {
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
+  SessionGoalTransitionError,
 } from "./goals-transitions.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
@@ -36,6 +37,7 @@ type CreateSessionGoalOptions = SessionGoalStoreOptions & {
 type UpdateSessionGoalStatusOptions = SessionGoalStoreOptions & {
   status: Extract<SessionGoalStatus, "active" | "paused" | "blocked" | "complete">;
   note?: string;
+  expected?: Pick<SessionGoal, "id" | "objective">;
 };
 
 export const MODEL_UPDATABLE_SESSION_GOAL_STATUSES = ["complete", "blocked"] as const;
@@ -178,7 +180,16 @@ export async function updateSessionGoalStatus(
 ): Promise<SessionGoal> {
   return updateSessionGoal(
     options,
-    (entry, now) => buildUpdatedSessionGoalStatus(entry, options, now),
+    (entry, now) => {
+      const expected = options.expected;
+      if (
+        expected &&
+        (entry.goal?.id !== expected.id || entry.goal.objective !== expected.objective)
+      ) {
+        throw new SessionGoalTransitionError("goal changed after this turn started");
+      }
+      return buildUpdatedSessionGoalStatus(entry, options, now);
+    },
     (goal) => `goal status changed to ${goal.status}`,
   );
 }

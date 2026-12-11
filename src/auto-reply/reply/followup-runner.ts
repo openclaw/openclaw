@@ -260,6 +260,7 @@ export function createFollowupRunner(
               base: turn.queued,
               initialGoalId:
                 initialSessionEntry.goal?.status === "active" ? initialGoalId : undefined,
+              initialGoalObjective: initialSessionEntry.goal?.objective,
               expectedSession: initialSessionEntry,
               sessionKey: turn.session.key,
               storePath: turn.session.storePath,
