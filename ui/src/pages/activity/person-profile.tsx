@@ -558,7 +558,7 @@ export function PeriodMenu(props: {
       id="activity-period"
       label={t("activity.profile.period")}
       class="activity-feed__period"
-      triggerClass="activity-feed__period-trigger"
+      triggerClass="activity-feed__select activity-feed__period-trigger"
       placement="bottom-end"
       items={ACTIVITY_TIME_FILTERS.map((time) => ({
         id: time,
