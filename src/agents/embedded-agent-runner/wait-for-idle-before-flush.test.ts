@@ -17,6 +17,7 @@ import {
   createAgentRunRestartAbortError,
 } from "../run-termination.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
+import { convertToLlm } from "../sessions/messages.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -161,7 +162,7 @@ it.each([
     });
 
     const sent = transformTransportMessages(
-      manager.buildSessionContext().messages,
+      convertToLlm((await SessionManager.openAsync(target, dir)).buildSessionContext().messages),
       makeProviderModelFixture({
         api: "anthropic-messages",
         provider: "anthropic",
@@ -169,6 +170,9 @@ it.each([
         baseUrl: "https://example.test",
       }),
     );
+    expect(loadTranscriptEventsSync(target).at(-1)).toMatchObject({
+      message: { role: "toolResult", details: { openclawSyntheticMissingToolResult: true } },
+    });
     const result = sent.find((message) => message.role === "toolResult");
     expect(result).toMatchObject({ toolCallId: "sleep-call", isError: true });
     const text = JSON.stringify(result?.content);

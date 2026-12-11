@@ -451,17 +451,11 @@ export function installSessionToolResultGuard(
     }
     if (allowSyntheticToolResults) {
       for (const [id, name] of pending.entries()) {
-        const synthetic: AgentMessage = stoppedRunText
-          ? {
-              role: "toolResult",
-              toolCallId: id,
-              toolName: name ?? "unknown",
-              content: [{ type: "text", text: stoppedRunText }],
-              details: { reason: "run_stopped" },
-              isError: true,
-              timestamp: Date.now(),
-            }
-          : makeMissingToolResult({ toolCallId: id, toolName: name, text: missingToolResultText });
+        const synthetic = makeMissingToolResult({
+          toolCallId: id,
+          toolName: name,
+          text: stoppedRunText ?? missingToolResultText,
+        });
         const persistedSynthetic = persistMessage(synthetic, context);
         const transformed = persistToolResult(persistedSynthetic, {
           toolCallId: id,

@@ -8,6 +8,7 @@ import {
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { STOPPED_RUN_TOOL_RESULT_TEXT } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { hasLifecycleErrorCode as hasAgentRunAbortCode } from "../infra/agent-lifecycle-error.js";
 import { isGatewayRestartDrainError } from "../process/gateway-work-admission.js";
@@ -123,17 +124,13 @@ export function createAgentRunToolAbortError(reason: unknown): Error {
 
 export function describeStoppedRunToolResult(reason: unknown): string | undefined {
   const cause = readAgentRunAbortCause(reason);
-  const stopped =
-    cause === "subagent-kill"
-      ? "The requester session stopped this run on purpose."
-      : cause === "user-stop"
-        ? "The user stopped this run on purpose."
-        : cause === "stop" || cause === "rpc"
-          ? "This run was stopped on request."
-          : undefined;
-  return stopped
-    ? `Tool call interrupted. ${stopped} Commands it was still waiting on were ended, and no result was recorded for this call, so whether it took effect is unknown. Check current state before relying on it. Do not resume the stopped work unless a newer message asks for it.`
-    : undefined;
+  return cause === "subagent-kill"
+    ? STOPPED_RUN_TOOL_RESULT_TEXT.requester
+    : cause === "user-stop"
+      ? STOPPED_RUN_TOOL_RESULT_TEXT.user
+      : cause === "stop" || cause === "rpc"
+        ? STOPPED_RUN_TOOL_RESULT_TEXT.request
+        : undefined;
 }
 
 export function isAgentRunDirectAbortReason(value: unknown): boolean {
