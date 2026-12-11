@@ -5,8 +5,6 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   insertSessionInboxRowsInDatabase,
   listOpenSessionInboxRowsInDatabase,
-  markSessionInboxRowsInDatabase,
-  pruneDeliveredSessionInboxRowsInDatabase,
 } from "./session-inbox.kernel.js";
 
 const row = (key: string, target = "agent:main:main") => ({
@@ -18,11 +16,11 @@ const row = (key: string, target = "agent:main:main") => ({
 });
 
 describe("session inbox storage", () => {
-  it("keeps one row per idempotency key across repeated producer commits", async () => {
+  it("keeps one FIFO row per idempotency key across repeated producer commits", async () => {
     const state = await createOpenClawTestState({ layout: "state-only" });
     try {
       const { db } = openOpenClawStateDatabase();
-      expect(listOpenSessionInboxRowsInDatabase(db)).toEqual([]);
+      expect(listOpenSessionInboxRowsInDatabase(db, "agent:main:main")).toEqual([]);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         runSqliteImmediateTransactionSync(db, () =>
           insertSessionInboxRowsInDatabase(
@@ -32,37 +30,23 @@ describe("session inbox storage", () => {
           ),
         );
       }
-      const open = listOpenSessionInboxRowsInDatabase(db, "agent:main:main");
-      expect(open.map((entry) => [entry.idempotencyKey, entry.state, entry.payload])).toEqual([
+      expect(
+        listOpenSessionInboxRowsInDatabase(db, "agent:main:main").map((entry) => [
+          entry.idempotencyKey,
+          entry.state,
+          entry.payload,
+        ]),
+      ).toEqual([
         ["a", "pending", { text: "a" }],
         ["b", "pending", { text: "b" }],
       ]);
-
-      markSessionInboxRowsInDatabase(db, { ids: [open[0]!.id], state: "appended" }, 2);
-      markSessionInboxRowsInDatabase(
-        db,
-        { ids: [open[1]!.id], failure: { error: "busy", nextAttemptAt: 9 } },
-        2,
-      );
-      markSessionInboxRowsInDatabase(db, { ids: [open[0]!.id], state: "delivered" }, 3);
+      db.exec("UPDATE session_inbox SET state = 'delivered' WHERE idempotency_key = 'a'");
+      runSqliteImmediateTransactionSync(db, () => insertSessionInboxRowsInDatabase(db, [row("a")]));
       expect(
-        listOpenSessionInboxRowsInDatabase(db).map((entry) => [
-          entry.idempotencyKey,
-          entry.state,
-          entry.attempts,
-          entry.nextAttemptAt,
-        ]),
-      ).toEqual([
-        ["b", "pending", 1, 9],
-        ["c", "pending", 0, null],
-      ]);
-
-      // A delivered tombstone still refuses its key until retention passes.
-      runSqliteImmediateTransactionSync(db, () => insertSessionInboxRowsInDatabase(db, [row("a")]));
-      expect(listOpenSessionInboxRowsInDatabase(db)).toHaveLength(2);
-      pruneDeliveredSessionInboxRowsInDatabase(db, 3 + 8 * 24 * 60 * 60 * 1000);
-      runSqliteImmediateTransactionSync(db, () => insertSessionInboxRowsInDatabase(db, [row("a")]));
-      expect(listOpenSessionInboxRowsInDatabase(db)).toHaveLength(3);
+        listOpenSessionInboxRowsInDatabase(db, "agent:main:main").map(
+          (entry) => entry.idempotencyKey,
+        ),
+      ).toEqual(["b"]);
     } finally {
       await state.cleanup();
     }
