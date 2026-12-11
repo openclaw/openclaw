@@ -1,4 +1,3 @@
-import type { ModelsAuthSetApiKeyResult } from "../../../../packages/gateway-protocol/src/schema/models-auth.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { FastMode, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -373,7 +372,7 @@ export async function runModelProviderApiKeyMutation(
   owner: ModelProviderConfigMutationOwner & {
     canMutate: () => boolean;
     refreshProviders: () => Promise<string | null>;
-    checkSavedKey: (receipt: ModelsAuthSetApiKeyResult) => Promise<ModelProviderRowMessage | null>;
+    checkSavedKey: (receipt: { profileId?: string }) => Promise<ModelProviderRowMessage | null>;
   },
   params: {
     client: GatewayBrowserClient;
@@ -393,10 +392,11 @@ export async function runModelProviderApiKeyMutation(
           throw new Error(t("modelProviders.requestFailed"));
         }
         const target = { provider: params.provider, agentId: params.agentId };
-        const receipt = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
-          ...target,
-          apiKey: params.apiKey,
-        });
+        const receipt = await client.request<{
+          warning?: string;
+          billingRouteWarnings?: string[];
+          profileId?: string;
+        }>("models.authSetApiKey", { ...target, apiKey: params.apiKey });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },

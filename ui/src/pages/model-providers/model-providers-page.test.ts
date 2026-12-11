@@ -564,6 +564,47 @@ describe("ModelProvidersPage agent scope", () => {
     expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
   });
 
+  it.each([
+    ["saved", "openai:plan", false],
+    ["config", "openai:plan", true],
+    ["saved", "openai:key", true],
+    ["saved", undefined, true],
+  ] as const)(
+    "uses the refreshed account order for a %s key with effective account %s",
+    async (source, effectiveId, tested) => {
+      const { context, request } = createHarness("main");
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const original = request.getMockImplementation()!;
+      const profileId = "openai:key";
+      request.mockImplementation(async (method) => {
+        if (method === "models.authSetApiKey") {
+          return { provider: "openai", profileId };
+        }
+        if (method === "models.authStatus") {
+          return createAuthStatus([
+            {
+              profiles: [
+                { profileId: "openai:plan", type: "oauth", status: "ok" },
+                { profileId, type: "api_key", status: "static", displayName: "Work key", source },
+              ],
+              profileOrder: ["openai:plan"],
+              effectiveProfileOrder: effectiveId ? [effectiveId] : undefined,
+            },
+          ]);
+        }
+        return original(method);
+      });
+      await saveKey(page, "synthetic-replacement");
+      await waitForSolid(() =>
+        expect(page.view.props.messages.openai?.text).toContain(
+          tested ? "API key saved and verified." : "Work key saved. Access wasn’t tested.",
+        ),
+      );
+      expect(requestCount(request, "models.probe")).toBe(tested ? 1 : 0);
+    },
+  );
+
   it("keeps saved-key warnings after providers failure", async () => {
     const { context, runtimeConfig, request } = createHarness("main");
     const page = appendPage(context);

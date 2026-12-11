@@ -1,5 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelsProbeResult } from "../../api/types.ts";
+import type { ModelAuthStatusProvider, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
@@ -183,6 +183,7 @@ export function createModelProviderConfigActions(deps: {
     const isCurrent = () =>
       gateway.isCurrent({ client, epoch: clientEpoch }) && getAgentEpoch() === capturedAgentEpoch;
     const isLatestProbe = clearProbe(provider);
+    let refreshedProvider: ModelAuthStatusProvider | undefined;
     const result = await mutations.run(
       "apiKey",
       () =>
@@ -196,22 +197,23 @@ export function createModelProviderConfigActions(deps: {
               if (!receipt.profileId) {
                 return null;
               }
-              if (receipt.excludedFromOrder && !activate) {
-                const profiles =
-                  state.data?.authStatus?.providers.find((entry) =>
-                    entry.profiles.some((account) => account.profileId === receipt.profileId),
-                  )?.profiles ?? [];
-                const profile = profiles.find((entry) => entry.profileId === receipt.profileId);
-                const name = profile && profileIdentity(profile, profiles);
-                const guidance =
-                  name &&
-                  name !== receipt.profileId &&
-                  name !== t("modelProviders.profiles.kindApiKey")
-                    ? t("modelProviders.apiKey.namedOutsideOrder", { name })
-                    : t("modelProviders.apiKey.outsideOrder");
+              const profile = refreshedProvider?.profiles.find(
+                (p) => p.profileId === receipt.profileId,
+              );
+              if (
+                !activate &&
+                profile?.type === "api_key" &&
+                profile.source === "saved" &&
+                refreshedProvider?.profileOrder?.includes(receipt.profileId) === false &&
+                refreshedProvider.effectiveProfileOrder?.includes(receipt.profileId) === false
+              ) {
+                const name = profileIdentity(profile, refreshedProvider.profiles);
                 return {
                   kind: "warning",
-                  text: t("modelProviders.apiKey.saved") + " " + guidance,
+                  text: t("modelProviders.apiKey.outsideOrder", {
+                    name:
+                      name === profile.profileId ? t("modelProviders.profiles.kindApiKey") : name,
+                  }),
                   helpUrl: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
                 };
               }
@@ -238,6 +240,10 @@ export function createModelProviderConfigActions(deps: {
                 const warning = state.data.error;
                 state.data = previous;
                 return warning;
+              }
+              const status = state.data?.authStatus;
+              if (status && status !== previous?.authStatus) {
+                refreshedProvider = status.providers.find((entry) => entry.provider === configKey);
               }
               return state.data?.error ?? providerCatalogWarning(provider) ?? null;
             },

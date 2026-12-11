@@ -1068,25 +1068,6 @@ registerModelAuthOrderTests({
   expectSuccess,
 });
 
-it("tells the Models page when the saved key is outside its account order", async () => {
-  const key = { type: "api_key", provider: "openrouter", key: "test-key" } as const;
-  setPreparedProfiles({ "openrouter:manual": key, "openrouter:work": key });
-  mocks.getRuntimeConfig.mockReturnValue({ auth: { order: { openrouter: ["openrouter:work"] } } });
-  const opts = createOptions({ provider: "openrouter", apiKey: key.key });
-  opts.client!.connect.client = {
-    id: "openclaw-control-ui",
-    mode: "webchat",
-    platform: "web",
-    version: "test",
-  };
-  await setApiKeyHandler(opts);
-  expectSuccess(opts, {
-    provider: "openrouter",
-    profileId: "openrouter:manual",
-    excludedFromOrder: true,
-  });
-});
-
 registerModelAuthSetApiKeyTests({ mocks, createOptions, setApiKeyHandler });
 
 registerModelAuthLogoutTests({
