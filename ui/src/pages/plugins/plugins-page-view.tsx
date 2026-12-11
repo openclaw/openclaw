@@ -38,6 +38,7 @@ import "./custom-elements.ts";
 import { renderPluginConsentDialog as PluginConsentDialog } from "./consent-dialog.tsx";
 import { pluginDetailLocation, type InstalledPluginDetailTab } from "./detail-tabs.ts";
 import {
+  pluginInstallSetupMessage,
   pluginRowKey,
   renderPluginRowMessage as PluginRowMessageView,
 } from "./plugin-row-message.tsx";
@@ -514,7 +515,14 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     installProgress={page()
                       .consent.read()
                       .installProgress.get(`install:${catalogId()}`)}
-                    message={page().state.messages[`install:${catalogId()}`]}
+                    message={
+                      page().state.messages[`install:${catalogId()}`] ??
+                      pluginInstallSetupMessage(
+                        page().state.result?.plugins.find(
+                          (plugin) => plugin.catalogId === catalogId(),
+                        )?.installSetup,
+                      )
+                    }
                     onContinueInstall={(request) =>
                       void page().consent.install(request, `install:${catalogId()}`)
                     }

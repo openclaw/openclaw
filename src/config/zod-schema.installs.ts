@@ -95,6 +95,20 @@ export const StrictPluginInstallRecordSchema = z.object({
       dangerousConfigFlags: z.array(z.string().min(1)),
     })
     .optional(),
+  installSetupRequests: z
+    .array(
+      z.strictObject({
+        pluginId: z.string().min(1),
+        requestId: z.string().uuid(),
+        integrity: z.string().min(1),
+        declarationHash: z.string().regex(/^[a-f0-9]{64}$/),
+        sourceDigest: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
+      }),
+    )
+    .optional(),
   acceptedSurfaceHash: z.string().optional(),
   acceptedSurfaceAt: z.string().optional(),
   acceptedSurfaceIntegrity: z.string().optional(),

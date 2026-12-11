@@ -30,6 +30,7 @@ import {
   PluginInstallTrustSchema,
   PluginOperatorGrantsSchema,
 } from "./plugin-inspection.js";
+import { PluginInstallSetupStatusSchema } from "./plugin-install-setup.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { PluginInspectRuntimeRetentionSchema } from "./plugin-retention.js";
 import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
@@ -270,6 +271,7 @@ export const PluginCatalogEntrySchema = closedObject({
   sidebar: Type.Optional(Type.Boolean()),
   /** Install-record time in epoch milliseconds; bundled plugins have none. */
   installedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+  installSetup: Type.Optional(PluginInstallSetupStatusSchema),
   /** Selected installed manifest declares a native Control UI entry; not a sandbox or grant. */
   hasNativeUi: Type.Optional(Type.Boolean()),
   /** True when the gateway can resolve a manifest or catalog icon for this plugin identity. */
@@ -626,6 +628,7 @@ const PluginInstallOptions = {
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
   acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
+  acknowledgeSetup: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 };
 

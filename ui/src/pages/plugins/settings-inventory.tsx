@@ -14,7 +14,11 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../../lib/reactive/progressive-list.ts";
 import { renderPluginCompatibilityNotices } from "./overview.tsx";
 import { renderPluginStateWord } from "./plugin-card.tsx";
-import { pluginRowKey, renderPluginRowMessage } from "./plugin-row-message.tsx";
+import {
+  pluginInstallSetupMessage,
+  pluginRowKey,
+  renderPluginRowMessage,
+} from "./plugin-row-message.tsx";
 import { PluginArtTile } from "./presentation.tsx";
 import { PluginRetryError } from "./settings-retry-error.tsx";
 import type { InventoryProps } from "./settings-view.tsx";
@@ -134,7 +138,10 @@ function InstalledRows(
                     />
                   </span>
                 </div>
-                {renderPluginRowMessage(props.messages[pluginRowKey(plugin().id)])}
+                {renderPluginRowMessage(
+                  props.messages[pluginRowKey(plugin().id)] ??
+                    pluginInstallSetupMessage(plugin().installSetup),
+                )}
               </article>
             );
           }}

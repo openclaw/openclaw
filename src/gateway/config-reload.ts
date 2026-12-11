@@ -30,6 +30,7 @@ import {
   runOutsidePluginLifecycleLease,
   withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
+import { cancelDisabledPluginInstallSetup } from "../plugins/service-install-setup.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths } from "./config-diff.js";
@@ -357,6 +358,8 @@ export function startGatewayConfigReloader(
       nextCompareConfig,
       nextConfigRevisionHash,
     } = target;
+    // A saved disable revokes setup even if runtime reload is deferred or turned off.
+    await cancelDisabledPluginInstallSetup(nextPluginInstallRecords, nextConfig, assertCurrent);
     let publishedRuntimeEnv: ConfigRuntimeEnvPublication | undefined;
     let runtimeEnvCommitted = false;
     const nextSettings = resolveSettings(nextConfig);
@@ -1334,6 +1337,18 @@ export function startGatewayConfigReloader(
       }
     }
     currentPluginInstallRecords = initialPluginInstallRecords;
+    if (
+      Object.values(initialPluginInstallRecords).some(
+        (record) => record.installSetupRequests?.length,
+      )
+    ) {
+      await withPluginLifecycleLeaseAsync({ signal: lifecycle.signal }, (lease) =>
+        cancelDisabledPluginInstallSetup(initialPluginInstallRecords, currentConfig, () => {
+          assertSourceLive();
+          lease.assertCurrent();
+        }),
+      );
+    }
     // Async preparation can outlive disk changes before the initial watch scan.
     initialized = true;
     await source.start();

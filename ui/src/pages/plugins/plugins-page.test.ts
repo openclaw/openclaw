@@ -996,3 +996,43 @@ it.each(["settled", "navigated", "hub-adopted"] as const)(
     expect(find('[aria-label="Uninstall Calendar"]')).toBeNull();
   },
 );
+
+it("keeps setup completion received before its installation appears in inventory", async () => {
+  const setup = { requestId: "setup-request", status: "completed" as const };
+  const pending = createResult(createPlugin({ installSetup: { ...setup, status: "pending" } }));
+  const inventory = deferred<PluginListResult>();
+  const { client } = scriptedClient({ "plugins.list": () => inventory.promise });
+  const harness = createGateway(client);
+  let event: Parameters<typeof harness.gateway.subscribeEvents>[0] | undefined;
+  harness.gateway.subscribeEvents = (listener) => {
+    event = listener;
+    return () => {
+      event = undefined;
+    };
+  };
+  const initial = createResult(createPlugin());
+  const context = createContext(harness.gateway);
+  const { page } = await mountPage(
+    context,
+    routeFor(harness.gateway, initial, "/settings/plugins/workboard"),
+  );
+  await waitForText(page, "Workboard", "h1");
+  harness.publishPlugins();
+  await waitForSolid(() => expect(event).toBeDefined());
+  event!({
+    type: "event",
+    event: "plugin.install-setup",
+    payload: { pluginId: "workboard", setup },
+  });
+  inventory.resolve(pending);
+  await waitForText(page, "Setup complete");
+  expect(page.textContent).not.toContain("Setup pending");
+  event!({
+    type: "event",
+    event: "plugin.install-setup",
+    payload: { pluginId: "workboard", setup: { ...setup, status: "running" } },
+  });
+  harness.publishPlugins();
+  await settlePlugins();
+  expect(page.textContent).toContain("Setup complete");
+});

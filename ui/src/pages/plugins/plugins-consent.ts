@@ -104,14 +104,13 @@ export function createPluginsConsent(host: {
     state.consent = null;
     mutationTokens.clear();
     stopInstallations();
-    installPolicyScopes.clear();
+    installReviewScopes.clear();
   });
   let nextMutationToken = 0;
   let catalogInstallGeneration = 0;
   let inspectionCompletion: PromiseWithResolvers<string | null> | null = null;
   const mutationTokens = new Map<string, number>();
-  // Warning acknowledgement belongs to the connection that admitted the install.
-  const installPolicyScopes = new Map<string, GatewayConnectionScope>();
+  const installReviewScopes = new Map<string, GatewayConnectionScope>();
 
   function getActiveInstall(rowKey: string): PluginInstallProgress | undefined {
     const direct = state.installProgress.get(rowKey);
@@ -216,6 +215,9 @@ export function createPluginsConsent(host: {
   }
 
   function close(continuing = false): void {
+    if (!continuing && state.consent?.intent.kind === "install") {
+      installReviewScopes.delete(state.consent.intent.rowKey);
+    }
     retireInspection();
     state.consent = null;
     state.inspection = null;
@@ -237,7 +239,7 @@ export function createPluginsConsent(host: {
   async function inspect(): Promise<void> {
     const consent = state.consent;
     const scope = host.gateway.capture();
-    if (!consent?.pluginId || !scope) {
+    if (!consent?.pluginId || consent.setupReview || !scope) {
       return;
     }
     retireInspection();
@@ -362,7 +364,7 @@ export function createPluginsConsent(host: {
     if (
       previous &&
       previous !== retryReceipt &&
-      !(request.acknowledgeInstallPolicyWarning && !previous.failure)
+      !((request.acknowledgeInstallPolicyWarning || request.acknowledgeSetup) && !previous.failure)
     ) {
       return;
     }
@@ -387,10 +389,10 @@ export function createPluginsConsent(host: {
     ) {
       return;
     }
-    const confirmedScope = installPolicyScopes.get(installIdentity);
-    installPolicyScopes.delete(installIdentity);
+    const confirmedScope = installReviewScopes.get(installIdentity);
+    installReviewScopes.delete(installIdentity);
     if (
-      request.acknowledgeInstallPolicyWarning &&
+      (request.acknowledgeInstallPolicyWarning || request.acknowledgeSetup) &&
       (!confirmedScope || !host.gateway.isCurrent(confirmedScope))
     ) {
       host.setMessage(installIdentity, {
@@ -422,7 +424,8 @@ export function createPluginsConsent(host: {
       {
         action: "install",
         canDispatch: () => state.installProgress.get(installIdentity) === previous,
-        preserveMessageWhilePending: request.acknowledgeInstallPolicyWarning === true,
+        preserveMessageWhilePending:
+          request.acknowledgeInstallPolicyWarning === true || Boolean(request.acknowledgeSetup),
       },
       async (error, scope, isCurrent) => {
         // The updater interlock refused the write before any install request was sent.
@@ -433,10 +436,8 @@ export function createPluginsConsent(host: {
           });
           return;
         }
-        const { details, policyWarning, savedInstall, failure } = describePluginInstallFailure(
-          error,
-          request,
-        );
+        const { details, policyWarning, setupReview, savedInstall, failure } =
+          describePluginInstallFailure(error, request);
         if (savedInstall) {
           const pluginId = savedInstall;
           const key = pluginRowKey(pluginId);
@@ -462,8 +463,24 @@ export function createPluginsConsent(host: {
           await reconcileCommittedFailure([installIdentity, key], message, scope.client, isCurrent);
           return;
         }
+        if (setupReview) {
+          installReviewScopes.set(installIdentity, scope);
+          retireInspection();
+          state.inspection = null;
+          state.inspectionLoading = false;
+          state.inspectionError = null;
+          state.consent = {
+            intent: { kind: "install", request, rowKey: installIdentity },
+            pluginId: setupReview.plugins[0]!.pluginId,
+            fallback: { name: setupReview.plugins[0]!.name },
+            setupReview,
+          };
+          installations.clearFinished(installIdentity);
+          host.onChange();
+          return;
+        }
         if (policyWarning) {
-          installPolicyScopes.set(installIdentity, scope);
+          installReviewScopes.set(installIdentity, scope);
           host.setMessage(installIdentity, {
             kind: "warning",
             text: policyWarning.reason,
@@ -593,7 +610,7 @@ export function createPluginsConsent(host: {
       catalogInstallGeneration += 1;
       close();
       mutationTokens.clear();
-      installPolicyScopes.clear();
+      installReviewScopes.clear();
     },
     reconcileInstallMessages(result: PluginListResult | null): Record<string, PluginRowMessage> {
       const messages = { ...host.getMessages() };
@@ -652,8 +669,23 @@ export function createPluginsConsent(host: {
     inspect,
     confirm(): void {
       const intent = state.consent?.intent;
+      const setupReview = state.consent?.setupReview;
+      if (intent?.kind === "install" && setupReview) {
+        close(true);
+        void runInstall(
+          { ...intent.request, acknowledgeSetup: setupReview.reviewToken },
+          intent.rowKey,
+        );
+        return;
+      }
       const reviewToken = state.inspection?.reviewToken;
-      if (!intent || state.inspectionLoading || state.inspectionError || !reviewToken) {
+      if (
+        !intent ||
+        intent.kind !== "enable" ||
+        state.inspectionLoading ||
+        state.inspectionError ||
+        !reviewToken
+      ) {
         return;
       }
       close(true);

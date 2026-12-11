@@ -5,6 +5,7 @@ import {
   PLUGIN_DECLARED_SURFACE_GROUPS,
   type PluginDeclaredSurfaceGroup,
 } from "../../../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
+import type { PluginInstallSetupReview } from "../../../../packages/gateway-protocol/src/schema/plugin-install-setup.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -16,8 +17,10 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
-import { formatUiError } from "../../lib/format-error.ts";
+import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { formatUnit } from "../../lib/format.ts";
 import type {
+  PluginInstallRequest,
   PluginDeclaredSurface,
   PluginHookGrant,
   PluginInspectSource,
@@ -32,7 +35,9 @@ registerEnglishCatalog(registerPluginManagementEnglish);
 
 registerEnglishCatalog(registerPluginConsentEnglish);
 
-type PluginConsentIntent = { kind: "enable"; pluginId: string; rowKey: string };
+type PluginConsentIntent =
+  | { kind: "enable"; pluginId: string; rowKey: string }
+  | { kind: "install"; request: PluginInstallRequest; rowKey: string };
 
 type PluginConsentFallback = {
   name: string;
@@ -45,6 +50,7 @@ export type PluginConsentState = {
   pluginId: string;
   fallback: PluginConsentFallback;
   details?: CapabilityConsentErrorDetails;
+  setupReview?: PluginInstallSetupReview;
 };
 
 export type PluginConsentInspectionRead = { result: Promise<string | null> };
@@ -340,6 +346,7 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
   const inspection = createMemo(() => props.inspection);
   const receipt = createMemo(() => props.inspectionRead);
   const details = () => consent().details;
+  const setupReview = () => consent().setupReview;
   const plugin = () => inspection()?.plugin;
   const fallback = () => consent().fallback;
   const slug = () => consent().pluginId;
@@ -357,9 +364,15 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
     return [...new Set(parts.filter(Boolean))].join(" · ");
   };
   const action = () =>
-    props.busy ? t("pluginsPage.working") : t("pluginConsent.enableNamed", { name: name() });
+    props.busy
+      ? t("pluginsPage.working")
+      : setupReview()
+        ? t("pluginsPage.installSetup.confirm")
+        : t("pluginConsent.enableNamed", { name: name() });
   const confirmUnavailable = () =>
-    !props.canMutate || props.busy || props.loading || Boolean(props.error) || !inspection();
+    !props.canMutate ||
+    props.busy ||
+    (!setupReview() && (props.loading || Boolean(props.error) || !inspection()));
   const confirm = (
     <button
       type="button"
@@ -376,6 +389,51 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
       {action()}
     </button>
   );
+  function SetupBody() {
+    return (
+      <>
+        <p class="plugins-consent__description">{t("pluginsPage.installSetup.review")}</p>
+        <For each={setupReview()?.plugins ?? []}>
+          {(entry) => (
+            <SettingsSection
+              title={formatUiExternalText(entry.name)}
+              description={formatUiExternalText(entry.setup.description)}
+              carapace
+            >
+              <For each={entry.setup.downloads}>
+                {(download) => (
+                  <SettingsRow
+                    info
+                    title={formatUiExternalText(download.label)}
+                    description={formatUiExternalText(download.url)}
+                    control={
+                      <span>
+                        {formatUnit({ value: download.bytes, unit: "byte", unitDisplay: "long" })}
+                      </span>
+                    }
+                    carapace
+                  />
+                )}
+              </For>
+              <For each={entry.setup.resources}>
+                {(resource) => <SettingsRow info title={formatUiExternalText(resource)} carapace />}
+              </For>
+              <For each={entry.setup.configChanges}>
+                {(change) => (
+                  <SettingsRow
+                    info
+                    title={formatUiExternalText(change.description)}
+                    description={formatUiExternalText(change.path)}
+                    carapace
+                  />
+                )}
+              </For>
+            </SettingsSection>
+          )}
+        </For>
+      </>
+    );
+  }
   function InspectionBody() {
     const readiness = createMemo(() =>
       receipt()?.result.then((error) => {
@@ -434,33 +492,37 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
           />
         </header>
         <div class="oc-dialog__body">
-          <Loading
-            on={receipt()}
-            fallback={
-              <p class="plugins-consent__hint" role="status">
-                {t("pluginConsent.loading")}
-              </p>
-            }
-          >
-            <Errored
-              fallback={(error, reset) => (
-                <InlineAlert tone="danger" class="plugins-consent__error" role="alert">
-                  <span>{formatUiError(error())}</span>
-                  <RetryAction
-                    type="button"
-                    class="btn btn--sm oc-action oc-action-secondary"
-                    label={t("pluginsPage.tryAgain")}
-                    onRetry={() => {
-                      props.onRetry();
-                      reset();
-                    }}
-                  />
-                </InlineAlert>
-              )}
+          {setupReview() ? (
+            <SetupBody />
+          ) : (
+            <Loading
+              on={receipt()}
+              fallback={
+                <p class="plugins-consent__hint" role="status">
+                  {t("pluginConsent.loading")}
+                </p>
+              }
             >
-              <InspectionBody />
-            </Errored>
-          </Loading>
+              <Errored
+                fallback={(error, reset) => (
+                  <InlineAlert tone="danger" class="plugins-consent__error" role="alert">
+                    <span>{formatUiError(error())}</span>
+                    <RetryAction
+                      type="button"
+                      class="btn btn--sm oc-action oc-action-secondary"
+                      label={t("pluginsPage.tryAgain")}
+                      onRetry={() => {
+                        props.onRetry();
+                        reset();
+                      }}
+                    />
+                  </InlineAlert>
+                )}
+              >
+                <InspectionBody />
+              </Errored>
+            </Loading>
+          )}
         </div>
         <openclaw-modal-actions class="oc-dialog__footer plugins-consent__actions">
           <button

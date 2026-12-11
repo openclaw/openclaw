@@ -22,6 +22,7 @@ import {
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
+import { reviewPluginInstallSetup } from "./install-setup-consent.js";
 import type {
   PluginInstallArtifactConsentHandler,
   PluginInstallArtifactConsentRequest,
@@ -243,6 +244,8 @@ export function createManagedPluginArtifactConsentHandler(params: {
   spec?: string;
   expectedIntegrity?: string;
   acknowledgeCapabilities?: PluginCapabilityConsentAcknowledgment;
+  acknowledgeSetup?: string;
+  enable?: boolean;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   requireCapabilityConsent?: boolean;
   /** Preserve official provenance while recording an explicit setup acceptance. */
@@ -279,6 +282,7 @@ export function createManagedPluginArtifactConsentHandler(params: {
     {
       declared?: PluginAcceptedDeclaredSurface;
       contextEngineIdsByPlugin: Record<string, string[]>;
+      installSetupRequests?: PluginInstallRecord["installSetupRequests"];
     }
   >();
   let accepted: { stagedArtifactDir: string; commit: () => Promise<void> } | undefined;
@@ -340,11 +344,19 @@ export function createManagedPluginArtifactConsentHandler(params: {
             }).enabled,
         );
       const artifactContext = { config, currentArtifactDir };
-      const { declared, manifest } = inspectPluginCapabilityArtifact(
+      const { declared, manifest, manifests } = inspectPluginCapabilityArtifact(
         artifactDir,
         env,
         artifactContext,
       );
+      const freshSetup =
+        mode === "install" &&
+        !previousRecord &&
+        !artifact.currentArtifactDir &&
+        params.enable !== false;
+      if (freshSetup) {
+        reviewPluginInstallSetup(manifests, sourceRecord ?? record, params.acknowledgeSetup);
+      }
       const isOfficialArtifact = (artifactManifest: typeof manifest) =>
         sourceRecord !== undefined &&
         isTrustedOfficialPluginInstallRecord({
@@ -396,6 +408,7 @@ export function createManagedPluginArtifactConsentHandler(params: {
           const {
             declared: finalDeclared,
             manifest: finalManifest,
+            manifests: finalManifests,
             contextEngineIdsByPlugin,
           } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
           const finalToken = computeDeclaredSurfaceHash(finalDeclared);
@@ -416,7 +429,15 @@ export function createManagedPluginArtifactConsentHandler(params: {
             (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
               ? finalDeclared
               : undefined;
+          const installSetupRequests = freshSetup
+            ? reviewPluginInstallSetup(
+                finalManifests,
+                sourceRecord ?? record,
+                params.acknowledgeSetup,
+              )
+            : undefined;
           pendingAcceptedSurfaces.set(artifact.pluginId, {
+            installSetupRequests,
             declared: acceptedSurface,
             contextEngineIdsByPlugin,
           });
@@ -440,6 +461,10 @@ export function createManagedPluginArtifactConsentHandler(params: {
         );
       }
       const next = { ...record };
+      delete next.installSetupRequests;
+      if (reviewed.installSetupRequests) {
+        next.installSetupRequests = reviewed.installSetupRequests;
+      }
       delete next.contextEngineIdsByPlugin;
       if (Object.keys(reviewed.contextEngineIdsByPlugin).length > 0) {
         next.contextEngineIdsByPlugin = structuredClone(reviewed.contextEngineIdsByPlugin);

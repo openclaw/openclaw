@@ -40,6 +40,7 @@ import {
   renderPluginAskAction,
 } from "./overview.tsx";
 import {
+  pluginInstallSetupMessage,
   pluginRowKey,
   renderPluginRowMessage,
   type PluginRowMessage,
@@ -245,7 +246,10 @@ function PluginNotices(props: DetailProps) {
       {plugin()?.error ? (
         <InlineAlert tone="danger">{formatUiExternalText(plugin()!.error!)}</InlineAlert>
       ) : null}
-      {renderPluginRowMessage(props.messages[pluginRowKey(props.pluginId)])}
+      {renderPluginRowMessage(
+        props.messages[pluginRowKey(props.pluginId)] ??
+          pluginInstallSetupMessage(plugin()?.installSetup),
+      )}
     </>
   );
 }

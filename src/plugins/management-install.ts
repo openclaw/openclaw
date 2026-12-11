@@ -230,6 +230,7 @@ type ManagedPluginSourceInstallParams = {
   runtime?: Pick<RuntimeEnv, "log">;
   invalidateRuntimeCache?: boolean;
   acknowledgeCapabilities?: PluginCapabilityConsentAcknowledgment;
+  acknowledgeSetup?: string;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   requireCapabilityConsent?: boolean;
   requireClawHubTrust?: boolean;
@@ -435,6 +436,8 @@ async function installResolvedManagedPluginSource(
           ? { expectedIntegrity: request.expectedIntegrity }
           : {}),
         acknowledgeCapabilities: params.acknowledgeCapabilities,
+        acknowledgeSetup: params.acknowledgeSetup,
+        enable: params.enable,
         onCapabilityConsent: params.onCapabilityConsent,
         requireCapabilityConsent: params.requireCapabilityConsent,
         ...(finalClawArtifactReview ? { beforePersistentEffect: finalClawArtifactReview } : {}),

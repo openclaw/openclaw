@@ -30,6 +30,7 @@ import { createPluginServiceCatalogExports } from "./service-catalog-exports.js"
 import { createPluginServiceControlUiIngress } from "./service-control-ui-ingress.js";
 import { createPluginServiceDiagnostics } from "./service-diagnostics.js";
 import { createPluginServiceHealthReporter } from "./service-health.js";
+import { createPluginServiceInstallSetup } from "./service-install-setup.js";
 import { preparePluginServicesOwner } from "./service-lifecycle-owner.js";
 import type {
   OwnedPluginService,
@@ -528,7 +529,19 @@ async function startPreparedPluginServices({
 
     const scopeTraceName = (name: string) =>
       `${traceName}.${name.split(".").map(encodeStartupTraceSegment).join(".")}`;
+    const installSetup =
+      record &&
+      createPluginServiceInstallSetup({
+        record,
+        serviceId: id,
+        scheduler: scheduling.scheduler,
+        assertActive: () => lease.assertActive("installation setup"),
+        getConfig: () => resolveGatewayContext?.()?.getRuntimeConfig() ?? config,
+        broadcast: broadcastPluginEvent,
+        warn: (message) => log.warn(message),
+      });
     const serviceContext: OpenClawPluginServiceContextV3 = {
+      ...(installSetup ? { installSetup } : {}),
       sessionWork,
       ...(service.catalogExports && {
         catalogExports: createPluginServiceCatalogExports({

@@ -53,20 +53,22 @@ export function pluginLifecycleError(
   const failure = projectPluginRuntimeFailure(error, application);
   const cause = error instanceof PluginInstallPersistedError ? error.cause : error;
   const lifecycleError = cause instanceof ManagedPluginLifecycleError ? cause : undefined;
-  const installDetails = lifecycleError?.capabilityConsent
-    ? buildCapabilityConsentErrorDetails(lifecycleError.capabilityConsent)
-    : lifecycleError?.installPolicyWarning
-      ? readInstallPolicyWarningErrorDetails({
-          installPolicyCode: INSTALL_POLICY_WARNING_ACKNOWLEDGEMENT_REQUIRED,
-          ...lifecycleError.installPolicyWarning,
-        })
-      : lifecycleError
-        ? buildClawHubTrustErrorDetails({
-            code: isClawHubTrustErrorCode(lifecycleError.code) ? lifecycleError.code : undefined,
-            version: lifecycleError.version,
-            warning: lifecycleError.warning,
+  const installDetails = lifecycleError?.installSetup
+    ? { installSetup: lifecycleError.installSetup }
+    : lifecycleError?.capabilityConsent
+      ? buildCapabilityConsentErrorDetails(lifecycleError.capabilityConsent)
+      : lifecycleError?.installPolicyWarning
+        ? readInstallPolicyWarningErrorDetails({
+            installPolicyCode: INSTALL_POLICY_WARNING_ACKNOWLEDGEMENT_REQUIRED,
+            ...lifecycleError.installPolicyWarning,
           })
-        : undefined;
+        : lifecycleError
+          ? buildClawHubTrustErrorDetails({
+              code: isClawHubTrustErrorCode(lifecycleError.code) ? lifecycleError.code : undefined,
+              version: lifecycleError.version,
+              warning: lifecycleError.warning,
+            })
+          : undefined;
   const refusal =
     !failure.persistence && lifecycleError?.installRejected
       ? {

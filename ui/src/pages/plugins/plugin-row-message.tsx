@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
+import type { PluginInstallSetupStatus } from "../../../../packages/gateway-protocol/src/schema/plugin-install-setup.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginInstallRequest } from "../../lib/plugins/index.ts";
@@ -97,4 +98,20 @@ export function renderPluginRowMessage(
       {body}
     </InlineAlert>
   );
+}
+
+export function pluginInstallSetupMessage(
+  setup: PluginInstallSetupStatus | undefined,
+): PluginRowMessage | undefined {
+  if (!setup) {
+    return undefined;
+  }
+  return {
+    kind: setup.status === "failed" || setup.status === "interrupted" ? "warning" : "info",
+    text:
+      t(`pluginsPage.installSetup.${setup.status}`) +
+      (setup.status === "running" && setup.message
+        ? ` ${formatUiExternalText(setup.message)}`
+        : ""),
+  };
 }

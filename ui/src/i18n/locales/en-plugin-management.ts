@@ -151,6 +151,18 @@ const enPluginManagement = {
     },
   },
   pluginsPage: {
+    installSetup: {
+      review:
+        "This installation includes one-time setup. Review its downloads and settings before installing.",
+      confirm: "Install and set up",
+      pending: "Installed. Waiting for the plugin to start setup.",
+      running: "Setting up the plugin.",
+      completed: "Setup complete.",
+      failed: "Setup didn’t finish. The plugin is installed, and setup won’t retry automatically.",
+      cancelled: "Setup stopped. Completed downloads and settings were kept.",
+      interrupted:
+        "Setup was interrupted. The plugin is installed, and setup won’t retry automatically.",
+    },
     auditClean: "Clean",
     auditReview: "Review",
     recommendedPrompts: {

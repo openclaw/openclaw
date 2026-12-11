@@ -7,7 +7,9 @@ import type {
   ModelDecisionCapabilities,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { Check } from "typebox/value";
 import { validatePluginUiCapabilities } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
+import { PluginInstallSetupSchema } from "../../packages/gateway-protocol/src/schema/plugin-install-setup.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeTrimmedStringList } from "../../packages/normalization-core/src/string-normalization.js";
 import {
@@ -279,6 +281,11 @@ export function loadPluginManifest(
     }
     contextEngineIds = [...new Set(normalizeTrimmedStringList(raw.contextEngineIds))];
   }
+  if (raw.installSetup !== undefined && !Check(PluginInstallSetupSchema, raw.installSetup)) {
+    return fail(
+      "installSetup must declare its service, downloads, resources, and configuration changes.",
+    );
+  }
   const requiresPlugins = normalizeTrimmedStringList(raw.requiresPlugins);
   const enabledByDefaultOnPlatforms = normalizeManifestPlatforms(raw.enabledByDefaultOnPlatforms);
   const legacyPluginIds = normalizeTrimmedStringList(raw.legacyPluginIds);
@@ -504,6 +511,7 @@ export function loadPluginManifest(
     providerAuthChoices: setupNormalizers.normalizeProviderAuthChoices(raw.providerAuthChoices),
     activation: setupNormalizers.normalizeManifestActivation(raw.activation),
     setup: setupNormalizers.normalizeManifestSetup(raw.setup),
+    installSetup: raw.installSetup,
     doctorContract,
     doctorHealthChecks: raw.doctorHealthChecks === true ? true : undefined,
     sessionRouteStateOwners:

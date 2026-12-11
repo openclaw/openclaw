@@ -1,6 +1,7 @@
 import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Check } from "typebox/value";
+import { PluginInstallSetupReviewSchema } from "../../../../packages/gateway-protocol/src/schema/plugin-install-setup.ts";
 import {
   PluginsInstallProgressEventSchema,
   PluginsReloadResultSchema,
@@ -37,6 +38,7 @@ function freshInstallIntent(original: PluginInstallRequest): PluginInstallRetry 
     agentId: _agentId,
     acknowledgeInstallPolicyWarning: _policy,
     acknowledgeCapabilities: _capabilities,
+    acknowledgeSetup: _setup,
     ...request
   } = original;
   return { kind: "install", request };
@@ -79,6 +81,9 @@ export function describePluginInstallFailure(error: unknown, request: PluginInst
     error instanceof GatewayRequestError ? asOptionalRecord(error.details) : undefined;
   const persistence = asOptionalRecord(details?.persistence);
   const policyWarning = readPluginInstallPolicyWarning(error);
+  const setupReview = Check(PluginInstallSetupReviewSchema, details?.installSetup)
+    ? details.installSetup
+    : undefined;
   const savedInstall =
     persistence?.operation === "install" &&
     typeof persistence.pluginId === "string" &&
@@ -116,7 +121,7 @@ export function describePluginInstallFailure(error: unknown, request: PluginInst
     recovery: rejected && !retry ? "" : t(`pluginsPage.installProgress.${failureState}.recovery`),
     detail: formatUiError(error),
   };
-  return { details, policyWarning, retry, savedInstall, failure };
+  return { details, policyWarning, setupReview, retry, savedInstall, failure };
 }
 
 const owners = new WeakMap<ApplicationGateway, PluginInstallOperations>();
@@ -151,8 +156,6 @@ class PluginInstallOperations {
       if (clientChanged) {
         this.entries.clear();
       } else {
-        // Only policy reviews finish without a failure: reconnect retires their
-        // acknowledgement scope, not admitted writes or saved/uncertain outcomes.
         for (const [identity, progress] of this.entries) {
           if (progress.finishedAt !== undefined && !progress.failure) {
             this.entries.delete(identity);
@@ -265,7 +268,7 @@ class PluginInstallOperations {
         (previous.finishedAt === undefined ||
           (previous.failure
             ? previous.retry?.kind !== "install"
-            : !request.acknowledgeInstallPolicyWarning)))
+            : !request.acknowledgeInstallPolicyWarning && !request.acknowledgeSetup)))
     ) {
       // Other surfaces (including chat cards) share this owner and may queue before
       // a newer attempt settles. Never replace a pending or uncertain saved receipt.
@@ -311,16 +314,14 @@ class PluginInstallOperations {
       return result;
     } catch (error) {
       if (current()) {
-        const { retry, failure, policyWarning, savedInstall } = describePluginInstallFailure(
-          error,
-          request,
-        );
+        const { retry, failure, policyWarning, setupReview, savedInstall } =
+          describePluginInstallFailure(error, request);
         progress = {
           ...progress,
           finishedAt: Date.now(),
           retry,
           savedPluginId: savedInstall,
-          ...(!policyWarning || savedInstall ? { failure } : {}),
+          ...((!policyWarning && !setupReview) || savedInstall ? { failure } : {}),
         };
         this.entries.set(identity, progress);
         this.publish(identity, true);

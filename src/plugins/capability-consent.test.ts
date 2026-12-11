@@ -596,3 +596,65 @@ it("rejects reinstall without capability consent even when the plugin is disable
     consent.onBeforePluginArtifactCommit(makeArtifact(rootDir, "plugin", "update")),
   ).rejects.toMatchObject({ capabilityConsent: { pluginId: "plugin" } });
 });
+
+it("binds one-time setup to an explicitly accepted fresh artifact, never update or enable", async () => {
+  const installSetup = {
+    serviceId: "setup",
+    description: "Prepare a local runtime and select it.",
+    downloads: [{ label: "Model", url: "https://example.com/model", bytes: 16 }],
+    resources: ["16 bytes of disk space"],
+    configChanges: [
+      { path: "talk.transcription.provider", description: "Select the local provider." },
+    ],
+  };
+  const rootDir = createArtifactFixture(pluginFiles("plugin", { installSetup }));
+  const sourceRecord: PluginInstallRecord = { source: "npm", integrity: "sha512-fixture" };
+  const artifact = { ...makeArtifact(rootDir), sourceRecord };
+  const first = reviewedConsent();
+  const failure = await first
+    .onBeforePluginArtifactCommit(artifact)
+    .catch((error: unknown) => error);
+  const { ManagedPluginLifecycleError } = await import("./management-lifecycle-error.js");
+  expect(failure).toBeInstanceOf(ManagedPluginLifecycleError);
+  if (!(failure instanceof ManagedPluginLifecycleError) || !failure.installSetup) {
+    throw new Error("Expected setup disclosure");
+  }
+  expect(failure.installSetup.plugins[0]?.setup).toEqual(installSetup);
+  const acknowledgeSetup = failure.installSetup.reviewToken;
+  const accepted = reviewedConsent({ acknowledgeSetup });
+  await accepted.onBeforePluginArtifactCommit(artifact);
+  const installed = accepted.applyAcceptedSurface("plugin", sourceRecord);
+  expect(installed.installSetupRequests).toEqual([
+    expect.objectContaining({
+      pluginId: "plugin",
+      integrity: sourceRecord.integrity,
+      requestId: expect.any(String),
+    }),
+  ]);
+  await expect(
+    reviewedConsent({ acknowledgeSetup }).onBeforePluginArtifactCommit({
+      ...artifact,
+      sourceRecord: { ...sourceRecord, integrity: "sha512-replaced" },
+    }),
+  ).rejects.toMatchObject({ installRejected: true, installSetup: expect.any(Object) });
+  for (const options of [
+    { enable: false },
+    { previousRecords: { plugin: { ...sourceRecord, installPath: rootDir } } },
+  ]) {
+    const unchanged = reviewedConsent(options);
+    await unchanged.onBeforePluginArtifactCommit(artifact);
+    expect(
+      unchanged.applyAcceptedSurface("plugin", sourceRecord).installSetupRequests,
+    ).toBeUndefined();
+  }
+  const update = reviewedConsent();
+  await update.onBeforePluginArtifactCommit({ ...artifact, mode: "update" });
+  expect(update.applyAcceptedSurface("plugin", installed).installSetupRequests).toBeUndefined();
+  const withoutSetup = createArtifactFixture(pluginFiles("plugin"));
+  await expect(
+    reviewedConsent({ acknowledgeSetup }).onBeforePluginArtifactCommit({
+      ...makeArtifact(withoutSetup),
+      sourceRecord,
+    }),
+  ).rejects.toMatchObject({ installRejected: true });
+});

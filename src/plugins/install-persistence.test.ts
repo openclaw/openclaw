@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -463,6 +464,37 @@ it.each(["needs-config", "MyPlug"])(
     expect(writeIndex.mock.calls[0]?.[0]).toMatchObject({
       [pluginId]: npmInstall(`${pluginId}@1.0.0`),
     });
+  },
+);
+
+it.each(["missing settings", "preserved disabled entry", "disabled install"])(
+  "does not retain setup acceptance for %s",
+  async (reason) => {
+    const pluginId = "setup-child";
+    setManifests({
+      id: pluginId,
+      ...(reason === "missing settings" ? { configSchema: requiredTokenSchema } : {}),
+    });
+    await persistNpm(pluginId, {
+      config:
+        reason === "preserved disabled entry"
+          ? { plugins: { entries: { [pluginId]: { enabled: false, config: { keep: true } } } } }
+          : {},
+      enable: reason !== "disabled install",
+      install: {
+        ...npmInstall(`${pluginId}@1.0.0`),
+        installSetupRequests: [
+          {
+            pluginId,
+            requestId: randomUUID(),
+            integrity: "sha512-fixture",
+            declarationHash: "a".repeat(64),
+          },
+        ],
+      },
+    });
+    expect(writeIndex).toHaveBeenCalled();
+    expect(writeIndex.mock.calls[0]?.[0]?.[pluginId]?.installSetupRequests).toBeUndefined();
   },
 );
 

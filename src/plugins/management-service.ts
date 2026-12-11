@@ -90,6 +90,7 @@ import {
   type PluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
 import { hasProviderModelSignIn } from "./provider-login-options.js";
+import { readPluginInstallSetupStatuses } from "./service-install-setup.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 
 const CLAWHUB_CATEGORY_BATCH_LIMIT = 200;
@@ -205,6 +206,7 @@ export const listManagedPlugins = withManagedPluginCache(
       params.config,
       env,
     );
+    const setupStatuses = await readPluginInstallSetupStatuses(metadata.index.installRecords, env);
     const ownership = createInstalledPluginOwnershipResolver(metadata.index, env);
     const { diagnostics: pluginDiagnostics } = projectPluginInstallHealth(
       {
@@ -350,6 +352,7 @@ export const listManagedPlugins = withManagedPluginCache(
         plugin.sidebar = true;
       }
       // Bundled plugins arrive with OpenClaw; only external install records carry a time.
+      plugin.installSetup = setupStatuses.get(record.pluginId);
       const installedAt = Date.parse(installRecord?.installedAt ?? "");
       if (record.origin !== "bundled" && Number.isSafeInteger(installedAt) && installedAt >= 0) {
         plugin.installedAt = installedAt;

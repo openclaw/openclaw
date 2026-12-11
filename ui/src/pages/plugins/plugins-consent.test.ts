@@ -457,3 +457,48 @@ it.each(["restart", "failure", "uninstall"] as const)(
     }
   },
 );
+
+it.each([false, true])(
+  "dispatches accepted setup only to its original connection (reconnected: %s)",
+  async (reconnected) => {
+    const review = {
+      reviewToken: "a".repeat(64),
+      plugins: [
+        {
+          pluginId: "calendar-runtime",
+          name: "Calendar",
+          setup: {
+            serviceId: "prepare",
+            description: "Prepare local data.",
+            downloads: [],
+            resources: [],
+            configChanges: [],
+          },
+        },
+      ],
+    };
+    let installs = 0;
+    const harness = createConsentHarness(async (method, params) => {
+      if (method === "plugins.install") {
+        installs++;
+        if (installs === 1) {
+          throw serverFailure({ installSetup: review, pluginInstallRejected: true });
+        }
+        expect(params).toEqual({ ...installRequest, acknowledgeSetup: review.reviewToken });
+        return { ok: true, plugin: installed, restartRequired: false };
+      }
+      if (method === "plugins.list") {
+        return createResult(installs > 1 ? installed : available);
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    await harness.consent.install(installRequest, rowKey);
+    expect(harness.consent.read().consent?.setupReview).toEqual(review);
+    expect(harness.progress.has(rowKey)).toBe(false);
+    if (reconnected) {
+      harness.reconnect();
+    }
+    harness.consent.confirm();
+    await waitForSolid(() => expect(installs).toBe(reconnected ? 1 : 2));
+  },
+);

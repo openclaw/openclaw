@@ -1,4 +1,10 @@
 import { createEffect, createSignal, onSettled } from "solid-js";
+import { Check } from "typebox/value";
+import {
+  PLUGIN_INSTALL_SETUP_EVENT,
+  PluginInstallSetupEventSchema,
+  type PluginInstallSetupStatus,
+} from "../../../../packages/gateway-protocol/src/schema/plugin-install-setup.ts";
 import {
   pathForRoute,
   pluginCatalogIdFromPath,
@@ -63,6 +69,10 @@ export function createPluginsPage(options: {
   const [settingsTab, setSettingsTab] = createSignal<PluginSettingsTab>("installed");
 
   const state = createPluginsPageState();
+  // Events can precede the inventory response that introduces their installation request.
+  const setupEvents = new Map<string, PluginInstallSetupStatus>();
+  const terminalSetup = (setup: PluginInstallSetupStatus | undefined) =>
+    setup && setup.status !== "pending" && setup.status !== "running";
   const credentialPresentation = createCredentialPresentation(context.router);
   const details = createPluginDetailReads({
     state,
@@ -221,6 +231,39 @@ export function createPluginsPage(options: {
   };
 
   onSettled(() => context.overlays.subscribe(publish));
+  onSettled(() =>
+    context.gateway.subscribeEvents((event) => {
+      if (active && event.event === "config.changed") {
+        // Pending setup can be cancelled without a running service or a new generation.
+        void refreshCatalog();
+        return;
+      }
+      if (
+        !active ||
+        event.event !== PLUGIN_INSTALL_SETUP_EVENT ||
+        !Check(PluginInstallSetupEventSchema, event.payload)
+      ) {
+        return;
+      }
+      const { pluginId, setup } = event.payload;
+      const plugin = state.result?.plugins.find((entry) => entry.id === pluginId);
+      const previous = plugin?.installSetup ?? setupEvents.get(pluginId);
+      if (
+        previous?.requestId === setup.requestId &&
+        terminalSetup(previous) &&
+        !terminalSetup(setup)
+      ) {
+        return;
+      }
+      setupEvents.set(pluginId, setup);
+      if (!plugin || plugin.installSetup?.requestId !== setup.requestId) {
+        return;
+      }
+      setState({
+        result: mergePluginCatalogItem(state.result, { ...plugin, installSetup: setup }),
+      });
+    }),
+  );
 
   const canMutate = () => state.result?.mutationAllowed === true && accessBlockedReason() === null;
 
@@ -401,10 +444,14 @@ export function createPluginsPage(options: {
 
   function handleGatewaySnapshot(change: GatewayPageChange) {
     const snapshot = change.snapshot;
+    if (change.identityChanged || change.connectionChanged || snapshot.phase !== "connected") {
+      setupEvents.clear();
+    }
     if (snapshot.phase === "connected") {
       const allowed = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
       const canRead = hasOperatorReadAccess(snapshot.hello?.auth ?? null);
       if ((adminAccess && !allowed) || (readAccess && !canRead)) {
+        setupEvents.clear();
         gateway.invalidate();
         invalidateRequests(true);
         if (!canRead) {
@@ -443,6 +490,7 @@ export function createPluginsPage(options: {
       !change.initial &&
       (change.identityChanged || change.connectionChanged || iconAuthChanged)
     ) {
+      setupEvents.clear();
       icons.reset();
       setState({ busy: {} });
     }
@@ -532,7 +580,8 @@ export function createPluginsPage(options: {
     consent.reset();
   }
 
-  function replaceResult(result: PluginListResult | null) {
+  function replaceResult(incoming: PluginListResult | null) {
+    let result = incoming;
     // Uninstall publishes generations before its final result. Keep the selected
     // view intact until settlement refreshes inventory and retires its detail.
     if (uninstallingSelection()) {
@@ -547,6 +596,32 @@ export function createPluginsPage(options: {
       setState({
         pageNotice: state.messages[pluginRowKey(state.detail.pluginId)] ?? state.pageNotice,
       });
+    }
+    if (result) {
+      const previous = new Map(
+        state.result?.plugins.map((plugin) => [plugin.id, plugin.installSetup]),
+      );
+      result = {
+        ...result,
+        plugins: result.plugins.map((plugin) => {
+          const next = plugin.installSetup;
+          const event = setupEvents.get(plugin.id);
+          const current = previous.get(plugin.id);
+          const prior =
+            current?.requestId === next?.requestId && terminalSetup(current)
+              ? current
+              : event?.requestId === next?.requestId
+                ? event
+                : current;
+          return prior &&
+            next &&
+            prior.requestId === next.requestId &&
+            prior.status !== "pending" &&
+            (next.status === "pending" || next.status === "running")
+            ? { ...plugin, installSetup: prior }
+            : plugin;
+        }),
+      };
     }
     // Route changes reuse artwork; a new Gateway plugin generation retires it.
     if (state.result?.generation === result?.generation) {

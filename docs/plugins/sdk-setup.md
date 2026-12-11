@@ -665,3 +665,112 @@ clawhub package publish your-org/your-plugin
 - [Plugin SDK overview](/plugins/sdk-overview) — import map and registration API reference
 - [Plugin SDK subpaths](/plugins/sdk-subpaths) — the public entry point catalog
 - [Plugin architecture internals](/plugins/architecture-internals) — load pipeline and registry model
+
+## One-time setup included in installation
+
+A native plugin can include disclosed setup in an explicit **Install** action.
+The **Plugins** page in the Control UI shows the downloads, resource requirements, and configuration effects
+before **Install and set up** accepts them. Installation then starts setup in the
+background. The plugin's status shows progress and the outcome, without opening
+another setup page.
+
+Declare the setup in `openclaw.plugin.json`:
+
+```json
+{
+  "installSetup": {
+    "serviceId": "prepare-runtime",
+    "description": "Download the local runtime and select it after it is ready.",
+    "downloads": [{ "label": "Local model", "url": "https://example.com/model", "bytes": 1000000 }],
+    "resources": ["Requires 2 GB of free disk space."],
+    "configChanges": [
+      { "path": "talk.transcription.provider", "description": "Select this plugin for dictation." }
+    ]
+  },
+  "activation": { "onStartup": true }
+}
+```
+
+`serviceId` is 1–128 characters, and `description` is 1–1024 characters.
+The three arrays are required, may be empty, and accept up to 16 entries each.
+Download sizes are nonnegative byte estimates, not limits enforced by the host.
+Download URLs use HTTP or HTTPS. Resource descriptions and configuration paths
+are disclosure, not permission grants or an executable config patch.
+
+`serviceId` names one registered service. Register it through the existing service
+API and call `context.installSetup?.run(async (setup) => { ... })` from `start`.
+Call `run` on each start. The host invokes the callback only for a pending,
+accepted request belonging to this artifact. `run` schedules work and returns
+immediately. It must not hold up service startup.
+
+The callback receives:
+
+- `requestId`: a stable idempotency key for the accepted installation.
+- `signal`: the service's cancellation signal. Pass it to downloads and workers.
+- `assertActive()`: the existing service-lifetime guard. Check it before an effect
+  and supply it to existing APIs that accept a commit guard.
+- `report(message)`: a live progress update, limited to 512 characters.
+  Use short, non-secret messages and report phase changes, not every downloaded
+  chunk. Progress messages stay in memory and are sent only to administrators, not
+  in the retained execution receipt or read-only inventory.
+
+The plugin checks hardware, free space, downloaded artifacts, and worker readiness.
+It selects a provider only after those checks succeed. Use the existing
+`openclaw/plugin-sdk/config-mutation` snapshot reader and
+`api.runtime.config.mutateConfigFile` with `baseHash` for a focused configuration
+change. Capture the base before doing asynchronous setup work. Keep unrelated
+settings intact and handle conflicts without overwriting
+newer choices. The host does not apply a manifest config patch or grant additional
+filesystem, network, config, node, or operator permissions.
+
+### Acceptance and compatibility
+
+The setup review token covers the package's verified content integrity and all
+its setup declarations. An RPC client receives the review in
+`error.details.installSetup` and resubmits the same `plugins.install` request with
+`acknowledgeSetup` set to that token only after displaying and accepting the review.
+A changed artifact or declaration requires a new review. Capability consent and
+security policy checks remain separate and still apply.
+
+Only a fresh, enabled installation creates a request. A child left disabled because
+required settings are missing or its existing settings keep it disabled receives
+no request; enabling it later does not start installation setup. Discovery, imported files,
+updates, reinstalls of existing records, ordinary starts, reloads, and enable
+operations do not create one. Sources without verified content integrity cannot
+use this contract. Install a published package instead of a mutable or linked
+folder. Existing plugins without `installSetup` keep their current behavior. There is no
+migration or backfill for existing installations. Downgrading to a host that does
+not understand the new install-record field can discard pending acceptance when
+it rewrites that record. Upgrading again does not recreate it or repeat setup.
+Older hosts do not provide `context.installSetup`. Keep the plugin's manual setup
+path for those hosts. Older install clients that cannot present this review must
+use a supporting Control UI to install plugins that declare it.
+
+### Restart, cancellation, and recovery
+
+Acceptance is part of the installed package record. A pending request survives
+Gateway restart and waits for its matching service. The host atomically records
+that execution started before invoking the callback, so concurrent consumers do
+not duplicate it. Execution outcomes use retained, worker-backed shared state,
+without expiry or eviction. They are not rebuilt from discovery or install dates.
+
+Completion and failure are terminal for this request. An interrupted process is
+shown as interrupted on the next start and is not automatically retried. The
+plugin must use its own idempotent recovery flow for a partially completed setup.
+This avoids retrying a large download or overwriting settings on every restart.
+
+Disabling through plugin controls cancels pending setup before applying disablement.
+The config reloader also cancels setup when it observes effective disablement,
+including at startup and when runtime reload is deferred. If disablement later
+fails, setup still remains stopped. Active work also follows the existing service
+stop signal. Uninstall removes the accepted request with the installation record.
+The loaded source digest must match the one captured before installation committed.
+Replacing files in place cannot consume an earlier request, even if the package
+record and declaration are unchanged. A later fresh install
+has a new request ID. Small execution receipts remain in shared state to prevent
+replay of previously claimed requests.
+
+The host does not remove completed downloads or undo configuration changes on
+failure, cancellation, or uninstall. Those resources and recovery decisions remain
+plugin-owned. A callback that ignores its cancellation signal has the same stop
+and cleanup limitations as any native plugin service.

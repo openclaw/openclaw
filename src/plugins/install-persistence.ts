@@ -485,18 +485,38 @@ async function persistPluginInstallOwned(
       });
       sourceSnapshotCandidates = snapshots.sourceSnapshots.map((entry) => entry.descriptor);
       const enabled = new Set(enabledPluginIds);
-      const source = params.deferRuntime
-        ? await inspectPluginGenerationSourcesAsync(
-            manifests
-              .filter((manifest) => enabled.has(manifest.id) && manifest.origin !== "bundled")
-              .map((manifest) => ({
-                pluginId: manifest.id,
-                rootDir: manifest.rootDir,
-                entryFile: manifest.manifestPath === manifest.source ? manifest.source : undefined,
-              })),
-          )
-        : undefined;
-      if (params.deferRuntime) {
+      // Acceptance does not authorize a later enable of a child left disabled by this install.
+      if (nextInstallRecord.installSetupRequests) {
+        nextInstallRecord.installSetupRequests = nextInstallRecord.installSetupRequests.filter(
+          (request) => enabled.has(request.pluginId),
+        );
+        if (!nextInstallRecord.installSetupRequests.length) {
+          delete nextInstallRecord.installSetupRequests;
+        }
+      }
+      const source =
+        params.deferRuntime || nextInstallRecord.installSetupRequests?.length
+          ? await inspectPluginGenerationSourcesAsync(
+              manifests
+                .filter((manifest) => enabled.has(manifest.id) && manifest.origin !== "bundled")
+                .map((manifest) => ({
+                  pluginId: manifest.id,
+                  rootDir: manifest.rootDir,
+                  entryFile:
+                    manifest.manifestPath === manifest.source ? manifest.source : undefined,
+                })),
+            )
+          : undefined;
+      for (const request of nextInstallRecord.installSetupRequests ?? []) {
+        const digest = source?.sourceDigests[request.pluginId];
+        if (!digest) {
+          throw new Error(
+            `Plugin "${request.pluginId}" installation setup has no captured source.`,
+          );
+        }
+        request.sourceDigest = digest;
+      }
+      if (source) {
         await lease.assertOwned();
         params.beforePersistentApply?.();
       }

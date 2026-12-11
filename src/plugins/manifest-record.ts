@@ -419,6 +419,7 @@ export function buildPluginManifestRecord(params: {
     providerAuthChoices: params.manifest.providerAuthChoices,
     activation: params.manifest.activation,
     setup: params.manifest.setup,
+    installSetup: params.manifest.installSetup,
     packageManifest: params.candidate.packageManifest,
     packageDependencies: params.candidate.packageDependencies,
     packageOptionalDependencies: params.candidate.packageOptionalDependencies,

@@ -62,6 +62,7 @@ import {
 import { isBundledManifestOwner } from "./manifest-owner-policy.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import { refreshPluginRegistryAfterConfigMutation } from "./registry-refresh.js";
+import { cancelPluginInstallSetup } from "./service-install-setup.js";
 import { applySlotSelectionForPlugin } from "./slot-selection.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
 
@@ -216,6 +217,7 @@ export async function installManagedPlugin(
           },
         },
         onCapabilityConsent: params.onCapabilityConsent,
+        acknowledgeSetup: params.request.acknowledgeSetup,
         requireCapabilityConsent:
           params.templateManaged === true || params.requireCapabilityConsent,
         requireClawHubTrust: params.templateManaged === true,
@@ -396,6 +398,15 @@ export async function mutateManagedPluginEnabled(
       next = await applySlotSelectionForPlugin(next, pluginId, slotMetadata, beforePersistentApply);
     } else {
       next = setPluginEnabledInConfig(next, pluginId, false, { updateChannelConfig: false });
+    }
+    if (!params.enabled) {
+      await prepareEffect();
+      await cancelPluginInstallSetup(
+        metadata.index.installRecords,
+        [pluginId],
+        env,
+        beforePersistentApply,
+      );
     }
     const changedPaths = new Set<string>();
     collectChangedPaths(snapshot.config, next, "", changedPaths);

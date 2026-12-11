@@ -375,6 +375,7 @@ export type OpenClawPluginServiceHealth = {
 };
 
 export type OpenClawPluginServiceContext = {
+  installSetup?: import("./service-install-setup.js").PluginServiceInstallSetup;
   config: OpenClawConfig;
   workspaceDir?: string;
   stateDir: string;
