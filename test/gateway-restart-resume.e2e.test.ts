@@ -1627,7 +1627,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
     const history = (sessionKey: string) =>
       client!.request<{
         messages: unknown[];
-        pendingInputs?: { items: Array<{ state: string; message: unknown }> };
+        pendingInputs?: {
+          items: Array<{ runId: string; state: string; endCause?: string; message: unknown }>;
+        };
         sessionId: string;
         sessionInfo: { hasActiveRun: boolean };
       }>("chat.history", { sessionKey, limit: 100 });
@@ -2110,8 +2112,22 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await client.request("sessions.create", { key: crashKey, agentId: "other" });
         await send(crashKey, marker(2, "stream"));
         await waitProvider("ready:2:stream");
-        await send(crashKey, CRASH_QUEUED, "followup");
+        const { runId: crashQueuedRunId } = await send(crashKey, CRASH_QUEUED, "followup");
         await waitQueued(crashKey, [CRASH_QUEUED]);
+        const crashQueued = await readSessionQueuedInputPage({
+          agentId: "other",
+          env: instance.env,
+          storePath: sessionStore,
+          sessionKey: crashKey,
+          sessionId: (await history(crashKey)).sessionId,
+        });
+        const crashSource = crashQueued.rows.find((row) => row.run_id === crashQueuedRunId);
+        expect(
+          crashSource?.origin_source_json && JSON.parse(crashSource.origin_source_json),
+        ).toEqual({
+          kind: "unavailable",
+          reason: "device-no-token",
+        });
         await instance.crashGateway();
         await client.stopAndWait();
         client = undefined;
@@ -2119,17 +2135,24 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
         await waitFinal(crashKey, MISSING_REQUESTER_NOTICE);
+        await waitHistory(crashKey, (result) => {
+          expect(result.pendingInputs?.items).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                runId: crashQueuedRunId,
+                state: "cancelled",
+                endCause: "revoked",
+              }),
+            ]),
+          );
+        });
         await send(crashKey, AFTER_CRASH);
-        await waitFinal(crashKey, `HANDLED_${CRASH_QUEUED}`);
         await waitFinal(crashKey, `HANDLED_${AFTER_CRASH}`);
         const crashInputs = provider.calls
           .filter((call) => call.cycle === 2 && call.name === "stream")
           .map((call) => call.current);
-        const crashQueuedIndex = crashInputs.findIndex((input) => input.includes(CRASH_QUEUED));
-        expect(crashQueuedIndex).toBeGreaterThanOrEqual(0);
-        expect(crashInputs.findIndex((input) => input.includes(AFTER_CRASH))).toBeGreaterThan(
-          crashQueuedIndex,
-        );
+        expect(crashInputs.some((input) => input.includes(CRASH_QUEUED))).toBe(false);
+        expect(crashInputs.some((input) => input.includes(AFTER_CRASH))).toBe(true);
         expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
           0,
         );
@@ -2173,12 +2196,11 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await waitProvider("resume:2:stream");
         provider.release(2);
         await waitFinal(crashKey, `HANDLED_${queued(2, 1)}`);
-        // A replayed resume can carry the earlier queued input as compacted history.
         expect(
           provider.calls.filter(
             (call) => call.cycle === 2 && !call.resumeInput && call.current.includes(CRASH_QUEUED),
           ),
-        ).toHaveLength(1);
+        ).toHaveLength(0);
       },
       () => client?.stopAndWait(),
       provider.releaseFinalizer,

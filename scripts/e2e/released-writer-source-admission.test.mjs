@@ -88,7 +88,7 @@ function classifyAndAdmit(changes = {}) {
   }
 }
 
-test("refuses untrusted manual targets before executing selected source", () => {
+await test("refuses untrusted manual targets before executing selected source", () => {
   assert.notEqual(classifyAndAdmit(), 0);
   assert.notEqual(classifyAndAdmit({ CHECKOUT_REVISION: "not-a-sha" }), 0);
   assert.notEqual(classifyAndAdmit({ RELEASE_GATE: "true" }), 0);
@@ -99,7 +99,7 @@ test("refuses untrusted manual targets before executing selected source", () => 
   assert.notEqual(classifyAndAdmit({ GITHUB_EVENT_NAME: "schedule" }), 0);
 });
 
-test("preserves exact PR, event, and authenticated release selections", () => {
+await test("preserves exact PR, event, and authenticated release selections", () => {
   for (const changes of [
     { GITHUB_EVENT_NAME: "pull_request" },
     { GITHUB_EVENT_NAME: "push", CHECKOUT_REVISION: sha },
@@ -115,7 +115,7 @@ test("preserves exact PR, event, and authenticated release selections", () => {
   }
 });
 
-test("the caller binds trust to the same preflight and admission precedes checkout", () => {
+await test("the caller binds trust to the same preflight and admission precedes checkout", () => {
   const call = ci.slice(ci.indexOf("\n  released-writer-compatibility:"));
   const inputs = new Set(
     call
