@@ -4,6 +4,8 @@ import type { DiagnosticProjectionPolicy } from "@openclaw/ai/diagnostics";
 import { projectPreparedDiagnosticValue } from "@openclaw/ai/internal/shared";
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { parseByteSize } from "../cli/parse-bytes.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
@@ -431,9 +433,13 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
     1,
     Math.floor(params.maxRuntimeFileBytes ?? TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES),
   );
+  const trajectoryMaxBytes = (params.cfg ?? getRuntimeConfigSnapshot())?.session?.maintenance
+    ?.trajectoryMaxBytes;
   const sink = await createSqliteTrajectoryRuntimeSink({
     env,
     maxRuntimeFileBytes,
+    maxGlobalRuntimeBytes:
+      trajectoryMaxBytes === undefined ? undefined : parseByteSize(String(trajectoryMaxBytes)),
     sessionFile: params.sessionFile,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
