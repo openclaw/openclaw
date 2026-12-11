@@ -935,12 +935,16 @@ describe("splitMediaFromOutput", () => {
 });
 
 describe("explicit Markdown file attachments", () => {
-  it("lifts a linked ZIP into the same attachment path as MEDIA", () => {
-    expect(
-      splitMediaFromOutput("Download:\n\n[**Download ZIP**](file:///workspace/output/final.zip)"),
-    ).toMatchObject({
-      text: "Download:",
-      mediaUrls: ["file:///workspace/output/final.zip"],
+  it("lifts a linked file into the same attachment path as MEDIA and keeps its label", () => {
+    const url = "file:///tmp/ws/e2e-out.txt";
+    expect(splitMediaFromOutput(`Wrote \`hello\` to [e2e-out.txt](${url}).\n\nDone.`)).toEqual({
+      text: "Wrote `hello` to e2e-out.txt.\n\nDone.",
+      mediaUrls: [url],
+      segments: [
+        { type: "text", text: "Wrote `hello` to e2e-out.txt.\n" },
+        { type: "media", url },
+        { type: "text", text: "Done." },
+      ],
     });
   });
 
@@ -956,13 +960,12 @@ describe("explicit Markdown file attachments", () => {
     expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
   });
 
-  it("removes emphasis belonging only to a linked attachment", () => {
+  it("keeps emphasis around a linked attachment's label", () => {
     const url = "file:///workspace/report.zip";
     const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
     expect(parsed.segments).toEqual([
-      { type: "text", text: "See" },
+      { type: "text", text: "See **Download ZIP** for the **full report**." },
       { type: "media", url },
-      { type: "text", text: "for the **full report**." },
     ]);
   });
 
@@ -978,5 +981,5 @@ it("lets a Markdown file link own its nested image without overlapping extractio
     { extractMarkdownImages: true },
   );
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
-  expect(parsed.text).toBe("");
+  expect(parsed.text).toBe("![preview](https://example.com/preview.png)");
 });

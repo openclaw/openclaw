@@ -27,7 +27,8 @@ export function isRelativeAssistantMediaReference(url: string): boolean {
   return Boolean(trimmed) && !RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE.test(trimmed);
 }
 
-type InlineMediaMatch = MarkdownImageMatch & { fileLink?: true };
+type InlineMediaMatch = MarkdownImageMatch &
+  ({ fileLink?: undefined } | { fileLink: true; label: string });
 
 type ParsedMediaOutputSegment =
   | {
@@ -302,16 +303,21 @@ function cleanLineText(text: string): string {
 const MAX_MARKDOWN_IMAGE_LINE_LENGTH = 20_000;
 const MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE = 50;
 
-function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): string {
+function removeMarkdownImageSpans(line: string, matches: InlineMediaMatch[]): string {
   const pieces: string[] = [];
   let cursor = 0;
   for (let index = 0; index < matches.length; index += 1) {
     const match = expectDefined(matches[index], "Markdown image span");
+    if (match.fileLink) {
+      pieces.push(line.slice(cursor, match.start), match.label);
+      cursor = match.end;
+      continue;
+    }
     let end = match.end;
     let next = matches[index + 1];
     let internalGap = "";
     // A gap inside the removed group may be the only separator between caption words.
-    while (next) {
+    while (next && !next.fileLink) {
       const gap = line.slice(end, next.start);
       if (!/^[ \t]*$/.test(gap)) {
         break;
@@ -505,7 +511,8 @@ export function splitMediaOutput(
       const preserveTrailingWhitespace = options.preserveTrailingWhitespace;
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
-      const extractedMedia: MarkdownImageMatch[] = [];
+      const extractedMedia: InlineMediaMatch[] = [];
+      const linkedFiles: string[] = [];
       let cursor = 0;
 
       for (const mediaMatch of lineMedia) {
@@ -521,18 +528,22 @@ export function splitMediaOutput(
           (!markdownImageAllowlist && hasHttpUrlPrefix(target) && isValidMedia(target))
         ) {
           extractedMedia.push(mediaMatch);
-          const beforeText = preserveTrailingWhitespace
-            ? segmentPieces.join("")
-            : cleanLineText(segmentPieces.join(""));
-          if (beforeText.trim()) {
-            pushTextSegment(beforeText);
+          if (mediaMatch.fileLink) {
+            segmentPieces.push(mediaMatch.label);
+            visiblePieces.push(mediaMatch.label);
+            linkedFiles.push(mediaMatch.destination);
+          } else {
+            const beforeText = preserveTrailingWhitespace
+              ? segmentPieces.join("")
+              : cleanLineText(segmentPieces.join(""));
+            if (beforeText.trim()) {
+              pushTextSegment(beforeText);
+            }
+            segmentPieces.length = 0;
+            const mediaTarget = selectedTarget ?? target;
+            media.push(mediaTarget);
+            segments.push({ type: "media", url: mediaTarget });
           }
-          segmentPieces.length = 0;
-          const mediaTarget = mediaMatch.fileLink
-            ? mediaMatch.destination
-            : (selectedTarget ?? target);
-          media.push(mediaTarget);
-          segments.push({ type: "media", url: mediaTarget });
         } else {
           const original = line.slice(mediaMatch.start, mediaMatch.end);
           segmentPieces.push(original);
@@ -554,6 +565,10 @@ export function splitMediaOutput(
           : cleanLineText(segmentPieces.join(""));
         if (trailingText.trim()) {
           pushTextSegment(trailingText);
+        }
+        for (const url of linkedFiles) {
+          media.push(url);
+          segments.push({ type: "media", url });
         }
         // Prepared projection cleans only gaps attached to removed attachments, preserving all other source.
         const cleanedLine = preserveTrailingWhitespace

@@ -41,12 +41,13 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
   start: number;
   end: number;
   destination: string;
+  label: string;
 }> {
   if (!/file:/i.test(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
-  const links: Array<{ start: number; end: number; destination: string }> = [];
+  const links: Array<{ start: number; end: number; destination: string; label: string }> = [];
   const pending = [tree];
   while (pending.length > 0) {
     const span = pending.pop();
@@ -61,8 +62,16 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
     if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
       const start = span.position?.start?.offset;
       const end = span.position?.end?.offset;
+      const labelStart = node.children?.[0]?.position?.start?.offset;
+      const labelEnd = node.children?.at(-1)?.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
-        links.push({ start, end, destination: node.url });
+        const label =
+          labelStart === undefined || labelEnd === undefined
+            ? ""
+            : markdown.slice(start, node.position?.start?.offset ?? start) +
+              markdown.slice(labelStart, labelEnd) +
+              markdown.slice(node.position?.end?.offset ?? end, end);
+        links.push({ start, end, destination: node.url, label });
       }
     } else {
       pending.push(...(node.children ?? []));

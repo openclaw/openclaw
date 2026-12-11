@@ -182,7 +182,8 @@ Completion and settle turns with a source-bound `message` grant may send text,
 and file metadata (`filename`, `contentType`, or `mimeType`).
 `MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)`,
 and remote Markdown images use the normal outbound media policy. File links become
-attachments, not browser-local download URLs. Local files supplied through `media`,
+attachments, not browser-local download URLs; the link text stays in the reply.
+Local files supplied through `media`,
 `attachments`, `MEDIA:`, or file links must be within the allowed
 `mediaAccess.localRoots`; local Markdown image paths stay literal text.
 The action stays `send`; channel, account, destination, and thread stay locked to

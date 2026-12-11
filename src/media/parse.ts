@@ -29,12 +29,9 @@ export function splitMediaFromOutput(
             const spans = [
               ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
               ...(extractFileLinks
-                ? findMarkdownFileLinkSpans(text).map((link) => ({
-                    start: link.start,
-                    end: link.end,
-                    destination: link.destination,
-                    fileLink: true as const,
-                  }))
+                ? findMarkdownFileLinkSpans(text).map((link) =>
+                    Object.assign(link, { fileLink: true as const }),
+                  )
                 : []),
             ].toSorted((left, right) => left.start - right.start);
             // A linked preview's outer attachment owns the nested image source.
