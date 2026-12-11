@@ -75,7 +75,7 @@ the tab.
 Open the **Browser** panel in the conversation that asked for the login. Wait for
 **Private sign-in** and check the site name above the form. Type your login details
 into the site. Choose **Hand back to agent** after you see the signed-in page.
-The waiting browser call returns and the agent can continue on its working tab.
+The waiting browser call returns. The agent can check the page and continue on its working tab.
 Choose **Cancel** to discard the sign-in. An unanswered request expires after five minutes.
 
 OpenClaw opens the form in a temporary Chrome process that only the paired panel

@@ -15,7 +15,7 @@ const enBrowser = {
     handBack: "Hand back to agent",
     cancelSignIn: "Cancel",
     signInCancelled: "Sign-in cancelled.",
-    signInHandedBack: "The agent can use the signed-in page now.",
+    signInHandedBack: "The agent has control again.",
     takeControl: "Take control",
     takeControlHint:
       "Take control: the agent's browser actions wait until you release it or stop using the browser for 5 minutes",

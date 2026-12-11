@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { BrowserLoginOutcome } from "./operator-control.js";
 import type { PrivateBrowserPage } from "./private-sign-in.js";
 import type { BrowserRequest } from "./routes/types.js";
 
@@ -11,7 +12,7 @@ type BrowserRequestScope = {
   login?: {
     sessionKey: string;
     signal?: AbortSignal;
-    wait: (completion: Promise<"signed_in" | "cancelled">) => void;
+    wait: (completion: Promise<BrowserLoginOutcome>) => void;
   };
   /** Host-prepared local execution parity, never read from tool arguments. */
   allowLocalLoopback?: boolean;

@@ -659,7 +659,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("activeTargetId", login.sourceTargetId);
       panel.setState("loading", false);
       panel.setState("urlDraft", "");
-      void panel.refreshView(login.sourceTargetId);
+      void panel.refreshAll();
     },
 
     async handBackLogin(cancel = false): Promise<void> {

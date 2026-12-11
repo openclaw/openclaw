@@ -10,6 +10,8 @@ export const BROWSER_PRIVATE_SIGN_IN_MESSAGE =
   "The user is signing in privately. Wait until they hand the page back.";
 const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
 
+export type BrowserLoginOutcome = "handed_back" | "cancelled";
+
 type OpenLoginWindow = () => ReturnType<typeof import("./private-sign-in.js").openPrivateSignIn>;
 
 type ProfileControl = {
@@ -18,7 +20,7 @@ type ProfileControl = {
     sessionKey: string;
     open: OpenLoginWindow;
     claimTimer: NodeJS.Timeout;
-    settle: (status: "signed_in" | "cancelled") => void;
+    settle: (status: BrowserLoginOutcome) => void;
   };
   observations?: AbortController;
   privateSignIn?: PrivateSignIn;
@@ -217,7 +219,7 @@ export function requestBrowserLogin(
   if (control.loginRequest || control.controller) {
     throw new Error("Someone is already using this browser. Wait until they finish.");
   }
-  const { promise, resolve } = Promise.withResolvers<"signed_in" | "cancelled">();
+  const { promise, resolve } = Promise.withResolvers<BrowserLoginOutcome>();
   const cancel = () => {
     if (control.privateSignIn) {
       control.controller?.release();
@@ -230,7 +232,7 @@ export function requestBrowserLogin(
     sessionKey,
     open,
     claimTimer: setTimeout(cancel, BROWSER_OPERATOR_CONTROL_IDLE_MS).unref(),
-    settle: (status: "signed_in" | "cancelled") => {
+    settle: (status: BrowserLoginOutcome) => {
       clearTimeout(request.claimTimer);
       signal?.removeEventListener("abort", cancel);
       if (control.loginRequest === request) {
@@ -345,7 +347,7 @@ export async function finishBrowserPrivateSignIn(
       { once: true },
     );
     control.privateSignIn = undefined;
-    control.loginRequest?.settle("signed_in");
+    control.loginRequest?.settle("handed_back");
     control.controller?.release();
     if (previous) {
       void previous.page

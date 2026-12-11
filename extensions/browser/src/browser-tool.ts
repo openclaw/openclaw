@@ -49,6 +49,7 @@ import {
   browserSystemProfiles,
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
+import type { BrowserLoginOutcome } from "./browser/operator-control.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
@@ -597,7 +598,7 @@ export function createBrowserTool(
         }
       }
       let tabIdentity: BrowserTabIdentity | undefined;
-      let loginCompletion: Promise<"signed_in" | "cancelled"> | undefined;
+      let loginCompletion: Promise<BrowserLoginOutcome> | undefined;
       if (browserDashboard) {
         const { assertBrowserDashboardTargetCurrent } = await import("./browser-dashboard.js");
         await assertBrowserDashboardTargetCurrent(browserDashboard, opts?.agentId, { signal });

@@ -253,6 +253,11 @@ export async function withRouteTabContext<T>(
         const tab = privatePage
           ? {
               targetId: entering?.privateTargetId ?? source.targetId,
+              ...(!entering && {
+                tabId: source.tabId,
+                suggestedTargetId: source.suggestedTargetId,
+                label: source.label,
+              }),
               title: "",
               type: "page",
               url: privatePage.page.url(),
