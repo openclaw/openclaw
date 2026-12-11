@@ -124,6 +124,7 @@ function startTurn(
   if (params.nativeCommitSupport !== undefined) {
     const native = {
       ...backend,
+      kind: "embedded" as const,
       queueMessage,
       isStreaming: () => true,
       abort: () => {},
