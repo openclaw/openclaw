@@ -575,4 +575,131 @@ describe("WhatsApp queued followup group context across restart", () => {
       await second.listener.close();
     }
   });
+
+  it("merges saved group histories when multiple deferred questions replay into one debounce batch", async () => {
+    const cfg = makeGroupConfig({ groupHistoryLimit: 10 });
+    mockLoadConfig.mockReturnValue(cfg);
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+
+    const firstSeenHistories: Array<string[] | undefined> = [];
+    const firstOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-batch-1" }),
+      verbose: false,
+      connectionId: "conn-batch-1",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        firstSeenHistories.push(ctx.InboundHistory?.map((entry) => entry.body));
+        const lifecycle = replyOptions?.turnAdoptionLifecycle;
+        lifecycle?.onDeferred();
+        lifecycle?.abortSignal?.addEventListener(
+          "abort",
+          () => {
+            void lifecycle.onAbandoned();
+          },
+          { once: true },
+        );
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const first = await startInboxMonitor(firstOnMessage, {
+      cfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      // Window 1: Delivery note -> Question A deferred.
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-batch-note-1",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Delivery: Thursday",
+          timestamp: 1_700_000_040,
+        }),
+      );
+      await waitForInboundWorkDrained();
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [makeMentionedQuestion("msg-batch-q-a", "@123 When is delivery?", 1_700_000_041)],
+      });
+      await vi.waitFor(() => expect(firstSeenHistories).toHaveLength(1), { timeout: 5_000 });
+
+      // Window 2: Gate code note -> Question B deferred.
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-batch-note-2",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Gate code: 4821",
+          timestamp: 1_700_000_042,
+        }),
+      );
+      await waitForInboundWorkDrained();
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [makeMentionedQuestion("msg-batch-q-b", "@123 What is the code?", 1_700_000_043)],
+      });
+      await vi.waitFor(() => expect(firstSeenHistories).toHaveLength(2), { timeout: 5_000 });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+    } finally {
+      await first.listener.close();
+    }
+
+    const pending = await releasePendingForImmediateReplay(queue);
+    expect(pending).toHaveLength(2);
+
+    // After restart with nonzero debounce, both deferred questions replay into one combined batch.
+    const recoveredBodies: string[] = [];
+    const recoveredHistories: Array<string[] | undefined> = [];
+    const secondOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-batch-2" }),
+      verbose: false,
+      connectionId: "conn-batch-2",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        await replyOptions?.turnAdoptionLifecycle?.onAdopted();
+        recoveredBodies.push(ctx.Body ?? "");
+        recoveredHistories.push(ctx.InboundHistory?.map((entry) => entry.body));
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const second = await startInboxMonitor(secondOnMessage, {
+      cfg,
+      debounceMs: 60,
+      durableInboundQueue: queue,
+    });
+    try {
+      await vi.waitFor(() => expect(recoveredHistories).toHaveLength(1), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+
+      expect(recoveredHistories).toEqual([["Delivery: Thursday", "Gate code: 4821"]]);
+      expect(recoveredBodies[0]).toContain("Delivery: Thursday");
+      expect(recoveredBodies[0]).toContain("Gate code: 4821");
+      expect(recoveredBodies[0]).toContain("@123 When is delivery?");
+      expect(recoveredBodies[0]).toContain("@123 What is the code?");
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    } finally {
+      await second.listener.close();
+    }
+  });
 });

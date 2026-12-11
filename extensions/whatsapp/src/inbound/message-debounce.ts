@@ -145,12 +145,26 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                         context.type === "external_ad_reply",
                     ) ?? [],
                 );
-              const restoredHistory = orderedEntries.find(
-                (entry) => entry.admittedGroupHistory?.length,
-              )?.admittedGroupHistory;
+              const mergedRestoredHistory: NonNullable<
+                WhatsAppQueuedInboundMessage["admittedGroupHistory"]
+              > = [];
+              const seenHistoryIds = new Set<string>();
+              for (const entry of orderedEntries) {
+                for (const historyRow of entry.admittedGroupHistory ?? []) {
+                  if (historyRow.id) {
+                    if (seenHistoryIds.has(historyRow.id)) {
+                      continue;
+                    }
+                    seenHistoryIds.add(historyRow.id);
+                  }
+                  mergedRestoredHistory.push(historyRow);
+                }
+              }
               message = {
                 ...last,
-                ...(restoredHistory ? { admittedGroupHistory: restoredHistory } : {}),
+                ...(mergedRestoredHistory.length > 0
+                  ? { admittedGroupHistory: mergedRestoredHistory }
+                  : {}),
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,
