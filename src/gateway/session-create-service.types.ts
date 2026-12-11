@@ -131,6 +131,7 @@ export type CreateGatewaySessionParams = {
   label?: string;
   /** Creation-only title seed; never renames an existing session. */
   displayName?: string;
+  firstRunWelcome?: Omit<NonNullable<InternalSessionEntry["pendingFirstRunWelcome"]>, "sessionId">;
   category?: string;
   model?: string;
   agentRuntime?: string;

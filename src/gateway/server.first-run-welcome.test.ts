@@ -1,14 +1,19 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { appendExactAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
 import { agentsHandlers } from "./server-methods/agents.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
 import {
   dispatchInboundMessageMock,
+  gatewayReplyMock,
+  prepareGatewayReplyRuntimeForTest,
   rpcReq,
   testState,
   writeSessionStore,
@@ -30,7 +35,7 @@ afterEach(() => {
   testState.agentsConfig = undefined;
 });
 
-test("fresh setup saves the assistant's welcome before any user or model turn", async () => {
+test("fresh setup opens an empty saved welcome without dispatching or replaying", async () => {
   await createSessionStoreDir();
   const { ws } = await openClient();
   try {
@@ -53,19 +58,7 @@ test("fresh setup saves the assistant's welcome before any user or model turn", 
     });
     expect(await rpcReq(ws, "chat.history", { sessionKey })).toMatchObject({
       ok: true,
-      payload: {
-        messages: [
-          {
-            role: "assistant",
-            content: [
-              {
-                type: "text",
-                text: "Hey, I’m Molty, your OpenClaw assistant. I can help directly or create other agents for you.\n\nYou can connect apps like Notion, Granola, and Dropbox through ClawHub. Whatever you need, just ask me to install the plugin.\n\nWhat would you like help with?",
-              },
-            ],
-          },
-        ],
-      },
+      payload: { messages: [] },
     });
     expect(await rpcReq(ws, "agents.list", {})).toMatchObject({
       ok: true,
@@ -92,16 +85,31 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
   try {
     const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
     expect(created).toMatchObject({ ok: true, payload: { agentId: "main" } });
-    const history = await rpcReq<{ messages: Array<{ content: Array<{ text: string }> }> }>(
-      ws,
-      "chat.history",
-      { sessionKey: created.payload!.sessionKey },
-    );
-    const text = history.payload!.messages[0]!.content[0]!.text;
-    expect(text).toContain("Hey, I’m Ada, your OpenClaw assistant.");
-    expect(text).not.toContain("Molty");
+    await prepareGatewayReplyRuntimeForTest();
+    let prompt: string | undefined;
+    gatewayReplyMock.mockImplementationOnce(async (ctx) => {
+      prompt = ctx.BodyForAgent ?? ctx.Body;
+      throw new Error("Model unavailable");
+    });
+    const sessionKey = created.payload!.sessionKey;
+    const start = await rpcReq(ws, "openclaw.setup.welcome.start", { sessionKey }, 30_000);
+    expect(start.ok).toBe(false);
+    expect(prompt).toContain("Hey, I’m Ada, your OpenClaw agent.");
+    expect(prompt).not.toContain("Molty");
+    const history = await rpcReq<{ messages: Array<{ role: string }> }>(ws, "chat.history", {
+      sessionKey,
+    });
+    expect(
+      history.payload!.messages.filter(
+        (message) => message.role === "assistant" || message.role === "user",
+      ),
+    ).toEqual([]);
+    expect(await rpcReq(ws, "openclaw.setup.welcome.start", { sessionKey })).toMatchObject({
+      ok: true,
+      payload: { started: false },
+    });
     expect(rename).not.toHaveBeenCalled();
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(gatewayReplyMock).toHaveBeenCalledTimes(1);
   } finally {
     rename.mockRestore();
     await closeGatewayTestWebSocket(ws);
@@ -133,6 +141,46 @@ test("matched cards persist in display history but not model content", async () 
     const scope = { agentId: "main", storePath, sessionKey };
     const entry = loadSessionEntry(scope);
     expect(entry).toBeDefined();
+    await prepareGatewayReplyRuntimeForTest();
+    const generated =
+      "Model-authored intro.\n\nHere are a few plugins for apps on your Mac:\n\nPick a plugin to install.";
+    let prompt: string | undefined;
+    gatewayReplyMock.mockImplementationOnce(async (ctx, replyOptions) => {
+      prompt = ctx.BodyForAgent ?? ctx.Body;
+      await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      const runId = `welcome:${entry!.sessionId}`;
+      await replyOptions?.onAgentRunStart?.(runId);
+      const message = makeAgentAssistantMessage({ content: [{ type: "text", text: generated }] });
+      const prepared =
+        replyOptions?.prepareAssistantTranscriptMessage?.(message, generated) ?? message;
+      const appended = await appendExactAssistantMessageToSessionTranscript({
+        ...scope,
+        expectedSessionId: entry!.sessionId,
+        message: prepared,
+      });
+      if (!appended.ok) {
+        throw new Error(appended.reason);
+      }
+      emitAgentEvent({
+        runId,
+        sessionKey,
+        stream: "lifecycle",
+        data: { phase: "end", terminalReply: { disposition: "visible", text: generated } },
+      });
+      return { text: generated };
+    });
+    const starts = await Promise.all(
+      [0, 1].map(() => rpcReq(ws, "openclaw.setup.welcome.start", { sessionKey }, 30_000)),
+    );
+    expect(gatewayReplyMock.mock.settledResults).toMatchObject([{ type: "fulfilled" }]);
+    expect(starts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ok: true, payload: { started: true } }),
+        expect.objectContaining({ ok: true, payload: { started: false } }),
+      ]),
+    );
+    expect(prompt).not.toMatch(/Granola|ch_QG9w/i);
+    expect(prompt).toContain("Hey, I’m Molty, your OpenClaw agent.");
     const display = [
       {
         type: "text",
@@ -146,7 +194,7 @@ test("matched cards persist in display history but not model content", async () 
         expect.objectContaining({
           message: expect.objectContaining({
             role: "assistant",
-            content: [{ type: "text", text: expect.not.stringMatching(/Granola|ch_QG9w/i) }],
+            content: [{ type: "text", text: generated }],
             openclawDisplayContent: display,
           }),
         }),
@@ -156,7 +204,7 @@ test("matched cards persist in display history but not model content", async () 
       ok: true,
       payload: { messages: [{ role: "assistant", content: display }] },
     });
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(gatewayReplyMock).toHaveBeenCalledTimes(1);
   } finally {
     match.mockRestore();
     await closeGatewayTestWebSocket(ws);

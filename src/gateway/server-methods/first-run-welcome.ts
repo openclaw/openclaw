@@ -1,14 +1,23 @@
-import { validateFirstRunWelcomeParams } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
-import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
-import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
-import { firstRunWelcomeCopy, MOLTY_IDENTITY } from "../../shared/first-run-welcome.js";
 import {
-  OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-  OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-} from "../../shared/transcript-only-openclaw-assistant.js";
+  ErrorCodes,
+  errorShape,
+  validateFirstRunWelcomeParams,
+  validateFirstRunWelcomeStartParams,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
+import {
+  firstRunWelcomeCopy,
+  firstRunWelcomePrompt,
+  withFirstRunWelcomeCards,
+  MOLTY_IDENTITY,
+} from "../../shared/first-run-welcome.js";
 import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
+import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
@@ -16,6 +25,7 @@ import { requireSessionRowProjection } from "../session-row-projection-access.js
 import { listProjectedSessions } from "../session-utils-list.js";
 import { buildWelcomePluginRecommendations } from "../welcome-plugin-recommendations.js";
 import { agentsHandlers } from "./agents.js";
+import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -69,27 +79,12 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
         return;
       }
     }
-    const copy = firstRunWelcomeCopy(
-      resolveNavigatorLocale(client?.connect.locale ?? ""),
-      agentName,
-    );
+    const locale = resolveNavigatorLocale(client?.connect.locale ?? "");
+    const copy = firstRunWelcomeCopy(locale, agentName);
     const cards = await buildWelcomePluginRecommendations({
       config: context.getRuntimeConfig(),
       client,
       localMacCards: options.params.localMacCards,
-    });
-    const text = cards.length
-      ? [copy.intro, copy.matching, copy.secondary, copy.invitation]
-      : [copy.intro, copy.fallback, copy.question];
-    const message = buildAssistantMessage({
-      model: {
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        id: "onboarding",
-      },
-      content: [{ type: "text", text: text.join("\n\n") }],
-      stopReason: "stop",
-      usage: buildUsageWithNoCost({}),
     });
     const session = await createGatewaySession({
       cfg: context.getRuntimeConfig(),
@@ -103,19 +98,7 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       requestingOperatorProfileId: client?.authenticatedUserProfile?.profileId,
       operatorRoleActor: resolveGatewayOperatorRoleActor(client),
       commitGuard: authority.assertCurrent,
-      initialAssistantMessage: {
-        // Matched app identities belong to the card renderer, not the model context.
-        message: cards.length
-          ? {
-              ...message,
-              [ASSISTANT_DISPLAY_CONTENT_FIELD]: [
-                { type: "text", text: [copy.intro, copy.matching].join("\n\n") },
-                ...cards,
-                { type: "text", text: [copy.secondary, copy.invitation].join("\n\n") },
-              ],
-            }
-          : message,
-      },
+      firstRunWelcome: { locale, agentName, cards },
     });
     if (!session.ok) {
       respond(false, undefined, session.error);
@@ -123,5 +106,104 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
     }
     emitSessionsChanged(context, { agentId, sessionKey: session.key, reason: "created" });
     respond(true, { sessionKey: session.key, agentId });
+  },
+);
+
+export const startFirstRunWelcome = defineValidatedGatewayHandler(
+  "openclaw.setup.welcome.start",
+  validateFirstRunWelcomeStartParams,
+  async (options) => {
+    const {
+      context,
+      params: { sessionKey },
+      respond,
+    } = options;
+    const cfg = context.getRuntimeConfig();
+    const agentId = tryResolveSoleAgentId(cfg);
+    if (
+      !agentId ||
+      sessionKey !== `agent:${agentId}:dashboard:welcome` ||
+      isReservedSystemAgentId(agentId)
+    ) {
+      respond(true, { started: false });
+      return;
+    }
+    const authority = readGatewayRequestMutationAuthority(options);
+    let welcome: InternalSessionEntry["pendingFirstRunWelcome"];
+    const claimed = await patchSessionEntryCore(
+      {
+        agentId,
+        sessionKey,
+        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+      },
+      (current) => {
+        welcome = current.pendingFirstRunWelcome;
+        if (!welcome || welcome.sessionId !== current.sessionId || current.archivedAt) {
+          welcome = undefined;
+          return null;
+        }
+        return { pendingFirstRunWelcome: undefined };
+      },
+      { preserveActivity: true, ...sessionEntryCommitGuardOptions(authority.assertCurrent) },
+    );
+    if (!welcome || !claimed) {
+      respond(true, { started: false });
+      return;
+    }
+    const { locale, agentName, cards, sessionId } = welcome;
+    const copy = firstRunWelcomeCopy(locale, agentName);
+    const runId = `welcome:${sessionId}`;
+    const release = options.sessionMutationAuthorization?.retain?.();
+    using _ = { [Symbol.dispose]: () => release?.() };
+    let response: Parameters<typeof respond> | undefined;
+    await handleTrustedInternalChatSend(
+      {
+        ...options,
+        req: { ...options.req, method: "chat.send" },
+        params: {
+          sessionKey,
+          agentId,
+          expectedSessionId: sessionId,
+          expectedLeafEntryId: null,
+          message: firstRunWelcomePrompt(copy, cards.length > 0),
+          idempotencyKey: runId,
+          deliver: false,
+          suppressCommandInterpretation: true,
+          systemInputProvenance: { kind: "internal_system", sourceTool: "first_run_welcome" },
+        },
+        respond: (...args) => {
+          response ??= args;
+        },
+      },
+      undefined,
+      {
+        transcript: { display: false },
+        toolsAllow: [],
+        deferWorkspaceBootstrap: true,
+        ...(cards.length
+          ? {
+              prepareAssistantTranscriptMessage: (message) =>
+                withFirstRunWelcomeCards(message, copy.matching, cards),
+            }
+          : {}),
+      },
+    );
+    if (response && !response[0]) {
+      respond(...response);
+      return;
+    }
+    const result = await waitForAgentJob({ runId, source: "chat", timeoutMs: 120_000 });
+    if (result?.status !== "ok" || result.terminalReply?.disposition !== "visible") {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Your model did not finish the welcome. The chat is saved; you can send a message to continue.",
+        ),
+      );
+      return;
+    }
+    respond(true, { started: true });
   },
 );

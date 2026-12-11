@@ -789,6 +789,14 @@ async function createGatewaySessionInScope(
           ...patched.entry,
           ...inheritedWorkspace,
           ...(createdNewEntry && displayName ? { displayName } : {}),
+          ...(createdNewEntry && params.firstRunWelcome
+            ? {
+                pendingFirstRunWelcome: {
+                  ...params.firstRunWelcome,
+                  sessionId: patched.entry.sessionId,
+                },
+              }
+            : {}),
           ...projectSessionCreateSpawnModelSelection({
             entry: patched.entry,
             creation: params.creation,
