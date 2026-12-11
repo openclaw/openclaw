@@ -1,14 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { SandboxConfig } from "../../agents/sandbox/types.js";
 import type { WorktreeAllocationGuard } from "../../agents/worktrees/allocation.js";
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
+import type { WorktreeFilesystemOptions } from "../../agents/worktrees/filesystem-backend.types.js";
 import {
   nativeWorktreeFilesystem,
   prepareWorktreeFilesystemMutation,
 } from "../../agents/worktrees/filesystem-native.js";
 import { commandError, gitEnvironment, requireGit, runGit } from "../../agents/worktrees/git.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import type { TemplateManifest } from "../../agents/worktrees/template-registry-async.js";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
 import {
   composeSessionSourceAssertion,
@@ -30,6 +31,12 @@ import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
 
 const RECONCILE_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile";
+
+export type LocalWorkspaceTemplateCloneOptions = {
+  branch: string;
+  destination: string;
+  guard: WorktreeFilesystemOptions & Pick<WorktreeAllocationGuard, "requireDiskSpace">;
+};
 
 type CheckoutAuthority = {
   signal: AbortSignal;
@@ -278,7 +285,14 @@ export async function initializeLocalWorkspaceProjection(
     projectionPath: string;
     baseCommit: string;
     buildCacheInputs: () => Promise<string[]>;
-    dependencies?: { sandbox: SandboxConfig; allocation?: WorktreeAllocationGuard };
+    dependencies?: {
+      allocation?: WorktreeAllocationGuard;
+      template?: {
+        clone: (
+          options: LocalWorkspaceTemplateCloneOptions,
+        ) => Promise<false | (TemplateManifest & { clonedDevice?: bigint })>;
+      };
+    };
   },
 ): Promise<{
   rawManifest: string;
@@ -340,16 +354,10 @@ export async function initializeLocalWorkspaceProjection(
     const buildCacheInputs = await params.buildCacheInputs();
     phases.mark(`${RECONCILE_PHASE}.template`);
     const cloned =
-      dependencies?.allocation &&
-      (await (
-        await import("./local-workspace-template.js")
-      ).cloneLocalWorkspaceTemplate({
+      dependencies?.template &&
+      dependencies.allocation &&
+      (await dependencies.template.clone({
         ...checkout,
-        buildCacheInputs,
-        repoRoot: params.owner.worktree.repoRoot,
-        templateRoot: path.dirname(parent),
-        env: params.owner.env ?? process.env,
-        sandbox: dependencies.sandbox,
         guard: {
           ...dependencies.allocation,
           signal: dependencies.allocation.signal
