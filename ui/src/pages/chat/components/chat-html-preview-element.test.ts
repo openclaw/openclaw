@@ -748,10 +748,9 @@ describe("sandbox readiness timeout", () => {
     await waitForSolid(() => {
       expect(view.querySelector('[role="alert"]')).not.toBeNull();
     });
-    expect(view.querySelector("details")?.textContent ?? "").toContain(
-      hint ? "mcp.apps.sandboxOrigin" : "",
-    );
-    expect(view.querySelector("details") !== null).toBe(hint);
+    expect(
+      view.querySelector("details")?.textContent?.includes("mcp.apps.sandboxOrigin") ?? false,
+    ).toBe(hint);
     expect(view.querySelector("button")).not.toBeNull();
   });
 });

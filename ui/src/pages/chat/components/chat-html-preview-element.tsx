@@ -113,7 +113,6 @@ type PreviewView = {
   binding: PreviewBinding;
   url: string;
   origin: string;
-  sandboxOriginInferred: boolean;
   preparedCsp?: SessionsFilesPreviewResult;
   release: () => void;
 };
@@ -266,7 +265,12 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           // A failed frame stays terminal until Retry or a mode change.
           onReadyTimeout: () => {
             fail(new Error(t("board.widget.sandboxUnavailable")));
-            setUnreachable(preview.sandboxOriginInferred);
+            setUnreachable(
+              derivedRemoteSandboxOrigin(
+                preview.preparedCsp?.sandboxPath ? preview.preparedCsp : preview.document,
+                preview.origin,
+              ),
+            );
           },
         });
         sandboxHost = transport;
@@ -389,25 +393,20 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
                 return undefined;
               }
             }
-            const explicitOrigin = preparedCsp?.sandboxPath
-              ? preparedCsp.sandboxOrigin
-              : document.sandboxOrigin;
             const url = resolveSandboxHostUrl(
               preparedCsp?.sandboxPath ?? document.sandboxUrl,
               document.sandboxPort,
-              explicitOrigin,
+              preparedCsp?.sandboxPath ? preparedCsp.sandboxOrigin : document.sandboxOrigin,
               context.gateway.connection.gatewayUrl,
               window.location.origin,
               undefined,
               preparedCsp?.sandboxPath,
             );
-            const origin = new URL(url).origin;
             return {
               document,
               binding: current,
               url,
-              origin,
-              sandboxOriginInferred: derivedRemoteSandboxOrigin({ sandboxOrigin: explicitOrigin }, origin),
+              origin: new URL(url).origin,
               preparedCsp,
               release,
             };
