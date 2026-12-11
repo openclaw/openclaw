@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
@@ -171,18 +172,61 @@ async function buildContainedRoot(root: string): Promise<void> {
   await assertOutsideWorkspace(cwd);
 }
 
+function isNativeAgyLaunch(command: readonly string[]): boolean {
+  const native = resolveNativeCliLaunch("antigravity");
+  return (
+    native !== undefined &&
+    native.argv.length === command.length &&
+    native.argv.every((arg, index) => arg === command[index])
+  );
+}
+
+export async function withAgyThrowawayGeminiDir<T>(
+  params: {
+    command: readonly string[];
+    agentProcessEnvAllow?: readonly string[];
+    agentProcessEnvBlock?: readonly string[];
+  },
+  run: (command: string[]) => Promise<T>,
+): Promise<T> {
+  const [cli = ""] = params.command;
+  if (
+    !isNativeAgyLaunch(params.command) ||
+    !isAuditedVersion(
+      await readAgyVersion(
+        cli,
+        nativeCliEnvironment({
+          allow: params.agentProcessEnvAllow,
+          block: params.agentProcessEnvBlock,
+        }),
+      ).catch(() => ""),
+    )
+  ) {
+    return await run([...params.command]);
+  }
+  const geminiDir = await fs.mkdtemp(
+    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-agy-probe-"),
+  );
+  try {
+    const cliDir = path.join(geminiDir, "antigravity-cli");
+    await fs.mkdir(cliDir);
+    await fs.symlink(
+      path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE),
+      path.join(cliDir, AGY_TOKEN_FILE),
+    );
+    return await run([...params.command, "--gemini-dir", geminiDir]);
+  } finally {
+    await fs.rm(geminiDir, { recursive: true, force: true });
+  }
+}
+
 export async function prepareAgyContainedLaunch(params: {
   stateDir: string;
   command: readonly string[];
   agentProcessEnvAllow?: readonly string[];
   agentProcessEnvBlock?: readonly string[];
 }): Promise<{ command: string[]; cwd: string; geminiDir: string }> {
-  const native = resolveNativeCliLaunch("antigravity");
-  if (
-    !native ||
-    native.argv.length !== params.command.length ||
-    native.argv.some((arg, index) => arg !== params.command[index])
-  ) {
+  if (!isNativeAgyLaunch(params.command)) {
     throw containmentError(
       "it needs the Antigravity CLI launch (`agy acp`), not a configured antigravity command.",
     );
