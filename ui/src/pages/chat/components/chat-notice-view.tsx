@@ -34,6 +34,9 @@ function FailureNotice(props: ChatNoticeProps) {
       onStartNewSession: recovery.onStartNewSession
         ? () => recovery.onStartNewSession?.(initialRunId, initialSummary)
         : undefined,
+      onChooseAnotherModel: recovery.onChooseAnotherModel
+        ? () => recovery.onChooseAnotherModel?.(initialRunId)
+        : undefined,
     };
   });
   return (
@@ -53,6 +56,7 @@ function FailureNotice(props: ChatNoticeProps) {
         repeatCount={props.item.repeatCount}
         onRetry={actions()?.onRetry}
         onStartNewSession={actions()?.onStartNewSession}
+        onChooseAnotherModel={actions()?.onChooseAnotherModel}
       />
     </div>
   );

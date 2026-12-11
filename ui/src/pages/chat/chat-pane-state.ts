@@ -93,8 +93,13 @@ export function createChatPaneRunRecoveryActions(
     isCurrent: () => boolean;
     latestFailedRunId: () => string | undefined;
     onStartNewSession?: (summary: string) => Promise<boolean>;
+    /** Present only while this conversation's model selection is not locked. */
+    openModelPicker?: () => void;
   },
-): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
+): Pick<
+  ChatProps,
+  "onRetryRun" | "onStartNewSession" | "onChooseAnotherModel" | "onDismissRunError"
+> {
   const sessionKey = state.sessionKey;
   const ownsFailure = (runId: string) =>
     options.isCurrent() &&
@@ -121,6 +126,13 @@ export function createChatPaneRunRecoveryActions(
             }
           }
         : undefined,
+    onChooseAnotherModel: options.openModelPicker
+      ? (runId) => {
+          if (ownsFailure(runId)) {
+            options.openModelPicker?.();
+          }
+        }
+      : undefined,
     // Reply failures can be dismissed; placement failures keep their recovery action.
     onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
   };
