@@ -1,0 +1,52 @@
+name: Released writer compatibility
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    name: Released writer compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Start complete cell budget
+        run: echo "RELEASED_WRITER_DEADLINE=$(( $(date +%s) + 17400 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8a0f76933b3075db9f720631376bb70f115fa4f6
+          path: .artifacts/released-writer-before
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          semantic-checks: "true"
+          install-bun: "false"
+          install-deps: "false"
+          cache-mode: "off"
+          dependency-cache: "false"
+      - name: Run complete released-writer proof
+        env:
+          RELEASED_WRITER_SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASED_WRITER_SOURCE_ROOT: ${{ github.workspace }}
+          RELEASED_WRITER_BEFORE_ROOT: ${{ github.workspace }}/.artifacts/released-writer-before
+          RELEASED_WRITER_WORK_ROOT: ${{ runner.temp }}/released-writer-work
+          RELEASED_WRITER_OUTPUT: ${{ runner.temp }}/released-writer-evidence
+        run: |
+          mkdir "$RELEASED_WRITER_WORK_ROOT" "$RELEASED_WRITER_OUTPUT"
+          node scripts/e2e/released-writer-compatibility.mjs
+      - name: Retain complete proof and failure evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: released-writer-${{ inputs.source_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/released-writer-evidence
+          if-no-files-found: error
+          retention-days: 14

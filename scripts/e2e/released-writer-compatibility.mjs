@@ -1,0 +1,372 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const RELEASE = Object.freeze({
+  version: "2026.12.8",
+  commit: "d62c5728597f6dd708ac856b25befb3f62b1fca1",
+  before: "8a0f76933b3075db9f720631376bb70f115fa4f6",
+  url: "https://registry.npmjs.org/openclaw/-/openclaw-2026.12.8.tgz",
+  bytes: 133272845,
+  sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
+  integrity:
+    "sha512-2UpieT7ZfK0gd+hOV25iZeLU1m2+UN0DR0CZyZx28GfTdMK0Wel8326LGniwFp7bao5O+y1xQDCf6570oEB6EA==",
+});
+const GiB = 1024 ** 3;
+const roles = {
+  before: ["released-before-control", "published-failing-candidate"],
+  candidate: ["corrected-candidate", "committed-hybrid-refusal"],
+};
+export function validateRoleReport(report, role) {
+  const expected = roles[role];
+  assert.ok(expected, "unknown proof role");
+  assert.equal(report.success, true, "Vitest did not succeed");
+  const assertions = report.testResults.flatMap((suite) => suite.assertionResults);
+  const selected = assertions.filter((item) => expected.includes(item.title));
+  assert.deepEqual(
+    selected.map((item) => item.title).toSorted((a, b) => a.localeCompare(b)),
+    expected.toSorted((a, b) => a.localeCompare(b)),
+    "missing or duplicate required role",
+  );
+  for (const item of selected) {
+    assert.equal(item.status, "passed", item.title);
+  }
+  assert.equal(
+    assertions.some((item) => item.status === "failed"),
+    false,
+  );
+  return selected.map(({ title, status }) => ({ title, status }));
+}
+export async function verifyReleasedArchive(file) {
+  const sha256 = createHash("sha256");
+  const sha512 = createHash("sha512");
+  let bytes = 0;
+  for await (const chunk of fs.createReadStream(file)) {
+    bytes += chunk.length;
+    assert.ok(bytes <= RELEASE.bytes, "released archive is oversized");
+    sha256.update(chunk);
+    sha512.update(chunk);
+  }
+  assert.equal(bytes, RELEASE.bytes);
+  assert.equal(sha256.digest("hex"), RELEASE.sha256);
+  assert.equal(`sha512-${sha512.digest("base64")}`, RELEASE.integrity);
+  return { ...RELEASE, bytes };
+}
+export function checkFit({ platform, arch, memory, available, remaining }) {
+  assert.equal(platform, "linux");
+  assert.equal(arch, "x64");
+  assert.ok(memory >= 14 * GiB, "host needs 14 GiB physical memory");
+  assert.ok(available >= remaining + 2 * GiB, "complete private-copy route does not fit");
+}
+function git(root, ...args) {
+  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30_000 }).trim();
+}
+export function verifyGuest(output, role) {
+  assert.ok(roles[role]);
+  assert.equal(process.platform, "linux");
+  assert.equal(process.arch, "x64");
+  const memoryMax = fs.readFileSync("/sys/fs/cgroup/memory.max", "utf8").trim();
+  const pidsMax = fs.readFileSync("/sys/fs/cgroup/pids.max", "utf8").trim();
+  assert.equal(memoryMax, String(12 * GiB));
+  assert.equal(pidsMax, "2048");
+  assert.deepEqual(Object.keys(os.networkInterfaces()), ["lo"]);
+  fs.writeFileSync(
+    path.join(output, `${role}-kernel.json`),
+    JSON.stringify({
+      memoryMax,
+      pidsMax,
+      cgroup: fs.readFileSync("/proc/self/cgroup", "utf8"),
+      networkInterfaces: Object.keys(os.networkInterfaces()),
+    }) + "\n",
+    { flag: "wx" },
+  );
+}
+async function main() {
+  const { runManagedCommand } = await import("../lib/managed-child-process.mts");
+  const source = fs.realpathSync(process.env.RELEASED_WRITER_SOURCE_ROOT);
+  const before = fs.realpathSync(process.env.RELEASED_WRITER_BEFORE_ROOT);
+  const work = fs.realpathSync(process.env.RELEASED_WRITER_WORK_ROOT);
+  const output = fs.realpathSync(process.env.RELEASED_WRITER_OUTPUT);
+  const head = process.env.RELEASED_WRITER_SOURCE_SHA;
+  assert.match(head, /^[a-f0-9]{40}$/u);
+  assert.equal(git(source, "rev-parse", "HEAD"), head);
+  assert.equal(git(before, "rev-parse", "HEAD"), RELEASE.before);
+  assert.equal(git(source, "status", "--porcelain"), "");
+  assert.equal(git(before, "status", "--porcelain"), "");
+  assert.notEqual(source, before);
+  assert.equal(before, path.join(source, ".artifacts/released-writer-before"));
+  const deadline = Number(process.env.RELEASED_WRITER_DEADLINE) * 1000;
+  assert.ok(
+    Number.isSafeInteger(deadline) && deadline > Date.now() && deadline - Date.now() <= 17400_000,
+  );
+  const startedAvailable = fs.statfsSync(work).bavail * fs.statfsSync(work).bsize;
+  const growthUpper = 22 * GiB;
+  const env = Object.fromEntries(
+    [
+      "PATH",
+      "HOME",
+      "TMPDIR",
+      "XDG_RUNTIME_DIR",
+      "DBUS_SESSION_BUS_ADDRESS",
+      "DOCKER_HOST",
+      "GITHUB_ACTIONS",
+      "RUNNER_TEMP",
+    ]
+      .filter((key) => process.env[key] !== undefined)
+      .map((key) => [key, process.env[key]]),
+  );
+  Object.assign(env, {
+    CI: "1",
+    OPENCLAW_VITEST_WORKER_CACHE: "1",
+    NODE_OPTIONS: "--max-old-space-size=3072",
+    npm_config_registry: "https://registry.npmjs.org",
+    npm_config_userconfig: path.join(work, "empty.npmrc"),
+    npm_config_cache: path.join(work, "npm-cache"),
+  });
+  fs.writeFileSync(env.npm_config_userconfig, "", { flag: "wx", mode: 0o600 });
+  const receipts = [];
+  const save = (name, value) =>
+    fs.writeFileSync(path.join(output, name), `${JSON.stringify(value, null, 2)}\n`, {
+      flag: "wx",
+    });
+  const fit = () => {
+    const stat = fs.statfsSync(work);
+    const available = stat.bavail * stat.bsize;
+    checkFit({
+      platform: process.platform,
+      arch: process.arch,
+      memory: os.totalmem(),
+      available,
+      remaining: Math.max(0, growthUpper - Math.max(0, startedAvailable - available)),
+    });
+    assert.ok(Date.now() < deadline, "released-writer cell expired");
+  };
+  async function run(label, bin, args, cwd = source, extra = {}, cleanup = false) {
+    const operationDeadline = deadline + (cleanup ? 120_000 : 0);
+    if (!cleanup) {
+      fit();
+    }
+    assert.ok(Date.now() < operationDeadline, "operation deadline expired");
+    const log = path.join(output, `${label}.log`);
+    const fd = fs.openSync(log, "wx", 0o600);
+    const abort = new AbortController();
+    const timer = setInterval(() => {
+      try {
+        if (!cleanup) {
+          fit();
+        }
+        assert.ok(fs.fstatSync(fd).size <= 64 * 1024 ** 2, "raw output exceeds 64 MiB");
+      } catch (error) {
+        abort.abort(error);
+      }
+    }, 500);
+    let status;
+    const at = Date.now();
+    try {
+      status = await runManagedCommand({
+        bin,
+        args,
+        cwd,
+        env: { ...env, ...extra },
+        stdio: ["ignore", fd, fd],
+        memoryLimitBytes: label.endsWith("-proof") || cleanup ? 512 * 1024 ** 2 : 12 * GiB,
+        timeoutMs: Math.max(1, operationDeadline - Date.now()),
+        signal: abort.signal,
+        requireProcessTreeExit: true,
+        waitForCleanupRelease: true,
+      });
+      assert.equal(status, 0, `${label} failed; see ${log}`);
+    } finally {
+      clearInterval(timer);
+      const bytes = fs.fstatSync(fd).size;
+      fs.closeSync(fd);
+      receipts.push({
+        label,
+        bin,
+        args,
+        cwd,
+        status: status ?? null,
+        elapsedMs: Date.now() - at,
+        bytes,
+      });
+      fs.writeFileSync(
+        path.join(output, "commands.json"),
+        `${JSON.stringify(receipts, null, 2)}\n`,
+      );
+    }
+  }
+  fit();
+  save("source.json", {
+    head,
+    before: RELEASE.before,
+    sourceTree: git(source, "rev-parse", "HEAD^{tree}"),
+    beforeTree: git(before, "rev-parse", "HEAD^{tree}"),
+    platform: process.platform,
+    arch: process.arch,
+    memory: os.totalmem(),
+    startedAvailable,
+    growthUpper,
+    deadline,
+  });
+  await run("release-pack", "npm", [
+    "pack",
+    RELEASE.url,
+    "--ignore-scripts",
+    "--json",
+    "--pack-destination",
+    work,
+  ]);
+  const archive = path.join(work, `openclaw-${RELEASE.version}.tgz`);
+  save("release-archive.json", await verifyReleasedArchive(archive));
+  const released = path.join(work, "released");
+  fs.mkdirSync(released);
+  for (const name of ["package.json", "package-lock.json"]) {
+    fs.copyFileSync(
+      path.join(source, "test/fixtures/released-writer-2026.12.8", name),
+      path.join(released, name),
+      fs.constants.COPYFILE_EXCL,
+    );
+  }
+  assert.equal(
+    createHash("sha256")
+      .update(fs.readFileSync(path.join(released, "package-lock.json")))
+      .digest("hex"),
+    "19c978bd9c0da499088d6864e7883d5864ab45f0e918f8717e8f1fe3d51a42b2",
+  );
+  await run("release-install", "npm", [
+    "ci",
+    "--prefix",
+    released,
+    "--omit=dev",
+    "--ignore-scripts=false",
+    "--no-fund",
+    "--no-audit",
+  ]);
+  await run("release-inventory", "npm", ["ls", "--prefix", released, "--all", "--json"]);
+  const image = `openclaw-released-writer:${head}`;
+  await run("image", "bash", [
+    "scripts/e2e/released-writer-compatibility-docker.sh",
+    "build",
+    image,
+  ]);
+  const overlay = [
+    "src/state/released-writer-compatibility.integration.test.ts",
+    "test/helpers/released-writer-package.mjs",
+  ];
+  for (const name of overlay) {
+    const bytes = fs.readFileSync(path.join(source, name));
+    fs.mkdirSync(path.dirname(path.join(before, name)), { recursive: true });
+    fs.writeFileSync(path.join(before, name), bytes);
+  }
+  save(
+    "before-overlay.json",
+    overlay.map((name) => ({
+      name,
+      sha256: createHash("sha256")
+        .update(fs.readFileSync(path.join(before, name)))
+        .digest("hex"),
+    })),
+  );
+  for (const [role, root] of [
+    ["before", before],
+    ["candidate", source],
+  ]) {
+    const privateStore = path.join(work, "private-pnpm-store");
+    await run(
+      `${role}-install`,
+      "pnpm",
+      [
+        "install",
+        "--frozen-lockfile",
+        "--config.ignore-scripts=false",
+        "--config.engine-strict=false",
+        "--config.enable-pre-post-scripts=true",
+        "--config.side-effects-cache=true",
+        `--store-dir=${privateStore}`,
+        "--package-import-method=clone-or-copy",
+        "--prefer-offline",
+      ],
+      root,
+    );
+    await run(
+      `${role}-inventory`,
+      "pnpm",
+      ["list", "--recursive", "--depth", "Infinity", "--json"],
+      root,
+    );
+    await run(
+      `${role}-prepare`,
+      process.execPath,
+      ["scripts/prepare-vitest-runtime.mjs", "--require-current-head", "--with-ai-package"],
+      root,
+    );
+    assert.equal(
+      git(root, "diff", "HEAD", "--name-only"),
+      "",
+      "installation changed committed source",
+    );
+    for (const stamp of [".buildstamp", ".runtime-postbuildstamp"]) {
+      assert.equal(
+        JSON.parse(fs.readFileSync(path.join(root, "dist", stamp), "utf8")).head,
+        role === "before" ? RELEASE.before : head,
+      );
+      fs.copyFileSync(
+        path.join(root, "dist", stamp),
+        path.join(output, `${role}-${stamp.slice(1)}.json`),
+        fs.constants.COPYFILE_EXCL,
+      );
+    }
+    try {
+      await run(
+        `${role}-proof`,
+        "bash",
+        [
+          "scripts/e2e/released-writer-compatibility-docker.sh",
+          "run",
+          image,
+          root,
+          released,
+          output,
+          role,
+        ],
+        source,
+        { RELEASED_WRITER_DEADLINE: String(deadline / 1000) },
+      );
+    } finally {
+      await run(
+        `${role}-settle`,
+        "bash",
+        ["scripts/e2e/released-writer-compatibility-docker.sh", "settle", image, output, role],
+        source,
+        {},
+        true,
+      );
+    }
+    const report = JSON.parse(fs.readFileSync(path.join(output, `${role}.json`), "utf8"));
+    save(`${role}-verified.json`, {
+      head: git(root, "rev-parse", "HEAD"),
+      roles: validateRoleReport(report, role),
+    });
+    if (role === "before") {
+      fs.rmSync(before, { recursive: true });
+    }
+  }
+  save("result.json", {
+    source: head,
+    release: RELEASE,
+    roles: Object.values(roles).flat(),
+    completed: true,
+    commands: receipts,
+  });
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === "verify-guest") {
+    verifyGuest(process.argv[3], process.argv[4]);
+  } else {
+    await main();
+  }
+}

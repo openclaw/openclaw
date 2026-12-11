@@ -6918,6 +6918,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  released-writer-compatibility:
+    permissions:
+      contents: read
+    needs: [preflight]
+    if: needs.preflight.outputs.run_node == 'true'
+    uses: ./.github/workflows/ci-released-writer-compatibility.yml
+    with:
+      source_sha: ${{ github.event.pull_request.head.sha || needs.preflight.outputs.checkout_revision }}
+
   published-driver-update:
     permissions:
       contents: read

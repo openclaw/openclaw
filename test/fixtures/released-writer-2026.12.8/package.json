@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "openclaw": "file:../openclaw-2026.12.8.tgz"
+  }
+}
