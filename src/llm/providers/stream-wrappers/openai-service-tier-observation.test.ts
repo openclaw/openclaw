@@ -1,8 +1,10 @@
 import { responsesServiceTierObserver } from "@openclaw/ai/internal/openai";
 import { createAssistantMessageEventStream, type StreamFn } from "@openclaw/llm-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { makeProviderModelFixture } from "../../../agents/test-helpers/provider-model-fixture.js";
+import type { ProviderPlugin } from "../../../plugins/types.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { createOpenAIServiceTierObservationWrapper } from "./openai-service-tier-observation.js";
 import { createOpenAIFastModeWrapper } from "./openai.js";
 
@@ -204,8 +206,9 @@ it("does not hide a withdrawn tier from the provider guard during an active cool
 });
 
 it("does not turn a blocked alias tier into paid Fast during a previous cooldown", async () => {
-  const { wrapOpenAIResponsesStream } =
-    await import("../../../../extensions/openai/responses-stream.runtime.js");
+  const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+    buildOpenAIProvider: () => ProviderPlugin;
+  }>({ pluginId: "openai", artifactBasename: "api.js" });
   const selected = {
     ...model,
     id: "gpt-daybreak-blue-latest",
@@ -220,15 +223,6 @@ it("does not turn a blocked alias tier into paid Fast during a previous cooldown
       scope,
       selected.compat.supportedServiceTiers,
     );
-  const policy = (base: StreamFn) =>
-    wrapOpenAIResponsesStream({
-      provider: "openai",
-      modelId: selected.id,
-      model: selected,
-      streamFn: base,
-      nativeWebSearchAllowedByToolPolicy: false,
-      extraParams: { fastMode: "ultrafast" },
-    });
   for (let turn = 0; turn < 2; turn++) {
     const result = await observe(createOpenAIFastModeWrapper(transport, "ultrafast"))(
       selected,
@@ -238,7 +232,15 @@ it("does not turn a blocked alias tier into paid Fast during a previous cooldown
     expect((await result.result()).stopReason).toBe("stop");
   }
   expect(provider.tiers).toEqual([...retry, ...retry]);
-  const send = policy(observe(transport));
+  const send = buildOpenAIProvider().wrapStreamFn?.({
+    provider: "openai",
+    modelId: selected.id,
+    model: selected,
+    streamFn: observe(transport),
+    nativeWebSearchAllowedByToolPolicy: false,
+    extraParams: { fastMode: "ultrafast" },
+  });
+  assert(send, "OpenAI must provide its Responses wrapper");
   const result = await send(selected, { messages: [] }, { apiKey: "synthetic-key" });
   expect((await result.result()).errorMessage).toContain("does not support Ultrafast");
   expect(provider.tiers).toEqual([...retry, ...retry]);
