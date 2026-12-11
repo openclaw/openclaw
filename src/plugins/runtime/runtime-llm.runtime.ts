@@ -220,48 +220,57 @@ export function createRuntimeLlm(
       const requestedModelProfile = requestedModel
         ? normalizeOptionalString(splitTrailingAuthProfile(requestedModel).profile)
         : undefined;
-      const selection = resolveSimpleCompletionSelectionForAgent({
-        cfg,
-        agentId,
-        modelRef: requestedModel,
-        useUtilityModel,
-      });
-      if (!selection) {
-        throw completionError("LLM_COMPLETION_FAILED", `No model configured for agent ${agentId}.`);
-      }
-      const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
-      assertCurrent();
-      source.assertModelAllowed(normalizedSelection);
-      const resolvedModelRef = modelKey(normalizedSelection.provider, normalizedSelection.model);
-      // Host and operator restrictions intersect, with completion policy checked first.
-      assertAllowedCompletionModel({
-        resolvedModelRef,
-        pluginPolicyId,
-        authorityPolicy,
-        pluginPolicy,
-      });
-      if (requestedModel) {
-        assertAllowedModelOverride({
+      const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
+      const assertCompletionModelAllowed = (selection: { provider: string; modelId: string }) => {
+        const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
+        assertCurrent();
+        source.assertModelAllowed(normalizedSelection);
+        const resolvedModelRef = modelKey(normalizedSelection.provider, normalizedSelection.model);
+        // Host and operator restrictions intersect, with completion policy checked first.
+        assertAllowedCompletionModel({
           resolvedModelRef,
           pluginPolicyId,
           authorityPolicy,
           pluginPolicy,
         });
-      }
-
-      const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
-      const executionProfile = isolatedRequest
-        ? normalizeOptionalString(params.execution.authProfileId)
-        : undefined;
-      const modelProfile = normalizeOptionalString(selection.profileId);
-      if (executionProfile && requestedModelProfile && executionProfile !== requestedModelProfile) {
-        throw completionError(
-          "LLM_ISOLATED_INPUT_REJECTED",
-          "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
-        );
-      }
-
+        if (requestedModel) {
+          assertAllowedModelOverride({
+            resolvedModelRef,
+            pluginPolicyId,
+            authorityPolicy,
+            pluginPolicy,
+          });
+        }
+      };
+      const resolveAuthorizedSelection = () => {
+        const selection = resolveSimpleCompletionSelectionForAgent({
+          cfg,
+          agentId,
+          modelRef: requestedModel,
+          useUtilityModel,
+        });
+        if (!selection) {
+          throw completionError(
+            "LLM_COMPLETION_FAILED",
+            `No model configured for agent ${agentId}.`,
+          );
+        }
+        assertCompletionModelAllowed(selection);
+        return selection;
+      };
       if (isolatedRequest) {
+        const selection = resolveAuthorizedSelection();
+        const executionProfile = normalizeOptionalString(params.execution.authProfileId);
+        if (
+          executionProfile &&
+          requestedModelProfile &&
+          executionProfile !== requestedModelProfile
+        ) {
+          throw completionError(
+            "LLM_ISOLATED_INPUT_REJECTED",
+            "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
+          );
+        }
         // Direct completions preserve the shipped model@profile contract under model
         // override authority. Isolated credential routing requires separate authority.
         assertAllowedAuthProfileOverride({
@@ -278,7 +287,10 @@ export function createRuntimeLlm(
           // Request-authorized profiles win, then the host/session binding. Only
           // an unbound call may fall back to the agent's configured selection.
           authProfileId:
-            executionProfile ?? requestedModelProfile ?? preferredProfile ?? modelProfile,
+            executionProfile ??
+            requestedModelProfile ??
+            preferredProfile ??
+            normalizeOptionalString(selection.profileId),
           operatorAuthority,
           assertCurrent,
         });
@@ -296,6 +308,9 @@ export function createRuntimeLlm(
             audit,
           },
         });
+      }
+      if (!useUtilityModel) {
+        resolveAuthorizedSelection();
       }
 
       const callerResult = createDeferredCore<LlmCompleteResult>();
@@ -339,12 +354,12 @@ export function createRuntimeLlm(
               }
             : undefined,
         };
-        const preparation = useUtilityModel
-          ? await simpleCompletionRuntime.acquireSimpleCompletionModelWithSelection(
-              preparationParams,
-              () => ({ selection }),
-            )
-          : await acquireSimpleCompletionModelForAgent(preparationParams);
+        const preparation = await acquireSimpleCompletionModelForAgent({
+          ...preparationParams,
+          ...(useUtilityModel
+            ? { useUtilityModel, assertSelectionAllowed: assertCompletionModelAllowed }
+            : {}),
+        });
 
         if ("error" in preparation) {
           throw new Error(`Plugin LLM completion failed: ${preparation.error}`);

@@ -121,7 +121,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
         getConfig: () => ({
           agents: {
             defaults: { ...cfg.agents.defaults, utilityModel: "openai/gpt-5.4-mini" },
-            list: [{ id: "main", utilityModel: "openai/gpt-5.4-nano" }],
+            entries: { main: { utilityModel: "openai/gpt-5.4-nano" } },
           },
         }),
         authority: { allowComplete: true },

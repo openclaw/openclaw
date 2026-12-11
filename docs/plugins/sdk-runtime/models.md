@@ -201,6 +201,8 @@ Backend adapters retain protocol validation and special-mode handling.
     utility routing is disabled or no utility model is available, the host uses
     the primary model. This does not require `allowModelOverride`, but completion
     allowlists still apply. Do not combine `useUtilityModel: true` with `model`.
+    The option selects a model; it does not add model retries after a completion
+    fails.
 
     Direct-provider completions record credential failures using the same auth-profile
     health policy as agent turns and try the next eligible profile. Each profile is
