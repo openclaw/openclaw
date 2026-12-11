@@ -949,6 +949,15 @@ describe("explicit Markdown file attachments", () => {
   });
 
   it.each([
+    ["[    report](file:///workspace/report.zip)\n\nMEDIA:/tmp/a.png", "report"],
+    ["[```report](file:///workspace/report.zip)\n\nMEDIA:/tmp/a.png", ""],
+  ])("keeps code block detection of a moved label: %s", (raw, text) => {
+    const parsed = splitMediaFromOutput(raw);
+    expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip", "/tmp/a.png"]);
+    expect(parsed.text).toBe(text);
+  });
+
+  it.each([
     "`[ZIP](file:///workspace/output/final.zip)`",
     "```md\n[ZIP](file:///workspace/output/final.zip)\n```",
     "    [ZIP](file:///workspace/output/final.zip)",

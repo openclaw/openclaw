@@ -25,8 +25,12 @@ export function splitMediaFromOutput(
   const fileLinks = (extractFileLinks ? findMarkdownFileLinkSpans(raw) : []).map((link) => {
     text += raw.slice(cursor, link.start);
     cursor = link.end;
-    const kept = link.label && isValidMedia(link.destination, { allowSpaces: true });
-    text += kept ? link.label : "";
+    const label = link.label.trimStart();
+    const kept =
+      label &&
+      !/^(?:`{3}|~{3})/.test(label) &&
+      isValidMedia(link.destination, { allowSpaces: true });
+    text += kept ? label : "";
     const start = text.length;
     text += kept ? link.link : raw.slice(link.start, link.end);
     return { start, end: text.length, destination: link.destination, fileLink: true as const };
