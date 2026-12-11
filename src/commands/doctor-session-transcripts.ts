@@ -391,6 +391,50 @@ export async function noteSessionTranscriptHealth(options?: {
     );
     return postSessionPluginReceipt;
   }
+  const orphanStores = result.report.targets.filter((target) => target.sqliteEntries > 0);
+  if (orphanStores.length > 0) {
+    const { reconcileSubagentArchivePage } =
+      await import("../config/sessions/session-subagent-archive.js");
+    let unresolved = 0;
+    let incomplete = 0;
+    const examples: string[] = [];
+    for (const { agentId, sqlitePath } of orphanStores) {
+      let afterSessionKey: string | undefined;
+      try {
+        do {
+          const page = await reconcileSubagentArchivePage({
+            cfg: params.cfg ?? {},
+            store: { agentId, storePath: sqlitePath },
+            env: params.env,
+            afterSessionKey,
+            reportOnly: true,
+          });
+          afterSessionKey = page.nextSessionKey;
+          unresolved += page.unresolved;
+          examples.push(...page.samples.slice(0, 5 - examples.length));
+        } while (afterSessionKey !== undefined);
+      } catch {
+        incomplete += 1;
+      }
+    }
+    if (unresolved > 0 || incomplete > 0) {
+      const warnings = [
+        ...(unresolved > 0
+          ? [
+              "Found " +
+                unresolved +
+                " active subagent session(s) without a stored parent. Doctor did not change them.",
+              ...examples.map((key) => "- " + key),
+            ]
+          : []),
+        ...(incomplete > 0
+          ? ["Could not complete the subagent parent check for " + incomplete + " store(s)."]
+          : []),
+      ];
+      params.onWarnings?.(warnings);
+      note(warnings.join("\n"), "Subagent sessions");
+    }
+  }
   const {
     report,
     worktreeWorkspaceReport,

@@ -2,6 +2,8 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
+import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -158,6 +160,85 @@ export function startGatewayMaintenanceTimers(params: {
     });
   };
   let periodicTasksStopPromise: Promise<void> | undefined;
+  let subagentArchiveSweep:
+    | {
+        cfg: OpenClawConfig;
+        stores: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
+        storeIndex: number;
+        cursor?: string;
+        archived: number;
+      }
+    | undefined;
+  let nextSubagentArchiveSweepAt = 0;
+  schedulePeriodic(
+    "subagent-archive",
+    1_000,
+    async () => {
+      if (
+        scheduler.signal.aborted ||
+        isGatewayWorkAdmissionClosed() ||
+        scheduler.now() < nextSubagentArchiveSweepAt
+      ) {
+        return;
+      }
+      await runWithGatewayDetachedWorkAdmission(
+        async () => {
+          const cfg = params.getRuntimeConfig();
+          if (subagentArchiveSweep?.cfg !== cfg) {
+            subagentArchiveSweep = {
+              cfg,
+              stores: await resolveAllAgentSessionStoreTargetsAsync(cfg),
+              storeIndex: 0,
+              archived: 0,
+            };
+          }
+          const sweep = subagentArchiveSweep;
+          const store = sweep.stores[sweep.storeIndex];
+          if (!store) {
+            if (sweep.archived > 0) {
+              params.logHealth.info(
+                "Session maintenance archived " + sweep.archived + " subagent descendant(s)",
+              );
+            }
+            subagentArchiveSweep = undefined;
+            nextSubagentArchiveSweepAt = scheduler.now() + 5 * 60_000;
+            return;
+          }
+          try {
+            const page = await reconcileSubagentArchivePage({
+              cfg,
+              store,
+              afterSessionKey: sweep.cursor,
+              signal: scheduler.signal,
+            });
+            sweep.archived += page.archived;
+            sweep.cursor = page.nextSessionKey;
+          } catch (error) {
+            if (scheduler.signal.aborted) {
+              return;
+            }
+            sweep.cursor = undefined;
+            params.logHealth.error(
+              "Subagent archive maintenance deferred a store: " + formatError(error),
+            );
+          }
+          if (sweep.cursor === undefined) {
+            sweep.storeIndex += 1;
+          }
+        },
+        "runtime:subagent-archive",
+        scheduler.signal,
+      ).catch((error: unknown) => {
+        if (!scheduler.signal.aborted) {
+          nextSubagentArchiveSweepAt = scheduler.now() + 60_000;
+          params.logHealth.error(
+            "Subagent archive maintenance could not start: " + formatError(error),
+          );
+        }
+      });
+    },
+    true,
+  );
   setBroadcastHealthUpdate((snap: HealthSummary) => {
     params.broadcast("health", snap, {
       stateVersion: {
