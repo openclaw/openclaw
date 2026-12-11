@@ -1,12 +1,16 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker } from "../test-helpers/select-picker-e2e.ts";
+import { captureUiProofEnabled } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI retry and terminal failure" });
@@ -207,10 +211,12 @@ suite.define(() => {
   });
 
   it("renders one durable terminal notice, preserves partial output and offers safe recovery", async () => {
-    await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
+    const context = { viewport: { width: 1160, height: 850 }, locale: "en-US", timezoneId: "UTC" };
+    await suite.withPage(context, async ({ page }) => {
+      const now = Date.UTC(2026, 11, 11, 3, 46);
+      await page.clock.setFixedTime(now);
       const { gateway, runId } = await openRun(page);
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-      const now = Date.now();
       const historyMessages = [
         message("user", prompt, now - 3, ["input", 1, runId]),
         message("assistant", partial, now - 2, ["partial", 2, runId]),
@@ -250,11 +256,23 @@ suite.define(() => {
       const copy = notice.getByRole("button", { name: "Copy error", exact: true });
       const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
       const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
+      const earlier = notice.getByText("Earlier failure", { exact: true });
+      expect(await earlier.count()).toBe(0);
+      if (captureUiProofEnabled) {
+        const frame = await takeControlUiScreenshotFrame(page, notice, [toggle, retryButton], {
+          animations: "disabled",
+        });
+        await writeFile(join(suite.artifactDir, "current-failure.png"), frame.png);
+      }
       const conversation = () =>
         page.evaluate(() => {
           const thread = document.querySelector(".chat-thread")!;
           const line = document.querySelector(".chat-run-failure")!.getBoundingClientRect();
-          return { top: line.top, scrollHeight: thread.scrollHeight, scrollTop: thread.scrollTop };
+          return {
+            top: line.top,
+            scrollHeight: thread.scrollHeight,
+            scrollTop: thread.scrollTop,
+          };
         });
       await page.mouse.move(0, 0);
       expect(await copy.isVisible()).toBe(false);
@@ -331,6 +349,62 @@ suite.define(() => {
       });
       expect(await draft.inputValue()).toBe("Keep this unsent draft");
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+
+      assert(isRecord(retry.params) && typeof retry.params.idempotencyKey === "string");
+      const nextRunId = retry.params.idempotencyKey;
+      const answer = "The review is complete.";
+      const completedAt = now + 120_000;
+      const reply = message("assistant", textContent(answer), completedAt, [
+        "retry-final",
+        4,
+        nextRunId,
+      ]);
+      const sessionInfo = {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: completedAt,
+        status: "done",
+        hasActiveRun: false,
+        activeRunIds: [],
+        lastRunId: nextRunId,
+      };
+      await page.clock.setFixedTime(completedAt);
+      await gateway.setSessionsListResponse({ sessions: [sessionInfo] });
+      await gateway.setMethodResponse("chat.history", {
+        messages: [...historyMessages, reply],
+        sessionInfo,
+      });
+      await chat(gateway, nextRunId, "final", { message: reply });
+      await gateway.emitGatewayEvent("sessions.changed", { ...sessionInfo, reason: "lifecycle" });
+      const completedReply = paragraph(page, answer);
+      await completedReply.waitFor();
+      await notice.waitFor();
+      await retryButton.waitFor({ state: "detached" });
+      if (captureUiProofEnabled) {
+        await page.mouse.move(0, 0);
+        const frame = await takeControlUiScreenshotFrame(page, notice, [toggle, completedReply], {
+          animations: "disabled",
+          elements: [toggle],
+        });
+        await writeFile(join(suite.artifactDir, "earlier-failure.png"), frame.png);
+        await writeFile(
+          join(suite.artifactDir, "earlier-failure-bounds.json"),
+          JSON.stringify(frame.elements[0]!.bounds),
+        );
+      }
+      await toggle.click();
+      await expect.poll(() => panel.getAttribute("data-phase")).toBe("open");
+      expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(
+        summary.replace("⚠️ ", ""),
+      );
+      if (captureUiProofEnabled) {
+        const frame = await takeControlUiScreenshotFrame(page, notice, [panel], {
+          animations: "disabled",
+        });
+        await writeFile(join(suite.artifactDir, "earlier-failure-details.png"), frame.png);
+      }
+      expect(await notice.getByText("3:45 AM", { exact: true }).isVisible()).toBe(true);
+      expect(await earlier.isVisible()).toBe(true);
     });
   });
 });

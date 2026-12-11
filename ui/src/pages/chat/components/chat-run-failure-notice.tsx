@@ -1,3 +1,4 @@
+import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
 import {
@@ -12,6 +13,7 @@ import {
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
+import { formatDateTimeMs, formatTimeMs } from "../../../lib/format.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -40,6 +42,8 @@ function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top"
 /** One terminal notice, separate from assistant prose and preserved partial output. */
 export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
+  timestamp?: number;
+  historical?: boolean;
   summary: string;
   summaryAsTitle?: true;
   cause?: RunFailureCause;
@@ -54,6 +58,9 @@ export function ChatRunFailureNotice(props: {
   const [open, setOpen] = createSignal(false);
   const [placement, setPlacement] = createSignal<"bottom" | "top">("bottom");
   let panel: PopoverHandle | undefined;
+  const savedTime = createMemo(() =>
+    props.timestamp ? timestampMsToIsoString(props.timestamp) : undefined,
+  );
   const fixTitle = () => props.cause && FIX_TITLES.get(props.cause.failoverReason!);
   const app = useOptionalApplication();
   const openModels = () => (app && fixTitle() ? props.cause?.provider : undefined);
@@ -88,7 +95,13 @@ export function ChatRunFailureNotice(props: {
   onSettled(() => () => stopFollowing?.());
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
-      <div class="chat-run-failure" role="status" data-placement={placement()} ref={setLine}>
+      <div
+        class="chat-run-failure"
+        role="status"
+        data-placement={placement()}
+        data-historical={props.historical ? "" : undefined}
+        ref={setLine}
+      >
         <Popover
           id={panelId}
           class="chat-run-failure__panel"
@@ -164,6 +177,20 @@ export function ChatRunFailureNotice(props: {
             </span>
           </div>
         </Popover>
+        <Show when={props.historical || savedTime()}>
+          <span class="chat-run-failure__context">
+            <Show when={props.historical}>
+              <span>{t("chat.recovery.earlierFailure")}</span>
+            </Show>
+            <Show when={savedTime()}>
+              {(datetime) => (
+                <time datetime={datetime()} title={formatDateTimeMs(props.timestamp)}>
+                  {formatTimeMs(props.timestamp)}
+                </time>
+              )}
+            </Show>
+          </span>
+        </Show>
         <Switch>
           <Match when={openModels()}>
             {(provider) => (
