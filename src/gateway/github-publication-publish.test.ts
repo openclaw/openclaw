@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
+import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
 
 // Real Git against a local bare remote; only the GitHub REST API is simulated.
 const github = vi.hoisted(() => ({
@@ -101,7 +102,7 @@ async function withPublication(
     cwd: string;
     publish: (
       lastPublishedHead?: string | null,
-      confirmedWorkspaceTree?: string,
+      confirmed?: { sourceHeadCommit: string; workspaceTree: string },
     ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
   }) => Promise<void>,
@@ -123,7 +124,10 @@ async function withPublication(
     git(cwd, "push", "-q", github.bare, "main");
     git(cwd, "switch", "-qc", "local-name-is-irrelevant");
     await fs.writeFile(path.join(cwd, "file.txt"), "change\n");
-    const publish = (lastPublishedHead?: string | null, confirmedWorkspaceTree?: string) =>
+    const publish = (
+      lastPublishedHead?: string | null,
+      confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+    ) =>
       publishGitHubWorktree({
         row: {
           request_id: "request-1",
@@ -154,7 +158,7 @@ async function withPublication(
           githubHost: "github.com",
         },
         lastPublishedHead,
-        confirmedWorkspaceTree,
+        confirmed,
         assertWorkflowChangesAllowed: () => {},
       });
     const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
@@ -210,17 +214,27 @@ it("finds the PR GitHub created when the create response is lost", async () => {
   });
 });
 
-it("refuses contents other than the tree a personal confirmation approved", async () => {
+it("refuses contents or history other than what a personal confirmation approved", async () => {
   await withPublication(async ({ cwd, publish }) => {
-    const confirmed = git(cwd, "rev-parse", "HEAD^{tree}");
+    const approved = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
+    const expectRefused = async (confirmed: typeof approved) => {
+      await expect(publish(undefined, confirmed)).rejects.toMatchObject({
+        failure: { code: "workspace_changed" },
+      });
+      expect(git(github.bare, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe(
+        "refs/heads/main",
+      );
+      expect(github.posts).toBe(0);
+    };
 
-    await expect(publish(undefined, confirmed)).rejects.toMatchObject({
-      failure: { code: "workspace_changed" },
-    });
-    expect(git(github.bare, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe(
-      "refs/heads/main",
-    );
-    expect(github.posts).toBe(0);
+    await expectRefused({ ...approved, workspaceTree: git(cwd, "rev-parse", "HEAD^{tree}") });
+    // Same final tree, but history the requester never saw: a secret added and removed.
+    await fs.writeFile(path.join(cwd, "secret.txt"), "synthetic secret\n");
+    git(cwd, "add", "secret.txt");
+    git(cwd, "commit", "-qm", "add secret");
+    git(cwd, "rm", "-q", "secret.txt");
+    git(cwd, "commit", "-qm", "remove secret");
+    await expectRefused(approved);
   });
 });
 

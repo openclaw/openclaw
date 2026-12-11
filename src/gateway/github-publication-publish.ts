@@ -107,8 +107,11 @@ export async function publishGitHubWorktree(params: {
   requesterProfileId?: string;
   participantDisplayName?: string;
   assertWorkflowChangesAllowed: () => void;
-  /** Personal confirmation consents to this exact tree; anything else is refused. */
-  confirmedWorkspaceTree?: string;
+  /**
+   * Personal confirmation consents to this exact source commit and tree; anything else is
+   * refused, except this request's own recorded head when a restart resumes it.
+   */
+  confirmed?: { sourceHeadCommit: string; workspaceTree: string };
   /** Refuses continuing a found PR the requester may not write to. */
   assertPullRequestReuse?: (url: string) => Promise<void>;
   recordHead?: (facts: {
@@ -174,7 +177,13 @@ export async function publishGitHubWorktree(params: {
 
   // Step 4: settle the workspace (sandbox writes, admitted paths) and commit what is left.
   const snapshot = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
-  if (params.confirmedWorkspaceTree && snapshot.workspaceTree !== params.confirmedWorkspaceTree) {
+  const { confirmed } = params;
+  if (
+    confirmed &&
+    (snapshot.workspaceTree !== confirmed.workspaceTree ||
+      (snapshot.sourceHeadCommit !== confirmed.sourceHeadCommit &&
+        snapshot.sourceHeadCommit !== params.lastPublishedHead))
+  ) {
     throw new GitHubPublicationWorkspaceChangedError(
       "The workspace changed after this publication was confirmed. Request publication again",
     );
