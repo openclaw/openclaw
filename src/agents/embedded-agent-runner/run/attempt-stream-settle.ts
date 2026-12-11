@@ -16,6 +16,7 @@ import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime
 import { readToolGrant } from "../../../shared/tool-grant.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
+import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
@@ -380,6 +381,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   sandboxSessionKey: string;
   sandbox?: SandboxContext | null;
   codeModeControlsEnabled: boolean;
+  preparedRequesterPolicy: NativeWebSearchToolPolicyParams["preparedRequesterPolicy"];
   /** Hidden catalog entries that a direct call hydrates in this run. */
   getDeferredToolEntries?: () => readonly { name: string }[] | undefined;
   providerPromptState: {
@@ -637,7 +639,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     sandboxToolPolicy: input.sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,
     agentAccountId: attempt.agentAccountId,
-    groupId: attempt.groupId,
+    preparedRequesterPolicy: input.preparedRequesterPolicy,
     groupChannel: attempt.groupChannel,
     groupSpace: attempt.groupSpace,
     spawnedBy: attempt.spawnedBy,

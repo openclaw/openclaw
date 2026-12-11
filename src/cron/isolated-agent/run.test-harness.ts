@@ -133,6 +133,14 @@ vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => ({
   loadPublishedGatewayReplyDispatchRuntime: loadPublishedReplyDispatchRuntimeMock,
 }));
 
+vi.mock("../../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/thinking-runtime.js")>()),
+  resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
+    params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
+      ? params.agentRuntime
+      : resolveEffectiveAgentRuntimeMock(params),
+}));
+
 vi.mock("./run.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run.runtime.js")>()),
   resolveAgentConfig: resolveAgentConfigMock,
@@ -275,6 +283,33 @@ vi.mock("./run-execution.runtime.js", async (importOriginal) => ({
   registerAgentRunContext: registerAgentRunContextMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),
 }));
+
+vi.mock("../../agents/embedded-agent-runner/run-entry-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../agents/embedded-agent-runner/run-entry-runtime.js")
+    >();
+  const { resolveCliRuntimeExecutionProvider } =
+    await import("../../agents/model-runtime-aliases.js");
+  return {
+    ...actual,
+    resolveRunEntryCandidateRoute: (
+      params: Parameters<typeof actual.resolveRunEntryCandidateRoute>[0],
+    ) => {
+      const override = params.sessionRuntimeOverride;
+      const backend = override
+        ? override !== params.pinnedHarnessId && isCliProviderMock(override, params.config)
+          ? override
+          : undefined
+        : resolveCliRuntimeExecutionProvider({
+            provider: params.provider,
+            cfg: params.config,
+            modelId: params.model,
+          });
+      return backend ? { kind: "cli" as const, backend } : { kind: "embedded" as const };
+    },
+  };
+});
 
 vi.mock("../../agents/model-runtime-aliases.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/model-runtime-aliases.js")>()),

@@ -116,7 +116,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
     dispatcher?: "tool-search" | "code-mode";
   };
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
-  replayCurrentTranscript?: true;
+  replayCurrentTranscript?: true | "with_tool_failure_instruction";
   afterRepetition?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
   inputAlreadyDelivered?: true;

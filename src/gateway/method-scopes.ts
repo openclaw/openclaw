@@ -150,20 +150,7 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
   }
   const record = asOptionalRecord(params);
   if (method === "sessions.github.action") {
-    return [
-      record?.action === "create_issue" ||
-      record?.action === "create_comment" ||
-      record?.action === "inspect_pr" ||
-      record?.action === "prepare_pr" ||
-      record?.action === "refresh_base" ||
-      record?.action === "edit" ||
-      record?.action === "rebase" ||
-      record?.action === "request_review" ||
-      record?.action === "upload_evidence" ||
-      (record?.action === "ready" && record.publishingSessionKey === undefined)
-        ? SESSION_WRITE_SCOPE
-        : WRITE_SCOPE,
-    ];
+    return [record?.action === "merge" ? WRITE_SCOPE : SESSION_WRITE_SCOPE];
   }
   if (method === "agent") {
     return isAgentSessionResetCommand(record?.message) ? [ADMIN_SCOPE] : [WRITE_SCOPE];
