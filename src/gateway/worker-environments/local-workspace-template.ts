@@ -15,7 +15,10 @@ import { WORKTREE_SETUP_HEADROOM_BYTES } from "../../agents/worktrees/capacity.j
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
 import { hasWorktreeUnknownOutcome } from "../../agents/worktrees/errors.js";
 import { detectWorktreeFilesystemBackend } from "../../agents/worktrees/filesystem-backend.js";
-import type { WorktreeFilesystemOptions } from "../../agents/worktrees/filesystem-backend.types.js";
+import type {
+  WorktreeFilesystemBackend,
+  WorktreeFilesystemOptions,
+} from "../../agents/worktrees/filesystem-backend.types.js";
 import {
   nativeWorktreeFilesystem,
   prepareWorktreeFilesystemMutation,
@@ -42,6 +45,7 @@ import {
   assertLocalWorkspaceDirectory,
   localWorkspaceProjectionPath,
   prepareLocalWorkspaceCheckout,
+  type LocalWorkspaceTemplateCloneOptions,
 } from "./local-workspace-checkout.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { captureTemplateWorkspaceManifest } from "./workspace-manifest-worker.js";
@@ -473,7 +477,16 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     return undefined;
   }
   try {
-    return { record, backend, manifest: manifest ?? (await prepareManifest(record, guard)) };
+    const selected = {
+      record,
+      backend,
+      manifest: manifest ?? (await prepareManifest(record, guard)),
+    };
+    return {
+      ...selected,
+      clone: (options: LocalWorkspaceTemplateCloneOptions) =>
+        cloneLocalWorkspaceTemplate(selected, options),
+    };
   } catch (error) {
     await record.release(error);
     throw error;
@@ -482,12 +495,12 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
 
 /** The caller holds worktree mutation before projection custody, matching removal's lock order. */
 export async function cloneLocalWorkspaceTemplate(
-  prepared: PreparedLocalWorkspaceTemplate,
-  params: {
-    branch: string;
-    destination: string;
-    guard: WorktreeFilesystemOptions & Pick<WorktreeAllocationGuard, "requireDiskSpace">;
+  prepared: {
+    record: Pick<WorktreeTemplateRecord, "path">;
+    backend: WorktreeFilesystemBackend;
+    manifest: TemplateManifest;
   },
+  params: LocalWorkspaceTemplateCloneOptions,
 ) {
   using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.clone`);
   const { record, backend } = prepared;

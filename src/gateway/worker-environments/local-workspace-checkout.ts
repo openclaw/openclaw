@@ -2,12 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { WorktreeAllocationGuard } from "../../agents/worktrees/allocation.js";
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
+import type { WorktreeFilesystemOptions } from "../../agents/worktrees/filesystem-backend.types.js";
 import {
   nativeWorktreeFilesystem,
   prepareWorktreeFilesystemMutation,
 } from "../../agents/worktrees/filesystem-native.js";
 import { commandError, gitEnvironment, requireGit, runGit } from "../../agents/worktrees/git.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import type { TemplateManifest } from "../../agents/worktrees/template-registry-async.js";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
 import {
   composeSessionSourceAssertion,
@@ -24,12 +26,17 @@ import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { parseGitHubRemoteUrl } from "../github-remote.js";
 import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
-import type { PreparedLocalWorkspaceTemplate } from "./local-workspace-template.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
 
 const RECONCILE_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile";
+
+export type LocalWorkspaceTemplateCloneOptions = {
+  branch: string;
+  destination: string;
+  guard: WorktreeFilesystemOptions & Pick<WorktreeAllocationGuard, "requireDiskSpace">;
+};
 
 type CheckoutAuthority = {
   signal: AbortSignal;
@@ -280,7 +287,11 @@ export async function initializeLocalWorkspaceProjection(
     buildCacheInputs: () => Promise<string[]>;
     dependencies?: {
       allocation?: WorktreeAllocationGuard;
-      template?: PreparedLocalWorkspaceTemplate;
+      template?: {
+        clone: (
+          options: LocalWorkspaceTemplateCloneOptions,
+        ) => Promise<false | (TemplateManifest & { clonedDevice?: bigint })>;
+      };
     };
   },
 ): Promise<{
@@ -345,9 +356,7 @@ export async function initializeLocalWorkspaceProjection(
     const cloned =
       dependencies?.template &&
       dependencies.allocation &&
-      (await (
-        await import("./local-workspace-template.js")
-      ).cloneLocalWorkspaceTemplate(dependencies.template, {
+      (await dependencies.template.clone({
         ...checkout,
         guard: {
           ...dependencies.allocation,
