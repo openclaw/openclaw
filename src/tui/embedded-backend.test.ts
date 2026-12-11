@@ -18,7 +18,6 @@ import {
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
-import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -47,7 +46,6 @@ import {
   registerEmbeddedSessionReaderTests,
 } from "./embedded-session-reader.test-support.js";
 import type { TuiModelChoice } from "./tui-backend.js";
-import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 
 type EmbeddedAgentResult = {
   payloads: Array<{ text: string }>;
@@ -61,7 +59,7 @@ const steerSessionControllerOperationMock = vi.fn();
 const claimPendingEmbeddedAgentQuestionAnswerMock = vi.fn();
 const getSessionControllerOperationMock = vi.fn();
 const runBtwSideQuestionMock = vi.fn();
-const getSessionUsageCostReportMock = vi.fn();
+const formatSessionUsageCostSummaryMock = vi.fn();
 const updateSessionStoreMock = vi.fn();
 const applySessionPatchProjectionMock = vi.fn();
 const projectSessionsPatchEntryMock = vi.fn();
@@ -163,9 +161,8 @@ vi.mock("../agents/btw.js", () => ({
   runBtwSideQuestion: (...args: unknown[]) => runBtwSideQuestionMock(...args),
 }));
 
-vi.mock(import("../auto-reply/reply/commands-session-cost.runtime.js"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  getSessionUsageCostReport: (...args: unknown[]) => getSessionUsageCostReportMock(...args),
+vi.mock("../auto-reply/reply/commands-session-cost.runtime.js", () => ({
+  formatSessionUsageCostSummary: (...args: unknown[]) => formatSessionUsageCostSummaryMock(...args),
 }));
 
 vi.mock("../infra/agent-events.js", () => ({
@@ -415,8 +412,8 @@ describe("EmbeddedTuiBackend", () => {
     getSessionControllerOperationMock.mockReset();
     getSessionControllerOperationMock.mockReturnValue(undefined);
     runBtwSideQuestionMock.mockReset();
-    getSessionUsageCostReportMock.mockReset();
-    getSessionUsageCostReportMock.mockResolvedValue({ text: "💸 Usage cost\nSession $1.23" });
+    formatSessionUsageCostSummaryMock.mockReset();
+    formatSessionUsageCostSummaryMock.mockResolvedValue("💸 Usage cost\nSession $1.23");
     updateSessionStoreMock.mockReset();
     updateSessionStoreMock.mockImplementation(
       async (_storePath: string, update: (store: Record<string, unknown>) => unknown) =>
@@ -1078,48 +1075,6 @@ describe("EmbeddedTuiBackend", () => {
     });
   });
 
-  it.each([false, true])(
-    "displays the embedded cost correction only while open (stop=%s)",
-    async (stop) => {
-      const backend = new EmbeddedTuiBackend();
-      const started = deferred<AbortSignal | undefined>();
-      const updated = deferred<string>();
-      const published = deferred();
-      getSessionUsageCostReportMock.mockImplementationOnce(async () => {
-        void trackAsyncWork(() => published.promise);
-        return {
-          text: "Partial total",
-          readUpdate: (signal?: AbortSignal) => {
-            started.resolve(signal);
-            return updated.promise;
-          },
-        };
-      });
-      const tui = createTuiCommandHandlersHarness({
-        opts: { local: true },
-        runUsageCostCommand: vi.fn(backend.runUsageCostCommand.bind(backend)),
-      });
-      const command = tui.handleCommand("/usage cost");
-      const signal = await started.promise;
-      const stopped = vi.fn();
-      const stopping = stop ? backend.stop().then(stopped) : undefined;
-      await vi.advanceTimersByTimeAsync(0);
-      updated.resolve("Updated total");
-      expect(stopped).not.toHaveBeenCalled();
-      await command;
-      await vi.advanceTimersByTimeAsync(0);
-      published.resolve();
-      expect(stopped).not.toHaveBeenCalled();
-      await stopping;
-      expect(tui.addSystem.mock.calls).toEqual(
-        stop ? [["Partial total"]] : [["Partial total"], ["Updated total"]],
-      );
-      if (stop) {
-        expect(signal?.aborted).toBe(true);
-      }
-    },
-  );
-
   it.each(selectedGlobalSessionCases)(
     "runs local usage cost with the stored owner: $input.sessionKey",
     async ({ input, owner }) => {
@@ -1134,7 +1089,7 @@ describe("EmbeddedTuiBackend", () => {
       });
       const backend = new EmbeddedTuiBackend();
 
-      await expect(backend.runUsageCostCommand(input)).resolves.toMatchObject({
+      await expect(backend.runUsageCostCommand(input)).resolves.toEqual({
         text: "💸 Usage cost\nSession $1.23",
       });
 
@@ -1142,7 +1097,7 @@ describe("EmbeddedTuiBackend", () => {
         input.sessionKey,
         input.agentId ? { agentId: input.agentId } : undefined,
       );
-      expect(getSessionUsageCostReportMock).toHaveBeenCalledWith({
+      expect(formatSessionUsageCostSummaryMock).toHaveBeenCalledWith({
         cfg,
         sessionKey: "global",
         agentId: owner,

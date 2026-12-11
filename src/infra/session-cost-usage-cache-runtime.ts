@@ -4,7 +4,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { monotonicNow } from "../shared/monotonic-time.js";
+import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -186,38 +186,40 @@ async function flushPendingUsageCostRefresh(
   }
 }
 
-export function recentUsageCostWindow() {
-  const endMs = Date.now();
-  const start = new Date(endMs);
-  start.setDate(start.getDate() - 29);
-  return { startMs: start.getTime(), endMs };
+export function createUsageCostPublicationDeadline(): number {
+  return monotonicDeadlineAfter(USAGE_REPORT_REFRESH_WAIT_MS);
 }
 
 export async function loadCostUsageSummary(params: {
+  publicationDeadline?: number;
   startMs?: number;
   endMs?: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
   agentId: string;
 }): Promise<CostUsageSummary> {
-  const window = recentUsageCostWindow();
+  const now = Date.now();
+  const refreshFirst = params.publicationDeadline === undefined;
+  const defaultStart = new Date(now);
+  defaultStart.setDate(defaultStart.getDate() - 29);
   return loadAggregateCostUsageSummary(
     {
       ...params,
-      startMs: params.startMs ?? window.startMs,
-      endMs: params.endMs ?? window.endMs,
+      startMs: params.startMs ?? defaultStart.getTime(),
+      endMs: params.endMs ?? now,
     },
-    true,
+    refreshFirst,
   );
 }
 
 export async function loadCostUsageSummaryFromCache(params: {
+  publicationDeadline?: number;
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
   agentId: string;
-  requestRefresh?: boolean | "background";
+  requestRefresh?: boolean;
 }): Promise<CostUsageSummary> {
   return loadAggregateCostUsageSummary(params, false);
 }
@@ -305,10 +307,10 @@ export async function runUsageReportAfterRefresh<
   T extends { staleSessionFiles: string[]; invalidRows: SessionCostUsageRollupRow[] },
 >(
   prepared: PreparedUsageCostWorker,
-  params: { config?: OpenClawConfig; agentId: string; requestRefresh?: boolean | "background" },
+  params: { config?: OpenClawConfig; agentId: string; publicationDeadline?: number },
   run: () => Promise<T>,
 ): Promise<T> {
-  const deadline = monotonicNow() + USAGE_REPORT_REFRESH_WAIT_MS;
+  const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
   const remaining = () => Math.max(0, deadline - monotonicNow());
   const request = (result: T) =>
     enqueueUsageCostCacheRefresh({
@@ -321,15 +323,12 @@ export async function runUsageReportAfterRefresh<
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
-  const waitForRefresh = params.requestRefresh !== "background";
-  if (waitForRefresh) {
-    await flushPendingUsageCostRefresh(prepared, undefined, remaining());
-  }
+  await flushPendingUsageCostRefresh(prepared, undefined, remaining());
   const first = await run();
   if (first.staleSessionFiles.length === 0 && first.invalidRows.length === 0) {
     return first;
   }
-  if (!request(first) || !waitForRefresh) {
+  if (!request(first)) {
     return first;
   }
   await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());

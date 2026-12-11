@@ -32,14 +32,12 @@ import { scheduleGatewayRestart, triggerOpenClawRestart } from "../../infra/rest
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import { parseActivationCommand } from "../group-activation.js";
-import { markCommandReplyForDelivery, setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeFastMode,
   normalizeUsageDisplay,
   resolveEffectiveResponseUsage,
 } from "../thinking.js";
-import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import {
   commandReply as sessionCommandReply,
   defineAuthorizedTextCommand,
@@ -215,40 +213,19 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
     const mode = normalizeLowercaseStringOrEmpty(rawArgs);
     if (mode.startsWith("cost")) {
-      const { getSessionUsageCostReport } = await import("./commands-session-cost.runtime.js");
-      const sendPartial = mode === "cost" ? params.opts?.onBlockReply : undefined;
-      const report = await getSessionUsageCostReport(
-        {
+      const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
+      if (mode === "cost") {
+        await params.opts?.turnAdoptionLifecycle?.onAdopted();
+      }
+      const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
+      return sessionCommandReply(
+        await formatSessionUsageCostSummary({
           cfg: params.cfg,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
-          sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
+          sessionEntry,
           storePath: params.storePath,
-        },
-        sendPartial ? "progressive" : "single",
-      );
-      if (!report.readUpdate || !sendPartial) {
-        return sessionCommandReply(report.text);
-      }
-      const partial = setReplyPayloadMetadata(
-        { text: report.text, isStatusNotice: true },
-        { commandStatus: "provisional" },
-      );
-      markCommandReplyForDelivery(partial);
-      const delivery = await deliverBlockReply(() => sendPartial(partial));
-      if (delivery.outcome !== "delivered" || delivery.pending) {
-        if (hasBlockReplyDeliveryCustody(delivery) || params.opts?.abortSignal?.aborted) {
-          return sessionCommandReply(undefined);
-        }
-        const text = await report.readSingle().catch(() => report.text);
-        return sessionCommandReply(params.opts?.abortSignal?.aborted ? undefined : text);
-      }
-      await params.opts?.turnAdoptionLifecycle?.onAdopted();
-      const update = await report.readUpdate(params.opts?.abortSignal);
-      return sessionCommandReply(
-        update
-          ? setReplyPayloadMetadata({ text: update }, { commandStatus: "replacement" })
-          : undefined,
+        }),
       );
     }
 

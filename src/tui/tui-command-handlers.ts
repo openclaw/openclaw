@@ -703,21 +703,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!admitSessionAction()) {
           return;
         }
-        const { selection, isCurrent: ownsSession } = captureTuiSessionIncarnation(state);
-        let signal: AbortSignal | undefined;
-        const isCurrent = () => !signal?.aborted && ownsSession();
+        const { selection, isCurrent } = captureTuiSessionIncarnation(state);
         try {
           const result = await client.runUsageCostCommand(selection);
-          signal = result.signal;
-          if (!isCurrent()) {
-            return;
-          }
-          chatLog.addSystem(result.text);
-          tui.requestRender();
-          const update = await result.readUpdate?.();
-          if (update && isCurrent()) {
-            chatLog.addSystem(update);
-            tui.requestRender();
+          if (isCurrent()) {
+            chatLog.addSystem(result.text);
           }
         } catch (err) {
           reportCurrentSessionError(isCurrent, "usage cost failed", err);

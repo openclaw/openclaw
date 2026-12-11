@@ -132,6 +132,7 @@ export async function discoverAllSessions(params: {
 }
 
 export async function loadSessionCostSummary(params: {
+  publicationDeadline?: number;
   sessionId?: string;
   sessionFile?: string;
   config?: OpenClawConfig;

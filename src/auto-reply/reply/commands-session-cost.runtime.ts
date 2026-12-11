@@ -3,16 +3,9 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { recentUsageCostWindow } from "../../infra/session-cost-usage-cache-runtime.js";
-import {
-  loadCostUsageSummary,
-  loadCostUsageSummaryFromCache,
-  loadSessionCostSummary,
-  type CostUsageSummary,
-  type SessionCostSummary,
-} from "../../infra/session-cost-usage.js";
+import { createUsageCostPublicationDeadline } from "../../infra/session-cost-usage-cache-runtime.js";
+import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
-import { sleep } from "../../utils/sleep.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
 
@@ -37,9 +30,13 @@ function resolveSessionCostAgentId(params: SessionCostTarget): string {
 }
 
 /** Lifetime usage of the current session instance, shared by `/usage cost` and `/context`. */
-export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
+export async function loadCurrentSessionCostSummary(
+  params: SessionCostTarget,
+  publicationDeadline?: number,
+) {
   const agentId = resolveSessionCostAgentId(params);
   return await loadSessionCostSummary({
+    publicationDeadline,
     sessionId: params.sessionEntry?.sessionId,
     ...(params.sessionEntry?.sessionId && params.sessionKey
       ? {
@@ -62,72 +59,18 @@ export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
   });
 }
 
-type SessionUsageCostReport =
-  | { text: string; readUpdate?: never }
-  | {
-      text: string;
-      readSingle: () => Promise<string>;
-      readUpdate: (signal?: AbortSignal) => Promise<string | undefined>;
-    };
-
-function hasRefreshableUsage({ cacheStatus }: CostUsageSummary): boolean {
-  return cacheStatus?.status === "refreshing" || (cacheStatus?.staleFiles ?? 0) > 0;
-}
-
-export async function getSessionUsageCostReport(
-  params: SessionCostTarget,
-  delivery: "single" | "progressive" = "progressive",
-): Promise<SessionUsageCostReport> {
+export async function formatSessionUsageCostSummary(params: SessionCostTarget): Promise<string> {
   const agentId = resolveSessionCostAgentId(params);
-  const session = await loadCurrentSessionCostSummary(params);
-  const query = { config: params.cfg, agentId, ...recentUsageCostWindow() };
-  const today = new Date(query.endMs).toLocaleDateString("en-CA");
-  const readSingle = async () =>
-    formatSessionUsageCostSummary(session, await loadCostUsageSummary(query), today);
-  if (delivery === "single") {
-    return { text: await readSingle() };
-  }
-  const initial = await loadCostUsageSummaryFromCache({ ...query, requestRefresh: "background" });
-  const text = formatSessionUsageCostSummary(session, initial, today);
-  if (!hasRefreshableUsage(initial)) {
-    return { text };
-  }
-  return {
-    text,
-    readSingle,
-    async readUpdate(signal?: AbortSignal): Promise<string | undefined> {
-      let latest: CostUsageSummary | undefined;
-      for (const delayMs of [5_000, 10_000]) {
-        try {
-          await sleep(delayMs, signal);
-          latest = await loadCostUsageSummaryFromCache(query);
-          if (!hasRefreshableUsage(latest)) {
-            break;
-          }
-        } catch {
-          if (signal?.aborted) {
-            break;
-          }
-        }
-      }
-      if (!latest || signal?.aborted) {
-        return undefined;
-      }
-      const latestSession =
-        session?.staleSince !== undefined || (!session && params.sessionEntry?.sessionId)
-          ? await loadCurrentSessionCostSummary(params).catch(() => session)
-          : session;
-      const updatedText = formatSessionUsageCostSummary(latestSession, latest, today);
-      return signal?.aborted || updatedText === text ? undefined : updatedText;
-    },
-  };
-}
+  const publicationDeadline = createUsageCostPublicationDeadline();
+  const endMs = Date.now();
+  const summary = await loadCostUsageSummary({
+    config: params.cfg,
+    agentId,
+    endMs,
+    publicationDeadline,
+  });
+  const sessionSummary = await loadCurrentSessionCostSummary(params, publicationDeadline);
 
-function formatSessionUsageCostSummary(
-  sessionSummary: SessionCostSummary | null,
-  summary: CostUsageSummary,
-  todayKey: string,
-): string {
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens
     ? formatTokenCount(sessionSummary.totalTokens)
@@ -143,6 +86,7 @@ function formatSessionUsageCostSummary(
       ? `Session ${sessionCost ?? "n/a"}${sessionSuffix}${sessionTokens ? ` · ${sessionTokens} tokens` : ""}`
       : "Session n/a";
 
+  const todayKey = new Date(endMs).toLocaleDateString("en-CA");
   const todayEntry = summary.daily.find((entry) => entry.date === todayKey);
   const todayCost = formatUsd(todayEntry?.totalCost);
   const todaySuffix = (todayEntry?.missingCostEntries ?? 0) > 0 ? " (partial)" : "";
@@ -152,6 +96,7 @@ function formatSessionUsageCostSummary(
   const last30Suffix = summary.totals.missingCostEntries > 0 ? " (partial)" : "";
   const last30Line = `Last 30d ${last30Cost ?? "n/a"}${last30Suffix}`;
 
+  // Only the date-range rows use aggregate freshness; the session total is loaded separately.
   const cachePrefix = formatCostUsageCachePrefix(summary.cacheStatus);
   return `💸 Usage cost\n${sessionLine}\n${cachePrefix}${todayLine}\n${last30Line}`;
 }

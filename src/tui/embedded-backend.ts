@@ -795,35 +795,31 @@ export class EmbeddedTuiBackend implements TuiBackend {
   }
 
   async runUsageCostCommand(opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0]) {
-    const signal = this.scheduler.signal;
-    signal.throwIfAborted();
-    const { text, readUpdate } = await this.costWork.track(() =>
-      this.loadUsageCostReport(opts.sessionKey, opts.agentId),
-    );
-    return {
-      text,
-      signal,
-      readUpdate: readUpdate && (() => this.costWork.track(() => readUpdate(signal))),
-    };
+    await this.ready;
+    this.scheduler.signal.throwIfAborted();
+    return this.costWork.track(() => this.readUsageCostCommand(opts));
   }
 
-  private async loadUsageCostReport(sessionKey: string, requestedAgentId?: string) {
-    await this.ready;
+  private async readUsageCostCommand(
+    opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0],
+  ) {
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
-        key: sessionKey,
-        ...(requestedAgentId ? { agentId: requestedAgentId } : {}),
+        key: opts.sessionKey,
+        ...(opts.agentId ? { agentId: opts.agentId } : {}),
       });
-    const { getSessionUsageCostReport } =
+    const { formatSessionUsageCostSummary } =
       await import("../auto-reply/reply/commands-session-cost.runtime.js");
-    return getSessionUsageCostReport({
-      cfg,
-      sessionKey: canonicalKey,
-      agentId,
-      sessionEntry: entry,
-      storePath,
-    });
+    return {
+      text: await formatSessionUsageCostSummary({
+        cfg,
+        sessionKey: canonicalKey,
+        agentId,
+        sessionEntry: entry,
+        storePath,
+      }),
+    };
   }
 
   private abortSessionRuns(params: { sessionKey: string; agentId?: string }) {

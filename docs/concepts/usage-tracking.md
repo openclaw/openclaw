@@ -58,24 +58,16 @@ Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change
 
 Since v2026.5.7, `openclaw channels list` no longer prints provider usage; it points users to `openclaw status` or `openclaw models list` instead.
 
-`/usage cost` shows the available **Today** and **Last 30d** totals. In the TUI
-and in channels that support follow-up replies, including Telegram and Slack,
-it checks again after five seconds if more records need counting. If needed, it
-checks once more ten seconds later. It sends one update if the figures or their
-status change. The update covers the same period as the first report, even across
-midnight. Missing archive details can still leave it marked incomplete. In the
-embedded TUI, keep the original session open to see the update.
-
-In the Control UI chat composer, `/usage cost` returns one card. In any of these
-clients, run the command again to include later activity in a new report.
-
-The **Session** total waits up to ten seconds for pending
-refreshes, then shows the last known total marked **stale** while refresh continues.
+In the TUI and in chat channels, `/usage cost` sends one report. It allows up
+to ten seconds in total for pending usage records to be counted. Other chat input
+can proceed during the wait. If counting is still in progress, the report shows
+the available totals with an incomplete-data warning. Run the command again later
+for a new report. The **Session** total is marked **stale** when it uses an older count.
 Without a cached total, it shows **Session n/a**. The CLI
 `openclaw gateway usage-cost` also reports the recorded cache state before its
 totals.
 
-The Control UI **Usage** page checks incomplete provider usage again after 5, 10, and 20 seconds.
+The Control UI checks incomplete provider usage again after 5, 10, and 20 seconds.
 Session usage refreshes as its background projection publishes progress. Until a
 cold cache has any usage data, the page shows a loading placeholder instead of
 zero totals. Session rows without a usage summary show **—**, not zero; measured

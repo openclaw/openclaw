@@ -1,33 +1,22 @@
 import path from "node:path";
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import {
-  buildTranscriptReplyTextFromInputs,
-  selectChatSendFinalReplyInputs,
-} from "../../gateway/server-methods/chat-send-command-replies.js";
-import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import type {
   loadCostUsageSummary,
-  loadCostUsageSummaryFromCache,
+  loadSessionCostSummary,
   CostUsageTotals,
-  SessionCostSummary,
 } from "../../infra/session-cost-usage.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
-import type { ReplyPayload } from "../reply-payload.js";
-import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import { handleFastCommand, handleUsageCommand } from "./commands-session.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 
 const resolveSessionAgentIdMock = vi.hoisted(() => vi.fn(() => "main"));
-const loadSessionCostSummaryMock = vi.hoisted(() =>
-  vi.fn<() => Promise<SessionCostSummary | null>>(),
-);
-const loadSingleCostMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummary>());
-const loadCachedCostMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummaryFromCache>());
+const loadSessionCostSummaryMock = vi.hoisted(() => vi.fn<typeof loadSessionCostSummary>());
+const loadCostUsageSummaryMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummary>());
 type FastModeStateMockResult = {
   mode: boolean | "auto" | undefined;
   enabled: boolean;
@@ -46,11 +35,9 @@ vi.mock("../../agents/agent-scope.js", async () => {
   };
 });
 
-vi.mock(import("../../infra/session-cost-usage.js"), async (importOriginal) => ({
-  ...(await importOriginal()),
+vi.mock("../../infra/session-cost-usage.js", () => ({
   loadSessionCostSummary: loadSessionCostSummaryMock,
-  loadCostUsageSummary: loadSingleCostMock,
-  loadCostUsageSummaryFromCache: loadCachedCostMock,
+  loadCostUsageSummary: loadCostUsageSummaryMock,
 }));
 
 vi.mock("../../agents/fast-mode.js", async () => {
@@ -105,7 +92,21 @@ function setTarget(params: HandleCommandsParams, target: SessionEntry) {
 }
 
 function buildCostTotals(overrides: Partial<CostUsageTotals> = {}): CostUsageTotals {
-  return { ...createEmptyCostUsageTotals(), ...overrides };
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    totalCost: 0,
+    inputCost: 0,
+    outputCost: 0,
+    cacheReadCost: 0,
+    cacheWriteCost: 0,
+    missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
+    ...overrides,
+  };
 }
 
 function expectArgs(mock: { mock: { calls: unknown[][] } }, expected: object) {
@@ -114,141 +115,53 @@ function expectArgs(mock: { mock: { calls: unknown[][] } }, expected: object) {
 }
 
 describe("handleUsageCommand", () => {
-  const report = { updatedAt: 0, days: 30, daily: [] };
-  const initial = {
-    ...report,
-    totals: buildCostTotals({ totalCost: 1 }),
-    cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 } as const,
-  };
-  const progress = { ...initial, totals: buildCostTotals({ totalCost: 3 }) };
-  const complete = {
-    ...progress,
-    cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0, staleFiles: 0 } as const,
-  };
-  const archiveGap = {
-    ...progress,
-    cacheStatus: {
-      status: "partial",
-      cachedFiles: 2,
-      pendingFiles: 1,
-      staleFiles: 0,
-      partial: { reason: "aggregate-boundary", message: "Archived detail unavailable" },
-    } as const,
-  };
-
   beforeEach(() => {
     vi.clearAllMocks();
     resolveSessionAgentIdMock.mockReturnValue("target");
     loadSessionCostSummaryMock.mockResolvedValue(
       buildCostTotals({ totalCost: 1.23, totalTokens: 100 }),
     );
-    loadSingleCostMock.mockResolvedValue({
-      ...report,
+    loadCostUsageSummaryMock.mockResolvedValue({
+      updatedAt: 0,
+      days: 30,
+      daily: [],
       totals: buildCostTotals({ totalCost: 4.56 }),
     });
-    loadCachedCostMock.mockReset().mockResolvedValue(initial);
   });
 
-  it.each(["no callback", "cancelled block"] as const)(
-    "refreshes the selected agent before its only cost reply (%s)",
-    async (delivery) => {
-      const onBlockReply =
-        delivery === "cancelled block"
-          ? () => setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }))
-          : undefined;
-      const result = await handleUsageCommand(
-        buildUsageParams(undefined, { opts: { onBlockReply } }),
-        true,
-      );
+  it("adopts the cost lookup before waiting and sends one final reply on a shared deadline", async () => {
+    const onAdopted = vi.fn(async () => {});
+    const onBlockReply = vi.fn();
+    const opts = { onBlockReply, turnAdoptionLifecycle: { onAdopted } };
+    const result = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
 
-      expect(result?.shouldContinue).toBe(false);
-      expectArgs(loadSessionCostSummaryMock, {
-        agentId: "target",
-        sessionId: "session-1",
-      });
-      expect(result?.reply?.text).toContain("Last 30d $4.56");
-      expect(loadSingleCostMock).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: "target" }),
-      );
-    },
-  );
+    expect(onAdopted).toHaveBeenCalledBefore(loadCostUsageSummaryMock);
+    expect(onBlockReply).not.toHaveBeenCalled();
+    const deadline = loadCostUsageSummaryMock.mock.calls[0]?.[0].publicationDeadline;
+    expect(deadline).toEqual(expect.any(Number));
+    expect(loadSessionCostSummaryMock.mock.calls[0]?.[0].publicationDeadline).toBe(deadline);
 
-  it("lets cost lookups release reply order while footer changes keep their place", () => {
-    const canRunAlongside = (body: string) =>
-      isActiveRunSafeCommandTurn({
-        cfg: {},
-        commandTurn: createCommandTurnContext("text", { authorized: true, body }),
-      });
-    expect(canRunAlongside("/usage cost")).toBe(true);
-    expect(canRunAlongside("/usage full")).toBe(false);
+    expect(result?.shouldContinue).toBe(false);
+    expectArgs(loadSessionCostSummaryMock, {
+      agentId: "target",
+      sessionId: "session-1",
+    });
+    expect(loadCostUsageSummaryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "target" }),
+    );
   });
 
-  it("returns a final partial total when archived detail is unavailable", async () => {
-    loadCachedCostMock.mockResolvedValueOnce(archiveGap);
-    const opts = { onBlockReply: () => assert.fail("Unexpected provisional reply") };
-    const answer = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
-    expect(answer?.reply?.text).toContain("Last 30d $3.00");
-  });
-
-  it.each([
-    { outcome: "fresh", reads: [complete], finalStatus: "fresh" },
-    { outcome: "recovered", reads: [null, complete], finalStatus: "fresh" },
-    { outcome: "remaining archive gap", reads: [archiveGap], finalStatus: "partial" },
-    { outcome: "failure after progress", reads: [progress, null], finalStatus: "refreshing" },
-    { outcome: "failed", reads: [null, null], finalStatus: null },
-    { outcome: "unchanged", reads: [initial, initial], finalStatus: null },
-  ])(
-    "shows partial costs while the refresh runs and handles a $outcome reread",
-    async ({ reads, finalStatus }) => {
-      vi.useFakeTimers();
-      try {
-        loadCachedCostMock.mockResolvedValueOnce(initial);
-        for (const read of reads) {
-          if (read) {
-            loadCachedCostMock.mockResolvedValueOnce(read);
-          } else {
-            loadCachedCostMock.mockRejectedValueOnce(new Error("refresh unavailable"));
-          }
-        }
-        const onBlockReply = vi.fn<(payload: ReplyPayload) => void>();
-        const answer = handleUsageCommand(
-          buildUsageParams(undefined, { opts: { onBlockReply } }),
-          true,
-        );
-        await vi.waitFor(() =>
-          expect(onBlockReply).toHaveBeenCalledWith(
-            expect.objectContaining({ text: expect.stringContaining("Last 30d $1.00") }),
-          ),
-        );
-        await vi.runAllTimersAsync();
-        const correction = (await answer)?.reply;
-        expect(loadCachedCostMock).toHaveBeenCalledTimes(1 + reads.length);
-        if (finalStatus) {
-          const partial = onBlockReply.mock.lastCall?.[0];
-          assert(partial?.text && correction?.text, "The reread must return the published total");
-          const savedText = (final: ReplyPayload) =>
-            buildTranscriptReplyTextFromInputs(
-              selectChatSendFinalReplyInputs({
-                deliveredReplies: [
-                  { kind: "block", input: { kind: "raw", payload: partial } },
-                  { kind: "final", input: { kind: "raw", payload: final } },
-                ],
-                foldCommandBlocks: true,
-                suppressReplies: false,
-              }),
-            );
-          expect(correction.text).toContain("Last 30d $3.00");
-          if (finalStatus !== "fresh") {
-            expect(correction.text).toContain(`Usage totals may be incomplete (${finalStatus})`);
-          }
-          expect(savedText(correction)).toBe(correction.text);
-          expect(savedText({ text: correction.text })).toContain(partial.text);
-        } else {
-          expect(correction).toBeUndefined();
-        }
-      } finally {
-        vi.useRealTimers();
-      }
+  it.each(["native", "text"] as const)(
+    "bypasses reply order only for an authorized cost lookup (%s)",
+    (source) => {
+      const canPass = (body: string, authorized = true) =>
+        isActiveRunSafeCommandTurn({
+          cfg: {},
+          commandTurn: createCommandTurnContext(source, { commandName: "usage", body, authorized }),
+        });
+      expect(canPass("/usage cost")).toBe(true);
+      expect(canPass("/usage full")).toBe(false);
+      expect(canPass("/usage cost", false)).toBe(false);
     },
   );
 
