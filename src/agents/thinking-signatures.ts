@@ -96,7 +96,36 @@ export function isAssistantMessageWithContent(message: AgentMessage): message is
   );
 }
 
-function stripThinkingSignaturesFromMessage(message: AssistantMessage): AssistantMessage {
+export function isReplayableInteractionsThought(message: AgentMessage, block: unknown): boolean {
+  if (message.role !== "assistant" || message.api !== "google-interactions") {
+    return false;
+  }
+  const record = asOptionalObjectRecord(block);
+  return (
+    record?.type === "thinking" &&
+    typeof record.thinkingSignature === "string" &&
+    !record.thinkingSignature.startsWith("msg_") &&
+    isBase64Signature(record.thinkingSignature)
+  );
+}
+
+function stripThinkingSignaturesFromMessage(
+  message: AssistantMessage,
+  preserveSignedThinking: boolean,
+): AssistantMessage {
+  if (preserveSignedThinking) {
+    const content = message.content.filter(
+      (block) => !isThinkingLikeBlock(block) || isReplayableInteractionsThought(message, block),
+    );
+    return content.length === message.content.length
+      ? message
+      : {
+          ...message,
+          content: content.length
+            ? content
+            : [{ type: "text", text: "[assistant reasoning omitted]" }],
+        };
+  }
   let changed = false;
   const content = Array.from(message.content, (block) => {
     if (!isThinkingLikeBlock(block)) {
@@ -123,7 +152,8 @@ function stripThinkingSignaturesFromMessage(message: AssistantMessage): Assistan
 
 /**
  * Strip signatures from assistant messages generated before the latest compaction.
- * Their signatures are bound to the replaced prompt prefix and cannot be replayed.
+ * Prefix-bound signatures cannot be replayed. Interactions can opt into retaining
+ * its signed thought steps, which must precede the corresponding calls.
  */
 export function stripStaleThinkingSignatures<T>(
   messages: T[],
@@ -166,13 +196,14 @@ export function stripStaleThinkingSignatures<T>(
 
 export function stripStaleThinkingSignaturesForCompactionReplay(
   messages: AgentMessage[],
+  preserveSignedThinking = false,
 ): AgentMessage[] {
   return stripStaleThinkingSignatures(messages, {
     role: (message) => message.role,
     timestamp: (message) => parseDateFirstTimestampMs(message.timestamp),
     strip: (message) =>
       isAssistantMessageWithContent(message)
-        ? stripThinkingSignaturesFromMessage(message)
+        ? stripThinkingSignaturesFromMessage(message, preserveSignedThinking)
         : message,
   });
 }

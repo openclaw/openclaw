@@ -111,6 +111,55 @@ async function replay(messages: AgentMessage[], config = options(), route = cont
 }
 
 describe("exact detached compaction replay", () => {
+  it("matches materialized retained Interactions thoughts without copying signatures", async () => {
+    const config = options();
+    config.policy.preserveSignedThinkingBeforeCompaction = true;
+    config.policy.validateAnthropicTurns = false;
+    const signed = {
+      type: "thinking" as const,
+      thinking: "retained".repeat(30),
+      thinkingSignature: "AQ+/Ag==",
+    };
+    const messages: AgentMessage[] = [
+      { role: "compactionSummary", summary: "old", tokensBefore: 100, timestamp: 10 },
+      user("read"),
+      {
+        ...assistant(
+          [
+            signed,
+            { ...signed, thinkingSignature: "invalid!" },
+            { type: "thinking", thinking: "unsigned" },
+            call(),
+          ],
+          "toolUse",
+        ),
+        api: "google-interactions",
+        provider: "google",
+      },
+      result(),
+      assistant([signed, text("foreign")]),
+    ];
+    const actual = await replay(messages, config);
+    const expected = await prepareCompactionReplay([], config, messages);
+    expect(actual.beforeHookMetrics).toEqual(expected.beforeHookMetrics);
+    expect(JSON.stringify(actual.facts)).not.toContain(signed.thinkingSignature);
+    const clean = await replay(
+      [
+        messages[0]!,
+        messages[1]!,
+        {
+          ...assistant([signed, call()], "toolUse"),
+          api: "google-interactions",
+          provider: "google",
+        },
+        result(),
+        assistant([text("foreign")]),
+      ],
+      config,
+    );
+    expect(actual.beforeHookMetrics).toEqual(clean.beforeHookMetrics);
+    expect(actual.beforeHookMetrics.tokenCountOriginal).toBeGreaterThan(50);
+  });
   it("does not fingerprint tool payloads for user deduplication or assistant mirrors", () => {
     const duplicate = vi.spyOn(textFacts, "collectReplayTextFingerprint");
     const mirror = vi.spyOn(textFacts, "replayComparisonFingerprint");

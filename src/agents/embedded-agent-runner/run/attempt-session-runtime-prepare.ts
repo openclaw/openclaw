@@ -390,6 +390,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         "attempt.actor",
         () =>
           prepareEmbeddedAttemptAgentSession({
+            preserveSignedThinkingBeforeCompaction:
+              transcriptPolicy.preserveSignedThinkingBeforeCompaction,
             ...sessionPreparation,
             ...(input.activeContextEngine
               ? { activeContextEngineInfo: input.activeContextEngine.info }
@@ -442,6 +444,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           abortSignal: runAbortSignal,
           activeSession,
           appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
+          preserveSignedThinkingBeforeCompaction:
+            transcriptPolicy.preserveSignedThinkingBeforeCompaction,
           inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
           attempt,
           ...preparedSessionManager.userMessageBoundary,

@@ -134,6 +134,7 @@ type TestSessionOptions = Partial<
     | "customTools"
     | "contextOverflowRecoveryOwner"
     | "resolveCompactionThinkingLevel"
+    | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
   >
 > & { extension?: Parameters<typeof createResourceLoader>[0] };

@@ -12,6 +12,7 @@ export type TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: boolean;
   repairToolUseResultPairing: boolean;
   preserveSignatures: boolean;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   appendOnlyRuntimeContext?: boolean;
   /**
    * The route accepts mid-conversation system messages. Every session pins its system prompt

@@ -166,6 +166,7 @@ export async function runEmbeddedAttemptSettledPhase(
       if (input.getRepairedRejectedProviderReplay() && !rewoundBeforeAgentFinalizeRevision) {
         activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
           sessionManager.buildSessionContext().messages,
+          { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
         );
       }
       const settleTerminal = readTerminal();
@@ -214,6 +215,7 @@ export async function runEmbeddedAttemptSettledPhase(
           // in-memory messages. Later work always sees the rewound branch.
           activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
             sessionManager.buildSessionContext().messages,
+            { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
           );
         });
       }

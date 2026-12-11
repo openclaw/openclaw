@@ -506,21 +506,31 @@ export async function prepareExactCompactionReplay<S>(
         return images;
       },
       preserveLatestThinking: () => false,
-      staleSignatures: (rows) =>
+      staleSignatures: (rows, preserveSignedThinking) =>
         stripStaleThinkingSignatures(rows, {
           role: (message) => message.role,
           timestamp: (message) => message.parsedTimestamp,
-          strip: (message) =>
-            message.content
-              ? withContent(
-                  message,
-                  message.content.map((block) =>
-                    block.tool.thinking
-                      ? { ...block, thinkingSignature: false, staleOpenAIReasoning: false }
-                      : block,
-                  ),
-                )
-              : message,
+          strip: (message) => {
+            if (!message.content) {
+              return message;
+            }
+            if (preserveSignedThinking) {
+              const content = message.content.filter(
+                (block) => !block.tool.thinking || block.interactionsThought,
+              );
+              return content.length === message.content.length
+                ? message
+                : thinking.replace(message, content, "[assistant reasoning omitted]");
+            }
+            return withContent(
+              message,
+              message.content.map((block) =>
+                block.tool.thinking
+                  ? { ...block, thinkingSignature: false, staleOpenAIReasoning: false }
+                  : block,
+              ),
+            );
+          },
         }),
       invalidSignatures: (rows, preserveLatest) =>
         transformThinkingReplay(rows, thinking, "invalid-signatures", preserveLatest),

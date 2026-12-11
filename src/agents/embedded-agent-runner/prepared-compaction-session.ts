@@ -434,6 +434,7 @@ export async function prepareEmbeddedCompactionSession(
         target,
         {
           kind: "finalize",
+          preserveSignedThinkingBeforeCompaction: policy.preserveSignedThinkingBeforeCompaction,
           reportingBudget: accounting?.requestBudget,
           version,
           retainedSequences: plan.retainedSequences,

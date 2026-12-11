@@ -93,6 +93,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   sessionAgentId: string;
   transcriptLifecycle: EmbeddedAttemptTranscriptLifecycle;
   sessionManager: ReturnType<typeof guardSessionManager>;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   prepareInitialUserTurnReplay?: InitialUserTurnReplayPreparation;
   prepareSystemPromptUpdate?: SystemPromptUpdatePreparation;
 }) {
@@ -149,6 +150,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   const { allCustomTools, sessionToolAllowlist, ...clientToolRuntime } = preparedClientTools;
 
   const { session: activeSession } = await createAgentSession({
+    preserveSignedThinkingBeforeCompaction: input.preserveSignedThinkingBeforeCompaction,
     systemPrompt: input.initialSystemPrompt.trim(),
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
@@ -384,6 +386,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     // window where metadata can evict previously sent provider input.
     const repairedMessages = sanitizeCompactionReplayMessages(
       (await sessionManager[sessionManagerReadInitialContext]()).messages,
+      { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     // A preserved orphan is the final message in this canonical context. Keep
     // it durable, but omit it from this provider call because prompt assembly includes it.

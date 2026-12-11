@@ -61,6 +61,7 @@ export async function handleEmbeddedAttemptMidTurnPrecheck(input: {
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   prePromptMessageCount: number;
   replaceSessionMessages: (messages: AgentMessage[]) => void;
+  preserveSignedThinkingBeforeCompaction?: boolean;
 }): Promise<{
   preflightRecovery: NonNullable<EmbeddedRunAttemptResult["preflightRecovery"]>;
   promptError?: Error;
@@ -105,7 +106,9 @@ export async function handleEmbeddedAttemptMidTurnPrecheck(input: {
     });
     if (truncationResult.truncated) {
       input.replaceSessionMessages(
-        sanitizeCompactionReplayMessages(input.sessionManager.buildSessionContext().messages),
+        sanitizeCompactionReplayMessages(input.sessionManager.buildSessionContext().messages, {
+          preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction,
+        }),
       );
       const { truncatedCount } = truncationResult;
       logMidTurnPrecheck(request.route, `handled=true truncatedCount=${truncatedCount}`);

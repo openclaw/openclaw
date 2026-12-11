@@ -107,7 +107,9 @@ export async function readPreparedSessionCompaction(
         "The finalized compaction exceeds the foreground request budget. Reduce the request or select a larger context window.",
       );
     }
-    const messages = sanitizeCompactionReplayMessages(replacement);
+    const messages = sanitizeCompactionReplayMessages(replacement, {
+      preserveSignedThinking: operation.preserveSignedThinkingBeforeCompaction,
+    });
     const tokensAfter = budget
       ? estimateCompactedRequestTokens(messages, { ...budget, pendingTokens: 0 })
       : estimateContextTokens(messages).tokens;

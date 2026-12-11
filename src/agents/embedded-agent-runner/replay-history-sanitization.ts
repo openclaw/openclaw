@@ -545,7 +545,7 @@ export type ReplaySanitizationAdapter<T> = {
   normalize(messages: T[]): T[] | Promise<T[]>;
   images(messages: T[]): Promise<T[]>;
   preserveLatestThinking(messages: T[]): boolean;
-  staleSignatures(messages: T[]): T[];
+  staleSignatures(messages: T[], preserveSignedThinking?: boolean): T[];
   invalidSignatures(messages: T[], preserveLatest: boolean): T[];
   reasoning(messages: T[]): T[];
   thinking(messages: T[]): T[];
@@ -570,8 +570,15 @@ export async function sanitizeGenericReplayWithAdapter<T>(
   let messages = await adapter.images(await adapter.normalize(params.messages));
   const preserveLatest =
     params.preserveLatestAssistantThinking ?? adapter.preserveLatestThinking(messages);
-  if (params.signedThinkingProvider || params.policy.preserveSignatures) {
-    messages = adapter.invalidSignatures(adapter.staleSignatures(messages), preserveLatest);
+  const validateSignatures = params.signedThinkingProvider || params.policy.preserveSignatures;
+  if (validateSignatures || params.policy.preserveSignedThinkingBeforeCompaction) {
+    messages = adapter.staleSignatures(
+      messages,
+      params.policy.preserveSignedThinkingBeforeCompaction,
+    );
+  }
+  if (validateSignatures) {
+    messages = adapter.invalidSignatures(messages, preserveLatest);
   }
   if (params.policy.dropReasoningFromHistory) {
     messages = adapter.reasoning(messages);

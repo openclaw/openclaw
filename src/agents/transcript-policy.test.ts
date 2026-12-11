@@ -75,6 +75,20 @@ vi.mock("../plugins/provider-hook-runtime.js", async () => {
 });
 
 describe("resolveTranscriptPolicy", () => {
+  it.each([
+    ["custom", "google-interactions", true],
+    ["custom", "google-generative-ai", false],
+    ["custom", "openai-completions", false],
+    ["ollama", "google-interactions", false],
+    ["anthropic", "anthropic-messages", false],
+  ] as const)(
+    "selects retained signed thinking for %s/%s only under Gemini replay policy",
+    (provider, modelApi, expected) => {
+      expect(resolve(provider, "fixture", modelApi).preserveSignedThinkingBeforeCompaction).toBe(
+        expected,
+      );
+    },
+  );
   function resolve(
     provider: string,
     modelId: string,

@@ -296,6 +296,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       try {
         if (sessionManager && resourceLoader) {
           ({ session } = await createAgentSession({
+            preserveSignedThinkingBeforeCompaction:
+              transcriptPolicy.preserveSignedThinkingBeforeCompaction,
             cleanupProviderSessionResourcesOnDispose: false,
             systemPrompt: systemPromptText,
             cwd: effectiveCwd,

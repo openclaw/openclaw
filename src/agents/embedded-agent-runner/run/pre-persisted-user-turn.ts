@@ -565,7 +565,10 @@ const compactedTurnReplayKeyPrefix = (turnKey: string) => `${turnKey}:replay:`;
  * Submission replays the copy in place through {@link resolveCurrentUserTurnContextKey}.
  */
 export async function persistCompactedCurrentUserTurnReplay(params: {
-  activeSession: { agent: { state: { messages: AgentMessage[] } } };
+  activeSession: {
+    preserveSignedThinkingBeforeCompaction?: boolean;
+    agent: { state: { messages: AgentMessage[] } };
+  };
   sessionManager: Pick<SessionManager, "appendMessageAsync" | "buildSessionContext" | "getBranch">;
   currentUserTurnMessage: PersistedUserTurnMessage | undefined;
 }): Promise<void> {
@@ -592,6 +595,7 @@ export async function persistCompactedCurrentUserTurnReplay(params: {
   await sessionManager.appendMessageAsync(replayed);
   activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
     sessionManager.buildSessionContext().messages,
+    { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
   );
 }
 

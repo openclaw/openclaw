@@ -62,6 +62,7 @@ const log = createSubsystemLogger("agents/session");
 export abstract class AgentSessionBase {
   readonly agent: Agent;
   readonly sessionManager: SessionManager;
+  readonly preserveSignedThinkingBeforeCompaction: boolean;
   readonly settingsManager: SettingsManager;
 
   protected unsubscribeAgent?: () => void;
@@ -117,6 +118,8 @@ export abstract class AgentSessionBase {
     this.agent = config.agent;
     this.baseSystemPrompt = config.systemPrompt;
     this.sessionManager = config.sessionManager;
+    this.preserveSignedThinkingBeforeCompaction =
+      config.preserveSignedThinkingBeforeCompaction ?? false;
     this.settingsManager = config.settingsManager;
     this.sessionResourceLoader = config.resourceLoader;
     this.customTools = config.customTools ?? [];

@@ -36,6 +36,7 @@ import { prepareAssistantReplayImageContent } from "../embedded-agent-helpers/im
 import { hasOpenAIReasoningSignature } from "../embedded-agent-helpers/openai.js";
 import { annotateCrossSessionMessages } from "../replay-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
+import { isReplayableInteractionsThought } from "../thinking-signatures.js";
 import {
   collectReplayToolBlockFacts,
   collectReplayToolResultFacts,
@@ -75,6 +76,7 @@ export type ReplayBlockFact<S> = {
   result: ReplayToolResultFacts;
   resultName?: string;
   thinkingSignature: boolean;
+  interactionsThought?: boolean;
   imageThinkingSignature: boolean;
   imageKeep: boolean;
   imageChanged: boolean;
@@ -230,6 +232,9 @@ function collectBlock<S>(
     result: record ? collectReplayToolResultFacts(record) : { ids: {} },
     resultName: normalizeOptionalString(record?.toolName) ?? normalizeOptionalString(record?.name),
     thinkingSignature: signature(value),
+    ...(type === "thinking" && isReplayableInteractionsThought(message, value)
+      ? { interactionsThought: true }
+      : {}),
     imageThinkingSignature: signature(prepared),
     imageKeep: (preparedContent?.length ?? 0) > 0,
     imageChanged: prepared !== value,

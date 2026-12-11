@@ -171,5 +171,11 @@ export function resolveTranscriptPolicy(params: {
     policy.inHistorySystemUpdates = context.inHistorySystemUpdates;
     policy.appendOnlyRuntimeContext ||= context.inHistorySystemUpdates;
   }
+  // Interactions replays signed thought steps before calls, even across a replaced prefix.
+  // Use the provider's existing Gemini policy, not the signed-prefix rules of other APIs.
+  policy.preserveSignedThinkingBeforeCompaction =
+    params.modelApi === "google-interactions" &&
+    policy.validateGeminiTurns &&
+    policy.sanitizeThoughtSignatures?.allowBase64Only === true;
   return policy;
 }

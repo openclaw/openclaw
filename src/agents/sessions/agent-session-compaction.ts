@@ -441,6 +441,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       assertContextReplacementActive?.();
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
+        { preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction },
       );
       const tokensAfter = requestBudget
         ? estimateCompactedRequestTokens(replacementMessages, {
@@ -477,7 +478,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const previousAssistant = !isManual
         ? this.agent.state.messages.findLast((message) => message.role === "assistant")
         : undefined;
-      this.agent.state.messages = sanitizeCompactionReplayMessages(sessionContext.messages);
+      this.agent.state.messages = sanitizeCompactionReplayMessages(sessionContext.messages, {
+        preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction,
+      });
       onContextReplaced?.(
         tokensAfter,
         completedCompaction.tokensBefore,

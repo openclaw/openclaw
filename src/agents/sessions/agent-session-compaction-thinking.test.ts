@@ -3,7 +3,9 @@ import { expect, it } from "vitest";
 import type { Model } from "../../llm/types.js";
 import { wrapStreamFnWithProviderPromptState } from "../embedded-agent-runner/provider-prompt-state.js";
 import { createAttemptCompactionThinkingResolver } from "../embedded-agent-runner/run/attempt-compaction-thinking.js";
+import { persistCompactedCurrentUserTurnReplay } from "../embedded-agent-runner/run/pre-persisted-user-turn.js";
 import { textStream } from "./agent-session-boundary.test-support.js";
+import { agentSessionAutomaticCompaction } from "./agent-session-compaction.js";
 import {
   createAssistant,
   createTestSession,
@@ -108,3 +110,76 @@ it.each([
   const candidate: Model = { ...testModel, ...model, api: "anthropic-messages", reasoning: true };
   expect(resolver("adaptive")(candidate, "low")).toBe("high");
 });
+
+it.each([true, false, undefined])(
+  "applies signed thinking retention %s on session restore and compaction",
+  async (preserveSignedThinkingBeforeCompaction) => {
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Summarize this.",
+      timestamp: 1,
+    });
+    await sessionManager.appendMessageAsync({
+      ...createAssistant(testModel, "Old answer"),
+      timestamp: 2,
+    });
+    const retained = await sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Keep this turn.",
+      timestamp: 3,
+    });
+    if (!retained) {
+      throw new Error("Expected retained turn");
+    }
+    const answer = createAssistant(testModel, "Retained answer");
+    const signed = { type: "thinking", thinking: "", thinkingSignature: "AQ+/Ag==" } as const;
+    await sessionManager.appendMessageAsync({
+      ...answer,
+      api: "google-interactions",
+      provider: "google",
+      content: [signed, { type: "thinking", thinking: "unsigned" }, ...answer.content],
+      timestamp: 4,
+    });
+    streamMocks.streamSimple.mockImplementation((model) =>
+      textStream(model, "Summary", "stop", 30),
+    );
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+    const { session } = await createTestSession({
+      sessionManager,
+      settingsManager,
+      preserveSignedThinkingBeforeCompaction,
+    });
+    const outcome = await session[agentSessionAutomaticCompaction]();
+    expect(outcome.status).toBe("completed");
+    const expected = preserveSignedThinkingBeforeCompaction
+      ? [signed, ...answer.content]
+      : [
+          { type: "thinking", thinking: "" },
+          { type: "thinking", thinking: "unsigned" },
+          ...answer.content,
+        ];
+    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", content: expected });
+    const { session: restored } = await createTestSession({
+      sessionManager,
+      settingsManager,
+      preserveSignedThinkingBeforeCompaction,
+    });
+    expect(restored.messages.at(-1)).toMatchObject({ role: "assistant", content: expected });
+    await persistCompactedCurrentUserTurnReplay({
+      activeSession: restored,
+      sessionManager,
+      currentUserTurnMessage: {
+        role: "user",
+        content: "Retry",
+        timestamp: 5,
+        idempotencyKey: "retry:user",
+      },
+    });
+    expect(restored.messages.at(-1)).toMatchObject({ role: "user", content: "Retry" });
+    expect(restored.messages.at(-2)).toMatchObject({ role: "assistant", content: expected });
+  },
+);

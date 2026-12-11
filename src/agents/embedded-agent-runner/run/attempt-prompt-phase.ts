@@ -160,6 +160,7 @@ export async function runEmbeddedAttemptPromptPhase(
   };
   const handleMidTurnPrecheckRequest = async (request: MidTurnPrecheckRequest) => {
     const outcome = await handleEmbeddedAttemptMidTurnPrecheck({
+      preserveSignedThinkingBeforeCompaction: activeSession.preserveSignedThinkingBeforeCompaction,
       attempt,
       request,
       sessionAgentId,
@@ -295,6 +296,7 @@ export async function runEmbeddedAttemptPromptPhase(
             );
             activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
               sessionManager.buildSessionContext().messages,
+              { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
             );
           } catch (err) {
             log.warn(

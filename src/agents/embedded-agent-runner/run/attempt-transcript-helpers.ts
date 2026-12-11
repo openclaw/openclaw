@@ -87,7 +87,10 @@ export async function removeTrailingMidTurnPrecheckAssistantError(params: {
 }
 
 export async function normalizeCompactionRecoveryTranscriptTail(params: {
-  activeSession: { agent: { state: { messages: AgentMessage[] } } };
+  activeSession: {
+    agent: { state: { messages: AgentMessage[] } };
+    preserveSignedThinkingBeforeCompaction?: boolean;
+  };
   sessionManager: AttemptSessionManager;
 }): Promise<number> {
   const messages = params.activeSession.agent.state.messages;
@@ -101,7 +104,9 @@ export async function normalizeCompactionRecoveryTranscriptTail(params: {
   );
   params.activeSession.agent.state.messages =
     removedEntries > 0
-      ? sanitizeCompactionReplayMessages(params.sessionManager.buildSessionContext().messages)
+      ? sanitizeCompactionReplayMessages(params.sessionManager.buildSessionContext().messages, {
+          preserveSignedThinking: params.activeSession.preserveSignedThinkingBeforeCompaction,
+        })
       : continuableMessages.length === messages.length
         ? messages
         : continuableMessages;

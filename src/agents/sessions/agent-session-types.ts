@@ -77,6 +77,7 @@ export interface AgentSessionConfig {
   /** Exact system prompt prepared by the runtime owner. */
   systemPrompt: string;
   sessionManager: SessionManager;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   settingsManager: SettingsManager;
   cwd: string;
   resourceLoader: ResourceLoader;

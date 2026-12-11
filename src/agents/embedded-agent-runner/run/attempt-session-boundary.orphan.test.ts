@@ -596,7 +596,20 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         idempotencyKey: "current-run:user",
         timestamp: differentLeaf ? 2 : 1,
       };
-      const repairedMessages: AgentMessage[] = [currentUser];
+      const repairedMessages: AgentMessage[] = [
+        { role: "compactionSummary", summary: "earlier", tokensBefore: 100, timestamp: 10 },
+        makeAssistantMessageFixture({
+          api: "google-interactions",
+          provider: "google",
+          stopReason: "stop",
+          timestamp: 1,
+          content: [
+            { type: "thinking", thinking: "", thinkingSignature: "AQ+/Ag==" },
+            { type: "text", text: "answer" },
+          ],
+        }),
+        currentUser,
+      ];
       const { activeSession } = createActiveSession(differentLeaf ? [] : [currentUser]);
       const branchAsync = vi.fn(async () => undefined);
       const resetLeafAsync = vi.fn(async () => undefined);
@@ -633,6 +646,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
       >;
       const boundary = await prepareEmbeddedAttemptSessionBoundary({
         activeSession,
+        preserveSignedThinkingBeforeCompaction: true,
         attempt: {
           sessionId: "session-boundary",
           onUserMessagePersistenceInvalidated,

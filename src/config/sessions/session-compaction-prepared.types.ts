@@ -55,6 +55,7 @@ export type SessionPreparedCompactionInput = Omit<
       }
     | {
         kind: "finalize";
+        preserveSignedThinkingBeforeCompaction?: boolean;
         reportingBudget?: PreparedCompactionPlan["requestBudget"];
         version: SessionTranscriptContextVersion;
         retainedSequences: number[];

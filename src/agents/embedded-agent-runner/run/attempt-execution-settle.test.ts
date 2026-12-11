@@ -30,6 +30,7 @@ import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { isRecordedModelFallbackStop } from "../../model-fallback-stop.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 
 const mocks = vi.hoisted(() => ({
   clearActiveEmbeddedRun: vi.fn(),
@@ -157,6 +158,32 @@ function expectNoteEntry(manager: SessionManager) {
 }
 
 describe("runEmbeddedAttemptSettledPhase", () => {
+  it("retains an Interactions signature while rebuilding a repaired provider replay", async () => {
+    const fixture = createFixture(mocks);
+    const runtime = fixture.input.prepared.sessionRuntime;
+    const session = runtime.agentSession.activeSession;
+    Object.assign(session, { preserveSignedThinkingBeforeCompaction: true });
+    const messages: AgentMessage[] = [
+      { role: "compactionSummary", summary: "earlier", tokensBefore: 100, timestamp: 10 },
+      makeAssistantMessageFixture({
+        api: "google-interactions",
+        provider: "google",
+        stopReason: "stop",
+        timestamp: 1,
+        content: [
+          { type: "thinking", thinking: "", thinkingSignature: "AQ+/Ag==" },
+          { type: "text", text: "answer" },
+        ],
+      }),
+    ];
+    vi.spyOn(runtime.sessionManager, "buildSessionContext").mockReturnValue({
+      messages,
+      thinkingLevel: "off",
+      model: null,
+    });
+    await settle(fixture.input);
+    expect(session.agent.state.messages).toEqual(messages);
+  });
   it("runs prompt and finalization, cleans stream resources, then projects the result", async () => {
     const fixture = createFixture(mocks);
     // Cleanup must release the exact attachment registered for this attempt's stream.
