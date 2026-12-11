@@ -34,7 +34,13 @@ import { projectSource } from "../lib/reactive/projection.ts";
 import { sessionProgressCardsForGateway } from "../lib/session-progress-cards.ts";
 import { createSessionEventRefreshCoordinator } from "../lib/sessions/event-refresh-coordinator.ts";
 import { readSessionChangedEvent } from "../lib/sessions/reconcile.ts";
-import { uiSessionEventMatches, parseAgentSessionKey } from "../lib/sessions/session-key.ts";
+import {
+  uiSessionEventMatches,
+  parseAgentSessionKey,
+  scopedSessionArtifactKey,
+  resolveUiConversationIdentity,
+  resolveUiDefaultAgentId,
+} from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type {
   ChatHistoryResponse,
@@ -184,30 +190,33 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
   };
   const refreshes = createSessionEventRefreshCoordinator({ active: true, refresh });
   onSettled(() => {
-    const stop = scope.gateway.subscribeEvents((event) => {
-      if (event.event !== "sessions.changed" && event.event !== "session.message") {
-        return;
-      }
-      const changed = readSessionChangedEvent(event.payload);
-      if (event.event === "sessions.changed" && changed?.reason === "activity-summary") {
-        return;
-      }
-      if (
-        changed &&
-        current() &&
-        uiSessionEventMatches(
-          {
-            ...scope.gateway.snapshot,
-            sessionKey: scope.session.sessionKey,
-            assistantAgentId: scope.session.agentId ?? scope.gateway.snapshot.assistantAgentId,
-          },
-          changed.key,
-          changed.agentId,
-        )
-      ) {
-        refreshes.schedule();
-      }
-    });
+    const target = {
+      ...scope.gateway.snapshot,
+      sessionKey: scope.session.sessionKey,
+      assistantAgentId: scope.session.agentId ?? scope.gateway.snapshot.assistantAgentId,
+    };
+    const identity = resolveUiConversationIdentity(target, target.sessionKey);
+    const stop = scope.gateway.subscribeEvents(
+      (event) => {
+        if (event.event !== "sessions.changed" && event.event !== "session.message") {
+          return;
+        }
+        const changed = readSessionChangedEvent(event.payload);
+        if (event.event === "sessions.changed" && changed?.reason === "activity-summary") {
+          return;
+        }
+        if (changed && current() && uiSessionEventMatches(target, changed.key, changed.agentId)) {
+          refreshes.schedule();
+        }
+      },
+      {
+        catchUpRoster: () => refreshes.scheduleRetry(0),
+        rosterEvents: scopedSessionArtifactKey(
+          identity.sessionKey,
+          identity.agentId ?? resolveUiDefaultAgentId(target),
+        ),
+      },
+    );
     refreshes.scheduleRetry(0);
     return () => {
       alive = false;

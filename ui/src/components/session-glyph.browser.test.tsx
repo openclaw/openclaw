@@ -6,11 +6,11 @@ import "../test-helpers/load-styles.ts";
 import "../styles/sidebar-rail.css";
 import "../styles/sidebar-agent-roster.css";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
+import { TeamSessionSlots } from "./sidebar-agent-roster.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { SessionOwnerChip } from "./solid/session-owner-chip.tsx";
 import {
   SessionGlyph,
-  TeamSessionSlots,
   renderSessionLeadingState,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";

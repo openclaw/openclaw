@@ -8,6 +8,8 @@ import {
   normalizeAgentId,
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
+  scopedSessionArtifactKey,
+  resolveUiConversationIdentity,
 } from "./session-key.ts";
 import type { ObservedSessionList } from "./session-list-query.ts";
 import { createSessionRosterProjection } from "./session-roster-projection.ts";
@@ -20,6 +22,7 @@ import {
 } from "./session-run-terminal.ts";
 import type {
   SessionConnectionOwner,
+  SessionGateway,
   SessionConnectionScope,
   SessionRowTarget,
   SessionRowEventListener,
@@ -57,6 +60,8 @@ type RowProjection = (entry: { target: SessionRowTarget; row: GatewaySessionRow 
 export function createSessionRosterObservations(
   host: {
     connection: SessionConnectionOwner;
+    demandChanged: () => void;
+    snapshot: () => SessionGateway["snapshot"];
     observerError: () => string | null;
     readState: () => {
       result: SessionsListResult | null;
@@ -363,7 +368,26 @@ export function createSessionRosterObservations(
       ),
   });
   const readState = host.readState;
+  const watchKey = ({ target }: RegisteredRow) => {
+    const { sessionKey } = resolveUiConversationIdentity(
+      host.snapshot(),
+      target.key,
+      target.agentId,
+    );
+    return scopedSessionArtifactKey(sessionKey, target.agentId);
+  };
   const observations = {
+    eventSessionKeys: () => [...registeredRows].filter(isCurrent).map(watchKey),
+    catchUp(keys?: ReadonlySet<string>) {
+      const readers = [...registeredRows].filter(
+        (entry) => entry.onInvalidate && (!keys || keys.has(watchKey(entry))),
+      );
+      for (const entry of readers) {
+        if (isCurrent(entry)) {
+          entry.onInvalidate?.();
+        }
+      }
+    },
     descriptions,
     reset() {
       provenance.reset();
@@ -385,6 +409,7 @@ export function createSessionRosterObservations(
         snapshot: { row: null, sessionId: null, hasObserved: false, retired: false },
       };
       registeredRows.add(entry);
+      host.demandChanged();
       return {
         seed: (row: GatewaySessionRow) =>
           stageManagedResults(
@@ -406,7 +431,9 @@ export function createSessionRosterObservations(
           };
         },
         dispose: () => {
-          registeredRows.delete(entry);
+          if (registeredRows.delete(entry)) {
+            host.demandChanged();
+          }
           invalidatedRows.delete(entry);
         },
       };

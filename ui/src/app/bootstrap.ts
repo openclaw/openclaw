@@ -122,6 +122,7 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
+      retainRosterEvents: (key, catchUp): (() => void) => sessions.retainRosterEvents(key, catchUp),
       getModelCatalogTarget: (gatewayUrl) =>
         resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
       ...(!hasPendingGateway && startup.pendingBootstrapProfile

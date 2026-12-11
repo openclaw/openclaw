@@ -1,10 +1,12 @@
 import type { SessionCatalogPullRequestSummary } from "../../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
+import { SESSION_ROSTER_EVENT_DEMAND } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-selected-agent.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import type { SessionCreateOutcome } from "./create.ts";
 import { captureBootRoster } from "./session-boot-roster.ts";
@@ -186,9 +188,15 @@ export function createSessionCapability(
   };
 
   const sessionEventSubscription = createSessionEventSubscriptionOwner({
+    eventSessionKeys: (): string[] | undefined =>
+      isGatewayCapabilityAdvertised(gateway.snapshot, SESSION_ROSTER_EVENT_DEMAND)
+        ? roster.eventSessionKeys()
+        : undefined,
     isCurrent: connection.isCurrent,
+    invalidateRoster: () => roster.invalidateEventCoverage(),
+    catchUpKeyReaders: (keys) => roster.catchUpKeyReaders(keys),
     retryDelayMs: sessionRetryDelayMs,
-    onError: (scope, error) => {
+    onError: (scope, error, coverageRestored) => {
       if (!connection.isCurrent(scope)) {
         return;
       }
@@ -207,7 +215,7 @@ export function createSessionCapability(
         // Query and operation errors must not hide observer transitions from other views.
         notifySubscribers();
       }
-      if (previousError !== null && error === null) {
+      if ((coverageRestored || previousError !== null) && error === null) {
         // Observer outages do not replay events; every held query must close the gap.
         githubPublication.invalidate();
         void roster.refreshAutomatic({
@@ -224,6 +232,8 @@ export function createSessionCapability(
 
   const roster = createSessionRosterRefresh({
     initialRosterVisible: cacheOptions.initialRosterVisible,
+    demandChanged: sessionEventSubscription.synchronize,
+    presentationKey: () => presentationKey,
     background,
     connection,
     snapshot: () => gateway.snapshot,
@@ -489,6 +499,12 @@ export function createSessionCapability(
       return;
     }
     const hydrateConnection = hydratedClient !== next.client;
+    if (connectionChanged || hydrateConnection) {
+      const scope = connection.capture();
+      if (scope) {
+        sessionEventSubscription.start(scope);
+      }
+    }
     if (hydrateConnection || hydratedSelfUserId !== selfUserId) {
       const scope = connection.capture();
       if (!scope) {
@@ -501,9 +517,6 @@ export function createSessionCapability(
         roster.scheduleEvent();
         return;
       }
-      // Register events before delaying bulk metadata; its later read reconciles
-      // anything observed while the selected transcript was loading.
-      void sessionEventSubscription.ensure(scope);
       // A known scope can recover roster and history together, even when its client is replaced.
       void roster
         .bootstrap(
@@ -645,6 +658,7 @@ export function createSessionCapability(
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
     setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    retainRosterEvents: roster.retainRosterEvents,
     subscribeList: (scope, listener) => {
       if (!roster.isPrimaryList(scope)) {
         return roster.subscribeList(scope, listener);
