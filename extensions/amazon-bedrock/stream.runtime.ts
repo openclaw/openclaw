@@ -610,22 +610,6 @@ function streamSimpleBedrockWithTransport(
   return streamBedrock(model, context, base, transport);
 }
 
-function resolveClaudeProfileNameModelId(modelName?: string): string | undefined {
-  const normalized =
-    modelName
-      ?.trim()
-      .toLowerCase()
-      .replace(/[\s_.:]+/g, "-") ?? "";
-  if (!normalized.includes("claude")) {
-    return undefined;
-  }
-  const family =
-    /(?:fable-5|mythos-(?:5|preview)|opus-(?:5|4-(?:6|7|8))|sonnet-(?:5|4-6))(?:$|-)/.exec(
-      normalized,
-    )?.[0];
-  return family ? `claude-${family.replace(/-$/, "")}` : undefined;
-}
-
 function isClaudeMythosPreviewModelId(modelId?: string): boolean {
   return /(?:^|-)claude-mythos-preview(?=$|[^a-z0-9])/.test(
     modelId
@@ -637,29 +621,22 @@ function isClaudeMythosPreviewModelId(modelId?: string): boolean {
 
 /** Check canonical metadata and profile names for adaptive Claude support. */
 function supportsAdaptiveThinking(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
   return (
     supportsClaudeAdaptiveThinking(model) ||
-    supportsClaudeAdaptiveThinking({ id: profileModelId }) ||
     isClaudeMythosPreviewModelId(resolveClaudeModelIdentity(model))
   );
 }
 
 function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
   return (
     requiresClaudeMandatoryAdaptiveThinking(model) ||
-    requiresClaudeMandatoryAdaptiveThinking({ id: profileModelId }) ||
     isClaudeMythosPreviewModelId(resolveClaudeModelIdentity(model)) ||
-    resolveClaudeSonnet5ModelIdentity(model) !== undefined ||
-    resolveClaudeSonnet5ModelIdentity({ id: profileModelId }) !== undefined
+    resolveClaudeSonnet5ModelIdentity(model) !== undefined
   );
 }
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
-  const defaultLevel =
-    resolveBedrockThinkingProfile(model.id, model.params).defaultLevel ??
-    resolveBedrockThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "").defaultLevel;
+  const defaultLevel = resolveBedrockThinkingProfile(model.id, model.params).defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -675,19 +652,11 @@ function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">
 }
 
 function supportsNativeXhighEffort(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
-  return (
-    supportsClaudeNativeXhighEffort(model) ||
-    supportsClaudeNativeXhighEffort({ id: profileModelId })
-  );
+  return supportsClaudeNativeXhighEffort(model);
 }
 
 function supportsNativeMaxEffort(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
-  return (
-    supportsBedrockNativeMaxEffort(model.id, model.params) ||
-    supportsBedrockNativeMaxEffort(profileModelId ?? "")
-  );
+  return supportsBedrockNativeMaxEffort(model.id, model.params);
 }
 
 function mapThinkingLevelToEffort(

@@ -158,6 +158,7 @@ vi.mock("../agents/thinking-runtime.js", () => {
         entry.id === model &&
         entry.reasoning !== undefined,
     ) ?? false;
+  const effectiveAgentRuntime = vi.fn((_params?: unknown) => "openclaw");
   return {
     hasResolvedThinkingCatalogEntry: (params: {
       catalog?: Catalog;
@@ -173,7 +174,11 @@ vi.mock("../agents/thinking-runtime.js", () => {
     normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
       catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
     resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: vi.fn(() => "openclaw"),
+    resolveEffectiveAgentRuntime: effectiveAgentRuntime,
+    resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
+      params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
+        ? params.agentRuntime
+        : effectiveAgentRuntime(params),
   };
 });
 

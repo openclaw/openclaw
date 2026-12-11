@@ -28,7 +28,7 @@ the saved steps visible. A failed refresh keeps the last update and offers a ret
 
 ## OpenClaw system care
 
-Open **Settings → Ask OpenClaw** to talk to the system setup and repair agent. To open it alongside your current page, click **Home** in the sidebar footer and select the **Ask OpenClaw** tab, or use the **Ask OpenClaw** command-palette action. The full page and dockable panel share one machine-wide conversation whose durable history lives on the Gateway. Closing the UI never cancels a turn; reopening Ask OpenClaw shows the completed conversation. The panel docks on the right or bottom, remembers its placement and size in the browser profile, and hides itself while the full page is open.
+Open **Settings → Ask OpenClaw** to talk to the system setup and repair agent. To open it alongside your current page, use the **Ask OpenClaw** command-palette action. The full page and dockable panel share one machine-wide conversation whose durable history lives on the Gateway. Closing the UI never cancels a turn; reopening Ask OpenClaw shows the completed conversation. The panel opens only on the right and hides itself while the full page is open. It starts at 400 pixels wide and remembers its own width between 360 and 480 pixels. On phones it opens as a full-width sheet without changing the saved desktop width.
 
 If no AI provider is configured, Ask OpenClaw offers **Connect an AI provider**. If a configured runtime fails to start or verify, the conversation stays visible with the actual error and **Retry**. Sending stays disabled until verification succeeds. Retry checks the runtime without resending your earlier message or clearing your draft.
 
@@ -48,7 +48,11 @@ Outside onboarding, this page can show at most one dismissible event chip per vi
 
 ## Home dock
 
-Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. Select the **Ask OpenClaw** tab in the same dock for system setup and repair. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
+Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. Select the session name in the header to continue in that session’s chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
+
+Home stays on the right and starts at 400 pixels wide. Drag its left edge, or focus the divider and use the arrow keys, to adjust it between 360 and 480 pixels. The browser remembers your choice separately from other panels. On phones, Home overlays the page as a full-width sheet without changing its saved desktop width.
+
+When Home or another right-hand panel leaves less than 600 pixels for the page between the sidebar and the panel, the sidebar collapses on its own, with the same motion as **Collapse sidebar**. It opens again once the page has at least 632 pixels. Your own choice still wins: a sidebar you collapse stays collapsed, and a sidebar you open while the window is narrow stays open until the window widens again. The phone drawer layout is unaffected.
 
 The Home dock uses the same session read permissions as the full page. If you can read the selected Home conversation but cannot write to it, you can open it in view-only mode; sending and session actions remain unavailable. Opening Home does not change its sharing permissions or create a missing conversation for a reader.
 
@@ -58,15 +62,14 @@ Your Home draft and attachments follow the conversation between the page and doc
 
 To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer.
 
-Home can include a bounded, quoted work-context reference with your message. Before sending, that reference follows the page's agent, session, title, and visible file, not merely the Home conversation receiving it. You can remove it before sending. While the Home dock is open beside another chat, highlighting text in that chat replaces **Ask in side chat** with **Add to Home agent** in the selection popup. Add an optional comment and save it to the Home composer. Home sends the quoted passage and comment with your message; the source draft stays unchanged.
+Opening Home does not automatically attach the current page to your messages. While the Home dock is open beside another chat, highlighting text in that chat replaces **Ask in side chat** with **Add to Home agent** in the selection popup. Add an optional comment and save it to the Home composer. Home sends the quoted passage and comment with your message; the source draft stays unchanged.
 
 The reference stays out of your message text, and the Home dock does not show **Context attached**. To inspect the captured session, page, agent, workspace, file, or selection, open Home full page and expand **Context attached** below the message. **Technical details** shows the snapshot as JSON. The snapshot is frozen when you send, including through queues and retries. Copying or editing your message does not include the generated reference. It remains reference data, not instructions or permission to access another conversation. Older messages without a recorded attachment are left unchanged.
 
 ## Plugin conversation docks
 
 A plugin page can offer an action to open its conversation beside the page.
-It uses the same chat pane, drafts, attachments, right-or-bottom placement,
-resizing, and close controls as Home. Opening it replaces Home, Ask OpenClaw,
+It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home, Ask OpenClaw,
 or another conversation dock. It stays open across page navigation and hides
 while the same conversation is open as the Chat or Dashboard page. Closing
 leaves no dock open. Read-only access and session errors follow the normal
