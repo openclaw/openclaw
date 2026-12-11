@@ -172,9 +172,16 @@ export function describeEndedTaskCommands(
         ];
   const lines = [
     ...section(
-      "Commands still running when the task ended (stopped by OpenClaw):",
+      "Commands still running when the task ended; OpenClaw stops them:",
       stopped,
-      (session) => `ran ${formatDurationCompact(endedAt - session.startedAt) ?? "0s"}`,
+      (session) =>
+        `ran ${formatDurationCompact(endedAt - session.startedAt) ?? "0s"}, ${
+          session.cleanupUncertain || session.finalizationFailed
+            ? "stop not confirmed"
+            : session.exited && !session.finalizing
+              ? "stopped"
+              : "stopping"
+        }`,
     ),
     ...section(
       "Commands that exited before the task ended; the worker never received the result:",

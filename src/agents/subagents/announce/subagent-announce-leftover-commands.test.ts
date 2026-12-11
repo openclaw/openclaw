@@ -76,6 +76,8 @@ async function readFindings(
 
 it("tells the requester which commands the finished child left running or never read", async () => {
   startCommand("tests", "bash scripts/run-tests.sh --all", startedAt + 10_000);
+  const server = startCommand("server", "node scripts/serve.js", startedAt + 20_000);
+  server.cleanupUncertain = true;
   exitCommand(
     startCommand("lint", "bash scripts/lint.sh", startedAt + 20_000),
     3,
@@ -93,8 +95,9 @@ it("tells the requester which commands the finished child left running or never 
     [
       "Commands left behind:",
       "<prompt-data>",
-      "Commands still running when the task ended (stopped by OpenClaw):",
-      "- bash scripts/run-tests.sh (ran 1m20s)",
+      "Commands still running when the task ended; OpenClaw stops them:",
+      "- bash scripts/run-tests.sh (ran 1m20s, stopping)",
+      "- node scripts/serve.js (ran 1m10s, stop not confirmed)",
       "Commands that exited before the task ended; the worker never received the result:",
       "- bash scripts/lint.sh (code 3)",
       "</prompt-data>",

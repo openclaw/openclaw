@@ -377,8 +377,10 @@ requester receives, whether a single announce or a batch of child results after
 `sessions_yield`, then adds a short section that OpenClaw writes from its own
 process records, not from the child's reply:
 
-- Commands still running when the task ended, now stopped: the command label
-  `process list` shows, and how long each ran.
+- Commands still running when the task ended: the command label
+  `process list` shows, how long each ran, and whether the stop has finished
+  (`stopped`), is still in progress (`stopping`), or could not be confirmed
+  (`stop not confirmed`).
 - Commands that exited before the task ended but whose result the child never
   received (never polled or logged, and its exit notice never reached a turn):
   the label and exit code.
