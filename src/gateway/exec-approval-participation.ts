@@ -102,7 +102,6 @@ export function authorizeParticipationExecApprovalMethod(params: {
   pluginManager?: Pick<ExecApprovalManager<unknown>, "getLiveSnapshot">;
 }): boolean | undefined {
   if (params.method === "plugin.approval.request") {
-    // A participant's own access request carries no plugin owner; plugin approvals keep theirs.
     const identity = params.client?.internal?.agentRuntimeIdentity;
     return identity &&
       !identity.approvalOwnerPluginId &&

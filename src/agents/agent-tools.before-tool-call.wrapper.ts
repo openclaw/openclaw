@@ -238,7 +238,6 @@ export function buildBlockedToolResult(params: {
   return markToolExecutionRefused(result, { kind: "blocked", reason: params.reason });
 }
 
-/** A held participation gate keeps refusing until approval, then runs its hook-wrapped source. */
 function rebindHeldGate(
   tool: AnyAgentTool,
   wrap: (source: AnyAgentTool) => AnyAgentTool,

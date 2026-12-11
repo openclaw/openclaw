@@ -454,7 +454,6 @@ it.for(["direct", "child"] as const)(
                   for (const method of ["exec.approval.get", "exec.approval.list"]) {
                     expect(authorize(method, record.id)).toBeUndefined();
                   }
-                  // A participating run may ask its creator for tool access, never as a plugin.
                   expect(authorize("plugin.approval.request", record.id)).toBe(true);
                   if (runtime) {
                     expect(authorize("exec.approval.resolve", record.id)).toBe(false);

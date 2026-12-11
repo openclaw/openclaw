@@ -77,7 +77,6 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
 
 type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
 
-/** A refused call its owner may hold for a decision; `refuse` returns the gate's refusal. */
 export type HeldAgentToolCall = {
   toolCallId: string;
   params: unknown;
@@ -88,7 +87,7 @@ export type HeldAgentToolCall = {
 
 /**
  * Keeps a tool's definition, so every turn of a session shares one prompt prefix,
- * while this turn may not run it. `hold` receives the raw call before any preparation.
+ * while this turn may not run it.
  */
 export function gateAgentToolExecution<T extends AnyAgentTool>(
   tool: T,
@@ -125,19 +124,17 @@ export function gateAgentToolExecution<T extends AnyAgentTool>(
   );
 }
 
-/** An inert gate only refuses; a held gate may run its source once a decision allows it. */
 export function isInertAgentToolGate(tool: Pick<AnyAgentTool, "execute">): boolean {
   const refusal = readToolExecutionRefusal(tool.execute);
   return refusal?.pureGate === true && refusal.held === undefined;
 }
 
-/** Callers that cannot carry a held call's decision get the gate's refusal instead. */
 export async function executeAgentToolGate(
   tool: Pick<AnyAgentTool, "execute">,
   ...args: Parameters<AnyAgentTool["execute"]>
 ): Promise<GatedToolResult> {
   const held = readToolExecutionRefusal(tool.execute)?.held;
-  return held ? (held() as GatedToolResult) : await tool.execute(...args);
+  return held ? held() : await tool.execute(...args);
 }
 
 /** Finalize owner-controlled affordances after filtering; never rebind or grant tools. */

@@ -207,8 +207,9 @@ export function gateParticipationTool<T extends AnyAgentTool>(
 export function holdParticipationTool<T extends AnyAgentTool>(
   tool: T,
   ceiling: ParticipationCeiling,
+  admitted: AnyAgentTool,
 ): T {
-  return createParticipationGate(tool, ceiling, { source: tool, run: tool });
+  return createParticipationGate(tool, ceiling, { source: admitted, run: admitted });
 }
 
 export function rebindHeldParticipationTool<T extends AnyAgentTool>(

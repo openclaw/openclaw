@@ -43,7 +43,7 @@ export function resolveTurnToolSurface(params: {
   outsideTurnReason?: (toolName: string) => string;
   participation?: {
     toolsBeforeParticipation: readonly AnyAgentTool[];
-    gate: (tool: AnyAgentTool) => AnyAgentTool;
+    gate: (tool: AnyAgentTool, admitted: AnyAgentTool) => AnyAgentTool;
   };
   ownerOnlyDenied: ReadonlySet<string>;
   ownerToolCurrentAssertion?: (toolName: string) => (() => void) | undefined;
@@ -61,7 +61,7 @@ export function resolveTurnToolSurface(params: {
   );
   const turnAuthorized = (tool: { name: string }) => turnAuthorizedNames.has(tool.name);
   const turnPolicyTools = new Map(params.turnTools.map((tool) => [tool.name, tool]));
-  const participationOnlyDenied = new Set(
+  const participationOnlyDenied = new Map(
     (params.participation?.toolsBeforeParticipation ?? [])
       .filter(
         (tool) =>
@@ -69,7 +69,7 @@ export function resolveTurnToolSurface(params: {
           !params.ownerOnlyDenied.has(tool.name) &&
           !turnPolicyTools.has(tool.name),
       )
-      .map((tool) => tool.name),
+      .map((tool) => [tool.name, tool]),
   );
   const offered = params.sessionTools ?? params.turnTools;
   const tools = offered.map((tool) => {
@@ -84,13 +84,7 @@ export function resolveTurnToolSurface(params: {
       if (!isAgentToolExecutionAvailable(turn)) {
         return turn;
       }
-      const ids = boundToolOperations(turn);
-      const admitted =
-        tool === turn || (!ids && !boundToolOperations(tool))
-          ? tool
-          : ids && boundToolOperations(tool)
-            ? restrictToolOperations(tool, (id) => ids.includes(id))
-            : undefined;
+      const admitted = admitToolOperations(tool, turn);
       if (!admitted) {
         return gateAgentToolExecution(
           tool,
@@ -117,8 +111,10 @@ export function resolveTurnToolSurface(params: {
       turnTool && !isAgentToolExecutionAvailable(turnTool)
         ? turnTool.requiredClientCaps
         : undefined;
+    const beforeParticipation = participationOnlyDenied.get(tool.name);
+    const heldExecutor = beforeParticipation && admitToolOperations(tool, beforeParticipation);
     const gated =
-      (participationOnlyDenied.has(tool.name) && params.participation?.gate(tool)) ||
+      (heldExecutor && params.participation?.gate(tool, heldExecutor)) ||
       gateAgentToolExecution(
         tool,
         !turnTool
@@ -161,6 +157,16 @@ export function resolveTurnToolSurface(params: {
     /** Tools this turn may call. */
     callableTools,
   };
+}
+
+function admitToolOperations(tool: AnyAgentTool, admitted: AnyAgentTool): AnyAgentTool | undefined {
+  const ids = boundToolOperations(admitted);
+  if (tool === admitted || (!ids && !boundToolOperations(tool))) {
+    return tool;
+  }
+  return ids && boundToolOperations(tool)
+    ? restrictToolOperations(tool, (id) => ids.includes(id))
+    : undefined;
 }
 
 /**

@@ -129,10 +129,10 @@ it("holds a participant's call outside their access for the session creator", as
       };
       const fileA = path.join(state.workspaceDir, "allowed-once.txt");
       const fileB = path.join(state.workspaceDir, "denied.txt");
+      const longContent = `ALLOWED_ONCE${"x".repeat(20_000)}`;
 
-      // Allow once runs exactly the held call; the next call is held again.
       script = [
-        (response) => writeToolCall(response, "write", { path: fileA, content: "ALLOWED_ONCE" }),
+        (response) => writeToolCall(response, "write", { path: fileA, content: longContent }),
         (response) => writeToolCall(response, "write", { path: fileB, content: "DENIED" }),
       ];
       const first = participantTurn("access-allow-then-deny");
@@ -141,12 +141,14 @@ it("holds a participant's call outside their access for the session creator", as
         canDecide: true,
         request: { toolName: "write", turnActor: { id: carol.id } },
       });
-      expect(String(allowCard.request.detail)).toContain("ALLOWED_ONCE");
+      const detail = String(allowCard.request.detail);
+      expect(detail).toContain("ALLOWED_ONCE");
+      expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
+      expect(detail.endsWith("…[truncated]")).toBe(true);
       expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
       expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
         false,
       );
-      // Neither the participant (an approvals-scoped reviewer) nor a guest can answer it.
       for (const client of [invited, gateway.client]) {
         for (const [method, params] of [
           ["plugin.approval.resolve", { id: allowCard.id, decision: "allow-once" }],
@@ -163,7 +165,7 @@ it("holds a participant's call outside their access for the session creator", as
       );
       const denyCard = await nextRequest(2, first);
       expect(denyCard.id).not.toBe(allowCard.id);
-      expect(await fs.readFile(fileA, "utf8")).toBe("ALLOWED_ONCE");
+      expect(await fs.readFile(fileA, "utf8")).toBe(longContent);
       await sender.request(
         "plugin.approval.resolve",
         { id: denyCard.id, decision: "deny" },
@@ -173,15 +175,13 @@ it("holds a participant's call outside their access for the session creator", as
       await expect(fs.access(fileB)).rejects.toThrow();
       expect(outputs.at(-1)).toMatch(/session creator denied this call to write/);
 
-      // not_grantable refuses immediately and never raises a card.
       script = [(response) => writeToolCall(response, "openclaw", { message: "Restart." })];
       await expect(participantTurn("access-not-grantable")).resolves.toMatchObject({
         status: "ok",
       });
-      expect(outputs.at(-1)).toMatch(/session creator cannot grant it/);
+      expect(outputs.at(-1)).toMatch(/^openclaw is outside the tools this run allows/);
       expect(requests).toHaveLength(2);
 
-      // A second call for the same tool reports the pending request instead of joining it.
       script = [
         (response) =>
           writeToolCalls(response, [
@@ -202,7 +202,6 @@ it("holds a participant's call outside their access for the session creator", as
       const lsOutputs = outputs.slice(-2).join("\n");
       expect(lsOutputs).toMatch(/already asked the session creator for access to ls/);
 
-      // Run stop cancels the pending request.
       script = [
         (response) => writeToolCall(response, "write", { path: fileB, content: "STOPPED" }),
       ];
@@ -222,7 +221,6 @@ it("holds a participant's call outside their access for the session creator", as
       ).rejects.toThrow();
       await expect(fs.access(fileB)).rejects.toThrow();
 
-      // No answer before the deadline returns a refusal; the request is not actionable.
       timing.approvalTimeoutMs = 1_500;
       script = [(response) => writeToolCall(response, "write", { path: fileB, content: "LATE" })];
       const timedOut = participantTurn("access-timeout");

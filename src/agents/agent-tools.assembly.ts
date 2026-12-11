@@ -669,7 +669,7 @@ export function* assembleOpenClawCodingTools(
           toolsBeforeParticipation: completeTurnTools(
             messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
           ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
-          gate: (tool) => holdParticipationTool(tool, participationCeiling),
+          gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
         }
       : undefined,
     outsideTurnReason: handoff

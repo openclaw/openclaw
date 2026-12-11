@@ -87,7 +87,7 @@ export function applyFinalEffectiveToolPolicy(
     participation: participationCeiling
       ? {
           toolsBeforeParticipation: applyPolicies(policies, () => {}, undefined, false),
-          gate: (tool) => holdParticipationTool(tool, participationCeiling),
+          gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
         }
       : undefined,
     ownerOnlyDenied: new Set(),

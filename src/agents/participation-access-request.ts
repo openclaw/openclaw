@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+  truncatePluginApprovalDetail,
 } from "../infra/plugin-approvals.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { registerActiveEmbeddedRunHumanInputWaitForRun } from "./embedded-agent-runner/run-state.js";
@@ -9,7 +10,6 @@ import type { ParticipationToolRefusal } from "./participation-ceiling.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-/** Why a held participant call did not run; `allowed` runs it exactly once. */
 export type ParticipationAccessOutcome =
   | { status: "allowed" }
   | {
@@ -20,16 +20,13 @@ export type ParticipationAccessOutcome =
 
 function formatArguments(args: unknown): string | undefined {
   try {
-    return JSON.stringify(args, null, 2);
+    const text = JSON.stringify(args, null, 2);
+    return text === undefined ? undefined : truncatePluginApprovalDetail(text);
   } catch {
     return undefined;
   }
 }
 
-/**
- * Hold one participant call outside their access until the session creator answers.
- * Only a live participating run can ask; anything else returns undefined and keeps the refusal.
- */
 export async function requestParticipationToolAccess(params: {
   refusal: ParticipationToolRefusal;
   toolCallId: string;

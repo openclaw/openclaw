@@ -26,14 +26,8 @@ import { handlePendingApprovalRequestWithDelivery } from "./server-methods/appro
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 
-/** Live access requests by session incarnation, participant and tool; one is pending at a time. */
 const pendingAccessRequestsByManager = new WeakMap<object, Map<string, string>>();
 
-/**
- * A participant's held tool call asks the session creator for access. The host derives the
- * participant, tool status and reviewer from the live run; wire text never selects them.
- * Returns false when the requester is not a participating run.
- */
 export async function requestParticipantToolAccess(params: {
   manager: ExecApprovalManager<PluginApprovalRequestPayload>;
   runtime: AgentRuntimeIdentity;
