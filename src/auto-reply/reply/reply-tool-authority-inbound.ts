@@ -5,6 +5,7 @@ import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   bindReplyInputChannel,
   isSharedGatewayOwnerRunAuthority,
@@ -27,7 +28,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { isSubagentSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import type {
   ReplyToolAuthorityOverlay,
@@ -460,6 +461,7 @@ export function resolveInboundConversationToolPolicy(params: {
   return resolveRequesterConversationToolPolicy({
     requesterOrigin: captureInboundRequesterOrigin(params.ctx, params.sessionKey),
     config: params.config,
+    sessionKey: params.sessionKey ?? params.ctx.SessionKey,
     conversationPolicy: params.ctx.ConversationToolPolicy,
   });
 }
@@ -477,7 +479,11 @@ export function inboundRequesterRestrictsTools(params: {
           resolveSenderToolPolicy({
             ...origin,
             config: params.config,
-            agentId: resolveAgentIdFromSessionKey(origin.sessionKey),
+            agentId: resolveSessionAgentId({
+              config: params.config,
+              sessionKey: origin.sessionKey,
+              fallbackAgentId: params.ctx.AgentId,
+            }),
           }),
         )
       : false)
