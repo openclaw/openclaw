@@ -5,7 +5,6 @@ import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
-import { markInboundContextLabel } from "../inbound-context-marker.js";
 import { isFollowupRunAborted, type InternalFollowupRun } from "./types.js";
 
 function roomKey(source: InternalFollowupRun): string {

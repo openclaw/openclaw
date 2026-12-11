@@ -91,9 +91,9 @@ function createSteeringRuntimeContext(
   if (!context) {
     return undefined;
   }
-  context = consumeQueuedGroupHistory(context)!;
+  const consumed = consumeQueuedGroupHistory(context)!;
   const fragments = (
-    context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
+    consumed.fragments ?? [{ kind: "conversation-data" as const, text: consumed.text }]
   )
     .filter((fragment) => fragment.text.trim())
     .map((fragment) => Object.assign({}, fragment));

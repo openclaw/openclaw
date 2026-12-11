@@ -102,6 +102,7 @@ describe("executeFollowupTurn", () => {
     let body = "Thursday";
     const source = createTurn().queued;
     source.run.sessionKey = q.key;
+    source.run.sessionId = q.key;
     source.currentInboundContext = { text: body };
     bindQueuedGroupHistory(source, {
       owner: Symbol("history"),
@@ -112,7 +113,7 @@ describe("executeFollowupTurn", () => {
       spare: 0,
       ownText: body,
     });
-    const execution = createDeferred<void>();
+    const execution = createDeferred();
     try {
       expect(q.add(source)).toBe(true);
       q.start(async (queued) => {
