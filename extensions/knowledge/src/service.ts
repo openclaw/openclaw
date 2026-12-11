@@ -378,10 +378,10 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const hostRoot =
-          tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
-        const sourceRoot = hostRoot ? resolve(hostRoot) : tool.sandbox?.workspaceDir;
-        const workspaceReader = tool.sandbox || hostRoot;
+        const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+        const sourceRoot =
+          tool.sandbox?.workspaceDir ??
+          (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const readThrough = async (
           file: { path: string; sha256?: string },
           completion?: { readReceipt?: string },
@@ -395,7 +395,7 @@ export function createKnowledgeService(
           file.sha256 !== undefined &&
           ((file.path === "DREAMS.md" && stored === file.sha256) ||
             (stored === `read:${file.sha256}` &&
-              (workspaceReader || (await readThrough(file)) === true)));
+              (sourceRoot || (await readThrough(file)) === true)));
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
@@ -430,7 +430,7 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              if (workspaceReader || learning || (await readThrough(finishing.file)) !== true) {
+              if (sourceRoot || learning || (await readThrough(finishing.file)) !== true) {
                 await verifyMemoryImportSource(
                   tool,
                   finishing.file,
@@ -487,9 +487,7 @@ export function createKnowledgeService(
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
                 }
-                const read = await readThrough(finishing.file, {
-                  readReceipt: finishing.readReceipt,
-                });
+                const read = await readThrough(finishing.file, finishing);
                 if (read !== true) {
                   return {
                     completed: [],

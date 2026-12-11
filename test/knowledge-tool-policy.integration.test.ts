@@ -1,8 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
 import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
+import {
+  captureAgent,
+  makeCall,
+  user,
+} from "../packages/agent-core/src/agent-loop.test-support.js";
+import { createOpenClawReadTool } from "../src/agents/agent-tools.read.js";
 import { resolveTurnToolSurface } from "../src/agents/agent-tools.turn-authority.js";
 import { testing as cliBackends } from "../src/agents/cli-backends.test-support.js";
 import {
@@ -15,14 +23,19 @@ import {
   captureCliMcpStartup,
   readCliMcpReplay,
 } from "../src/agents/cli-runner/completion-mcp-startup.js";
+import { mintCliMcpClientGrant } from "../src/agents/cli-runner/mcp-client-grant.js";
 import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
+import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
+import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
+import { createReadTool, wrapReadSourceCapture } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
+import { createHostSandboxFsBridge } from "../src/agents/test-helpers/host-sandbox-fs-bridge.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
 import { replaceWithEffectiveToolAllowlist } from "../src/agents/tool-policy.js";
 import { ToolSearchRuntime } from "../src/agents/tool-search-runtime.js";
@@ -31,16 +44,165 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
+import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../src/config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.js";
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
+import { activateMcpLoopbackClientGrantCapture } from "../src/gateway/mcp-grant-store.js";
 import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
-import { closeMcpLoopbackServer } from "../src/gateway/mcp-http.js";
+import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../src/gateway/mcp-http.js";
+import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
 
 const register = createToolResultsFixture();
+const progress = "knowledge_memory_import_progress";
+
+async function openImport(name: "MEMORY.md" | "DREAMS.md", text: string) {
+  const f = await register();
+  const workspace = f.f.root;
+  vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const stores = createPluginStateRuntimeStores("knowledge", () => {});
+  Object.assign(f.f.api.runtime.state, stores);
+  const sources = [name === "DREAMS.md" ? "dreams" : "memory-md"] as const;
+  const work = new MemoryScribeWork(sources);
+  Object.assign(f.context, {
+    workspaceDir: workspace,
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources },
+      knowledge_memory_import_progress: work.observe,
+    },
+  });
+  await writeFile(path.join(workspace, name), text);
+  const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
+  return { f, workspace, work, file, stores };
+}
+
+it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
+  const { f, workspace, work, file } = await openImport(
+    "MEMORY.md",
+    "Routine check.\nRoutine check finished.\n",
+  );
+  await f.tool(progress, { operation: "check" });
+  const read = wrapReadSourceCapture(
+    createOpenClawReadTool(createReadTool(workspace), { cwd: workspace }),
+    workspace,
+    (readPage) => work.observe({ completed: [], readPage }),
+  );
+  await read.execute("opening", { path: file.path, limit: 1 });
+  const complete = {
+    operation: "complete",
+    file,
+    result: { noDurableFacts: "Only routine checks." },
+  };
+  const tool = expectDefined(
+    f.registeredTools().find((t) => t.name === progress),
+    "Memory import tool",
+  );
+  const { agent, requests } = captureAgent([read, tool], { toolExecution: "sequential" }, [
+    [
+      { ...makeCall("read", "last-page"), arguments: { path: file.path, offset: 2 } },
+      { ...makeCall(progress, "prewritten"), arguments: complete },
+    ],
+    [{ type: "text", text: "Done" }],
+  ]);
+  await agent.prompt(user());
+  expect(await f.tool(progress, { operation: "check" })).toMatchObject({ completed: [] });
+  const page = requests[1]?.find((m) => m.role === "toolResult" && m.toolCallId === "last-page");
+  const text =
+    page?.role === "toolResult" ? page.content.find((c) => c.type === "text")?.text : undefined;
+  expect(text).toContain("Routine check finished.");
+  const readReceipt = expectDefined(
+    text?.match(/"readReceipt":"([^"]+)"/)?.[1],
+    "EOF read receipt",
+  );
+  expect(await f.tool(progress, { ...complete, readReceipt: file.sha256 })).toMatchObject({
+    completed: [],
+  });
+  expect(await f.tool(progress, { ...complete, readReceipt })).toMatchObject({
+    completed: [file.path],
+  });
+});
+
+it("skips an unchanged hash-only Dreaming diary checkpoint and reopens it when its contents change", async () => {
+  const { f, workspace, file, stores } = await openImport(
+    "DREAMS.md",
+    "A previously imported diary entry.",
+  );
+  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
+  await stores
+    .openKeyedStoreV2<string>(
+      { namespace: "memory-import-progress", retention: "retained" },
+      { assertCurrent() {} },
+    )
+    .register(key, file.sha256);
+  const check = () => f.tool(progress, { operation: "check" });
+  expect(await check()).toMatchObject({ completed: [file.path] });
+  await writeFile(path.join(workspace, file.path), "A second diary entry.");
+  expect(await check()).toMatchObject({ completed: [] });
+});
+
+it.each([false, true])(
+  "uses only the sandbox bound to a native Memory read grant (bound=%s)",
+  async (bound) => {
+    const cli = createCliRunnerPrepareFixture(prepareCliRunContext);
+    onTestFinished(() => cli.cleanup());
+    const workspace = cli.session.dir;
+    const file = "MEMORY.md";
+    await writeFile(path.join(workspace, file), "The last line of the Memory note.");
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace, sandbox: { mode: "all" } } },
+      plugins: { enabled: false },
+      tools: { allow: ["read"] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    onTestFinished(closeMcpLoopbackServer);
+    await ensureMcpLoopbackServer();
+    const runtime = mcp.runtime();
+    const runId = "memory-import";
+    const admission = mcp.prepareAdmission(runId, runId, { cfg });
+    onTestFinished(() => admission.close());
+    const turn = await mintCliMcpClientGrant({ sessionId: runId }, "main", {
+      runtimeOwnerToken: runtime.ownerToken,
+      admittedRunContext: await admission.admit("gateway", runId),
+      context: {
+        sessionKey: "agent:main:memory-import",
+        runId,
+        senderIsOwner: true,
+        workspaceDir: workspace,
+        toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } },
+      },
+      observeMemoryImport: new MemoryScribeWork().observe,
+      mediatedSandbox: bound
+        ? createSandboxTestContext({
+            overrides: {
+              workspaceDir: workspace,
+              agentWorkspaceDir: workspace,
+              fsBridge: createHostSandboxFsBridge(workspace),
+            },
+          })
+        : undefined,
+      bundledTools: [createReadTool(workspace)],
+      turnAudience: {},
+    });
+    onTestFinished(turn.cleanup);
+    const grant = { token: turn.grant.token, captureKey: runId };
+    activateMcpLoopbackClientGrantCapture({ ...grant, runtimeOwnerToken: runtime.ownerToken });
+    const reply = await mcp.json(
+      await mcp.request(runtime, mcp.toolCall("read", { path: file }), grant),
+    );
+    const text = bound
+      ? expect.stringMatching(/The last line of the Memory note\.[\s\S]*"readReceipt":"[^"]+"/)
+      : "Tool not available: read";
+    expect(reply).toMatchObject({ result: { isError: !bound, content: [{ text }] } });
+  },
+);
+
 const history = "knowledge_history";
 const revision = "knowledge_revision";
 const body = "Authored text in a retained snapshot.";

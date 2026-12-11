@@ -69,18 +69,11 @@ export class MemoryScribeWork {
         this.reads.delete(page.path);
         previous = undefined;
       }
-      if (
-        previous?.readReceipt &&
-        !page.next &&
-        page.sha256 === previous.sha256 &&
-        compareReadPositions(page, previous) === 0
-      ) {
-        return previous.readReceipt;
-      }
       const next = previous?.next;
+      const expected = next ?? (previous?.sha256 === page.sha256 ? previous : undefined);
       const contiguous =
         (page.offset === 1 && page.cursor === 0) ||
-        (next !== undefined && compareReadPositions(page, next) === 0);
+        (expected !== undefined && compareReadPositions(page, expected) === 0);
       const advances = page.next
         ? !previous || (next !== undefined && compareReadPositions(page.next, next) > 0)
         : page.sha256 !== undefined;

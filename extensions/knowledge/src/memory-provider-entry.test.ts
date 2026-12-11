@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
@@ -17,6 +16,7 @@ import {
   useTestTempDirs,
   defaultOrder,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -31,7 +31,7 @@ it("accepts reset-note filenames for checks and checkpoints", () => {
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -39,14 +39,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) {
-          factories.set(
-            options.name,
-            typeof factory === "function"
-              ? factory
-              : (ctx) => factory.create({ ...ctx, assertInvocationCurrent() {} }),
-          );
-        },
+        registerTool,
       },
     }).api,
   );
@@ -384,13 +377,15 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       register: checkpoints.set.bind(checkpoints),
     }),
   });
-  let readThroughEnd = false;
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
     toolBindings: {
       knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
-      knowledge_memory_import_progress: (progress: { requireRead?: unknown }) =>
-        progress.requireRead && (readThroughEnd || "Continue reading."),
+      knowledge_memory_import_progress: ({
+        completion,
+      }: {
+        completion?: { readReceipt?: string };
+      }) => completion?.readReceipt === "read",
     },
   });
   const check = { operation: "check" } as const;
@@ -419,24 +414,19 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(checkpoints.size).toBe(0);
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [], saved: 1, nextAction: "Continue reading." });
+  ).resolves.toMatchObject({ completed: [], saved: 1 });
   expect(checkpoints.size).toBe(0);
-  await expect(
-    f.service.memory_import_progress(
-      { ...complete, result: { noDurableFacts: "Routine text." } },
-      f.tool,
-    ),
-  ).resolves.toMatchObject({ completed: [] });
-  readThroughEnd = true;
-  await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path] });
+  const verified = { ...complete, result, readReceipt: "read" };
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+  });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
   );
-  await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+    unchanged: true,
+  });
   for (const key of checkpoints.keys()) {
     checkpoints.set(key, file.sha256);
   }

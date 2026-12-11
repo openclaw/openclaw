@@ -57,7 +57,7 @@ import {
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { assertCompletionGrantLineage } from "./tool-resolution-completion.js";
-import { resolveGatewayScopedTools } from "./tool-resolution.js";
+import { resolveGatewayScopedTools, type MemoryImportSandbox } from "./tool-resolution.js";
 
 // MCP loopback runtime scopes gateway tools to the current session/channel
 // context and caches the expensive schema projection for short bursts of tool
@@ -98,7 +98,7 @@ type McpLoopbackScopeParams = {
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
-  mediatedSandbox?: Parameters<typeof resolveGatewayScopedTools>[0]["mediatedSandbox"];
+  mediatedSandbox?: MemoryImportSandbox;
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -361,7 +361,8 @@ async function constructMcpLoopbackTools(
   }
   const includeNodeExecTool = context.nodeExecAllowed === true && mediatedNativeTools.size === 0;
   const scribe = context.toolBindings?.knowledge_scribe;
-  if (toolsAllow === undefined && (scribe === "memory" || isMemoryScribeSelection(scribe))) {
+  const memoryImport = scribe === "memory" || isMemoryScribeSelection(scribe);
+  if (memoryImport && toolsAllow === undefined) {
     mediatedNativeTools.add("read");
   }
   for (const toolName of mediatedNativeTools) {
@@ -402,7 +403,10 @@ async function constructMcpLoopbackTools(
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
-    mediatedSandbox: params.mediatedSandbox,
+    memoryImportRead:
+      memoryImport && mediatedNativeTools.has("read")
+        ? { sandbox: params.mediatedSandbox }
+        : undefined,
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,

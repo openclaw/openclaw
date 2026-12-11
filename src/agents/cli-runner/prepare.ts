@@ -96,6 +96,7 @@ import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
+import type { SandboxContext } from "../sandbox/types.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -793,6 +794,42 @@ async function prepareCliRunContextWithinReadFence(
         })
       : undefined;
   params.assertCurrent?.();
+  let memorySandbox: Promise<SandboxContext | null> | undefined;
+  type McpScope = Parameters<typeof resolveMcpLoopbackScopedTools>[0];
+  const memoryReadScope = (scope: McpScope): McpScope => {
+    if (!memoryScribe) {
+      return scope;
+    }
+    return {
+      ...scope,
+      mediatedSandbox: (preparedRuntimeStatus) => {
+        if (!preparedRuntimeStatus.sandboxed) {
+          return Promise.resolve(null);
+        }
+        memorySandbox ??= import("../sandbox/context.js").then(
+          async ({ resolveSandboxContext }) => {
+            const sandbox = await resolveSandboxContext({
+              config: scope.cfg,
+              agentId: sessionAgentId,
+              sessionKey: scope.context.sessionKey,
+              workspaceDir: scope.context.workspaceDir,
+              admittedRunContext: scope.admittedRunContext,
+              preparedRuntimeStatus,
+              skillsSnapshot: params.skillsSnapshot,
+              execOverrides: params.execOverrides,
+              assertCurrent: params.assertCurrent,
+              abortSignal: params.abortSignal,
+            });
+            if (sandbox) {
+              callerToolAuthorityResources.defer(() => sandbox[Symbol.dispose]?.());
+            }
+            return sandbox;
+          },
+        );
+        return memorySandbox;
+      },
+    };
+  };
   const mcpProjection = mcpContextBase
     ? await mcp.prepareCliMcpToolProjection(params, {
         agentId: workspaceResolution.agentId,
@@ -806,12 +843,11 @@ async function prepareCliRunContextWithinReadFence(
           ...(mcpToolAuth ? { authProfileStore: mcpToolAuth.store } : {}),
           ...(mcpToolAuth?.agentDir ? { authProfileStoreAgentDir: mcpToolAuth.agentDir } : {}),
         },
-        retainSandbox: (release) => callerToolAuthorityResources.defer(release),
         forGrant: turnAudience.forGrant,
-        resolvePolicyTools: resolveMcpLoopbackPolicyTools,
-        resolveScopedTools: resolveMcpLoopbackScopedTools,
+        resolvePolicyTools: (scope) => resolveMcpLoopbackPolicyTools(memoryReadScope(scope)),
+        resolveScopedTools: (scope) => resolveMcpLoopbackScopedTools(memoryReadScope(scope)),
       })
-    : { params, tools: [], grantAudience: undefined, mediatedSandbox: undefined };
+    : { params, tools: [], grantAudience: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
     mcpProjection.params,
     managedNativeTools,
@@ -989,7 +1025,7 @@ async function prepareCliRunContextWithinReadFence(
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
         observeMemoryImport: memoryScribe?.observe,
-        mediatedSandbox: mcpProjection.mediatedSandbox,
+        mediatedSandbox: (await memorySandbox) ?? undefined,
         turnAudience: mcpProjection.grantAudience,
       },
     );

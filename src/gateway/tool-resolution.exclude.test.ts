@@ -3,8 +3,6 @@ import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.j
 import type { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import type { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import type { createOpenClawTools } from "../agents/openclaw-tools.js";
-import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
-import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type CreateOpenClawToolsArg = Parameters<typeof createOpenClawTools>[0];
@@ -108,31 +106,6 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(toolNames(await resolveNodeExecTools(overrides))).not.toContain("exec");
     expect(createExec).not.toHaveBeenCalled();
   }
-
-  it("only materializes sandboxed mediated reads with the run's filesystem", async () => {
-    const cfg: OpenClawConfig = { agents: { defaults: { sandbox: { mode: "all" } } } };
-    const params = {
-      cfg,
-      mediatedToolNames: ["read"],
-      toolBindings: { knowledge_scribe: "memory" },
-    };
-    const unbound = await resolveTools({
-      ...params,
-      bundledTools: [{ ...makeTool("read"), label: "Read" }],
-    });
-    expect(toolNames(unbound)).not.toContain("read");
-    expect(codingTools).not.toHaveBeenCalled();
-    const sandbox = createSandboxTestContext({
-      overrides: { fsBridge: createHostSandboxFsBridge(process.cwd()) },
-    });
-    await resolveTools({ ...params, mediatedSandbox: sandbox });
-    expect(codingTools.mock.calls.at(-1)?.[0]?.sandbox).toBe(sandbox);
-    expect(readCreateToolsArgs(1).pluginToolSandbox).toEqual({
-      context: sandbox,
-      pluginId: "knowledge",
-      toolName: "knowledge_memory_import_progress",
-    });
-  });
 
   it("passes immutable source-reply authority into message-tool construction", async () => {
     await resolveTools({

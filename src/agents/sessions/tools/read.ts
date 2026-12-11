@@ -726,7 +726,7 @@ function createReadToolDefinitionInternal(
                   sha256 = createHash("sha256").update(buffer).digest("hex");
                   version = sha256;
                 }
-                capture.record(absolutePath, version, sha256);
+                capture(absolutePath, version, sha256);
               }
               if (textDetails) {
                 // A full-fit selection can still have a continuation and borrow the decoded file.
@@ -820,9 +820,9 @@ export type SourceReadPage = Source & {
   next?: { offset: number; cursor?: number };
 };
 
-const readSourceCapture = new AsyncContext<{
-  record: (readPath: string, version: string, sha256?: string) => void;
-}>(Symbol.for("openclaw.readSourceCapture"));
+const readSourceCapture = new AsyncContext<
+  (readPath: string, version: string, sha256?: string) => void
+>(Symbol.for("openclaw.readSourceCapture"));
 
 export function wrapReadSourceCapture(
   tool: AnyAgentTool<ReadToolDetails>,
@@ -836,43 +836,36 @@ export function wrapReadSourceCapture(
       let source: Source | undefined;
       let changed = false;
       const result = await readSourceCapture.run(
-        {
-          record(readPath, version, sha256) {
-            const file = bridge
-              ? bridge.resolvePath({ filePath: readPath, cwd }).containerPath
-              : resolvePath(cwd, readPath);
-            changed ||=
-              source !== undefined && (source.path !== file || source.version !== version);
-            source = { path: file, version, sha256 };
-          },
+        (readPath, version, sha256) => {
+          const file = bridge
+            ? bridge.resolvePath({ filePath: readPath, cwd }).containerPath
+            : resolvePath(cwd, readPath);
+          changed ||= source !== undefined && (source.path !== file || source.version !== version);
+          source = { path: file, version, sha256 };
         },
         () => tool.execute(...args),
       );
       const details = result.details;
-      if (!changed && source && (details.kind === "text" || details.kind === "truncated")) {
-        const params = getToolParamsRecord(args[1]);
-        const next = details.kind === "truncated" ? details.continuation : undefined;
-        const receipt = await observe({
-          ...source,
-          offset: typeof params?.offset === "number" ? params.offset : 1,
-          cursor: typeof params?.cursor === "number" ? params.cursor : 0,
-          next,
-        });
-        if (typeof receipt === "string") {
-          return {
-            ...result,
-            content: result.content.map((part) =>
-              part.type === "text"
-                ? {
-                    ...part,
-                    text: `${part.text}\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`,
-                  }
-                : part,
-            ),
-          };
-        }
+      if (changed || !source || (details.kind !== "text" && details.kind !== "truncated")) {
+        return result;
       }
-      return result;
+      const params = getToolParamsRecord(args[1]);
+      const receipt = await observe({
+        ...source,
+        offset: typeof params?.offset === "number" ? params.offset : 1,
+        cursor: typeof params?.cursor === "number" ? params.cursor : 0,
+        next: details.kind === "truncated" ? details.continuation : undefined,
+      });
+      const lastIndex = result.content.length - 1;
+      const last = result.content[lastIndex];
+      if (typeof receipt !== "string" || last?.type !== "text") {
+        return result;
+      }
+      const footer = `\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`;
+      return {
+        ...result,
+        content: result.content.with(lastIndex, { ...last, text: last.text + footer }),
+      };
     },
   };
 }

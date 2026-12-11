@@ -6,7 +6,6 @@ import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
-import type { SandboxContext } from "../sandbox/types.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
@@ -69,7 +68,6 @@ export async function prepareCliMcpToolProjection(
     context: McpScope["context"];
     runtimeToolsAllowPolicy?: string[];
     defaultMediatedToolNames?: readonly string[];
-    retainSandbox?: (release: () => void) => void;
     scope: Pick<
       McpScope,
       | "cfg"
@@ -98,36 +96,7 @@ export async function prepareCliMcpToolProjection(
   // The projected names become the grant's allowlist, so audience-gated tools are
   // built with the audience the grant will carry; the grant mints with this same value.
   const grantAudience = await options.forGrant(context.sessionKey);
-  const retainSandbox = options.retainSandbox;
-  let preparedSandbox: Promise<SandboxContext | null> | undefined;
   const { tools } = await resolveTools({
-    mediatedSandbox:
-      retainSandbox &&
-      ((runtime) => {
-        if (!runtime.sandboxed || !admittedParams.admittedRunContext) {
-          return Promise.resolve(null);
-        }
-        return (preparedSandbox ??= import("../sandbox/context.js").then(
-          async ({ resolveSandboxContext }) => {
-            const sandbox = await resolveSandboxContext({
-              config: options.scope.cfg,
-              agentId: options.agentId,
-              sessionKey: context.sessionKey,
-              workspaceDir: context.workspaceDir,
-              preparedRuntimeStatus: runtime,
-              admittedRunContext: admittedParams.admittedRunContext,
-              skillsSnapshot: admittedParams.skillsSnapshot,
-              execOverrides: admittedParams.execOverrides,
-              assertCurrent: admittedParams.assertCurrent,
-              abortSignal: admittedParams.abortSignal,
-            });
-            if (sandbox) {
-              retainSandbox(() => sandbox[Symbol.dispose]?.());
-            }
-            return sandbox;
-          },
-        ));
-      }),
     ...options.scope,
     ...(grantAudience.memoryAudience ? { memoryAudience: grantAudience.memoryAudience } : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
@@ -135,12 +104,7 @@ export async function prepareCliMcpToolProjection(
     context,
     admittedRunContext: admittedParams.admittedRunContext,
   });
-  return {
-    params: admittedParams,
-    tools,
-    grantAudience,
-    mediatedSandbox: (await preparedSandbox) ?? undefined,
-  };
+  return { params: admittedParams, tools, grantAudience };
 }
 
 /** Resolve native-tool and configured-MCP ownership for this CLI run. */

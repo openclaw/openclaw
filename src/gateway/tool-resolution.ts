@@ -21,7 +21,6 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
-import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
@@ -85,6 +84,12 @@ import {
 
 type GatewayScopedToolSurface = "http" | "loopback";
 
+export type MemoryImportSandbox =
+  | SandboxContext
+  | ((
+      runtime: Awaited<ReturnType<typeof resolveSandboxRuntimeStatusAsync>>,
+    ) => Promise<SandboxContext | null>);
+
 /** Resolve the tools visible to a gateway caller after agent, channel, and surface policy. */
 export async function resolveGatewayScopedTools(
   params: Omit<
@@ -125,11 +130,7 @@ export async function resolveGatewayScopedTools(
     excludeToolNames?: Iterable<string>;
     /** Server-minted coding tools that must be mediated through the loopback surface. */
     mediatedToolNames?: Iterable<string>;
-    mediatedSandbox?:
-      | SandboxContext
-      | ((
-          runtime: Awaited<ReturnType<typeof resolveSandboxRuntimeStatusAsync>>,
-        ) => Promise<SandboxContext | null>);
+    memoryImportRead?: { sandbox?: MemoryImportSandbox };
     /** Host-projected canonical authority for native CLI tools absent from this bridge. */
     nativeCronCreatorToolAllowlist?: readonly string[];
     disablePluginTools?: boolean;
@@ -216,21 +217,9 @@ export async function resolveGatewayScopedTools(
     classificationSessionKey: runtimePolicySessionKey,
     classificationAgentId: policyAgentId,
   });
-  const mediatedToolNames = new Set(
-    Array.from(params.mediatedToolNames ?? [], (name) => normalizeToolPolicyName(name)).filter(
-      Boolean,
-    ),
-  );
-  const scribe = params.toolBindings?.knowledge_scribe;
-  const memoryRead =
-    surface === "loopback" &&
-    mediatedToolNames.has("read") &&
-    (scribe === "memory" || isMemoryScribeSelection(scribe));
-  const sandbox = memoryRead
-    ? typeof params.mediatedSandbox === "function"
-      ? await params.mediatedSandbox(sandboxRuntime)
-      : params.mediatedSandbox
-    : undefined;
+  const memoryRead = params.memoryImportRead;
+  const bound = memoryRead?.sandbox;
+  const sandbox = typeof bound === "function" ? await bound(sandboxRuntime) : bound;
   const sandboxed = sandboxRuntime.sandboxed || sandbox?.enabled === true;
   const preparedSandboxPolicy =
     sandbox?.tools ?? (sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined);
@@ -243,6 +232,11 @@ export async function resolveGatewayScopedTools(
       authority: sessionControlAuthority,
     });
   const excludedToolNames = params.excludeToolNames ? Array.from(params.excludeToolNames) : [];
+  const mediatedToolNames = new Set(
+    Array.from(params.mediatedToolNames ?? [], (name) => normalizeToolPolicyName(name)).filter(
+      Boolean,
+    ),
+  );
   const gatewayToolsCfg = params.cfg.gateway?.tools;
   const sessionPortalTarget =
     surface === "loopback" && senderIsOwner === false && !sandboxed
