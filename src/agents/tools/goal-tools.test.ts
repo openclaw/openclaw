@@ -212,11 +212,18 @@ describe("goal tools", () => {
       goal: { createdAt: 15, updatedAt: 20 },
       refused: true,
     },
+    {
+      name: "run outside the Gateway after an ended turn",
+      goal: { updatedAt: 20 },
+      endedAt: 12,
+      refused: false,
+    },
   ])(
     "refuses a turn's status change only when the goal changed after it started ($name)",
     async (row) => {
       const { options, readGoal } = await createStoreConfig("global", {
         startedAt: 10,
+        ...("endedAt" in row ? { endedAt: row.endedAt } : {}),
         goal: makeGoal(row.goal),
       });
       const result = await createUpdateGoalTool(options).execute("call-complete", {

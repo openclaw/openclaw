@@ -184,6 +184,7 @@ export async function updateSessionGoalStatus(
       if (
         options.actor?.type === "agent" &&
         entry.startedAt !== undefined &&
+        entry.endedAt === undefined &&
         goal &&
         goal.updatedAt > Math.max(entry.startedAt, goal.createdAt)
       ) {
