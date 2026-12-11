@@ -40,6 +40,7 @@ struct ChatForwardedAttributionLine: View {
                     .font(OpenClawChatTypography.footnoteSemiBold)
                     .imageScale(.small)
                     .foregroundStyle(OpenClawChatTheme.muted)
+                    .accessibilityHidden(true)
                 Text(verbatim: title)
                     .font(OpenClawChatTypography.footnoteSemiBold)
                     .lineLimit(1)
@@ -49,19 +50,17 @@ struct ChatForwardedAttributionLine: View {
                 if let link = source.link, let open {
                     Button { open(link) } label: {
                         label
+                            .accessibilityHidden(true)
                             .foregroundStyle(.primary)
                             .frame(minHeight: 44, alignment: .bottomLeading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: title))
                     .accessibilityHint(Text("Opens the source chat"))
                     .accessibilityAddTraits(.isLink)
                 } else {
                     label.foregroundStyle(OpenClawChatTheme.muted)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(verbatim: title))
                 }
             }
             .accessibilityIdentifier("chat-forwarded-attribution")
