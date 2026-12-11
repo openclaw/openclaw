@@ -495,7 +495,7 @@ describe("getStatusSummary read-only session access", () => {
         expect.soft(rows.filter(({ Item }) => Item === "Session maintenance")).toEqual([
           expect.objectContaining({
             Value: expect.stringMatching(
-              /main:.*2 unarchived.*1 over.*on disk \/ budget 8\.00 MiB.*over.*reclaim space toward 4\.00 MiB/i,
+              /main:.*2 unarchived.*1 over.*on disk \/ budget 8\.00 MiB.*over.*reclaim space toward 4\.00 MiB.*openclaw sessions cleanup --dry-run --enforce --agent main/i,
             ),
           }),
         ]);

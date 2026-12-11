@@ -64,7 +64,7 @@ export async function readSessionMaintenanceWarnings(
               });
               if (!usage) {
                 warnings.push(
-                  database.agentId + ": Session maintenance limits could not be checked.",
+                  `${database.agentId}: Session maintenance limits could not be checked. Retry the diagnostic.`,
                 );
                 continue;
               }
@@ -87,7 +87,7 @@ export async function readSessionMaintenanceWarnings(
               }
               if (limits.length > 0) {
                 warnings.push(
-                  `${database.agentId}: ${limits.join(" ")} Warn mode does not apply this cleanup; protected data can keep the store over its limits.`,
+                  `${database.agentId}: ${limits.join(" ")} Warn mode does not apply this cleanup; protected data can keep the store over its limits. Preview without changes: openclaw sessions cleanup --dry-run --enforce --agent ${database.agentId}`,
                 );
               }
             }
