@@ -95,6 +95,7 @@ export function activateCodexAttemptTurn(
   } = turnRuntime;
   const { emitExecutionPhaseOnce, emitLifecycleStart, maybeAnnounceFastModeAutoOff } = lifecycle;
   const activeTurnId = turn.turn.id;
+  let stepInputs: typeof attemptTools.toolState.consumedUserMessages;
   const { thread } = resourceState;
   const runtimeModelSelection =
     thread.preserveNativeModel && thread.model && thread.modelProvider
@@ -171,7 +172,10 @@ export function activateCodexAttemptTurn(
     {
       agentHookContext: hookContext,
       codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
-      onResponseObserved,
+      onResponseObserved: (response) => {
+        stepInputs = undefined;
+        onResponseObserved?.(response);
+      },
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
       initialContextTokens: connection.mutable.startupContextTokens,
       nativePostToolUseRelayEnabled:
@@ -400,6 +404,16 @@ export function activateCodexAttemptTurn(
             : {}),
         },
       };
+    },
+    onConsumed: (items) => {
+      stepInputs ??= [];
+      for (const item of items) {
+        const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        if (message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false) {
+          stepInputs.push(message);
+        }
+      }
+      attemptTools.toolState.consumedUserMessages = stepInputs;
     },
     beforeSubmit: async (items) => {
       // User input owns transcript custody before dispatch. Internal guidance

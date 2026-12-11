@@ -60,6 +60,14 @@ export function withEvidenceFile<T>(
 export type OriginalSink = { start(size: number): void; write(bytes: Uint8Array): void };
 
 export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sink?: OriginalSink) {
+  return withEvidenceFile(root, e.path, evidencePassageReader(e, previewChars, sink));
+}
+
+export function evidencePassageReader(
+  e: Omit<Evidence, "sha256"> & { sha256: string | null },
+  previewChars: number,
+  sink?: OriginalSink,
+) {
   const ranged = e.start_line !== undefined || e.end_line !== undefined;
   if (
     ranged &&
@@ -72,7 +80,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
     (e.mediaType ?? "").startsWith("text/") ||
     /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
     /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
-  return withEvidenceFile(root, e.path, (fd, size) => {
+  return (fd: number, size: number) => {
     if (e.size !== undefined && e.size !== size) {
       throw new Error("Evidence hash or size does not match");
     }
@@ -148,7 +156,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
       }
     }
     const sha256 = hash.digest("hex");
-    if (sha256 !== e.sha256) {
+    if (e.sha256 !== null && sha256 !== e.sha256) {
       throw new Error("Evidence hash or size does not match");
     }
     if ((ranged && (!validText || e.end_line! > line)) || (e.quote && (!validText || !found))) {
@@ -160,7 +168,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
       excerpt: validText ? excerpt : "",
       excerptTruncated: validText && excerptChars > excerpt.length,
     };
-  });
+  };
 }
 
 // Share this buffer budget across one inspection. Further originals use the

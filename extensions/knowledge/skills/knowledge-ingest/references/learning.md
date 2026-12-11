@@ -31,10 +31,9 @@ Test on 3–5 items before the rest.
 
 ## Scribe runs
 
-Both scribes apply the rules above. For Memory, save single-passage lessons with
-`knowledge_remember`, its `excerpt` the cited passage and its `attribution`
-the source and date; do not attach whole transcripts or files. When a lesson
-changes what an existing page's State says, rewrite that topic too.
+Both scribes apply the rules above. Use the source-specific save and completion
+steps below. When a lesson changes what an existing page’s State says, rewrite
+that topic too.
 
 ### Learn from conversations
 
@@ -138,6 +137,10 @@ completed path with the same hash is already covered. Leave all originals intact
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
    and cite the diary entry. A legacy file-only import that exposes `knowledge_remember`
-   uses it for workspace claims. In both cases, complete with `file` and the final page’s `readReceipt`.
+   can save a file excerpt in one call. Set
+   `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
+   `end_line`. For previously retained files, use `evidence.source` as `source`
+   in place of `filePath`.
+   In both cases, complete with the original path and hash and the final page’s `readReceipt`.
 5. Follow each `nextAction`. Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.
