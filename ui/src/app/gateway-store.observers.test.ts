@@ -196,7 +196,11 @@ describe("createApplicationGateway connection ownership", () => {
       stop();
       expect(await loadModelCatalog(gateway.snapshot.client!, scope)).toEqual(catalog);
       if (!bad) {
-        expect(catalog.models[0].name).toBe("Listener edit");
+        expect(catalog.models[0]).toEqual({
+          id: "current",
+          provider: "fixture",
+          name: "Listener edit",
+        });
       }
 
       current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });

@@ -195,6 +195,7 @@ export function createGatewayMetadataObserver(
       if (event.event !== "models.snapshot") {
         return event;
       }
+      // SAFETY: publishConnectModelCatalog supplies models.list rows; below we check target/scope fields, the models array, and the offered receipt without revalidating each row.
       const publication = event.payload as Pick<ModelsSnapshotEvent, "target" | "scope"> & {
         catalog?: Extract<ModelsSnapshotEvent, { catalog: unknown }>["catalog"];
         revision?: unknown;
