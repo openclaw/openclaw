@@ -2102,6 +2102,30 @@ EOF
     expect(result.stderr).toBe("");
   });
 
+  it("terminates the direct probe when its deadline expires", () => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      mkfifo deadline
+      sleep() {
+        if [[ "$1" == "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS" ]]; then
+          read -r _ < deadline
+        else
+          command sleep "$@"
+        fi
+      }
+      rc=0
+      bounded_probe_output "direct probe" /bin/sh -c 'echo $$ > pid; echo ready > deadline; exec sleep 60' || rc=$?
+      pid=$(cat pid)
+      if kill -0 "$pid" 2>/dev/null; then kill "$pid"; echo "probe survived its deadline"; exit 1; fi
+      test "$rc" = 124
+    `,
+      { OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: "9" },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
   it.each([
     {
       name: "npm prefix -g",
@@ -3391,7 +3415,7 @@ NATIVE
       node -e 'const h=process.env.HOME; require("fs").writeFileSync("service-env.json", JSON.stringify({OPENCLAW_STATE_DIR:h+"/service state",OPENCLAW_CONFIG_PATH:"./gateway.json",OPENCLAW_INCLUDE_ROOTS:h+"/allow-includes",TMPDIR:h+"/service-tmp"}))'
       printf '#!/bin/sh\\necho "$1 $2" >> "$HOME/runtime-calls"\\nexec "%s" "$@"\\n' "$(type -P node)" > saved/node
       chmod +x saved/node
-      printf '{"config":{"daemon":{"path":"%s/settings/gateway.json","exists":true}},"service":{"loaded":false,"targetRole":"target","command":{"sourcePath":"saved.plist","environment":{"OPENCLAW_CONFIG_PATH":"%s/settings/gateway.json"},"programArguments":["%s/retired/node","%s/openclaw-launcher.mjs","--log-level","info","--","gateway"]},"layout":{"entrypoint":"%s/state-alias/git-install/lib/node_modules/openclaw/dist/index.js","packageRootReal":"%s"}}}' "$PWD" "$PWD" "$PWD" "$prefix" "$PWD" "$release" > status.json
+      printf '{"config":{"daemon":{"path":"%s/settings/gateway.json","exists":true}},"service":{"loaded":false,"targetRole":"target","command":{"sourcePath":"saved.plist","environment":{"OPENCLAW_CONFIG_PATH":"%s/settings/gateway.json"},"programArguments":["openclaw-gateway","%s/openclaw-launcher.mjs","--log-level","info","--","gateway"]},"layout":{"entrypoint":"%s/state-alias/git-install/lib/node_modules/openclaw/dist/index.js","packageRootReal":"%s"}}}' "$PWD" "$PWD" "$prefix" "$PWD" "$release" > status.json
       cat > linked/dist/entry.js <<'CLI'
 (async () => {
   const fs = await import("node:fs");
@@ -3404,7 +3428,8 @@ NATIVE
   else if (action === "config") console.log(home + "/.openclaw/openclaw.json");
   else if (action === "--version") console.log("OpenClaw 2026.12.8");
   else if (action === "update" && option === "--sha" && process.argv.includes("--no-restart")) {
-    if (process.env.OPENCLAW_STATE_DIR !== home + "/service state" || process.env.OPENCLAW_CONFIG_PATH !== home + "/settings/gateway.json" || process.env.OPENCLAW_INCLUDE_ROOTS !== home + "/allow-includes" || process.env.TMPDIR !== home + "/operator-tmp") {
+    const expectedConfig = process.env.QUEUED_SHA ? undefined : home + "/settings/gateway.json";
+    if (process.env.OPENCLAW_STATE_DIR !== home + "/service state" || process.env.OPENCLAW_CONFIG_PATH !== expectedConfig || process.env.OPENCLAW_INCLUDE_ROOTS !== home + "/allow-includes" || process.env.TMPDIR !== home + "/operator-tmp") {
       fs.writeFileSync(home + "/wrong-state", "called updater with shell selectors"); process.exit(1);
     }
     if (process.env.LEGACY_RESIDENT && process.argv[1] === prefix + "/openclaw-launcher.mjs") {
@@ -3425,10 +3450,13 @@ CLI
       run_pnpm() { if [[ "$3" == build ]]; then ln -sfn "$release" "$GIT_DIR"; fi; }
       cp "$wrapper" original-wrapper
       set +e
+      cp service-env.json explicit-service-env.json
+      node -e 'const fs=require("fs"), env=require("./service-env.json"); delete env.OPENCLAW_CONFIG_PATH; fs.writeFileSync("service-env.json", JSON.stringify(env))'
       (set -e; export QUEUED_SHA="$(git -C "$release" rev-parse HEAD)"; main) > mismatch.log 2>&1
       rc=$?; set -e
       test "$rc" != 0
       cmp original-wrapper "$wrapper"
+      mv explicit-service-env.json service-env.json
       ln -sfn "$PWD/linked" "$GIT_DIR"
       cp service-env.json correct-service-env.json
       node -e 'const s=require("./service-env.json");s.OPENCLAW_STATE_DIR=process.env.HOME+"/.openclaw";require("fs").writeFileSync("service-env.json",JSON.stringify(s))'
@@ -3468,6 +3496,14 @@ CLI
       test ! -e wrong-state
       test "$(ls -A "$HOME/.openclaw")" = openclaw.json
       grep -Fxq 'only the installer shell uses this config' "$HOME/.openclaw/openclaw.json"
+      node -e 'const fs=require("node:fs"), status=require("./status.json"), env=require("./service-env.json");
+        status.service.command.programArguments.splice(2, 0, "--profile", "repair");
+        delete env.OPENCLAW_CONFIG_PATH;
+        fs.writeFileSync("status.json", JSON.stringify(status));
+        fs.writeFileSync("service-env.json", JSON.stringify(env));'
+      echo 'process.stdout.write(process.env.OPENCLAW_CONFIG_PATH || "")' > child-config.cjs
+      config=$(macos_gateway_from_status node update "$PWD/linked" git "$prefix" "$PWD/saved/node" "$PWD/child-config.cjs" "$OPENCLAW_VERSION" "" < status.json)
+      test "$config" = "$PWD/service state/openclaw.json"
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("[4/4] Verifying installation");

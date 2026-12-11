@@ -140,7 +140,8 @@ function createRequest(directory: string) {
   return {
     identity,
     options: { agentId: "main", path: pathname, env: { OPENCLAW_STATE_DIR: directory } },
-    input: { sessionId: "current" },
+    sessionId: "current",
+    readRetentionPolicy: () => ({}),
     assertCurrent() {},
   };
 }

@@ -7,7 +7,6 @@ import {
   readSharedRepositoryGitHubPublicationInDatabase,
 } from "../gateway/github-publication-shared-read.kernel.js";
 import {
-  listGitHubPublicationsForClaimInDatabase,
   listSharedGitHubPublicationsInDatabase,
   readGitHubPublicationRequest,
 } from "../gateway/github-publication-store.worker.js";
@@ -123,16 +122,6 @@ export const publicationReadOperations = {
   ) => ({
     type: "githubPublications.sharedList" as const,
     rows: listSharedGitHubPublicationsInDatabase(db, input),
-  }),
-  "githubPublications.claimRequests": (
-    input: {
-      claim: Parameters<typeof listGitHubPublicationsForClaimInDatabase>[1];
-      pendingOnly?: boolean;
-    },
-    db,
-  ) => ({
-    type: "githubPublications.claimRequests" as const,
-    rows: listGitHubPublicationsForClaimInDatabase(db, input.claim, input),
   }),
   "githubPublications.personalRead": (
     input: {
