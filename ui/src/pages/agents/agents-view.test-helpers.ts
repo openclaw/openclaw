@@ -172,6 +172,7 @@ export function createAgentViewTestProps(
     onSelectPanel: () => undefined,
     onConfigRetry: () => undefined,
     onSetDefault: async () => undefined,
+    deletingAgent: false,
     onDeleteAgent: () => undefined,
     onTogglePinnedAgent: () => undefined,
     onOpenMemoryImport: () => undefined,
