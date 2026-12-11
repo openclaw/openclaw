@@ -10,13 +10,14 @@ export function resolveOpenAIServiceTierPolicy(params: {
   if (params.api !== "openai-responses" || classifyOpenAIBaseUrl(params.baseUrl) !== "platform") {
     return undefined;
   }
-  if (params.supportedServiceTiers !== undefined) {
-    return { tiers: params.supportedServiceTiers, enforceDeclaredTiers: true };
-  }
   const [blue, red] = OPENAI_DAYBREAK_MODEL_IDS;
-  return params.modelId === blue
-    ? { tiers: ["default", "priority"], enforceDeclaredTiers: false }
-    : params.modelId === red
-      ? { tiers: ["default"], enforceDeclaredTiers: false }
-      : undefined;
+  if (params.modelId === blue || params.modelId === red) {
+    return {
+      tiers: params.modelId === blue ? ["default", "priority"] : ["default"],
+      enforceDeclaredTiers: false,
+    };
+  }
+  return params.supportedServiceTiers === undefined
+    ? undefined
+    : { tiers: params.supportedServiceTiers, enforceDeclaredTiers: true };
 }
