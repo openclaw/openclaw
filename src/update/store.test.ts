@@ -266,7 +266,6 @@ it("keeps bundled plugin dependency links resolvable inside the published releas
     "lancedb",
   );
   await fs.mkdir(storeDep, { recursive: true });
-  // pnpm also junctions store-internal deps to their own slots via absolute staging paths.
   await fs.symlink(storePkg, path.join(storeDep, "native"), "junction");
   const linkParent = path.join(
     stage.releaseRoot,
@@ -277,7 +276,6 @@ it("keeps bundled plugin dependency links resolvable inside the published releas
     "@lancedb",
   );
   await fs.mkdir(linkParent, { recursive: true });
-  // Windows builds publish bundled plugin deps as junctions with absolute staging targets.
   await fs.symlink(storeDep, path.join(linkParent, "lancedb"), "junction");
 
   const releaseRoot = await publishStaging(stage);
@@ -323,8 +321,6 @@ it("rewrites a link chain when the outer link is visited before its inner hop", 
   const pkg = path.join(root, "vendor", "package");
   await fs.mkdir(pkg, { recursive: true });
   await fs.writeFile(path.join(pkg, "binding.node"), "native-bytes");
-  // `outer` points to staging `inner`, which points to staging `package`. The names force
-  // `outer` to be visited first, before `inner` has been rewritten.
   const inner = path.join(root, "vendor", "zz-inner");
   await fs.symlink(pkg, inner, "junction");
   const outer = path.join(root, "vendor", "aa-outer");
@@ -340,6 +336,8 @@ it("rewrites a link chain when the outer link is visited before its inner hop", 
   expect(path.resolve(path.dirname(publishedOuter), await fs.readlink(publishedOuter))).toBe(
     path.join(releaseRoot, "vendor", "zz-inner"),
   );
+  expect((await fs.stat(publishedInner)).isDirectory()).toBe(true);
+  expect((await fs.stat(publishedOuter)).isDirectory()).toBe(true);
   expect(await fs.readFile(path.join(publishedOuter, "binding.node"), "utf8")).toBe("native-bytes");
 });
 

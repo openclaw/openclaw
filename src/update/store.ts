@@ -77,47 +77,25 @@ export async function allocateStaging(
 }
 
 export async function publishStaging(staging: Staging): Promise<string> {
-  const destination = path.join(path.dirname(staging.path), staging.id);
+  const releasesDir = path.dirname(staging.path);
+  const destination = path.join(releasesDir, staging.id);
+  const links = await collectStagingLinks(staging.releaseRoot, staging.path);
   await fs.rename(staging.path, destination);
   const releaseRoot = path.join(destination, path.relative(staging.path, staging.releaseRoot));
-  // Windows junctions record absolute staging paths that the rename retires, both in
-  // dist and inside the pnpm store's own dependency links; rebase every link in the
-  // release so bundled plugin deps stay resolvable through the whole chain.
-  await rebaseStagingLinks(releaseRoot, staging.releaseRoot, releaseRoot);
+  await rebaseStagingLinks(links, staging.path, destination);
   await syncDirectoryIfSupported(path.dirname(destination));
   return releaseRoot;
 }
 
 type StagingLink = { path: string; recorded: string; type: "junction" | "file" };
 
-/**
- * Rewrites release links pointing into the retired staging tree; other links are left as-is.
- *
- * Links are collected before any rewrite because a link's target may itself be a link that
- * still resolves into staging: rewriting a chain in place would make outer links undecidable
- * once their inner hop moves, and deciding them by traversal order misses valid chains.
- */
-async function rebaseStagingLinks(root: string, oldRoot: string, newRoot: string): Promise<void> {
-  const links = await collectStagingLinks(root, oldRoot, newRoot);
-  for (const link of links) {
-    await fs.unlink(link.path);
-    await fs.symlink(
-      path.join(newRoot, path.relative(oldRoot, link.recorded)),
-      link.path,
-      link.type,
-    );
-  }
-}
-
 async function collectStagingLinks(
-  root: string,
-  oldRoot: string,
-  newRoot: string,
+  releaseRoot: string,
+  stagingPath: string,
 ): Promise<StagingLink[]> {
   const links: StagingLink[] = [];
   const seen = new Set<string>();
   async function walk(dir: string): Promise<void> {
-    // Junctions can revisit a directory; walk each real path once.
     const real = await fs.realpath(dir);
     if (seen.has(real)) {
       return;
@@ -141,26 +119,47 @@ async function collectStagingLinks(
       if (!entry.isSymbolicLink()) {
         continue;
       }
-      const recorded = path.resolve(path.dirname(entryPath), await fs.readlink(entryPath));
-      if (!isPathInside(oldRoot, recorded)) {
+      const raw = await fs.readlink(entryPath);
+      if (!path.isAbsolute(raw)) {
         continue;
       }
-      // The target's own link type, not its current existence: the staging tree is retired.
+      const recorded = path.resolve(path.dirname(entryPath), raw);
+      if (!isPathInside(stagingPath, recorded)) {
+        continue;
+      }
       let target: Stats;
       try {
-        target = await fs.lstat(path.join(newRoot, path.relative(oldRoot, recorded)));
+        target = await fs.stat(recorded);
       } catch (error) {
-        // The staging target was already absent before publish; keep the link verbatim.
         if (hasErrnoCode(error, "ENOENT")) {
           continue;
         }
         throw error;
       }
-      links.push({ path: entryPath, recorded, type: target.isDirectory() ? "junction" : "file" });
+      links.push({
+        path: entryPath,
+        recorded,
+        type: target.isDirectory() ? "junction" : "file",
+      });
     }
   }
-  await walk(root);
+  await walk(releaseRoot);
   return links;
+}
+
+async function rebaseStagingLinks(
+  links: StagingLink[],
+  stagingPath: string,
+  destination: string,
+): Promise<void> {
+  for (const link of links) {
+    await fs.unlink(path.join(destination, path.relative(stagingPath, link.path)));
+    await fs.symlink(
+      path.join(destination, path.relative(stagingPath, link.recorded)),
+      path.join(destination, path.relative(stagingPath, link.path)),
+      link.type,
+    );
+  }
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
