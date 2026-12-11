@@ -20,6 +20,10 @@ import {
   WhatsAppAuthUnstableError,
 } from "./auth-store.js";
 import type { CredsQueueWaitResult } from "./creds-persistence.js";
+import {
+  createCompletedPhoneCodeCreds,
+  createPartialPhoneCodeCreds,
+} from "./phone-code.test-helpers.js";
 
 const hoisted = vi.hoisted(() => ({
   waitForCredsSaveQueueWithTimeout: vi.fn<() => Promise<CredsQueueWaitResult>>(),
@@ -99,12 +103,23 @@ describe("auth-store", () => {
   );
 
   it.each([
-    [backupCreds, true],
-    ["{y", false],
-  ] as const)("restores only valid backup %s", async (backup, restored) => {
-    writeAuthFiles({ "creds.json": "{x", "creds.json.bak": backup });
+    ["linked", "{x", backupCreds, true],
+    ["invalid JSON", "{x", "{y", false],
+    ["completed pairing", "{x", JSON.stringify(createCompletedPhoneCodeCreds()), true],
+    ["pending pairing", undefined, JSON.stringify(createPartialPhoneCodeCreds()), false],
+    [
+      "unfinished registration",
+      "{x",
+      JSON.stringify(createPartialPhoneCodeCreds({ registered: true })),
+      false,
+    ],
+  ] as const)("restores only linked backups (%s)", async (_, primary, backup, restored) => {
+    writeAuthFiles({ "creds.json.bak": backup });
+    if (primary !== undefined) {
+      writeAuthFiles({ "creds.json": primary });
+    }
     await expect(restoreCredsFromBackupIfNeeded(authDir)).resolves.toBe(restored);
-    expect(read()).toBe(restored ? backupCreds : "{x");
+    expect(readCredsJsonRaw(credsPath)).toBe(restored ? backup : (primary ?? null));
   });
 
   it("preserves valid large creds instead of treating them as corrupt", async () => {
