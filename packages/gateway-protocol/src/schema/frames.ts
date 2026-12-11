@@ -111,22 +111,37 @@ export const HelloOkSchema = closedObject({
     controlUiBuildSource: Type.Optional(stringLiteralUnion(["bundled", "configured"])),
     connId: NonEmptyString,
   }),
-  features: Type.Union([
-    closedObject({
+  // Keep an object for native codegen; retain the compact wire constraints.
+  features: Type.Object(
+    {
       catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
-      catalogUnchanged: Type.Optional(Type.Never()),
+      catalogUnchanged: Type.Optional(Type.Literal(true)),
       methods: Type.Array(NonEmptyString),
       events: Type.Array(NonEmptyString),
       capabilities: Type.Optional(Type.Array(NonEmptyString)),
-    }),
-    closedObject({
-      catalogRevision: HelloFeatureCatalogRevisionSchema,
-      catalogUnchanged: Type.Literal(true),
-      methods: Type.Array(NonEmptyString, { maxItems: 0 }),
-      events: Type.Array(NonEmptyString, { maxItems: 0 }),
-      capabilities: Type.Optional(Type.Never()),
-    }),
-  ]),
+    },
+    {
+      additionalProperties: false,
+      allOf: [
+        Type.Union([
+          closedObject({
+            catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
+            catalogUnchanged: Type.Optional(Type.Never()),
+            methods: Type.Array(NonEmptyString),
+            events: Type.Array(NonEmptyString),
+            capabilities: Type.Optional(Type.Array(NonEmptyString)),
+          }),
+          closedObject({
+            catalogRevision: HelloFeatureCatalogRevisionSchema,
+            catalogUnchanged: Type.Literal(true),
+            methods: Type.Array(NonEmptyString, { maxItems: 0 }),
+            events: Type.Array(NonEmptyString, { maxItems: 0 }),
+            capabilities: Type.Optional(Type.Never()),
+          }),
+        ]),
+      ],
+    },
+  ),
   snapshot: SnapshotSchema,
   // Public Control UI origin and mount path, independent of local SSH tunnels.
   controlUiUrl: Type.Optional(NonEmptyString),
