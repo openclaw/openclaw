@@ -5,6 +5,7 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { notifyListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
+import { getSafeSessionStorage } from "../../local-storage.ts";
 import { listen } from "../reactive/listener.ts";
 import {
   normalizeAgentId,
@@ -394,6 +395,13 @@ export function readStoredOutboxStore(
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
     }
+    if (store.discardedSendAt) {
+      const discarded = Object.entries(store.discardedSendAt)
+        .filter(([key, at]) => parseStoredChatOutboxScope(key) && Number.isFinite(at))
+        .toSorted((a, b) => b[1] - a[1])
+        .slice(0, MAX_STORED_SESSIONS);
+      store.discardedSendAt = discarded.length ? Object.fromEntries(discarded) : undefined;
+    }
   }
   if (target.recoveryScope) {
     return store;
@@ -566,6 +574,20 @@ export function readProjectedOutboxStore(
   return store;
 }
 
+export function readDiscardedOutboxSendAt(state: ChatComposerScope, scope: StoredChatOutboxScope) {
+  const storage = getSafeSessionStorage();
+  if (!storage) {
+    return undefined;
+  }
+  try {
+    return readProjectedOutboxStore(storage, storageTargetForComposer(state)).discardedSendAt?.[
+      storedChatOutboxScopeKey(scope)
+    ];
+  } catch {
+    return undefined;
+  }
+}
+
 export function writeStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
@@ -637,8 +659,12 @@ export function writeStoredOutboxStore(
       throw new Error("Required chat outbox destination exceeds retention; source retained");
     }
   }
+  const discarded = Object.entries(store.discardedSendAt ?? {})
+    .toSorted((a, b) => b[1] - a[1])
+    .slice(0, MAX_STORED_SESSIONS);
   if (
     retained.length === 0 &&
+    discarded.length === 0 &&
     Object.keys(store.recovery).length === 0 &&
     !pendingLegacyTransfers.has(store) &&
     !store.legacyReceipts
@@ -656,6 +682,7 @@ export function writeStoredOutboxStore(
     gatewayOwner: target.gatewayOwner,
     sessions: Object.fromEntries(retained),
     recovery: store.recovery,
+    ...(discarded.length ? { discardedSendAt: Object.fromEntries(discarded) } : {}),
     ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };
   const payload = JSON.stringify(retainedStore);

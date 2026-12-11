@@ -206,9 +206,13 @@ suite.define(() => {
     });
   });
 
-  it.each(["composer", "recovery"] as const)(
-    "retires the failure at the %s send, before Gateway acceptance",
-    async (source) => {
+  it.each([
+    { source: "composer", disposition: "retry" },
+    { source: "recovery", disposition: "retry" },
+    { source: "composer", disposition: "discard" },
+  ] as const)(
+    "retires the failure at the $source send, before Gateway acceptance, then $disposition",
+    async ({ source, disposition }) => {
       await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
         const { gateway, runId } = await openRun(page);
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
@@ -328,6 +332,17 @@ suite.define(() => {
         await rejected.getByText("Not sent", { exact: true }).waitFor();
         await assertTextOnly();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        if (disposition === "discard") {
+          await rejected.getByRole("button", { name: "Discard", exact: true }).click();
+          await rejected.waitFor({ state: "hidden" });
+          await assertTextOnly();
+          await page.reload();
+          await title.waitFor();
+          await assertTextOnly();
+          expect(await paragraph(page, nextText).count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          return;
+        }
         await gateway.deferNext("chat.send");
         await rejected.getByRole("button", { name: "Retry queued message", exact: true }).click();
         const retry = await gateway.waitForRequest("chat.send");

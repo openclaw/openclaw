@@ -142,11 +142,11 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         ? () => activeRecovery()?.onRefreshRunFailure?.(initialRunId)
         : undefined,
     };
-    const actions: ChatRunFailureAction[] = [];
+    const admitted: ChatRunFailureAction[] = [];
     const add = (id: keyof typeof handler) => {
       const run = handler[id];
       if (run) {
-        actions.push({ id, run });
+        admitted.push({ id, run });
       }
     };
     add("choose_model");
@@ -159,9 +159,9 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     }
     const link = requested.includes("open_models") ? modelsLink() : undefined;
     if (link) {
-      actions.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
+      admitted.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
     }
-    return actions;
+    return admitted;
   });
   const title = () => {
     const presentation = resolvedPresentation();

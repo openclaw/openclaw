@@ -17,9 +17,13 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { readDiscardedOutboxSendAt } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
@@ -290,7 +294,12 @@ export function createChatViewFrame(
     if (
       failedAt !== undefined &&
       (queue.some((item) => item.createdAt >= failedAt) ||
-        pendingInputs?.page.items.some((input) => input.acceptedAt >= failedAt))
+        pendingInputs?.page.items.some((input) => input.acceptedAt >= failedAt) ||
+        (historyState &&
+          (readDiscardedOutboxSendAt(
+            historyState,
+            resolveUiConversationIdentity(historyState, props.sessionKey),
+          ) ?? -Infinity) >= failedAt))
     ) {
       failureActionsRunId = undefined;
     }

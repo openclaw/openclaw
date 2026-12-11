@@ -42,6 +42,7 @@ export type StoredComposerState = {
   recovery: Record<string, StoredComposerRecovery>;
   legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
   recoveryBlocked?: true;
+  discardedSendAt?: Record<string, number>;
 };
 
 export type StoredComposerRecovery = {
