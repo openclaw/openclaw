@@ -435,7 +435,9 @@ it("recovers quote-scope 400 into same-conversation thread and auto-inherits thr
   const tids: Array<string | undefined> = [];
   const sent = await sendTestMedia({
     replyToId: "ch_r",
-    onDeliveryResult: ({ receipt }) => tids.push(receipt.threadId),
+    onDeliveryResult: ({ receipt }) => {
+      tids.push(receipt.threadId);
+    },
   });
   expect({ sent, tids }).toEqual({ sent: "r2", tids: ["ch_root"] });
   expect(attachUpload).toHaveBeenCalledWith("r2", "upl_1");
