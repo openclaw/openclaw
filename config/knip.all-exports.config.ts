@@ -95,6 +95,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/agents/harness/tool-authority.runtime.retention.test-support.ts!",
   // The hook retention test launches this native-ESM child through resolveRuntimeWorkerUrl.
   "src/gateway/hooks-mapping.retention.test-support.ts!",
+  // The receipt retention test launches this heap snapshot probe through resolveRuntimeWorkerUrl.
+  "src/config/sessions/session-actor-receipt.retention.test-support.ts!",
   // Spawned through resolveRuntimeWorkerUrl by installed-skill-retention.test.ts.
   "src/agents/installed-skill-retention.test-support.ts!",
   // Generated handoff preload and resolver shims import this helper by URL.
