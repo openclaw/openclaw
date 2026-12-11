@@ -87,6 +87,12 @@ export async function isGeneratedTemplateHash(fileName: string, hash: string): P
     if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
       return true;
     }
+    if (
+      fileName === DEFAULT_AGENTS_FILENAME &&
+      hash === sha256Hex(await loadWorkspaceTemplate(fileName, "knowledge"))
+    ) {
+      return true;
+    }
   } catch (error) {
     if (!(error instanceof MissingWorkspaceTemplateError)) {
       throw error;
@@ -113,7 +119,7 @@ export async function fileDiffersFromTemplate(
   }
 }
 
-export function loadWorkspaceTemplate(name: string): Promise<string> {
+function readWorkspaceTemplate(name: string): Promise<string> {
   return getOrCreatePromise(
     workspaceTemplateCache,
     name,
@@ -137,5 +143,22 @@ export function loadWorkspaceTemplate(name: string): Promise<string> {
       );
     },
     { cacheRejections: false },
+  );
+}
+
+export async function loadWorkspaceTemplate(
+  name: string,
+  memoryPlugin?: string | null,
+): Promise<string> {
+  const template = await readWorkspaceTemplate(name);
+  const marker = /^<!-- workspace-file-memory -->(\r?\n)\1/mu;
+  if (name !== DEFAULT_AGENTS_FILENAME || !marker.test(template)) {
+    return template;
+  }
+  const section =
+    memoryPlugin === "knowledge" ? "" : await readWorkspaceTemplate("AGENTS.file-memory.md");
+  return template.replace(
+    marker,
+    (_match, newline: string) => section && section.trimEnd() + newline + newline,
   );
 }

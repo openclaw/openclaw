@@ -241,6 +241,21 @@ it("refuses to re-seed a future-attested workspace after only generated remnants
   await expectPathMissing(workspacePath(BOOTSTRAP));
 });
 
+it("seeds Knowledge workspaces without the file-memory instructions", async () => {
+  await ensureWorkspace(true, { memoryPlugin: "knowledge" });
+  const instructions = await readWorkspaceFile(AGENTS);
+  expect(instructions).toContain("## Red Lines");
+  expect(instructions).toContain("## Tools");
+  expect(instructions).not.toMatch(/workspace-file-memory|## Memory|MEMORY\.md/);
+  expect(await readWorkspaceFile(USER)).not.toBe("");
+  const fileWorkspace = workspacePath("file-memory");
+  await ensureWorkspace(true, { dir: fileWorkspace, memoryPlugin: null });
+  const existing = await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8");
+  expect(existing).toContain("Read a memory file before you edit it");
+  await ensureWorkspace(true, { dir: fileWorkspace, memoryPlugin: "knowledge" });
+  expect(await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8")).toBe(existing);
+});
+
 it("accepts attested historical AGENTS.md while ignoring retired generated hashes", async () => {
   const oldGeneratedAgents = "old generated agents\n";
   await writeWorkspaceFile(AGENTS, oldGeneratedAgents);

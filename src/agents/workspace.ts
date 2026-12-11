@@ -419,6 +419,7 @@ export async function isWorkspaceBootstrapPending(dir: string): Promise<boolean>
 type EnsureAgentWorkspaceParams = {
   dir?: string;
   ensureBootstrapFiles?: boolean;
+  memoryPlugin?: string | null;
   /** Approved custom-agent instructions; never replaces an existing AGENTS.md. */
   purpose?: string;
   /** Creation-time role content; existing workspace files are still preserved. */
@@ -539,6 +540,22 @@ async function ensureAgentWorkspaceOwned(
     await validateWorkspaceFilesystemEvidence(expiryEvidence);
     assertHost?.();
   };
+  const loadAgentsTemplate = async () => {
+    const provided = params.templates?.[DEFAULT_AGENTS_FILENAME];
+    if (provided !== undefined) {
+      return provided;
+    }
+    let memoryPlugin = params.memoryPlugin;
+    if (memoryPlugin === undefined) {
+      const { getRuntimeConfigSnapshot, readBestEffortConfig } =
+        await import("../config/config.js");
+      const config =
+        getRuntimeConfigSnapshot() ??
+        (await readBestEffortConfig({ observe: false, skipPluginValidation: true }));
+      memoryPlugin = config.plugins?.slots?.memory;
+    }
+    return loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME, memoryPlugin);
+  };
   const purpose = params?.purpose?.trim();
   if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {
     throw new WorkspaceBootstrapSeedConflictError(
@@ -605,7 +622,7 @@ async function ensureAgentWorkspaceOwned(
     if (purpose) {
       await publishAgentInstructions(
         path.join(dir, DEFAULT_AGENTS_FILENAME),
-        () => loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME),
+        loadAgentsTemplate,
         purpose,
         guard,
       );
@@ -680,8 +697,6 @@ async function ensureAgentWorkspaceOwned(
     await clearExpiredState();
   }
 
-  const loadAgentsTemplate = async () =>
-    params?.templates?.[DEFAULT_AGENTS_FILENAME] ?? loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME);
   const loadSoulTemplate = async () =>
     params?.templates?.[DEFAULT_SOUL_FILENAME] ?? loadWorkspaceTemplate(DEFAULT_SOUL_FILENAME);
   const loadIdentityTemplate = async () =>
