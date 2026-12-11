@@ -131,22 +131,23 @@ describe("security fix", () => {
     groupPolicy: "allowlist",
     accounts: { default: { groupPolicy: "allowlist" }, work: { groupPolicy: "allowlist" } },
   } as const;
-  const telegramConfig = (groupPolicy: "open" | "allowlist"): OpenClawConfig => ({
-    channels: {
-      telegram: {
-        dmPolicy: "disabled",
-        groupPolicy,
-        groups: {
-          "-1001234567890": {
-            groupPolicy,
-            topics: { "7": { groupPolicy }, "8": { groupPolicy: "disabled" } },
+  const telegramConfig = (groupPolicy: "open" | "allowlist") =>
+    ({
+      channels: {
+        telegram: {
+          dmPolicy: "disabled",
+          groupPolicy,
+          groups: {
+            "-1001234567890": {
+              groupPolicy,
+              topics: { "7": { groupPolicy }, "8": { groupPolicy: "disabled" } },
+            },
           },
+          accounts: { work: { groupPolicy, groups: { "-1009": { groupPolicy } } } },
         },
-        accounts: { work: { groupPolicy, groups: { "-1009": { groupPolicy } } } },
       },
-    },
-    tools: { profile: "full", elevated: { enabled: true } },
-  });
+      tools: { profile: "full", elevated: { enabled: true } },
+    }) satisfies OpenClawConfig;
   const telegramGroupPaths = [
     "channels.telegram.groupPolicy",
     "channels.telegram.groups.-1001234567890.groupPolicy",
@@ -166,7 +167,7 @@ describe("security fix", () => {
     expect(result.changes.toSorted()).toEqual(
       telegramGroupPaths.map((policyPath) => `${policyPath}=open -> allowlist`).toSorted(),
     );
-    expect(config.channels?.telegram).toMatchObject(telegramConfig("allowlist").channels?.telegram);
+    expect(config.channels?.telegram).toMatchObject(telegramConfig("allowlist").channels.telegram);
     const audit = await runSecurityAuditCore({ config, stateDir, configPath, plugins: [] });
     expect(
       audit.findings.filter(

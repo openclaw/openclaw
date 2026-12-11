@@ -2134,7 +2134,7 @@ src/security/audit-extra.sync.ts	8
 src/security/audit-model-refs.ts	5
 src/security/audit-plugins-trust.ts	5
 src/security/config-regex.ts	1
-src/security/fix.ts	5
+src/security/fix.ts	2
 src/security/installed-plugin-dirs.ts	1
 src/security/safe-regex.ts	1
 src/sessions/input-provenance.ts	3
