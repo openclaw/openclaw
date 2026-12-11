@@ -332,6 +332,9 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     active: pageActive,
     refresh: (isCurrent) =>
       host.background(eventRefreshCoordinator, () => {
+        if (host.automaticRosterDeferred?.()) {
+          return Promise.resolve();
+        }
         if (!pageActive) {
           eventRefreshCoordinator.setActive(false, true);
           return Promise.resolve();
@@ -465,7 +468,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
           ...options,
           includeDerivedTitles: true,
           includeLastMessage: true,
-          backgroundHydrate: true,
+          backgroundHydrate: !foreground,
           force: true,
         },
         true,

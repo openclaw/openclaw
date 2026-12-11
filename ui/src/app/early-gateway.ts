@@ -93,7 +93,6 @@ export function startEarlyApplicationGateway(
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
       mode: "webchat",
       instanceId: generateUUID(),
-      modelCatalog: { agentId: route.agentId, sessionKey: route.sessionKey },
     },
     route.sessionKey,
     connection.offlineRecoveryScope ? undefined : historyFor(),

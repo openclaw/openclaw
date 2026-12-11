@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { upsertAcpSessionMeta } from "../acp/runtime/session-meta.js";
@@ -2054,6 +2054,8 @@ describe("gateway server chat", () => {
   );
 
   test.each([false, true])("chat.send emits operator-only timing (native=%s)", async (native) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_CHAT_SEND_TIMING_TRACE", "1");
+    onTestFinished(() => vi.unstubAllEnvs());
     await withDirectChatSession(async () => {
       await writeStoredMainSession({});
       const broadcast = vi.fn();

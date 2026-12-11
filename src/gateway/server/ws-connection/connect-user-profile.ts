@@ -158,7 +158,7 @@ export function createGatewayConnectProfileLifecycle(
   };
 }
 
-async function resolveAuthenticatedProfile(
+export async function resolveAuthenticatedProfile(
   profileId: string,
   updatedAt: number,
   assertCurrent?: () => void,
@@ -190,14 +190,28 @@ async function resolveAuthenticatedProfile(
 }
 
 /** Role and access policies need verified identity before admission; attribution alone may defer it. */
-export async function resolveGatewayConnectProfileAdmission(params: {
+type WsProfileRejectionContext = Parameters<typeof rejectUnavailableProfileConnect>[0];
+
+export async function resolveGatewayConnectProfileAdmission(
+  params: Omit<Parameters<typeof resolveGatewayProfileAdmission>[0], "onUnavailable"> & {
+    context: Parameters<typeof resolveGatewayProfileAdmission>[0]["context"] &
+      WsProfileRejectionContext;
+  },
+) {
+  return await resolveGatewayProfileAdmission({
+    ...params,
+    onUnavailable: (error) => rejectUnavailableProfileConnect(params.context, error),
+  });
+}
+
+export async function resolveGatewayProfileAdmission(params: {
   context: Pick<
     GatewayConnectPhaseContext,
     "configSnapshot" | "recordAttachTiming" | "setConnectPhase"
-  > &
-    Parameters<typeof rejectUnavailableProfileConnect>[0] & {
-      handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
-    };
+  > & {
+    handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
+  };
+  onUnavailable?: (error: unknown) => Promise<void>;
   state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod"> &
     Partial<Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat">>;
   ownerProfileExpected: boolean;
@@ -224,7 +238,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       }
       return { ok: true, prepared };
     } catch (error) {
-      await rejectUnavailableProfileConnect(context, error);
+      await params.onUnavailable?.(error);
       return { ok: false };
     }
   }
@@ -244,7 +258,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       context.handler.logWsControl.warn(
         `linked owner profile resolution failed conn=${context.handler.connId}: ${formatForLog(error)}`,
       );
-      return await resolveGatewayConnectProfileAdmission({
+      return await resolveGatewayProfileAdmission({
         ...params,
         linkedOwnerProfile: null,
         ownerProfileExpected: true,
@@ -344,7 +358,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       state.authMethod !== "token" &&
       state.authMethod !== "password"
     ) {
-      await rejectUnavailableProfileConnect(context, error);
+      await params.onUnavailable?.(error);
       return { ok: false };
     }
     return { ok: true };

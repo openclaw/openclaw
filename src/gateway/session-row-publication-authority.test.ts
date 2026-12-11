@@ -133,6 +133,7 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
               role: "assistant",
               content: [{ type: "text", text: '"🦞"\n\\\ud800' }],
             };
+            let collapsed = false;
             const publish = () =>
               connection.broadcast(
                 "session.message",
@@ -146,6 +147,7 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
                   prepareSessionProjection: prepareSessionEventProjection(projection, read, {
                     ancestors: projection.ancestorRows(record, read),
                     encodeMessage: true,
+                    compactEnvelope: () => collapsed,
                   }),
                 },
               );
@@ -180,6 +182,22 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
               }
               publish();
               capture(caps.join(" + "));
+            }
+            collapsed = true;
+            const previousCounts = peers.map(({ send }) => send.mock.calls.length);
+            publish();
+            for (const [index, { send }] of peers.entries()) {
+              const visible = index % 2 === 0 || restriction === "child and swarm links";
+              expect(send.mock.calls.length - previousCounts[index]!).toBe(visible ? 1 : 0);
+              if (visible) {
+                const wire = String(send.mock.lastCall![0]);
+                expect(Buffer.byteLength(wire)).toBeLessThan(600);
+                expect(JSON.parse(wire).payload).toEqual({
+                  sessionKey: query.key,
+                  agentId: query.agentId,
+                  message,
+                });
+              }
             }
           },
         );

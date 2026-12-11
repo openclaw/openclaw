@@ -47,6 +47,7 @@ import { listPluginServiceHealthFailures } from "../../plugins/service-health.js
 import { validatePluginSkillPath } from "../../skills/loading/plugin-skill-bundle.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { catalogHandlers } from "./catalog.js";
+import { conditionalGatewayResponse } from "./conditional-response.js";
 import { readArchivedApp } from "./plugins-archived-app.js";
 import { pluginCredentialHandlers } from "./plugins.credentials.js";
 import { respondError } from "./response.js";
@@ -118,13 +119,30 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.list": defineValidatedGatewayHandler(
     "plugins.list",
     validatePluginsListParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, hasCurrentClientAuthority }) => {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
       });
+      if (params.ifResponse !== undefined && hasCurrentClientAuthority?.() === false) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "Plugin catalog read authority changed"),
+        );
+        return;
+      }
       if (params.projection === "names") {
-        respond(true, { plugins: catalog.plugins.map(({ name }) => ({ name })) }, undefined);
+        respond(
+          true,
+          conditionalGatewayResponse(
+            "plugins.list",
+            params.ifResponse,
+            { plugins: catalog.plugins.map(({ name }) => ({ name })) },
+            ["names"],
+          ),
+          undefined,
+        );
         return;
       }
       const registry = getPluginRegistryForContext();
@@ -137,7 +155,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       );
       respond(
         true,
-        {
+        conditionalGatewayResponse("plugins.list", params.ifResponse, {
           ...catalog,
           generation: getPluginRegistryVersion(registry),
           plugins: catalog.plugins.map((plugin) => {
@@ -160,7 +178,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
               },
             });
           }),
-        },
+        }),
         undefined,
       );
     },

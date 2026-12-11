@@ -138,10 +138,11 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
 });
 
 it("reactivates plugin views when the first recovery account becomes ready", async () => {
+  const request = vi.fn(async (method) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+  );
   const client = {
-    ...clientFor(async (method) =>
-      method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
-    ),
+    ...clientFor(request),
     recoveryScope: "account-a",
     recoveryScopeReady: false,
   };
@@ -167,6 +168,9 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   const second = runtime.registrations("navigation")[0]!;
   expect(second.signal.aborted).toBe(false);
   expect(second.host.recoveryStorage?.version).toBe(1);
+  expect(request.mock.calls.filter(([method]) => method === "plugins.controlUi.list")).toHaveLength(
+    1,
+  );
   onConnection(context.gateway.snapshot);
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
 });

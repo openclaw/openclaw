@@ -24,6 +24,10 @@ export function roundedChatSendTimingMs(value: number): number {
   return Math.max(0, Math.round(value * 1000) / 1000);
 }
 
+function chatSendTimingTraceEnabled(): boolean {
+  return process.env.OPENCLAW_GATEWAY_CHAT_SEND_TIMING_TRACE === "1";
+}
+
 export function prepareChatSendAckTiming({
   client,
   request: { clientInfo, chatSendReceivedAtMs },
@@ -44,7 +48,10 @@ export function prepareChatSendAckTiming({
       }
     : undefined;
   const chatSendTiming: ChatRunTiming | undefined =
-    serverTiming && typeof client?.connId === "string" && client.connId.trim()
+    serverTiming &&
+    chatSendTimingTraceEnabled() &&
+    typeof client?.connId === "string" &&
+    client.connId.trim()
       ? {
           ackedAtMs: performance.now(),
           connId: client.connId.trim(),
@@ -112,7 +119,9 @@ export function createOperatorChatSendServerTiming({
   }
   const connId = client?.connId?.trim();
   const recipients =
-    connId && isOperatorUiClient(client?.connect?.client) ? new Set([connId]) : undefined;
+    chatSendTimingTraceEnabled() && connId && isOperatorUiClient(client?.connect?.client)
+      ? new Set([connId])
+      : undefined;
   const assistantTiming = chatSendTiming ?? { firstAssistantEventSent: false };
   const emit = (
     phase:

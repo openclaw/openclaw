@@ -31,6 +31,24 @@ export const ShutdownEventSchema = closedObject({
   updateRunId: Type.Optional(NonEmptyString),
 });
 
+export const ModelCatalogRevisionSchema = Type.String({
+  pattern: "^[A-Za-z0-9_-]{43}$",
+  minLength: 43,
+  maxLength: 43,
+});
+
+export const ModelCatalogTargetSchema = Type.Union([
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    sessionKey: Type.Optional(NonEmptyString),
+  }),
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    shortId: NonEmptyString,
+    slugHint: Type.Optional(NonEmptyString),
+  }),
+]);
+
 /** Initial client hello/connect payload sent before the gateway accepts frames. */
 export const ConnectParamsSchema = closedObject({
   minProtocol: Type.Integer({ minimum: 1 }),
@@ -60,20 +78,9 @@ export const ConnectParamsSchema = closedObject({
   pathEnv: Type.Optional(Type.String()),
   role: Type.Optional(NonEmptyString),
   scopes: Type.Optional(Type.Array(NonEmptyString)),
+  knownModelCatalogRevision: Type.Optional(ModelCatalogRevisionSchema),
   /** Initial catalog read scope; method authorization still owns access. */
-  modelCatalog: Type.Optional(
-    Type.Union([
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        sessionKey: Type.Optional(NonEmptyString),
-      }),
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        shortId: NonEmptyString,
-        slugHint: Type.Optional(NonEmptyString),
-      }),
-    ]),
-  ),
+  modelCatalog: Type.Optional(ModelCatalogTargetSchema),
   device: Type.Optional(
     closedObject({
       id: NonEmptyString,
@@ -110,6 +117,10 @@ export const HelloOkSchema = closedObject({
     connId: NonEmptyString,
   }),
   features: closedObject({
+    /** Revision of the complete catalog, advertised only to opted-in clients. */
+    catalogRevision: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" })),
+    /** The client supplied the exact revision, so these lists are placeholders. */
+    catalogUnchanged: Type.Optional(Type.Literal(true)),
     methods: Type.Array(NonEmptyString),
     events: Type.Array(NonEmptyString),
     capabilities: Type.Optional(Type.Array(NonEmptyString)),

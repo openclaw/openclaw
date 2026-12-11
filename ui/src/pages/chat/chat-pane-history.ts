@@ -157,7 +157,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const historyLoad = getChatHistoryLoadState(state);
     const startup = historyLoad.phase === "failed" && historyLoad.startup;
-    const historyRead = loadChatHistory(state, { startup, supersedeInFlight: true });
+    const historyRead = loadChatHistory(state, { startup, supersedeInFlight: true, fullPage: true });
     void refreshPageChat(state, {
       historyLoad: historyRead,
       awaitHistory: true,

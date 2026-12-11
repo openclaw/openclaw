@@ -1,7 +1,10 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 
 type LiveTerminalIdentity = {
   runId: string;
@@ -145,4 +148,105 @@ export function normalizeFinalAssistantMessage(message: unknown): Record<string,
   return !Object.hasOwn(assistant, "content") && typeof assistant.text === "string"
     ? { ...assistant, content: [{ type: "text", text: assistant.text }] }
     : assistant;
+}
+
+// The browser transport closes before publishing a sequence gap. A subsequent
+// settlement can only reuse this proof while it owns the same socket and subscription.
+function captureSubscribedChat(state: ChatPageHost) {
+  const subscription = state.chatSessionMessageSubscription;
+  if (!subscription || !areUiSessionKeysEquivalent(subscription.key, state.sessionKey)) {
+    return;
+  }
+  const ownsConnection = captureChatConnectionOwner(state);
+  const { sessionKey, currentSessionId, chatDisplayedLeafEntryId } = state;
+  return () =>
+    ownsConnection() &&
+    state.chatSessionMessageSubscription === subscription &&
+    state.sessionKey === sessionKey &&
+    state.currentSessionId === currentSessionId &&
+    state.chatDisplayedLeafEntryId === chatDisplayedLeafEntryId;
+}
+
+const durableReplies = new WeakMap<
+  ChatPageHost,
+  (runId: string, seq: number, text: string) => boolean
+>();
+
+function readSingleText(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length !== 1) {
+    return;
+  }
+  const block = asNullableRecord(content[0]);
+  return block?.type === "text" && typeof block.text === "string" && block.text.trim()
+    ? block.text
+    : undefined;
+}
+
+export function rememberDurableChatReply(
+  state: ChatPageHost,
+  receipt: { runId: string; message: Record<string, unknown> },
+  seq: number,
+) {
+  durableReplies.delete(state);
+  const ownsSubscription = captureSubscribedChat(state);
+  const text = readSingleText(projectAssistantDisplayContent(receipt.message).content);
+  if (ownsSubscription && text) {
+    durableReplies.set(
+      state,
+      (runId, finalSeq, finalText) =>
+        runId === receipt.runId && seq < finalSeq && text === finalText && ownsSubscription(),
+    );
+  }
+}
+
+export function hasDurableRetiredChatFinal(
+  state: ChatPageHost,
+  runId: string,
+  seq: number | undefined,
+  message: Record<string, unknown>,
+): boolean {
+  // An explicit empty display projection retires the raw text. Never render
+  // that text again; only use it to corroborate the already applied native row.
+  const display = message.openclawDisplayContent;
+  const text = readSingleText(message.content);
+  return (
+    message.role === "assistant" &&
+    Array.isArray(display) &&
+    display.length === 0 &&
+    seq !== undefined &&
+    text !== undefined &&
+    durableReplies.get(state)?.(runId, seq, text) === true
+  );
+}
+
+const deliveredFinals = new WeakMap<ChatPageHost, (runId: string) => boolean>();
+
+export function hasCurrentDeliveredChatFinal(state: ChatPageHost, runId: string): boolean {
+  return deliveredFinals.get(state)?.(runId) === true;
+}
+
+export function rememberDeliveredChatFinal(
+  state: ChatPageHost,
+  runId: string,
+  seq: number | undefined,
+) {
+  const subscription = state.chatSessionMessageSubscription;
+  if (
+    !subscription ||
+    seq === undefined ||
+    !areUiSessionKeysEquivalent(subscription.key, state.sessionKey)
+  ) {
+    return;
+  }
+  const ownsConnection = captureChatConnectionOwner(state);
+  const { sessionKey, currentSessionId } = state;
+  deliveredFinals.set(
+    state,
+    (candidate) =>
+      runId === candidate &&
+      ownsConnection() &&
+      state.chatSessionMessageSubscription === subscription &&
+      state.sessionKey === sessionKey &&
+      state.currentSessionId === currentSessionId,
+  );
 }

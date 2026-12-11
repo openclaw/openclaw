@@ -18,7 +18,7 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("renders plugin artwork for accepted history absent from the capped session list", async () => {
+it("loads plugin artwork only after opening tools in history absent from the capped session list", async () => {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionKey = "agent:main:older-chat";
@@ -115,6 +115,12 @@ it("renders plugin artwork for accepted history absent from the capped session l
     { container },
   );
   onTestFinished(view.unmount);
+  const disclosure = () =>
+    view.container.querySelector<HTMLButtonElement>("button.chat-tool-msg-summary[aria-expanded]");
+  await waitForSolid(() => expect(disclosure()?.textContent).toContain("Example Tool"));
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.list");
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("tools.effective");
+  disclosure()!.click();
   await artworkRequested.promise;
   expect(request).toHaveBeenCalledWith(
     "tools.effective",

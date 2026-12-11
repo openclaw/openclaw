@@ -305,6 +305,14 @@ A ping queued behind outgoing data is governed by transport inactivity, includin
 partial write progress and incoming traffic. Once its write completes, the peer
 gets a full 25-second pong window; unrelated incoming messages do not extend that
 window. The periodic check closes expired connections and releases their owners.
+
+Authenticated operator sockets from the regular browser Control UI have one
+exception: the Gateway gives the ping write 25 seconds to complete, then starts
+a one-shot pong timer. The pong window starts at 80 seconds and increases by
+four times the smoothed ping round-trip time, capped at 100 seconds. Only a
+pong echoing the outstanding ping payload satisfies the check. This exception
+does not apply to Browser Copilot.
+
 Transport inactivity is not an independent write-only deadline: a peer sending
 traffic can keep a queued write alive. Existing slow-consumer buffer limits still
 apply. Streaming transports retain their stream-owner lifecycle policy.

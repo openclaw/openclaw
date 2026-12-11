@@ -57,7 +57,11 @@ type ChatHistoryLoadState =
       sessions: ChatHistorySessions;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
+      fullPage?: boolean;
       refresh?: {
+        eventRefresh: boolean;
+        terminal: boolean;
+        fullPage?: boolean;
         promise: Promise<ObservedChatHistoryResult | undefined>;
         startup: boolean;
         deferBranches: boolean;
@@ -80,6 +84,7 @@ type ChatHistoryPaneRequests = {
   // A failed authoritative read must not restore a prefix invalidated by a
   // cursor reset. Keep that fact only for the connection and selected session.
   windowReset?: { isCurrent: () => boolean };
+  rejectedDelta?: { cursor: string; current: () => boolean };
   historyVersion: number;
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
@@ -300,6 +305,18 @@ function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
     : undefined;
 }
 
+export function hasReconnectHistoryGap(state: ChatState): boolean {
+  const last = chatHistoryRequests(state).acceptedHistory;
+  return Boolean(
+    last &&
+    state.connected &&
+    last.connectionEpoch !== state.connectionEpoch &&
+    matchesChatHistoryTarget(state, last.sessionKey, last.requestAgentId) &&
+    last.sessionId &&
+    last.sessionId === state.currentSessionId,
+  );
+}
+
 /** Same-session refreshes retain the accepted transcript's identity until replacement commits. */
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
@@ -333,6 +350,21 @@ export function isExpiredIncognitoSession(
 }
 
 /** Cached identity alone cannot authorize delivery before the first authoritative history result. */
+/** A background transcript read does not revoke an established send target. */
+export function canSendFromAcceptedHistory(state: ChatState): boolean {
+  const requests = chatHistoryRequests(state);
+  const load = requests.historyLoad;
+  return Boolean(
+    load.phase === "in-flight" &&
+    !load.startup &&
+    !load.fullPage &&
+    !load.refresh?.startup &&
+    !load.refresh?.fullPage &&
+    !requests.windowReset?.isCurrent() &&
+    getAcceptedChatHistorySession(state),
+  );
+}
+
 export function isInitialChatHistoryUnavailable(state: ChatState): boolean {
   // Established panes retain their existing refresh and offline queue behavior.
   if (

@@ -2,6 +2,7 @@
 
 import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
   createPaneHeaderWorkspaceFixture,
@@ -36,7 +37,20 @@ it("counts header subagents without projecting transcript history or child activ
       return readActivity();
     },
   };
-  Reflect.set(pane.swarm, "hydrator", { rows: [child], hydrated: true, childrenRead: true });
+  const result = {
+    ...createSessionsListResult(),
+    sessions: [child],
+    hasMore: false,
+    count: 1,
+    totalCount: 1,
+  };
+  pane.context.sessions.listSnapshot = () => ({
+    result,
+    loading: false,
+    error: null,
+    startupPending: false,
+    agentId: null,
+  });
   const header = pane.renderPaneHeader(
     createPaneHeaderWorkspaceFixture(state),
     { key: state.sessionKey, kind: "direct", hasActiveSubagentRun: true, startedAt: 1, endedAt: 2 },
@@ -45,7 +59,6 @@ it("counts header subagents without projecting transcript history or child activ
     false,
     null,
   );
-  Reflect.set(pane.swarm, "hydrator", null);
   expect(header.header.runningSubagentCount).toBe(1);
   expect({ history: historyReads, activity: readActivity.mock.calls.length }).toEqual({
     history: 0,
@@ -80,22 +93,17 @@ it.each([
         expiresAt: Date.now() + 60_000,
       },
     } satisfies GatewaySessionRow;
-    Reflect.set(pane.swarm, "hydrator", { rows: [child], hydrated: true, childrenRead: true });
-    Reflect.set(pane.swarm, "enabled", false);
-    try {
-      const roster = pane.projectChildRoster(pane.resolveChatReadTarget());
-      expect(roster).toMatchObject({
-        subagentParentKey: parentKey,
-        subagentSessions: [child],
-        subagentSessionsHydrated: true,
-      });
-      expect(pane.projectChildRoster(undefined)).toMatchObject({
-        subagentParentKey: undefined,
-        subagentSessions: undefined,
-        subagentSessionsHydrated: false,
-      });
-    } finally {
-      Reflect.set(pane.swarm, "hydrator", null);
-    }
+    pane.state.sessionsResult = { ...createSessionsListResult(), sessions: [child] };
+    const roster = pane.projectChildRoster(pane.resolveChatReadTarget());
+    expect(roster).toMatchObject({
+      subagentParentKey: parentKey,
+      subagentSessions: [child],
+      subagentSessionsHydrated: false,
+    });
+    expect(pane.projectChildRoster(undefined)).toMatchObject({
+      subagentParentKey: undefined,
+      subagentSessions: undefined,
+      subagentSessionsHydrated: false,
+    });
   },
 );

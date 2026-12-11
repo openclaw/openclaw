@@ -82,7 +82,7 @@ function expectOlderRequest(
       toolResultMaxChars: 2_000,
       cursor: `older-${offset}`,
     },
-    { signal: expect.any(AbortSignal) },
+    { signal: expect.any(AbortSignal), timeoutMs: null },
   ]);
 }
 
@@ -200,11 +200,10 @@ it.each(["pending", "resolved"] as const)(
 
 it("keeps the accepted steer and live tail visible while pane refresh is pending", async () => {
   const history = createDeferred<ChatHistoryResult>();
-  const request = vi.fn(() => history.promise);
+  const request = vi.fn((_method: string, _params: unknown) => history.promise);
   const client = { request } as unknown as GatewayBrowserClient;
   const { pane, state } = createRefreshChatPane(client);
   state.sessionKey = "agent:main:refresh";
-  state.chatRunId = "run-refresh";
   const original = message("user", "Start.", {
     id: "original-refresh",
     idempotencyKey: "run-refresh:user",
@@ -216,7 +215,19 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
     steerTargetRunId: "run-refresh",
     seq: 3,
   });
-  state.chatMessages = [original];
+  request.mockResolvedValueOnce({
+    messages: [original],
+    sessionId: "refresh-session",
+    sessionInfo: {
+      key: state.sessionKey,
+      kind: "direct",
+      sessionId: "refresh-session",
+      updatedAt: 1,
+    },
+  });
+  await loadChatHistory(state, { deferBranches: true });
+  request.mockClear();
+  state.chatRunId = "run-refresh";
   const delta = (text: string) =>
     handleChatGatewayEvent(state, {
       state: "delta",
@@ -254,6 +265,12 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
   const read = pane.chatProps!.onRefresh();
 
   try {
+    await vi.waitFor(() => {
+      const reads = request.mock.calls.filter(([method]) => method === "chat.history");
+      expect(reads.map(([, params]) => params)).toEqual([
+        expect.objectContaining({ limit: 80, maxBytes: 64 * 1024 }),
+      ]);
+    });
     expect(renderedText(state)).toEqual(liveExpected);
     expect([...state.toolStreamById.values()]).toMatchObject([
       {
@@ -1015,7 +1032,7 @@ it.each([
       expect(request).toHaveBeenNthCalledWith(
         2,
         "chat.history",
-        expect.objectContaining({ sessionKey: state.sessionKey, limit: 80, maxBytes: 256 * 1024 }),
+        expect.objectContaining({ sessionKey: state.sessionKey, limit: 80, maxBytes: 64 * 1024 }),
         { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
       );
       expect(state.currentSessionId).toBe("session-current");

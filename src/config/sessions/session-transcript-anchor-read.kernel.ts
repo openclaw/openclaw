@@ -57,6 +57,7 @@ export type SessionTranscriptAnchorSelection = {
   entryIds: readonly string[];
   inheritedMessage?: InheritedTranscriptMessage;
   activePathEntryId?: string | null;
+  includeActiveLeaf?: boolean;
   afterSeq?: number;
   /** Payload selection stays in the history lane and shares the anchor snapshot. */
   includeMessagesForRunId?: string;
@@ -327,6 +328,9 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       const activePath =
         selection.activePathEntryId !== undefined && currentProjection
           ? {
+              ...(selection.includeActiveLeaf
+                ? { activeLeafEntryId: currentProjection.state.leafEventId }
+                : {}),
               onActivePath: isOnActivePathInProjection(
                 currentProjection,
                 selection.activePathEntryId,

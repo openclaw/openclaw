@@ -66,7 +66,11 @@ export type ModelCatalogRequest = {
 
 type ModelCatalogCache = {
   entries: Map<string, ModelCatalogEntry>;
-  snapshot?: ModelCatalogRead & { promise: Promise<void>; release: () => void };
+  snapshot?: ModelCatalogRead & {
+    promise: Promise<void>;
+    release: () => void;
+    start?: () => void;
+  };
   requiresSnapshot?: boolean;
   requests: Map<string, Set<ModelCatalogRequest>>;
 };
@@ -132,10 +136,13 @@ export function beginModelCatalogRead(
 export function beginModelCatalogSnapshot(
   client: ModelCatalogClient,
   scope?: ModelsListParams,
+  expectsAcknowledgment = false,
+  requestPublication?: (read: ModelCatalogRead) => void,
 ): ModelCatalogRead {
   const controller = new AbortController();
   const read = beginModelCatalogRead(client, scope && modelCatalogParams(scope), controller.signal);
   const { promise, resolve } = Promise.withResolvers<void>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
     clearTimeout(timer);
     controller.abort();
@@ -146,14 +153,50 @@ export function beginModelCatalogSnapshot(
   };
   // Failed bootstrap replies are unsolicited responses. A missing snapshot must
   // fall back to the ordinary read, without waiting its full RPC timeout.
-  const timer = setTimeout(resolve, 1_000);
-  const snapshot = { ...read, promise, release };
+  const start = () => {
+    if (timer !== undefined || controller.signal.aborted) {
+      return;
+    }
+    timer = setTimeout(expectsAcknowledgment ? release : resolve, 1_000);
+    requestPublication?.(read);
+  };
+  const snapshot = { ...read, promise, release, start: requestPublication ? start : undefined };
   read.cache.snapshot?.release();
   read.cache.snapshot = snapshot;
+  if (!requestPublication) {
+    start();
+  }
   return read;
 }
 
+export function startDeferredModelCatalogSnapshot(
+  client: ModelCatalogClient,
+  scope: ModelCatalogReadScope,
+): void {
+  const snapshot = modelCatalogCache.get(client)?.snapshot;
+  if (
+    snapshot?.scope &&
+    modelCatalogKey(snapshot.scope) === modelCatalogKey(modelCatalogParams(scope))
+  ) {
+    snapshot.start?.();
+  }
+}
+
+export function retireDeferredModelCatalogSnapshot(client: ModelCatalogClient): void {
+  const snapshot = modelCatalogCache.get(client)?.snapshot;
+  if (snapshot?.start) {
+    snapshot.release();
+  }
+}
+
 const MAX_CACHED_MODEL_CATALOGS = 64;
+
+export function releaseModelCatalogSnapshot(read: ModelCatalogRead): void {
+  const snapshot = read.cache.snapshot;
+  if (snapshot && snapshot.signal === read.signal) {
+    snapshot.release();
+  }
+}
 
 export function modelCatalogParams(options: ModelsListParams): ModelsListParams {
   const { agentId, view = "configured", ...params } = options;
@@ -203,7 +246,12 @@ export function publishModelCatalogResult(
       }
     }
   }
-  entry.result = result;
+  // Keep the last display rows for this projection when discovery yields no rows.
+  // The failure receipt still owns policy and the entry must be revalidated.
+  entry.result =
+    result.refreshFailed && !result.models.length && entry.result?.models.length
+      ? { ...result, models: entry.result.models }
+      : result;
   entry.invalidated =
     !discoverySucceeded || (statusChanged && Boolean(result.pendingProviders?.length));
   // Cooldown expiry changes readiness without publishing a new Gateway generation.

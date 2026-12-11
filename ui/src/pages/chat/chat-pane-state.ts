@@ -31,12 +31,13 @@ export function createSessionObservationRefresh(
   current: () => boolean,
   observation: () => SessionRowObservation | null,
   retryAfterList = false,
+  canStart?: () => boolean,
 ) {
   let reading: Promise<void> | null = null;
   let pending = false;
   let failedListRevision: number | undefined;
   const refresh = () => {
-    if (!current()) {
+    if (!current() || canStart?.() === false || client.livenessProbePending) {
       return;
     }
     pending = true;
@@ -48,7 +49,7 @@ export function createSessionObservationRefresh(
     failedListRevision = undefined;
     const reconcile = selected.captureReconcile();
     reading = sessions
-      .describe(target, { client })
+      .describe(target, { client, canStart })
       .then(({ session }) => {
         if (current()) {
           reconcile(session ?? undefined);

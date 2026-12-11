@@ -34,6 +34,7 @@ type SessionChangedPayload = {
   reason: string;
   compacted?: boolean;
   catalogChanged?: true;
+  settledInputRunId?: string;
 };
 
 type SessionChangeContext = Pick<

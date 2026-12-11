@@ -251,6 +251,27 @@ it("counts approval replay against the retained byte bound", async () => {
   expect(socket.readyState).toBe(3);
 });
 
+it("preserves a still-opening socket past the normal handoff deadline", async () => {
+  const socket = wsInstances[0];
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.readyState).toBe(0);
+  const onHello = vi.fn();
+  expect(boot.adopt({ ...options, onHello })).toBe(boot.client);
+  const connection = await handshake();
+  expect(connection.socket).toBe(socket);
+  await acceptHello(connection);
+  expect(onHello).toHaveBeenCalledTimes(1);
+});
+
+it("does not extend the hard opening deadline", async () => {
+  const socket = wsInstances[0];
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(socket.readyState).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(socket.readyState).toBe(3);
+  expect(boot.adopt(options)).toBeNull();
+});
+
 it.each(["route", "timeout", "overflow"])(
   "retires the early socket on %s before normal startup adopts it",
   async (reason) => {

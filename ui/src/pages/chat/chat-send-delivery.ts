@@ -1,3 +1,4 @@
+import { traceChatOutbox } from "../../api/gateway-chat-decision-trace.ts";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
@@ -8,6 +9,7 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { formatUiError } from "../../lib/format-error.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -27,6 +29,7 @@ import {
 } from "./chat-send-queue-state.ts";
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import { readColdAdmissionReceipt } from "./cold-start-history.ts";
 import { resetChatInputHistoryNavigation } from "./input-history.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -60,11 +63,54 @@ export async function sendQueuedChatMessage(
     return "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
-  const history = queued.sendAttempts
+  const routeVisible = visibleSessionMatches(host, retrySessionKey, queued.agentId);
+  const canUseEarly = storageMode === "durable" && options?.isDurableHead?.();
+  if (queued.earlyAdmission && !canUseEarly) {
+    return "pending";
+  }
+  const coldReceipt =
+    canUseEarly &&
+    !queued.earlyAdmission &&
+    !queued.sendAttempts &&
+    options?.earlyFollowUpMode &&
+    host.client?.recoveryScopeReady &&
+    host.client.recoveryScope &&
+    routeVisible &&
+    !host.chatMessages.length &&
+    !getAcceptedChatHistorySession(host)
+      ? readColdAdmissionReceipt(host.client, host.sessionKey)
+      : undefined;
+  const early = queued.earlyAdmissionRejected
     ? undefined
-    : waitForQueuedChatHistory(host, queued, queuedSessionKey, options);
+    : queued.earlyAdmission && queued.sessionId && typeof queued.expectedLeafEntryId === "string"
+      ? {
+          sessionId: queued.sessionId,
+          expectedLeafEntryId: queued.expectedLeafEntryId,
+          admission: queued.earlyAdmission,
+        }
+      : coldReceipt &&
+          options?.earlyFollowUpMode &&
+          (!queued.sessionId || queued.sessionId === coldReceipt.sessionId) &&
+          (!host.currentSessionId || host.currentSessionId === coldReceipt.sessionId)
+        ? {
+            ...coldReceipt,
+            admission: {
+              lastSeenMessageId: coldReceipt.lastSeenMessageId,
+              followUpMode: options.earlyFollowUpMode,
+            },
+          }
+        : undefined;
+  if (queued.earlyAdmissionRejected && !routeVisible) {
+    return "pending";
+  }
+  const history =
+    early || queued.sendAttempts
+      ? undefined
+      : waitForQueuedChatHistory(host, queued, queuedSessionKey, options);
   if (history) {
+    traceChatOutbox("delivery-history-wait", { id });
     const ready = await history;
+    traceChatOutbox("delivery-history-result", { id, ready: Boolean(ready) });
     if (!retryOwnerIsCurrent()) {
       return "failed";
     }
@@ -72,6 +118,19 @@ export async function sendQueuedChatMessage(
       return "pending";
     }
     ({ item: queued, expectedLeafEntryId } = ready);
+  }
+  if (queued.earlyAdmissionRejected) {
+    const accepted = getAcceptedChatHistorySession(host);
+    expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, {
+      routingSessionKey: retrySessionKey,
+    });
+    if (isChatSessionProvenAbsent(host) || (accepted && accepted.sessionId !== queued.sessionId)) {
+      failPreparation("The conversation changed. Review this message before retrying.");
+      return "failed";
+    }
+    if (!accepted || expectedLeafEntryId === undefined) {
+      return "pending";
+    }
   }
   // Live replies can use standard Markdown while the optional formatter loads.
   void loadStreamingMarkdown().catch(() => undefined);
@@ -93,6 +152,7 @@ export async function sendQueuedChatMessage(
     failPreparation(formatUiError(prepared.error));
     return "failed";
   }
+  traceChatOutbox("prepared-delivery", { id });
   return prepared(
     host,
     current,
@@ -101,6 +161,7 @@ export async function sendQueuedChatMessage(
     queuedSessionKey,
     allowNativeRecovery,
     retryOwnerIsCurrent,
+    early,
   );
 }
 

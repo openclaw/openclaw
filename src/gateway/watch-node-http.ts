@@ -35,10 +35,7 @@ import {
   recordPairedNodeConnection,
   recordPairedNodeDisconnection,
 } from "../infra/device-pairing-node.js";
-import {
-  deviceAuthTokenForWire,
-  isPersonDeviceAuthToken,
-} from "../infra/device-pairing-token-utils.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
@@ -47,6 +44,7 @@ import {
 } from "../infra/device-pairing.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { isPersonDeviceAuthToken } from "../shared/device-auth.js";
 import {
   isNodePairingSetupBootstrapProfile,
   isVoiceNodePairingSetupBootstrapProfile,

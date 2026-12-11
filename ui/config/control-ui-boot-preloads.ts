@@ -194,6 +194,8 @@ export function controlUiBootPreloadsPlugin(): Plugin {
             .filter(
               (file) =>
                 !assets.initial.has(file) &&
+                // Leave optional chat interactions to their lazy imports or the offline cache.
+                (route !== "chat" || !assets.interactionOnly.chat.has(file)) &&
                 (bundle[file]?.type === "chunk" || importedStyles.has(file)),
             )
             .map((file) => ({

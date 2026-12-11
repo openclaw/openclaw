@@ -42,6 +42,7 @@ export type ApplicationGatewaySnapshot = {
    * Live dispatch eligibility comes from phase, not hello presence.
    */
   hello: GatewayHelloOk | null;
+  coldHistory?: { sessionKey: string; messages: unknown[] };
   pluginCapabilities?: PluginsUiDescriptorsResult | null;
   usagePublications?: Readonly<
     Record<string, Readonly<Omit<SessionCostUsagePublication, "agentId"> & { committedAt: number }>>
@@ -68,6 +69,7 @@ export type ApplicationGatewayConnection = {
 };
 
 export type ApplicationGatewayConnectOptions = Partial<ApplicationGatewayConnection> & {
+  closeInitiator?: "stale-replace" | "page-lifecycle" | "retry-overdue";
   sessionKey?: string;
 };
 
@@ -76,7 +78,9 @@ export type ApplicationGatewayOptions = {
   /** Shellless documents do not own the application’s shared warm admission. */
   ownsWarmBoot?: boolean;
   resourceBasePath?: string;
+  coldHistoryHint?: string;
   bootstrapProfile?: ControlUiBootstrapProfileHint;
+  deferModelCatalog?: () => boolean;
   getModelCatalogTarget?: (gatewayUrl: string) => ModelCatalogTarget | undefined;
   clientOptions?: Pick<
     GatewayBrowserClientOptions,

@@ -1,6 +1,6 @@
 import { isNonTerminalAgentRunStatus } from "../../../../src/shared/agent-run-status.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatEarlyAdmission, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
@@ -13,7 +13,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { setChatError } from "./chat-history-state.ts";
+import { getAcceptedChatHistorySession, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
@@ -73,6 +73,7 @@ export async function sendPreparedChatQueueItem(
   queuedSessionKey: string,
   allowNativeRecovery: boolean,
   retryOwnerIsCurrent: () => boolean,
+  early?: { sessionId: string; expectedLeafEntryId: string; admission: ChatEarlyAdmission },
 ): Promise<QueuedChatSendResult> {
   let queued = preparedItem;
   const id = queued.id;
@@ -132,6 +133,15 @@ export async function sendPreparedChatQueueItem(
         setChatError(host, chatOfflineQueueStorageError());
         return prepared;
       }
+      if (prepared.earlyAdmissionRejected) {
+        const followUpMode = prepared.earlyAdmission?.followUpMode;
+        const active =
+          hasDirectSessionRun(host) || getAcceptedChatHistorySession(host)?.hasActiveRun === true;
+        prepared = {
+          ...prepared,
+          queueMode: active && followUpMode !== "queue" ? followUpMode : undefined,
+        };
+      }
       if (approvedReset) {
         prepared = {
           ...prepared,
@@ -183,6 +193,9 @@ export async function sendPreparedChatQueueItem(
         return "failed";
       }
 
+      if ((early || prepared.earlyAdmissionRejected) && !options?.isDurableHead?.()) {
+        return "pending";
+      }
       const requestConnectionIsCurrent = captureChatConnectionOwner(host);
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
@@ -196,7 +209,21 @@ export async function sendPreparedChatQueueItem(
         sendRequestStartedAtMs: requestStartedAtMs,
         sessionKey,
         // A reconnect must not replay an old attempt into a replacement session.
+        ...(early
+          ? {
+              earlyAdmission: early.admission,
+              expectedLeafEntryId: early.expectedLeafEntryId,
+            }
+          : item.earlyAdmissionRejected
+            ? {
+                earlyAdmission: undefined,
+                earlyAdmissionRejected: undefined,
+                expectedLeafEntryId: undefined,
+                queueMode: prepared.queueMode,
+              }
+            : {}),
         sessionId:
+          early?.sessionId ??
           item.sessionId ??
           (visibleSessionMatches(host, sessionKey, prepared.agentId)
             ? (host.currentSessionId ?? undefined)
@@ -251,6 +278,7 @@ export async function sendPreparedChatQueueItem(
         });
       }
 
+      const releaseEventRebind = host.sessions?.holdEventRebind?.();
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR);
@@ -306,11 +334,15 @@ export async function sendPreparedChatQueueItem(
           agentId: prepared.agentId,
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
-          ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
           ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
-          ...(prepared.queueMode !== "steer" && deliveryLeafEntryId !== undefined
-            ? { expectedLeafEntryId: deliveryLeafEntryId }
-            : {}),
+          ...(early
+            ? { earlyAdmission: early.admission, expectedLeafEntryId: early.expectedLeafEntryId }
+            : {
+                ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
+                ...(prepared.queueMode !== "steer" && deliveryLeafEntryId !== undefined
+                  ? { expectedLeafEntryId: deliveryLeafEntryId }
+                  : {}),
+              }),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
         });
         if (!requestConnectionIsCurrent()) {
@@ -425,7 +457,7 @@ export async function sendPreparedChatQueueItem(
               publishRunStatus: false,
               armLocalTerminalReconcile: (!host.chatRunId || ownsLocalRun) && ack.runId === runId,
             });
-            void loadChatHistory(host).then(() =>
+            void loadChatHistory(host, { reconciledRunId: ack.runId }).then(() =>
               flushStoredChatOutbox(host, chatOutboxDrainDependencies),
             );
           } else if (isNonTerminalAgentRunStatus(ack.status)) {
@@ -484,11 +516,55 @@ export async function sendPreparedChatQueueItem(
             },
           );
         }
+        const details = err instanceof GatewayRequestError ? err.details : undefined;
+        if (
+          early &&
+          typeof details === "object" &&
+          details !== null &&
+          "earlyAdmission" in details &&
+          details.earlyAdmission === "not-admitted" &&
+          "reason" in details &&
+          typeof details.reason === "string"
+        ) {
+          const current = readQueuedMessageById(host, id);
+          if (!current || !sameQueuedDeliveryVersion(sendingItem, current)) {
+            return "pending";
+          }
+          const fallback = updateQueuedSendItem(host, storageMode, id, (item) => ({
+            ...item,
+            earlyAdmissionRejected: true,
+            queueMode: undefined,
+            sendAttempts: 0,
+            sendRequestStartedAtMs: undefined,
+            sendState: "waiting-idle",
+          }));
+          if (!fallback) {
+            surfaceChatDeliveryFailure(
+              host,
+              sessionKey,
+              prepared.agentId,
+              chatOfflineQueueStorageError(),
+            );
+            return "pending";
+          }
+          finishScopedChatSending(host, scope);
+          return await sendQueuedChatMessage(
+            host,
+            id,
+            {
+              ...options,
+              queueModePendingHistory: false,
+              earlyFollowUpMode: undefined,
+            },
+            queuedSessionKey,
+            allowNativeRecovery,
+          );
+        }
         const restriction =
           err instanceof GatewayRequestError && isAgentRuntimeRestrictionErrorDetails(err.details)
             ? err.details
             : undefined;
-        if (restriction) {
+        if (restriction && !early) {
           const error = formatConnectError(err);
           // Keep the exact outbox input through confirmation; never retry a newer draft.
           finishScopedChatSending(host, scope);
@@ -539,6 +615,7 @@ export async function sendPreparedChatQueueItem(
             scheduleStoredChatOutboxRetry(host, scope, retryDelayMs, chatOutboxDrainDependencies),
         );
       } finally {
+        releaseEventRebind?.();
         if (requestConnectionIsCurrent()) {
           finishScopedChatSending(host, scope);
         }

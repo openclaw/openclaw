@@ -77,6 +77,12 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.sendState === right.sendState &&
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
+    left.earlyAdmission?.lastSeenMessageId === right.earlyAdmission?.lastSeenMessageId &&
+    left.earlyAdmission?.followUpMode === right.earlyAdmission?.followUpMode &&
+    left.earlyAdmissionRejected === right.earlyAdmissionRejected &&
+    (!left.earlyAdmission ||
+      (left.sessionId === right.sessionId &&
+        left.expectedLeafEntryId === right.expectedLeafEntryId)) &&
     left.orderKey === right.orderKey &&
     left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
@@ -237,6 +243,23 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     entry.kind === "steered" ||
     normalizeOptionalString(entry.steerTargetRunId) !== undefined ||
     entry.sendState === "steering";
+  if (isRecord(entry.earlyAdmission)) {
+    const { followUpMode } = entry.earlyAdmission;
+    const lastSeenMessageId = normalizeOptionalString(entry.earlyAdmission.lastSeenMessageId);
+    if (
+      lastSeenMessageId &&
+      item.sessionId &&
+      typeof entry.expectedLeafEntryId === "string" &&
+      entry.expectedLeafEntryId.trim() &&
+      (followUpMode === "queue" || followUpMode === "steer" || followUpMode === "interrupt")
+    ) {
+      item.earlyAdmission = { lastSeenMessageId, followUpMode };
+      item.expectedLeafEntryId = entry.expectedLeafEntryId;
+      if (entry.earlyAdmissionRejected === true) {
+        item.earlyAdmissionRejected = true;
+      }
+    }
+  }
   const queueMode = legacySteer
     ? "steer"
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);

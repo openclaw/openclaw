@@ -38,6 +38,10 @@ const unpublishedHealth: HealthSummary = {
 
 export const healthHandlers: GatewayRequestHandlers = {
   health: async ({ respond, context, params, client, signal }) => {
+    if (params?.livenessOnly === true && params?.probe !== true) {
+      respond(true, { ok: true });
+      return;
+    }
     const { getHealthCache, refreshHealthSnapshot, logHealth } = context;
     const includeSensitive = client?.connect.scopes?.includes(ADMIN_SCOPE) ?? false;
     const liveFields = (viability: ChildRuntimeViability) => ({

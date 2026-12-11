@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import {
@@ -172,7 +173,11 @@ export function syncSelectedSessionMessageSubscription(
     // receipt, and a shared lease's initialHistory is consumed only once.
     void ready.then((admitted) => {
       if (admitted && requests.subscriptionReady === ready) {
-        return loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
+        return loadChatHistory(state, {
+          deferBranches: true,
+          supersedeInFlight: true,
+          fullPage: true,
+        });
       }
       return undefined;
     });
@@ -265,6 +270,7 @@ async function synchronizeSelectedSessionMessageSubscription(
   };
   let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const subscribe = async () => {
+    let requestSnapshot = opts?.initialHistory;
     let attempt = 0;
     while (isCurrent()) {
       try {
@@ -286,7 +292,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
           ? resolveUiSelectedSessionAgentId(state)
           : undefined;
-        const params = opts?.initialHistory
+        const params = requestSnapshot
           ? chatHistoryRequestParams(
               "chat.startup",
               nextKey,
@@ -335,6 +341,11 @@ async function synchronizeSelectedSessionMessageSubscription(
       } catch (error) {
         if (!isCurrent() || !isRetryableChatReadError(error, "sessions.messages.subscribe")) {
           throw error;
+        }
+        if (error instanceof GatewayProtocolRequestTimeoutError) {
+          // A missing receipt does not mean the Gateway failed to send the snapshot.
+          // Reacquire the observer only; the history owner reconciles the missing receipt.
+          requestSnapshot = false;
         }
         const remaining = remainingMonotonicMs(retryDeadline);
         if (remaining <= 0) {
@@ -431,7 +442,7 @@ async function synchronizeSelectedSessionMessageSubscription(
       paneRequests.initialHistory = initialHistoryReceipt;
     }
     if (
-      opts?.beforeHello &&
+      (opts?.beforeHello || client.pipelineStartupHistory) &&
       !subscribed.includeApprovals &&
       canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser)
     ) {

@@ -233,8 +233,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     ]);
     expect(state.chatMessage).toBe(draft);
   };
-  // Roster and viewport setup can retire rows before the output-only measurement.
-  await expect.poll(() => runtime.swarm.hydrator?.childrenRead).toBe(true);
   await settleViewport();
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await expect
@@ -398,8 +396,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       (node) => node.textContent,
     );
   await expect.poll(previews).toEqual(["Parked stdout line.", "Second stdout line."]);
-  // Reveal restarts the roster owner; its delayed startup is independent of stdout.
-  await expect.poll(() => runtime.swarm.hydrator?.childrenRead).toBe(true);
   // The new invocation also adds a measured row; settle its viewport before stdout-only work.
   await settleViewport();
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);

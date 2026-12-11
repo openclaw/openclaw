@@ -60,7 +60,7 @@ function fixture() {
     get sessionId() {
       return observed?.sessionId ?? null;
     },
-    hasObserved: true,
+    hasObserved: false,
     isCurrent: () => live,
     dispose: () => {},
     captureReconcile: () => (row) => {
@@ -126,6 +126,14 @@ function fixture() {
 }
 
 describe("session active resource discovery", () => {
+  it("uses an observed resource assignment without describing the pane", async () => {
+    const f = fixture();
+    f.controller.sync({ ...f.owner, observation: { ...f.owner.observation, hasObserved: true } });
+    await settle();
+    expect(f.request.mock.calls.map(([method]) => method)).not.toContain("sessions.describe");
+    expect(f.desktopSource()).toBe("worker-1");
+  });
+
   it("projects verified desktop changes and releases the view on disposal", async () => {
     const f = fixture();
     const sources: Array<string | null | undefined> = [];

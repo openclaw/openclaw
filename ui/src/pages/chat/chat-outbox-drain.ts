@@ -1,3 +1,4 @@
+import { traceChatOutbox } from "../../api/gateway-chat-decision-trace.ts";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
@@ -41,6 +42,9 @@ import { isChatBusy } from "./run-lifecycle.ts";
 export type QueuedChatSendResult = "sent" | "pending" | "failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
+  earlyFollowUpMode?: "queue" | "steer" | "interrupt";
+  /** Set only by the durable lane after selecting its actual FIFO head. */
+  isDurableHead?: () => boolean;
   /** Fresh selected-session sends may let the Gateway resolve its effective active-run mode. */
   allowActiveRunSend?: boolean;
   /** The selected follow-up mode was captured before the first history result. */
@@ -151,12 +155,14 @@ async function drainStoredChatOutbox(
       holdProviderReviewQueuedInputs(host, scope.sessionKey, scope.agentId);
       return;
     }
-    if (
-      !host.connected ||
-      !host.client ||
-      chatOutboxOwner(host).admissions.has(scope) ||
-      chatSendHoldReason(host, scope.sessionKey, false, scope.agentId)
-    ) {
+    const admissionFence = chatOutboxOwner(host).admissions.has(scope);
+    const hold = chatSendHoldReason(host, scope.sessionKey, false, scope.agentId);
+    if (!host.connected || !host.client || admissionFence || hold) {
+      traceChatOutbox("drain-block", {
+        connected: host.connected,
+        admissionFence,
+        hold: Boolean(hold),
+      });
       return;
     }
     const outbox = readChatOutboxLane(host, scope);
@@ -164,12 +170,15 @@ async function drainStoredChatOutbox(
       return;
     }
     // Fresh active-run sends bypass older rows, including when the Gateway resolves the mode.
-    const freshActiveRunItem = outbox.queue.find(
-      (entry) =>
-        lane.freshAdmissions.has(entry.id) &&
-        (entry.queueMode ||
-          (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
-    );
+    const first = outbox.queue[0];
+    const freshActiveRunItem = first?.earlyAdmission
+      ? undefined
+      : outbox.queue.find(
+          (entry) =>
+            lane.freshAdmissions.has(entry.id) &&
+            (entry.queueMode ||
+              (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
+        );
     // Rows parked by Stop leave only through Resume or an explicit send (retry, steer, edit).
     const parked = parkedChatQueueRows(host, scope);
     const storedItem =
@@ -183,6 +192,13 @@ async function drainStoredChatOutbox(
       return;
     }
     const freshItem = lane.freshAdmissions.has(storedItem.id);
+    traceChatOutbox("drain-head", {
+      id: storedItem.id,
+      state: storedItem.sendState,
+      fresh: freshItem,
+      queued: outbox.queue.length,
+      pendingSubmission: chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem),
+    });
     const item = freshItem
       ? (readQueuedMessageById(host, storedItem.id) ?? storedItem)
       : storedItem;
@@ -262,6 +278,7 @@ async function drainStoredChatOutbox(
           lane.pendingOptions.get(item.id),
           outbox.sessionKey,
         );
+        traceChatOutbox("drain-result", { id: item.id, result });
         lane.outcomes.set(item.id, result);
         lane.pendingOptions.delete(item.id);
         if (result !== "sent") {
@@ -411,11 +428,17 @@ async function drainStoredChatOutbox(
       item.id,
       {
         ...pendingOptions,
+        isDurableHead:
+          storedItem.id === first?.id
+            ? () =>
+                listStoredChatOutboxes(host).some((candidate) => candidate.queue[0]?.id === item.id)
+            : undefined,
         ...(!visible ? { routingSessionKey: undefined } : {}),
         ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },
       outbox.sessionKey,
     );
+    traceChatOutbox("drain-result", { id: item.id, result });
     lane.outcomes.set(item.id, result);
     lane.pendingOptions.delete(item.id);
     if (result === "pending") {
@@ -450,7 +473,15 @@ export async function scheduleStoredChatOutboxDrain(
   reconcileActiveRun = false,
 ): Promise<QueuedChatSendResult | undefined> {
   const client = host.client;
+  traceChatOutbox("schedule", {
+    id: itemId,
+    connected: host.connected,
+    changed,
+    reconcileActiveRun,
+    epoch: host.connectionEpoch,
+  });
   if (!host.connected || !client) {
+    traceChatOutbox("schedule-block", { id: itemId, reason: "disconnected" });
     return undefined;
   }
   const key = storedChatOutboxScopeKey(scope);
@@ -458,6 +489,7 @@ export async function scheduleStoredChatOutboxDrain(
   storedChatOutboxLanes.set(client, lanes);
   const candidateOwnsScope = visibleSessionMatches(host, scope.sessionKey, scope.agentId);
   if (consumeChatOutboxRetry(host, key, candidateOwnsScope, itemId)) {
+    traceChatOutbox("schedule-block", { id: itemId, reason: "retry-backoff" });
     return undefined;
   }
   // Drain ownership follows the live client, never a disconnected pending RPC.
@@ -535,6 +567,13 @@ export async function resumeStoredChatOutboxes(
   const observed = observedOutboxEvents.get(client) ?? new WeakSet<GatewayEventFrame>();
   observedOutboxEvents.set(client, observed);
   const changed = event ? !observed.has(event) : undefined;
+  if (outboxes.length)
+    traceChatOutbox("wake", {
+      event: event?.event,
+      seq: event?.seq,
+      changed,
+      outboxes: outboxes.length,
+    });
   if (event && outboxes.length > 0) {
     observed.add(event);
   }

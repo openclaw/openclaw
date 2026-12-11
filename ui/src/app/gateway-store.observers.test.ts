@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -10,7 +11,10 @@ import { readCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import { resolveAvatar } from "../lib/identity-avatar.ts";
-import { invalidateModelCatalogCache } from "../lib/model-catalog-cache.ts";
+import {
+  invalidateModelCatalogCache,
+  startDeferredModelCatalogSnapshot,
+} from "../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../lib/model-catalog-store.ts";
 import { requestSessionList } from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
@@ -149,6 +153,68 @@ describe("createApplicationGateway connection ownership", () => {
     },
   );
 
+  it.each([false, true])(
+    "releases the negotiated catalog on the current hello only: %s",
+    async (retired) => {
+      vi.useFakeTimers();
+      const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
+      const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
+      ({ gateway, current } = createStore({
+        getModelCatalogTarget: () => scope,
+        deferModelCatalog: () => true,
+      }));
+      gateway.start();
+      vi.stubGlobal("crypto", undefined);
+      const client = current();
+      const plan = (serverCapabilities: string[]) =>
+        buildBrowserGatewayConnectPlan({
+          opts: client.testOptions,
+          connectNonce: "catalog-challenge",
+          connectChallengeTs: 1_800_000_000_000,
+          generation: 1,
+          serverCapabilities,
+          nativeSignal: new AbortController().signal,
+          selectAuth: () => ({}),
+        });
+      const snapshotFeature = GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT;
+      const releaseFeature = GATEWAY_SERVER_CAPS.MODEL_CATALOG_RELEASE;
+      expect((await plan([snapshotFeature])).params.caps).not.toContain(
+        GATEWAY_CLIENT_CAPS.MODEL_CATALOG_RELEASE,
+      );
+      expect((await plan([snapshotFeature, releaseFeature])).params.caps).toContain(
+        GATEWAY_CLIENT_CAPS.MODEL_CATALOG_RELEASE,
+      );
+      let hello = HELLO;
+      Object.defineProperties(client, {
+        defersModelCatalog: { value: true },
+        hello: { get: () => hello },
+      });
+      client.testOptions.onHello?.(hello);
+      client.request.mockImplementation(async (method) =>
+        method === "models.snapshot.release" ? { released: true } : catalog,
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const calls = () =>
+        client.request.mock.calls.filter(([method]) => method.startsWith("models."));
+      expect(calls()).toEqual([]);
+      if (retired) {
+        hello = { ...HELLO };
+      }
+      startDeferredModelCatalogSnapshot(client, scope);
+      const read = loadModelCatalog(client, scope);
+      if (retired) {
+        expect(await read).toEqual(catalog);
+        expect(calls()).toEqual([["models.list", { ...scope, view: "configured" }]]);
+      } else {
+        expect(calls()).toEqual([["models.snapshot.release"]]);
+        client.testOptions.onEvent?.(
+          createGatewayEvent("models.snapshot", { target: scope, scope, catalog }),
+        );
+        expect(await read).toEqual(catalog);
+      }
+    },
+  );
+
   it("retires a negotiated catalog target before reconnecting to a peer without snapshots", async () => {
     vi.useFakeTimers();
     const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
@@ -185,6 +251,82 @@ describe("createApplicationGateway connection ownership", () => {
     });
     expect(await read).toEqual(catalog);
   });
+
+  it.each(["unchanged", "other identity", "other scopes", "invalidated", "dropped"])(
+    "uses only a current positive acknowledgment on reconnect: %s",
+    async (recovery) => {
+      vi.useFakeTimers();
+      const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
+      const catalog = { models: [{ id: "before", provider: "fixture", name: "Before" }] };
+      const newer = { models: [{ id: "after", provider: "fixture", name: "After" }] };
+      const revision = "x".repeat(43);
+      const hello = {
+        ...HELLO,
+        auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "recipient" },
+      };
+      ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
+      gateway.start();
+      vi.stubGlobal("crypto", undefined);
+      const opts = current().testOptions;
+      const plan = () =>
+        buildBrowserGatewayConnectPlan({
+          opts,
+          connectNonce: "catalog-challenge",
+          connectChallengeTs: 1_800_000_000_000,
+          generation: 1,
+          serverCapabilities: [
+            GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+            GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          ],
+          nativeSignal: new AbortController().signal,
+          selectAuth: () => ({}),
+        });
+      expect((await plan()).params.knownModelCatalogRevision).toBeUndefined();
+      opts.onHello?.(hello);
+      opts.onEvent?.(
+        createGatewayEvent("models.snapshot", { target: scope, scope, catalog, revision }),
+      );
+      expect(await loadModelCatalog(gateway.snapshot.client!, scope)).toEqual(catalog);
+      if (recovery === "invalidated") {
+        invalidateModelCatalogCache(gateway.snapshot.client!, scope);
+      }
+      opts.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+      expect((await plan()).params.knownModelCatalogRevision).toBe(
+        recovery === "invalidated" ? undefined : revision,
+      );
+      // EarlyGateway recaptures the same target before forwarding hello.
+      expect(opts.modelCatalog).toEqual(scope);
+      opts.onHello?.({
+        ...hello,
+        auth: {
+          ...hello.auth,
+          ...(recovery === "other identity" ? { recoveryScope: "other" } : {}),
+          ...(recovery === "other scopes" ? { scopes: ["operator.admin"] } : {}),
+        },
+      });
+      current().request.mockResolvedValue(newer);
+      const first = loadModelCatalog(gateway.snapshot.client!, scope);
+      const second = loadModelCatalog(gateway.snapshot.client!, scope);
+      await vi.advanceTimersByTimeAsync(0);
+      const rpcCount = () =>
+        current().request.mock.calls.filter(([method]) => method === "models.list").length;
+      expect(rpcCount()).toBe(0);
+      const ack = createGatewayEvent("models.snapshot", {
+        target: scope,
+        scope,
+        revision,
+        unchanged: true,
+      });
+      if (recovery === "dropped") {
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      opts.onEvent?.(ack);
+      const expected = recovery === "unchanged" ? catalog : newer;
+      expect(await Promise.all([first, second])).toEqual([expected, expected]);
+      expect(await loadModelCatalog(gateway.snapshot.client!, scope)).toEqual(expected);
+      expect(rpcCount()).toBe(recovery === "unchanged" ? 0 : 1);
+    },
+  );
 
   it("keeps interleaved native clients scoped to their Gateway store", () => {
     const other = createStore();

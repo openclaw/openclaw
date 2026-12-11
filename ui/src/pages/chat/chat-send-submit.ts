@@ -3,6 +3,7 @@ import {
   captureChatWorkContext,
   formatChatWorkContext,
 } from "../../../../src/chat/work-context.js";
+import { traceChatOutbox } from "../../api/gateway-chat-decision-trace.ts";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
@@ -699,6 +700,18 @@ export async function handleSendChat(
         : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
+    traceChatOutbox("admit", {
+      id: queued.id,
+      runId: sendRunId,
+      state: queued.sendState,
+      admissionResult,
+      busy: isChatBusy(host),
+      directRun: hasDirectSessionRun(host),
+      historyUnavailable: awaitingInitialHistory,
+      pendingSettings: Boolean(pendingSettings),
+      activeRunMode: activeRunQueueMode,
+      connected: host.connected,
+    });
     if (admittedDurably) {
       guard.releaseAttachments();
       if (messageOverride == null && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
@@ -749,6 +762,17 @@ export async function handleSendChat(
         deliverChatQueueItem(host, deliveryItem, {
           ...cleared,
           previousGoalDraftMode,
+          ...(!intent &&
+          !rawParsedCommand &&
+          !isInlineEditSubmission &&
+          !message.trimStart().startsWith("/") &&
+          !message.trimStart().startsWith("!") &&
+          (followUpMode === "queue" ||
+            followUpMode === "steer" ||
+            followUpMode === "interrupt" ||
+            followUpMode === undefined)
+            ? { earlyFollowUpMode: followUpMode ?? "queue" }
+            : {}),
           queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
           // An explicit mode travels on the row and may be cleared by idle history.
           ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
@@ -759,6 +783,7 @@ export async function handleSendChat(
           storageMode: canSendFromMemory ? "memory" : "durable",
         }),
     );
+    traceChatOutbox("submit-result", { id: queued.id, result: sendResult });
     accepted = sendResult !== "failed";
   };
   await withChatSubmitGuard(

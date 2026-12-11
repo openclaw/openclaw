@@ -98,7 +98,7 @@ export async function clearChatHistory(
         // ambiguous reset may already have destroyed. Clearing first also
         // prevents history loading from preserving a pre-reset optimistic tail.
         resetChatHistoryProjection(state, agentParams.agentId);
-        const history = await loadChatHistory(state);
+        const history = await loadChatHistory(state, { fullPage: true });
         historyRefreshed = Boolean(history);
         clearPostResetBranchPrecondition(state, ownsOriginalView, history);
       }
@@ -137,7 +137,7 @@ export async function clearChatHistory(
     clearToolStream: true,
     clearRunStatus: !hadActiveRun,
   });
-  const history = await loadChatHistory(state);
+  const history = await loadChatHistory(state, { fullPage: true });
   clearPostResetBranchPrecondition(state, ownsOriginalView, history);
   if (ownsOriginalView()) {
     scheduleChatScroll(state);

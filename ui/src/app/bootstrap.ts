@@ -4,7 +4,7 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { isSettingsTakeover } from "../app-navigation.ts";
-import { sameRouteLocation } from "../app-route-paths.ts";
+import { isSessionRouteId, sameRouteLocation } from "../app-route-paths.ts";
 import {
   createApplicationRouter,
   locationForRoute,
@@ -13,7 +13,6 @@ import {
   warmApplicationRouteModule,
   type RouteId,
 } from "../app-routes.ts";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { i18n, isSupportedLocale } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
@@ -65,6 +64,7 @@ import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
@@ -118,11 +118,20 @@ export function bootstrapApplication(
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      coldHistoryHint:
+        firstRunDefaultLanding &&
+        !hasPendingGateway &&
+        !startup.nativeClient &&
+        /^\/chat\/?$/u.test(applicationLocation.pathname.slice(basePath.length))
+          ? settings.lastActiveSessionKey
+          : undefined,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
       getModelCatalogTarget: (gatewayUrl) =>
-        resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
+        isSessionRouteId(routeIdFromPath(history.location().pathname, basePath))
+          ? undefined
+          : resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
@@ -142,7 +151,18 @@ export function bootstrapApplication(
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
-  const connectionBootstrap = createConnectionBootstrapCoordinator();
+  const connectionBootstrap = createConnectionBootstrapCoordinator((ready) => {
+    // The second frame runs after the transcript has had a chance to paint.
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (typeof window.requestIdleCallback === "function") {
+          window.requestIdleCallback(ready, { timeout: 750 });
+        } else {
+          window.setTimeout(ready, 50);
+        }
+      });
+    });
+  });
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;
@@ -281,12 +301,17 @@ export function bootstrapApplication(
     connectionBootstrap,
     initialChatRoute:
       startsApplicationRouter &&
-      sessionRefFromPath(applicationLocation.pathname, basePath) !== null,
+      isSessionRouteId(routeIdFromPath(applicationLocation.pathname, basePath)),
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
     bootRecord,
     connectionBootstrap,
+    deferInitialRoster:
+      startsApplicationRouter &&
+      isSessionRouteId(routeIdFromPath(applicationLocation.pathname, basePath)) &&
+      typeof globalThis.matchMedia === "function" &&
+      usesBrowserDrawer(isMobileNavLayout()),
   });
   const bootRecordPersistence = ownsWarmBoot
     ? subscribeBootRecordPersistence({ gateway, agents, sessions }, bootRecord)

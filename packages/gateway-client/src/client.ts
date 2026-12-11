@@ -157,6 +157,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
      */
     fitScopesToApprovedGrant?: (approvedScopes: string[]) => string[] | undefined;
     modelCatalog?: ConnectParams["modelCatalog"];
+    knownModelCatalogRevision?: ConnectParams["knownModelCatalogRevision"];
     caps?: string[];
     commands?: string[];
     computerUse?: ConnectParams["computerUse"];
@@ -358,6 +359,7 @@ export class GatewayClient {
             ...resolveModelCatalogConnect({
               caps: Array.isArray(this.opts.caps) ? this.opts.caps : [],
               modelCatalog: useLegacyNodeProtocolEnvelope ? undefined : this.opts.modelCatalog,
+              knownModelCatalogRevision: this.opts.knownModelCatalogRevision,
               serverCapabilities,
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,

@@ -35,6 +35,7 @@ export async function readIncognitoActivePath(
   session: Pick<GatewaySessionEntryRead, "canonicalKey" | "entry" | "storePath">,
   agentId: string,
   expectedLeafEntryId: string | null,
+  lastSeenMessageId?: string,
 ): Promise<SessionTranscriptAnchorFacts | undefined> {
   const sessionId = session.entry?.sessionId;
   if (!sessionId) {
@@ -42,6 +43,10 @@ export async function readIncognitoActivePath(
   }
   return readSessionTranscriptAnchorsAsync(
     { agentId, sessionId, sessionKey: session.canonicalKey, storePath: session.storePath },
-    { entryIds: [], activePathEntryId: expectedLeafEntryId },
+    {
+      entryIds: lastSeenMessageId ? [lastSeenMessageId] : [],
+      activePathEntryId: expectedLeafEntryId,
+      ...(lastSeenMessageId ? { includeActiveLeaf: true } : {}),
+    },
   );
 }

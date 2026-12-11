@@ -9,11 +9,14 @@ import type { SessionConnectionScope } from "./session-types.ts";
 
 /** Keeps one acknowledged broad session observer alive for its connection generation. */
 export function createSessionEventSubscriptionOwner(params: {
+  deferRebind?: () => boolean;
+  eventParams?: () => { eventSessionKeys?: string[] };
   isCurrent: (scope: SessionConnectionScope) => boolean;
   onError: (scope: SessionConnectionScope, error: string | null) => void;
   retryDelayMs: (error: unknown) => number | null;
 }) {
   let confirmed: SessionConnectionScope | null = null;
+  let confirmedKey: string | undefined;
   let pending: Promise<void> | null = null;
   let retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 
@@ -25,7 +28,16 @@ export function createSessionEventSubscriptionOwner(params: {
   };
 
   const ensure = (scope: SessionConnectionScope): Promise<void> => {
-    if (confirmed?.client === scope.client && confirmed.epoch === scope.epoch) {
+    const payload = params.eventParams?.() ?? {};
+    const key = JSON.stringify(payload);
+    if (
+      confirmedKey === key &&
+      confirmed?.client === scope.client &&
+      confirmed.epoch === scope.epoch
+    ) {
+      return Promise.resolve();
+    }
+    if (confirmed && params.deferRebind?.()) {
       return Promise.resolve();
     }
     if (pending) {
@@ -36,7 +48,7 @@ export function createSessionEventSubscriptionOwner(params: {
       try {
         const response = await scope.client.request<{
           subscribed?: boolean;
-        }>("sessions.subscribe", {}, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS });
+        }>("sessions.subscribe", payload, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS });
         if (!params.isCurrent(scope)) {
           return;
         }
@@ -48,6 +60,7 @@ export function createSessionEventSubscriptionOwner(params: {
           });
         }
         confirmed = scope;
+        confirmedKey = key;
         params.onError(scope, null);
       } catch (error) {
         if (!params.isCurrent(scope)) {
@@ -82,6 +95,9 @@ export function createSessionEventSubscriptionOwner(params: {
     })().finally(() => {
       if (pending === request) {
         pending = null;
+        if (params.isCurrent(scope) && JSON.stringify(params.eventParams?.() ?? {}) !== key) {
+          void ensure(scope);
+        }
       }
     });
     pending = request;

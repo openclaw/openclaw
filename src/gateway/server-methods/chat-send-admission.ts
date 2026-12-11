@@ -10,6 +10,7 @@ import {
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -28,12 +29,15 @@ import {
   captureSessionTarget,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
+import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -48,6 +52,7 @@ import {
   prepareChatSendAcpRefresh,
 } from "./chat-send-admission-context.js";
 import {
+  ChatEarlyAdmissionRefusal,
   createChatSessionRoutingAssertion,
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
@@ -96,6 +101,7 @@ export async function admitChatSend(
 ) {
   const { request, session, respond, context, client, diagnostics } = params;
   const { p, turnKind } = request;
+  const { earlyAdmission } = p;
   const steer = prepareActiveSteerInput(request, session, respond);
   if (!steer.ok) {
     return steer;
@@ -175,8 +181,12 @@ export async function admitChatSend(
       return undefined;
     }
     // Keeps the run abortable; admission rejects it once expired or missing, never revives it.
+    const knownPriorAttempt =
+      retryComparison?.submitted !== undefined ||
+      context.dedupe.has(`chat:${clientRunId}`) ||
+      readQueuedChatInputAdmission(clientRunId) !== undefined;
     reservation.reserve();
-    return { retryComparison, uploadAdmission };
+    return { retryComparison, uploadAdmission, knownPriorAttempt };
   }).catch(clearReservationAndThrow);
   if (!reserved) {
     return { ok: false as const };
@@ -222,7 +232,7 @@ export async function admitChatSend(
       cfg,
       channel: originatingRoute.originatingChannel,
       sessionEntry: entry,
-      inlineMode: request.participating ? "followup" : p.queueMode,
+      inlineMode: request.participating || earlyAdmission ? "followup" : p.queueMode,
     }),
     authority: { assertCurrent: () => assertSourceAuthority?.() },
     runId: clientRunId,
@@ -241,6 +251,7 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   // A message to people never interrupts or steers the active run.
+  let earlyInterruptCapture: ReturnType<typeof captureSessionControllerStop> | undefined;
   const runInterruptCapture =
     admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
@@ -298,6 +309,16 @@ export async function admitChatSend(
         return commitChatWorkAdmission(acp, prepared);
       });
     }
+    // Unclaimed durable work may not have a process-local mailbox entry yet.
+    const retainedQueue =
+      earlyAdmission && !reserved.knownPriorAttempt && entry && backingSessionId
+        ? await readSessionQueuedInputPage({
+            agentId,
+            sessionKey: session.sessionTarget.storeKey,
+            sessionId: backingSessionId,
+            storePath: session.sessionTarget.readSource?.path ?? storePath,
+          })
+        : undefined;
     let refreshPlacement = false;
     for (;;) {
       let pendingPlacementRead: (() => Promise<void>) | undefined;
@@ -339,10 +360,34 @@ export async function admitChatSend(
           expectedToolOverrides: p.expectedToolOverrides,
         });
         assertChatSendExclusiveAdmission(request, session);
+        const decideEarly = earlyAdmission && !reserved.knownPriorAttempt && !comparison?.submitted;
+        const refuseEarly = (reason: string): never => {
+          if (!decideEarly || !admittedRunAbort.registered) {
+            throw new Error("Chat input ownership is indeterminate; retry the same request.");
+          }
+          throw new ChatEarlyAdmissionRefusal(reason);
+        };
+        if (earlyAdmission && latestSessionId !== requestedSessionId) {
+          refuseEarly(SESSION_INCARNATION_CHANGED);
+        }
+        if (earlyAdmission && !readQueuedChatInputAdmission(clientRunId)) {
+          const transcript = latestSession.transcript;
+          if (transcript?.activeLeafEntryId === undefined) {
+            throw new Error("Chat admission omitted its worker-prepared startup view.");
+          }
+          if (!transcript.onActivePath || transcript.activeLeafEntryId !== expectedLeafEntryId) {
+            refuseEarly("active-leaf-changed");
+          }
+          if (
+            !transcript.anchors.some(({ entryId }) => entryId === earlyAdmission.lastSeenMessageId)
+          ) {
+            refuseEarly("last-seen-message-changed");
+          }
+        }
         if (entry && !latestEntry) {
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
-        if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
+        if (!earlyAdmission && p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         // Check the leaf first for typed errors; a reset must never redirect this request.
@@ -362,7 +407,13 @@ export async function admitChatSend(
           throw new Error(archivedError);
         }
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
-        replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
+        if (!earlyAdmission) {
+          replyTargets ??= captureChatSendReplyTargets(
+            request,
+            steer.target,
+            admittedRunAbort.entry,
+          );
+        }
         if (request.goalOperation?.action === "start" && !latestEntry && !requestedSessionId) {
           const prepared = preparedGoalEntry!;
           initialSessionEntry = prepared.entry;
@@ -389,9 +440,47 @@ export async function admitChatSend(
         const localInput =
           !runtimeGoal &&
           isLocalChatInputAdmission(params, latestSession, initialSessionEntry, placement, acpMeta);
+        const input = admittedRunAbort.entry?.input;
+        // The mailbox sequence was assigned before yielding. An active owner is
+        // not queued; earlier preparing, injecting or waiting inputs keep FIFO.
+        const active = input?.mailbox.owner.active;
+        const olderInput = input?.mailbox.entries.some(
+          (other) =>
+            other.sequence < input.sequence &&
+            other.phase !== "consumed" &&
+            !other.retirementRequested &&
+            !other.abortSignal.aborted &&
+            (!active || other.claim?.operation !== active),
+        );
+        if (earlyAdmission) {
+          if (decideEarly && (olderInput || retainedQueue?.rows.length)) {
+            refuseEarly("older-queued-input");
+          }
+          earlyInterruptCapture = undefined;
+          replyTargets = { expectedActiveReplyOperation: active, target: undefined };
+          if (
+            decideEarly &&
+            active &&
+            !olderInput &&
+            !request.humanAddressed &&
+            !request.participating
+          ) {
+            if (earlyAdmission.followUpMode === "steer") {
+              replyTargets.target = captureReplyMessageInjectionTarget(active);
+              if (!replyTargets.target) {
+                refuseEarly("active-steer-unavailable");
+              }
+            } else if (earlyAdmission.followUpMode === "interrupt") {
+              // Never capture the queue or a later operation, even if this owner settles.
+              earlyInterruptCapture = captureSessionControllerStop({ operations: [active] });
+            }
+          }
+        }
         const idleForInput =
           (localInput || params.sessionCreate === true) &&
-          replyTargets.expectedActiveReplyOperation === undefined &&
+          !olderInput &&
+          !retainedQueue?.rows.length &&
+          replyTargets?.expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
@@ -493,13 +582,15 @@ export async function admitChatSend(
       resolveChatSendRequestConflict(params, retryComparison, pendingAttemptId),
     );
     if (
-      runInterruptCapture &&
+      (runInterruptCapture || earlyInterruptCapture) &&
       !retainedRequestConflict &&
       !reservationSuperseded &&
       isPendingReservationCurrent() &&
       admittedRunAbort.registered
     ) {
-      interruptedActiveRun = preparedInterrupt.interrupt();
+      interruptedActiveRun = preparedInterrupt.interrupt(
+        earlyInterruptCapture ?? runInterruptCapture,
+      );
     }
   } catch (err) {
     const pendingReservationAtFailure = reservation.read();
@@ -689,7 +780,7 @@ export async function admitChatSend(
       interruptedActiveRun,
       // Only a bound question takes a default Send off its normal dispatch path.
       messageInjectionTarget:
-        request.activeSteer || p.queueMode === "steer" || replaceQuestion
+        request.activeSteer || p.queueMode === "steer" || earlyAdmission || replaceQuestion
           ? replyTargets?.target
           : undefined,
       replaceQuestion,

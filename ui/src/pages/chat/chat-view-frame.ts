@@ -102,6 +102,7 @@ export type ChatProps = Omit<
       itemId?: string,
       sourceMessageId?: string,
     ) => Promise<boolean>;
+    openingOutbox?: import("./chat-opening-outbox-view.tsx").OpeningOutboxViewProps;
     getQueue?: () => readonly ChatQueueItem[];
     historyState?: ChatState;
     /** Session access presentation for dismissing retired inputs; independent of model availability. */

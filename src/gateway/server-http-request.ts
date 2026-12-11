@@ -13,6 +13,7 @@ import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { readTailscaleWhoisIdentity } from "../infra/tailscale.js";
 import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
 import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
+import { CHAT_REPLY_HTTP_PATH, CHAT_SEND_HTTP_PATH } from "../shared/chat-send-http-proof.js";
 import { NODE_WORKER_BUNDLE_TRANSFER_PATH } from "../worker/node-bundle-install-protocol.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
 import { parseBrowserPairRequestPath } from "./browser-pair-route.js";
@@ -129,6 +130,9 @@ export function createGatewayHttpRequestHandler(
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
   const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
   const pluginAssetRoot = controlUiPluginAssetRoot(controlUiRouteBasePath);
+  let chatSend:
+    | ReturnType<typeof import("./chat-send-http.js").createChatSendHttpHandler>
+    | undefined;
   const publicSessionRoute = createControlUiSessionRoutes(opts);
   const handleServerRequest = (
     req: IncomingMessage,
@@ -379,6 +383,21 @@ export function createGatewayHttpRequestHandler(
         stage: GatewayHttpRequestStage,
         remoteOwner?: RemoteControlUiHttpRoute,
       ) => addRequestStage(enabled, stage, true, remoteOwner);
+
+      addAdmittedStage(
+        controlUiEnabled &&
+          (scopedRequestPath === CHAT_SEND_HTTP_PATH || scopedRequestPath === CHAT_REPLY_HTTP_PATH),
+        async () => {
+          chatSend ??= (await import("./chat-send-http.js")).createChatSendHttpHandler();
+          return await chatSend(
+            req,
+            res,
+            routeAuth,
+            opts.getGatewayRequestContext?.(),
+            scopedRequestPath === CHAT_REPLY_HTTP_PATH,
+          );
+        },
+      );
 
       const workerGatewayRoute = classifyWorkerGatewayPath(scopedRequestPath);
       addRequestStage(workerGatewayRoute !== "outside", () => {

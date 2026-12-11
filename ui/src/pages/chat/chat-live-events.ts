@@ -1,3 +1,4 @@
+import { traceChatDecision } from "../../api/gateway-chat-decision-trace.ts";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
@@ -48,6 +49,7 @@ export function dispatchChatLiveEvent(
 ): void {
   const existing = pendingByPane.get(state);
   if (runtime && !existing) {
+    traceChatDecision(event, "accept", "warm-runtime");
     runtime.handleChatLiveEvent(state, event, isPresented);
     return;
   }
@@ -57,6 +59,7 @@ export function dispatchChatLiveEvent(
   const agentId = resolveChatAgentId(state);
   const sessionId = state.currentSessionId;
   const pending = existing ?? { events: [], disposed: false };
+  traceChatDecision(event, "defer", "lazy-runtime");
   pending.events.push({
     event,
     isPresented,
@@ -79,7 +82,10 @@ export function dispatchChatLiveEvent(
         let frame: PendingEvent | undefined;
         while ((frame = pending.events.shift())) {
           if (frame.isCurrent()) {
+            traceChatDecision(frame.event, "accept", "runtime-drain");
             loaded.handleChatLiveEvent(state, frame.event, frame.isPresented);
+          } else {
+            traceChatDecision(frame.event, "drop", "pane-scope-changed");
           }
         }
       } finally {
@@ -93,6 +99,7 @@ export function dispatchChatLiveEvent(
       if (pendingByPane.get(state) === pending) {
         pendingByPane.delete(state);
       }
+      for (const frame of pending.events) traceChatDecision(frame.event, "drop", "runtime-load-failed");
       if (pending.events.some((frame) => frame.isCurrent())) {
         state.chatError = t("lazyView.staleSubtitle");
       }

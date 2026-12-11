@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
 import type { verifyDeviceBootstrapToken } from "../../../infra/device-bootstrap.js";
-import { isPersonDeviceAuthToken } from "../../../infra/device-pairing-token-utils.js";
+import { isPersonDeviceAuthToken } from "../../../shared/device-auth.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN,
   AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,

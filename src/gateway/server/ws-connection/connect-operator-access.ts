@@ -17,6 +17,7 @@ import {
   onOperatorRolePolicyChanged,
   resolveOperatorRolePolicy,
 } from "../../operator-role-policy.js";
+import type { GatewayClient } from "../../server-methods/types.js";
 import { invalidateGatewayPolicyClient } from "../ws-policy-close.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import type {
@@ -24,7 +25,7 @@ import type {
   GatewayConnectPhaseContext,
 } from "./message-handler-types.js";
 
-export function prepareGatewayConnectOperatorAccess(client: GatewayWsClient): void {
+export function prepareGatewayConnectOperatorAccess(client: GatewayClient): void {
   if (client.connect.role !== "operator" || client.internal?.operatorRoleActor?.kind === "system") {
     return;
   }

@@ -9,7 +9,8 @@ const CACHE_VERSION =
     : URL_CACHE_VERSION) || "dev";
 // Replaced by Vite with generic HTML and integrity-bound boot/deferred inventories.
 const OFFLINE_BOOT = null;
-const NAVIGATION_TIMEOUT_MS = 10_000;
+// Match the document-side Control UI recovery budget.
+const NAVIGATION_TIMEOUT_MS = 30_000;
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}${OFFLINE_BOOT ? `-${OFFLINE_BOOT.id}` : ""}`;
 const SCOPE_URL = new URL(self.registration.scope);
@@ -520,6 +521,52 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
     : response;
 }
 
+const MAX_NAVIGATION_BODY_BYTES = 256 * 1024;
+
+function shouldCheckNavigationBody(response, sessionEntry) {
+  const length = response.headers.get("Content-Length");
+  return (
+    !sessionEntry &&
+    response.status === 200 &&
+    response.body &&
+    !response.headers.has("X-OpenClaw-Session-Entry") &&
+    /^text\/html(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "") &&
+    length !== null &&
+    /^\d+$/.test(length) &&
+    Number(length) <= MAX_NAVIGATION_BODY_BYTES
+  );
+}
+
+async function checkNavigationBody(response, signal) {
+  // Check the clone, so the browser still gets the original response and metadata.
+  const reader = response.clone().body.getReader();
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+    }
+  });
+  try {
+    let size = 0;
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), aborted]);
+      if (done) {
+        return;
+      }
+      size += value.byteLength;
+      if (size > MAX_NAVIGATION_BODY_BYTES) {
+        return;
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    // Tee cancellation can wait for the original branch. Do not block on it.
+    void reader.cancel().catch(() => {});
+  }
+}
+
 async function fetchNavigation(request, url, sessionEntry) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
@@ -536,11 +583,32 @@ async function fetchNavigation(request, url, sessionEntry) {
     if (response.status >= 500) {
       return matchOfflineShell(response);
     }
+    if (shouldCheckNavigationBody(response, sessionEntry)) {
+      await checkNavigationBody(response, controller.signal);
+    }
     return response;
   } catch {
     // A VPN/proxy failure can reject while the browser still reports online.
     // Never cache a fetched Gateway document or replace an HTTP auth response.
-    return matchOfflineShell();
+    return matchOfflineShell(
+      new Response(
+        '<!doctype html><html lang="en"><meta charset="utf-8">' +
+          '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+          '<title>OpenClaw unavailable</title><main><h1>OpenClaw unavailable</h1>' +
+          '<p>The page could not load. Check your connection and try again.</p>' +
+          '<p><a href="">Retry</a></p></main></html>',
+        {
+          status: 503,
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      ),
+    );
   } finally {
     clearTimeout(timeout);
   }
@@ -602,7 +670,21 @@ self.addEventListener("fetch", (event) => {
       OFFLINE_BOOT?.routes.includes(route.toLowerCase()) ||
       OFFLINE_BOOT?.routePrefixes.some((prefix) => pathname.startsWith(prefix))
     ) {
-      respondToControlUiRequest(event, () => fetchNavigation(event.request, url, sessionEntry));
+      // Use a complete generated shell. Keep server-owned session entry, native
+      // authentication, recovery, and other documents network-first.
+      if (route === "/chat" && !url.search && !sessionEntry) {
+        const shell = matchOfflineShell(null);
+        event.waitUntil(
+          shell.then((cached) =>
+            cached ? self.registration.update().catch(() => {}) : undefined,
+          ),
+        );
+        respondToControlUiRequest(event, async () =>
+          (await shell) ?? fetchNavigation(event.request, url, sessionEntry),
+        );
+      } else {
+        respondToControlUiRequest(event, () => fetchNavigation(event.request, url, sessionEntry));
+      }
     }
     return;
   }

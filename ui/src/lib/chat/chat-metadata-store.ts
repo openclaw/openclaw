@@ -27,6 +27,7 @@ import {
   type ChatMetadataResponse,
   type ChatMetadataUpdate,
 } from "./chat-metadata-cache.ts";
+import { whenChatTrafficIdle } from "./chat-read-scheduling.ts";
 
 function notifyChatMetadataListeners(entry: ChatMetadataEntry, update: ChatMetadataUpdate): void {
   notifyListeners(Array.from(entry.listeners.keys()), update, (error) =>
@@ -251,11 +252,18 @@ function beginChatMetadataRequest(
                 request.controller.signal.throwIfAborted();
               }
               try {
-                result = await client.request<ChatMetadataResponse>("chat.metadata", {
-                  agentId: entry.scope.agentId,
-                  includeModels: false,
-                  ...(entry.result?.revision ? { ifRevision: entry.result.revision } : {}),
-                });
+                result = await whenChatTrafficIdle(
+                  client,
+                  () =>
+                    client.request<ChatMetadataResponse>("chat.metadata", {
+                      agentId: entry.scope.agentId,
+                      includeModels: false,
+                      ...(entry.result?.revision ? { ifRevision: entry.result.revision } : {}),
+                    }),
+                  request.controller.signal,
+                  // A synchronous loading observer can retire publication before the first read.
+                  { allowAbortedImmediateRead: !waitsForActiveRequest && startupAttempt === 0 },
+                );
                 break;
               } catch (error) {
                 if (!isAgentDatabaseInspectionPendingError(error)) {
@@ -374,7 +382,11 @@ export function retireChatMetadataRefresh(client: GatewayBrowserClient, scope: C
 export function loadChatMetadataRefresh(
   client: GatewayBrowserClient,
   scope: ChatMetadataParams,
-  options?: { kind?: "startup" | "metadata"; revalidateMetadata?: () => boolean },
+  options?: {
+    kind?: "startup" | "metadata";
+    revalidateMetadata?: () => boolean;
+    beforeCatalog?: () => Promise<void>;
+  },
 ): ChatMetadataRefresh {
   const entry = metadataEntryFor(client, scope);
   if (entry.catalogController.signal.aborted) {
@@ -470,14 +482,26 @@ export function loadChatMetadataRefresh(
       record.phase = "admitted";
       record.revision = entry.refreshRevision;
       record.catalogRevision = entry.catalogRevision;
-      const catalogRead =
-        inheritedCatalog ??
-        loadModelCatalog(client, { ...scope, signal: record.controller.signal });
       const metadataRead = record.metadataRequired
         ? record.revalidateMetadata?.()
           ? revalidateChatMetadata(client, scope)
           : loadChatMetadata(client, scope)
         : Promise.resolve();
+      const readCatalog = () => {
+        record.controller.signal.throwIfAborted();
+        return loadModelCatalog(client, { ...scope, signal: record.controller.signal });
+      };
+      const beforeCatalog = options?.beforeCatalog;
+      const catalogRead =
+        inheritedCatalog ??
+        (beforeCatalog
+          ? metadataRead
+              .catch(() => undefined)
+              .then(() => {
+                record.controller.signal.throwIfAborted();
+                return beforeCatalog().then(readCatalog);
+              })
+          : readCatalog());
       void catalogRead.then(catalog.resolve, catalog.reject);
       void Promise.allSettled([metadataRead, catalog.promise]).then(() => {
         completed.resolve();

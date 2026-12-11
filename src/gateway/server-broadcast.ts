@@ -1,5 +1,6 @@
 import {
   GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_IDS,
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { QuestionRecord } from "../../packages/gateway-protocol/src/schema/questions.js";
@@ -11,6 +12,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { compactEventEnvelope } from "./compact-event-envelope.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
@@ -37,6 +39,7 @@ import {
   metadataInvalidationFragment,
   resolveBroadcastSessionScope,
 } from "./server-broadcast-scopes.js";
+import { createSessionChangeCoalescer } from "./server-broadcast-session-coalescing.js";
 import type {
   SessionEventProjection,
   PrepareSessionEventProjection,
@@ -130,6 +133,8 @@ type PreparedFrames = {
   shutdownWithoutUpdate?: FrameBase;
   inlineQuestion?: FrameBase;
   toolNarration?: FrameBase;
+  compactEvent?: FrameBase;
+  compactDelta?: FrameBase;
   delta?: FrameBase;
   reservedBytes?: number;
 };
@@ -184,6 +189,7 @@ export function createGatewayBroadcaster(params: {
     params.onSessionDeliveryLost?.(client);
   };
   const delivery = createGatewayLiveTextDelivery(params);
+  const sessionChanges = createSessionChangeCoalescer();
   const narration = createGatewayNarrationDelivery({
     ...params,
     send: (event, payload, connIds, opts) => broadcastInternal(event, payload, opts, connIds),
@@ -206,11 +212,12 @@ export function createGatewayBroadcaster(params: {
       frames: PreparedFrames;
       publication?: LiveTextPublication;
     },
+    deferredSessionClient?: GatewayWsClient,
   ) => {
-    if (!retained) {
+    if (!retained && !deferredSessionClient) {
       invalidateSharedReadResponses(broadcast, event);
     }
-    if (!retained && event === "sessions.changed") {
+    if (!retained && !deferredSessionClient && event === "sessions.changed") {
       // Delivery is queued here so process-local handlers run after websocket fanout returns.
       queuePluginSessionsChanged(payload);
     }
@@ -309,9 +316,11 @@ export function createGatewayBroadcaster(params: {
     });
     const recipients = retained
       ? [retained.client]
-      : recipientConnIds
-        ? params.clients.getByConnectionIds(recipientConnIds)
-        : params.clients;
+      : deferredSessionClient
+        ? [deferredSessionClient]
+        : recipientConnIds
+          ? params.clients.getByConnectionIds(recipientConnIds)
+          : params.clients;
     for (const c of recipients) {
       // Closing nodes remain discoverable until their owner drains admitted lifecycle work.
       if (
@@ -376,6 +385,31 @@ export function createGatewayBroadcaster(params: {
         sessionKeys.length > 0 &&
         params.canReceiveSessionEvent &&
         !params.canReceiveSessionEvent(c, sessionKeys, agentId, event, payload)
+      ) {
+        continue;
+      }
+      if (
+        !deferredSessionClient &&
+        event === "sessions.changed" &&
+        isPlainEventPayload(payload) &&
+        c.connect.role === "operator" &&
+        c.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+        sessionChanges.defer(
+          c,
+          payload,
+          () =>
+            broadcastInternal(
+              event,
+              payload,
+              opts,
+              targetConnIds,
+              explicitPluginScope,
+              undefined,
+              c,
+            ),
+          // Prepared projections borrow a read view for synchronous fanout only.
+          !opts?.prepareSessionProjection,
+        )
       ) {
         continue;
       }
@@ -565,6 +599,28 @@ export function createGatewayBroadcaster(params: {
             return (frames.inlineQuestion ??= frameBaseFor(questionForClient(question)));
           }
         }
+        if (
+          (event === "agent" ||
+            event === "session.tool" ||
+            event === "session.message" ||
+            event === "chat") &&
+          hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS) &&
+          isPlainEventPayload(payload) &&
+          (toolNarrationPayload || isPlainEventPayload(payload.session)) &&
+          !sessionKeys.some((key) =>
+            sessionMessageSubscribers?.getLiveToolOutput(key).has(c.connId),
+          )
+        ) {
+          if (!toolNarrationPayload && useDelta && projection) {
+            const delta = projection.delta(payload);
+            if (isPlainEventPayload(delta)) {
+              return (frames.compactDelta ??= frameBaseFor(compactEventEnvelope(event, delta)));
+            }
+          }
+          return (frames.compactEvent ??= frameBaseFor(
+            compactEventEnvelope(event, toolNarrationPayload ? toolNarrationPayload() : payload),
+          ));
+        }
         return toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)
           ? (frames.toolNarration ??= frameBaseFor(toolNarrationPayload()))
           : event === "health" && c.connect.caps?.includes(GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY)
@@ -602,10 +658,45 @@ export function createGatewayBroadcaster(params: {
           skipSourcePayload = canSkipSourcePayload && projectSession !== undefined;
           sessionProjectionPrepared = true;
         }
+        const watched = event === "sessions.changed" ? c.eventSessionKeys : undefined;
+        if (watched?.size === 0) {
+          continue;
+        }
+        let ancestorPayload: Record<string, unknown> | undefined;
+        if (watched && !projectSession) {
+          if (!isPlainEventPayload(payload)) continue;
+          const matches = (row: unknown): row is Record<string, unknown> & { key: string } =>
+            isPlainEventPayload(row) && typeof row.key === "string" && watched.has(row.key);
+          if (
+            !matches(payload) &&
+            !matches(payload.session) &&
+            !(typeof payload.sessionKey === "string" && watched.has(payload.sessionKey))
+          ) {
+            const [row, ...others] = Array.isArray(payload.ancestorSessions)
+              ? payload.ancestorSessions.filter(matches)
+              : [];
+            const refs = Array.isArray(payload.ancestorSessionRefs)
+              ? payload.ancestorSessionRefs.filter(matches)
+              : [];
+            if (!row) {
+              // A reference certifies an unchanged ancestor, not new row data.
+              continue;
+            }
+            ancestorPayload = {
+              sessionKey: row.key,
+              agentId: row.agentId,
+              ts: payload.ts,
+              session: row,
+              ancestorSessions: others,
+              ancestorSessionRefs: refs,
+            };
+          }
+        }
         const base = skipSourcePayload ? getFrameFields() : getDeliveryFrameBase();
         let payloadFragment: FramePayload = skipSourcePayload
           ? ""
           : getDeliveryFrameBase().payloadFragment;
+        if (ancestorPayload) payloadFragment = serializeFrameField("payload", ancestorPayload);
         if (presencePayload) {
           projectPresence ??= createPresenceBroadcast(
             presencePayload,
@@ -622,7 +713,7 @@ export function createGatewayBroadcaster(params: {
         }
         if (projectSession) {
           const projected = projectSession(c);
-          if (projected === undefined) {
+          if (!projected) {
             continue;
           }
           const fragments = projected.serializeSession && (sessionFragments ??= new Map());
@@ -687,6 +778,28 @@ export function createGatewayBroadcaster(params: {
       state.lastEventSeq = nextSeq;
       delivery.recordReceipt(state, sessionKeys, live, publication);
       state.inFlight += 1;
+      const chatState =
+        process.env.OPENCLAW_GATEWAY_CHAT_WRITE_TRACE === "1" &&
+        event === "chat" &&
+        isPlainEventPayload(payload)
+          ? payload.state
+          : undefined;
+      const traceWrite =
+        chatState === "delta" ||
+        chatState === "final" ||
+        chatState === "aborted" ||
+        chatState === "error"
+          ? (phase: "dispatch" | "callback", failed = false) =>
+              log.info("chat socket write", {
+                atMs: Date.now(),
+                phase,
+                failed,
+                connId: c.connId,
+                seq: nextSeq,
+                state: chatState,
+                frameBytes: frame.byteLength,
+              })
+          : undefined;
       let finished = false;
       const sent = (err?: Error) => {
         if (finished) {
@@ -694,6 +807,7 @@ export function createGatewayBroadcaster(params: {
         }
         finished = true;
         state.inFlight -= 1;
+        traceWrite?.("callback", Boolean(err));
         // Settle each queued write callback, but retire this delivery generation only once.
         if (state.retired) {
           return;
@@ -713,6 +827,7 @@ export function createGatewayBroadcaster(params: {
         // Publish the baseline before send can reenter; failures retire this transport.
         delivered?.(c);
         state.socket.batchWrites?.();
+        traceWrite?.("dispatch");
         const wireBytes = state.socket.send(frame, { binary: false }, sent);
         if (presenceDelivery && !state.retired) {
           c.presenceSnapshot = presenceDelivery.snapshot;

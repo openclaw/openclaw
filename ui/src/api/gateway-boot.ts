@@ -28,7 +28,7 @@ export class EarlyGateway {
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
     | undefined;
-  private readonly timeout: ReturnType<typeof setTimeout>;
+  private timeout: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly options: GatewayBrowserClientOptions,
@@ -39,6 +39,12 @@ export class EarlyGateway {
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      get knownModelCatalogRevision() {
+        return currentOptions().knownModelCatalogRevision;
+      },
+      get deferModelCatalog() {
+        return currentOptions().deferModelCatalog;
+      },
       get modelCatalog() {
         return currentOptions().modelCatalog;
       },
@@ -104,12 +110,20 @@ export class EarlyGateway {
       onGap: (info) => this.owner?.onGap?.(info),
       onRequestTiming: (timing) => this.owner?.onRequestTiming?.(timing),
     });
-    this.timeout = setTimeout(() => this.fallback(), MAX_BOOT_WAIT_MS);
+    this.timeout = setTimeout(() => this.onHandoffDeadline(), MAX_BOOT_WAIT_MS);
     boots.set(this.client, this);
     this.client.start();
+    if (this.client.pipelineStartupHistory && !options.offlineRecoveryScope) {
+      const dispatch = this.client.connectSent;
+      void dispatch.then((sent) => {
+        if (sent && this.client.connectSent === dispatch) {
+          this.startHistory(this.history, dispatch);
+        }
+      });
+    }
   }
 
-  startHistory(history = this.history): void {
+  startHistory(history = this.history, dispatch?: Promise<boolean>): void {
     // A late cache read must not hold or reclaim the foreground handoff.
     if (!history || !this.active || this.draining || this.subscription) {
       return;
@@ -117,7 +131,7 @@ export class EarlyGateway {
     this.history = history;
     const hello = this.client.hello;
     if (
-      !hello ||
+      (!hello && !dispatch) ||
       (this.options.offlineRecoveryScope &&
         this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
     ) {
@@ -128,7 +142,7 @@ export class EarlyGateway {
         // Loading code must not admit history for a retired hello or recovery scope.
         if (
           !this.active ||
-          this.client.hello !== hello ||
+          (dispatch ? this.client.connectSent !== dispatch : this.client.hello !== hello) ||
           (this.options.offlineRecoveryScope &&
             this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
         ) {
@@ -141,7 +155,9 @@ export class EarlyGateway {
           })
           .acquire(this.sessionKey, {
             initialHistory: history,
-            includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
+            includeApprovals: Boolean(
+              hello && canSubscribeSessionApprovals(hello, this.client.instanceId),
+            ),
           });
       })
       .then((subscription) => {
@@ -284,6 +300,17 @@ export class EarlyGateway {
       }
     };
     queueMicrotask(next);
+  }
+
+  private onHandoffDeadline() {
+    // A transport still opening has no current-path sample. Give it the same
+    // remaining budget as activation recovery, without extending the hard deadline.
+    const remaining = this.client.openingBudgetRemainingMs;
+    if (remaining > 0) {
+      this.timeout = setTimeout(() => this.fallback(), remaining);
+      return;
+    }
+    this.fallback();
   }
 
   private fallback() {

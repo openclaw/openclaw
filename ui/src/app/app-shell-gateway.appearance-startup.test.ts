@@ -10,6 +10,7 @@ import {
   holdProfileAppearanceRead,
 } from "./app-shell-gateway.test-support.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
+import { seedProfileAppearancePrefs } from "./server-prefs-profile.ts";
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { loadSettings, patchSettings } from "./settings.ts";
 
@@ -105,3 +106,21 @@ it.each(["before", "after"] as const)(
     }
   },
 );
+
+it("waits for the document profile before deciding whether a full config read is needed", async () => {
+  const { context, owner, snapshot, request } = createProfileAppearanceGateway("profile-owner");
+  const scope = context.gateway.connection.gatewayUrl;
+  seedProfileAppearancePrefs(scope, "profile-owner", {});
+  Object.assign(context.runtimeConfig.state, { configSnapshot: null });
+  request.mockResolvedValue({ status: "ok", entries: {} });
+
+  const profile = snapshot.selfUser;
+  Object.assign(snapshot, { selfUser: undefined });
+  await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
+  expect(context.runtimeConfig.ensureDisplayLoaded).not.toHaveBeenCalled();
+
+  Object.assign(snapshot, { selfUser: profile });
+  Object.assign(context.runtimeConfig.state, { bootstrapConfig: { ui: { prefs: {} } } });
+  await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
+  expect(context.runtimeConfig.ensureDisplayLoaded).not.toHaveBeenCalled();
+});

@@ -6,7 +6,10 @@ import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 import { refreshControlUiServiceWorker } from "./sw-refresh.runtime.ts";
 
-vi.mock("./stale-chunk-reload.ts", () => ({ scheduleStaleChunkReload: vi.fn() }));
+vi.mock("./stale-chunk-reload.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./stale-chunk-reload.ts")>()),
+  scheduleStaleChunkReload: vi.fn(),
+}));
 
 beforeEach(() => {
   vi.mocked(scheduleStaleChunkReload).mockReset();
@@ -85,7 +88,7 @@ describe("Control UI service-worker reconnect refresh", () => {
         };
       }
       const refresh = refreshControlUiServiceWorker();
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
       await expect(refresh).resolves.toBe(false);
       complete();
       await vi.advanceTimersByTimeAsync(1_000);
@@ -197,7 +200,7 @@ describe("Control UI service-worker reconnect refresh", () => {
     worker.postMessage.mockImplementation(() => undefined);
     const registration = installRegistration(worker);
     const refresh = refreshControlUiServiceWorker();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(30_000);
     await expect(refresh).resolves.toBe(false);
     expect(registration.update).toHaveBeenCalledOnce();
     expect(scheduleStaleChunkReload).not.toHaveBeenCalled();

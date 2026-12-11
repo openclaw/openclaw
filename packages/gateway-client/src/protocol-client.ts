@@ -1,9 +1,14 @@
 import type { EventFrame, HelloOk } from "@openclaw/gateway-protocol";
 import {
+  GATEWAY_CLIENT_CAPS,
+  SLIM_HELLO_BOOTSTRAP_EVENT,
+  SLIM_HELLO_BOOTSTRAP_KEYS,
+} from "@openclaw/gateway-protocol/client-info";
+import {
   isGatewayEventFrame,
   isGatewayResponseFrame,
 } from "@openclaw/gateway-protocol/frame-guards";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry";
@@ -63,6 +68,10 @@ export class GatewayProtocolClient<TPlan> {
   private serverCapabilities: string[] = [];
   private connectSent = false;
   private connectRequestSent = false;
+  private slimHello?: {
+    id?: string;
+    bootstrap?: Record<string, unknown>;
+  };
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly reconnectSupervisor: RetrySupervisor;
   private reconnectSignal: AbortSignal | null = null;
@@ -153,7 +162,30 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
-    return this.requests.request<T>(socket, method, params, options, !this.readyForRequests);
+    // The Gateway buffers this read until connect admission and hello delivery.
+    // Mutations and all other requests still wait for client-side hello acceptance.
+    const pipelineHistory =
+      this.opts.pipelineStartupHistory === true &&
+      this.connectRequestSent &&
+      !this.helloReceived &&
+      socket.isOpen() &&
+      params !== null &&
+      typeof params === "object" &&
+      ((method === "sessions.messages.subscribe" &&
+        "initialHistory" in params &&
+        Boolean(params.initialHistory)) ||
+        (method === "chat.startup" &&
+          options?.pipelineColdStartupRead === true &&
+          "sessionKey" in params &&
+          typeof params.sessionKey === "string" &&
+          !("shortId" in params)));
+    return this.requests.request<T>(
+      socket,
+      method,
+      params,
+      options,
+      !this.readyForRequests && !pipelineHistory,
+    );
   }
 
   addEventListener(listener: (event: EventFrame) => void): () => void {
@@ -211,6 +243,7 @@ export class GatewayProtocolClient<TPlan> {
     this.connectChallengeTs = undefined;
     this.serverCapabilities = [];
     this.connectSent = this.connectRequestSent = false;
+    this.slimHello = undefined;
     this.socketOpened = false;
     this.helloReceived = false;
     this.readyForRequests = false;
@@ -354,7 +387,7 @@ export class GatewayProtocolClient<TPlan> {
       if (this.isActive(socket, generation) && !this.helloReceived) {
         socket.close(4000, "connect timeout");
       }
-    }, this.opts.connectTimeoutMs);
+    }, this.opts.connectHelloTimeoutMs ?? this.opts.connectTimeoutMs);
     let planOrPromise: TPlan | Promise<TPlan>;
     try {
       planOrPromise = this.opts.buildConnectPlan({
@@ -406,20 +439,47 @@ export class GatewayProtocolClient<TPlan> {
       plan,
     };
     this.recordTiming("connect-plan-ready", generation, plan);
+    const params = this.opts.buildConnectParams(plan);
+    const caps = asRecord(params).caps;
+    if (Array.isArray(caps) && caps.includes(GATEWAY_CLIENT_CAPS.SLIM_HELLO)) {
+      this.slimHello = {};
+    }
     void this.requests
-      .request<HelloOk>(socket, "connect", this.opts.buildConnectParams(plan), {
+      .request<HelloOk & { bootstrapPending?: true }>(socket, "connect", params, {
         // The handshake watchdog already covers preparation and this response.
         timeoutMs: null,
-        onSent: () => {
+        onSent: (id) => {
+          if (this.slimHello) {
+            this.slimHello.id = id;
+          }
           this.connectRequestSent = true;
           this.recordTiming("request-sent", generation, plan);
         },
       })
-      .then((hello) => {
+      .then((wireHello) => {
         // Closing transports remain current until their close callback runs;
         // a late response must not publish readiness or reset reconnect backoff.
         if (!this.isConnectCurrent(socket, generation)) {
           return;
+        }
+        const bootstrap = this.slimHello?.bootstrap;
+        this.slimHello = undefined;
+        let hello: HelloOk = wireHello;
+        if (wireHello.bootstrapPending) {
+          if (!bootstrap || !isRecord(bootstrap.features) || !isRecord(bootstrap.snapshot)) {
+            throw new Error("Gateway returned slim hello without its bootstrap");
+          }
+          const { bootstrapPending: _, ...authorization } = wireHello;
+          hello = {
+            ...authorization,
+            ...Object.fromEntries(
+              SLIM_HELLO_BOOTSTRAP_KEYS.flatMap((key) =>
+                bootstrap[key] === undefined ? [] : [[key, bootstrap[key]]],
+              ),
+            ),
+          } as HelloOk;
+        } else if (bootstrap) {
+          throw new Error("Gateway returned unexpected hello bootstrap");
         }
         this.helloReceived = true;
         this.requests.maxPayloadBytes = hello.policy?.maxPayload;
@@ -527,6 +587,16 @@ export class GatewayProtocolClient<TPlan> {
             : null;
         this.recordTiming("challenge", generation);
         this.sendConnect(socket, generation);
+        return;
+      }
+      if (parsed.event === SLIM_HELLO_BOOTSTRAP_EVENT) {
+        const state = this.slimHello;
+        const payload = asRecord(parsed.payload);
+        if (!state?.id || state.id !== payload.id || state.bootstrap || this.helloReceived) {
+          socket.close(1008, "unexpected hello bootstrap");
+          return;
+        }
+        state.bootstrap = asRecord(payload.bootstrap);
         return;
       }
       const seq = parsed.seq;

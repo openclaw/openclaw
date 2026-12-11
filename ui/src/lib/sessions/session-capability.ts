@@ -23,6 +23,7 @@ export type * from "./session-types.ts";
 
 export type SessionCacheOptions = {
   bootRecord?: BootRecord | null;
+  deferInitialRoster?: boolean;
   connectionBootstrap?: ConnectionBootstrapCoordinator;
 };
 
@@ -93,6 +94,11 @@ export type SessionCapability = Pick<
     /** Current drop preview, never persisted in the saved catalog. */
     readonly pendingSectionOrder?: readonly string[];
     /** Broad observer outage, independent of query and operation errors. */
+    holdEventRebind?(): () => void;
+    setEventParent?(owner: object, selected?: string, parent?: string): void;
+    setAutomaticRosterDeferred?(deferred: boolean): void;
+    setEventViewKeys?(keys: string[] | null): void;
+    setEventDiscoveryPanel?(owner: object, visible: boolean): void;
     readonly eventSubscriptionError: string | null;
     /** Current primary list failure, excluding mutation and observer errors. */
     readonly canonicalListError: string | null;

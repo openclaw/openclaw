@@ -58,6 +58,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import { resolveSessionModelRef, type GatewaySessionEntryRead } from "../session-utils.js";
+import { conditionalGatewayResponse } from "./conditional-response.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
@@ -663,7 +664,16 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
         );
         authority.assertCurrent();
         assertSourceCurrent();
-        respond(true, sessionOnly ? projectSessionToolPreview(inventory) : inventory, undefined);
+        respond(
+          true,
+          conditionalGatewayResponse(
+            "tools.effective",
+            params.ifResponse,
+            sessionOnly ? projectSessionToolPreview(inventory) : inventory,
+            [loaded.canonicalKey, loaded.entry?.sessionId, sessionOnly],
+          ),
+          undefined,
+        );
       };
       let scopedRead: Awaited<ReturnType<typeof retainSessionScopedRead>>;
       try {

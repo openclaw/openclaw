@@ -5,12 +5,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { sessionProgressCardsForGateway } from "../../lib/session-progress-cards.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -22,7 +20,6 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { createRenderTestChatPane, connectPaneTestView } from "./chat-pane.test-support.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 
@@ -134,8 +131,8 @@ it("hides the history owner's card only in this pane without rekeying the compos
     {
       sessionKey: "notes",
       knownState: {},
-      limit: 24,
-      maxBytes: 256 * 1024,
+      limit: 8,
+      maxBytes: 4 * 1024,
       toolResultMaxChars: 2_000,
     },
     { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
@@ -295,48 +292,16 @@ it("retires a hidden card lifetime while the document is parked without reading 
   expect(request.mock.calls.filter(([method]) => method === "progressCard.get")).toHaveLength(2);
 });
 
-it.each([
-  { raw: "notes", canonical: "agent:research:notes", request: { key: "agent:research:notes" } },
-  { raw: "unknown", canonical: "unknown", request: { key: "unknown", agentId: "research" } },
-])("binds Swarm parent reads to accepted $raw history", async (target) => {
-  const session: GatewaySessionRow = {
-    ...expectDefined(history.sessionInfo, "accepted history session"),
-    key: target.canonical,
-  };
-  const request = vi.fn(async (method: string) =>
-    method === "chat.history"
-      ? { ...history, sessionInfo: session }
-      : method === "sessions.describe"
-        ? { session }
-        : { card: null },
-  );
-  const { pane, state, sessions } = createHistoryProgressPane(request);
-  vi.spyOn(sessions, "canonicalListRevision", "get").mockReturnValue(1);
-  vi.spyOn(sessions, "list").mockResolvedValue(
-    createSessionsListResult({ omitSessionFromList: true }),
-  );
-  pane.sessionKey = target.raw;
-  state.sessionKey = target.raw;
-  state.settings = {
-    ...state.settings,
-    sessionKey: target.raw,
-    lastActiveSessionKey: target.raw,
-  };
-  // SAFETY: This fixture exercises the runtime's existing protected swarm boundary.
-  const swarmPane = pane as unknown as {
-    refreshSwarmRoster: () => void;
-    swarm: ChatPaneRuntime["swarm"];
-  };
-  onTestFinished(() => swarmPane.swarm.hydrator?.dispose());
-  swarmPane.refreshSwarmRoster();
-  await vi.dynamicImportSettled();
-  expect(request).not.toHaveBeenCalled();
-  await loadChatHistory(state, { deferBranches: true });
-  swarmPane.refreshSwarmRoster();
-  await vi.waitFor(() => expect(request).toHaveBeenCalledWith("sessions.describe", target.request));
-  await vi.waitFor(() => expect(swarmPane.swarm.hydrator?.rows).toContainEqual(session));
-  expect(state.sessionKey).toBe(target.raw);
-});
+it.each([false, true])(
+  "does not read child lists behind chat (merged chrome: %s)",
+  async (mergedChrome) => {
+    const f = createHistoryProgressPane();
+    f.pane.viewport = { mergedChrome };
+    await loadChatHistory(f.state, { deferBranches: true });
+    await vi.dynamicImportSettled();
+    expect(f.request.mock.calls.some(([method]) => method === "sessions.list")).toBe(false);
+  },
+);
 
 type ProgressPane = ReturnType<typeof createHistoryProgressPane>;
 it.each([

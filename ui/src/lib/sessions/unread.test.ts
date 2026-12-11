@@ -86,3 +86,16 @@ describe("SessionUnreadPatchGuard", () => {
     expect(guard.shouldPatch("agent:main:a", true, 100)).toBe(true);
   });
 });
+
+it("deduplicates a confirmed synthetic read for the same run, but keeps durable unread receipts", () => {
+  const guard = new SessionUnreadPatchGuard();
+  const scope = { runId: "run-a", durable: false };
+  expect(guard.shouldPatch("main", true, null, scope)).toBe(true);
+  guard.settlePatch()(true);
+  guard.shouldPatch("main", false);
+  expect(guard.shouldPatch("main", true, null, scope)).toBe(false);
+  expect(guard.shouldPatch("main", true, null, { ...scope, durable: true })).toBe(true);
+  guard.settlePatch()(true);
+  guard.shouldPatch("main", false);
+  expect(guard.shouldPatch("main", true, null, { ...scope, runId: "run-b" })).toBe(true);
+});

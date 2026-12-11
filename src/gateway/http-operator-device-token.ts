@@ -17,6 +17,9 @@ const CONTROL_UI_OPERATOR_ROLE = "operator";
 export type HttpOperatorDeviceToken = {
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
+  publicKey: string;
+  sharedGeneration?: string;
+  clientId: string | undefined;
   person?: DeviceAuthToken["person"];
   pairedDeviceAccess?: PairedDeviceAccess;
 };
@@ -69,6 +72,12 @@ export async function verifyHttpOperatorDeviceToken(
       ? {
           identity: accepted,
           scopes: [...operatorToken.scopes],
+          publicKey: device.publicKey,
+          sharedGeneration:
+            verified.issuer?.kind === "shared-gateway-auth"
+              ? verified.issuer.generation
+              : undefined,
+          clientId: device.clientId,
           ...(verified.person ? { person: verified.person } : {}),
           pairedDeviceAccess: {
             ...(verified.person ? { authPolicy: verified.person.authPolicy } : {}),

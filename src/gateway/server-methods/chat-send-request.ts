@@ -381,6 +381,25 @@ export function normalizeChatSendRequest(params: {
     !rawMessage.startsWith("/") &&
     !rawMessage.startsWith("!");
   if (
+    p.earlyAdmission &&
+    (!ordinaryChat ||
+      !p.sessionId?.trim() ||
+      (p.expectedLeafEntryId !== null && !p.expectedLeafEntryId?.trim()) ||
+      !p.earlyAdmission.lastSeenMessageId.trim() ||
+      p.queueMode !== undefined ||
+      providerReview ||
+      params.activeSteer ||
+      systemInputProvenance ||
+      systemProvenanceReceipt ||
+      explicitOriginResult.value ||
+      suppressCommandInterpretation ||
+      p.deliver === true)
+  ) {
+    return reject(
+      "Early admission requires an ordinary chat input with a session and branch fence.",
+    );
+  }
+  if (
     mentions.value &&
     (!(isBrowserOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) ||
       !client?.authenticatedUserProfile ||
@@ -429,6 +448,17 @@ export function normalizeChatSendRequest(params: {
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
     ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
     ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
+    ...(p.earlyAdmission
+      ? [
+          [
+            "early-admission",
+            p.sessionId,
+            p.expectedLeafEntryId,
+            p.earlyAdmission.lastSeenMessageId,
+            p.earlyAdmission.followUpMode,
+          ],
+        ]
+      : []),
   ]);
 
   const value: NormalizedChatSendRequest = {

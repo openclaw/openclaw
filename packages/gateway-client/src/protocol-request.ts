@@ -19,6 +19,7 @@ export function isGatewayProtocolResponseError(
 }
 
 export type GatewayProtocolRequestOptions = {
+  pipelineColdStartupRead?: boolean;
   timeoutMs?: number | null;
   expectFinal?: boolean;
   onSent?: (requestId: string) => void;

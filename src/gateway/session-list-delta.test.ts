@@ -365,6 +365,7 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
       write("b", now - 1, { visibility: "draft" });
       const revoked = await read({ ...primary, ownerFirst: false }, beforeRevocation);
       expectDelta(revoked, beforeRevocation, [0, 2], ["c"]);
+      expect(revoked.rowsRevision).not.toBe(beforeRevocation.rowsRevision);
       replaceSessionEntrySync(scope("a"), {
         ...loadSessionEntry(scope("a"))!,
         profileInvolvement: {
@@ -377,7 +378,8 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
       sessionChanges.emit({ all: true, scope: "config-profiles" });
       const reset = await read(personal, hidden);
       expect(reset.rowsDelta).toBeUndefined();
-      expect(changedKeys(reset)).toEqual([key("c"), key("e")]);
+      expect(reset.rowsUnchanged).toBe(true);
+      expect(reset.rowsRevision).toBe(hidden.rowsRevision);
       const otherViewer = await read(primary, removed, other);
       expect(otherViewer.rowsDelta).toBeUndefined();
       expect(changedKeys(otherViewer)).not.toContain(key("f"));
@@ -402,4 +404,29 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
       release();
     }
   });
+});
+
+it("reuses authorized page revisions across fresh publications", () => {
+  const rows: GatewaySessionRow[] = [
+    { key: "one", kind: "direct", updatedAt: 1 },
+    { key: "two", kind: "direct", updatedAt: 2 },
+  ];
+  const revision = shareSidebarSessionRows(rows).rowsRevision!;
+  const base = `${SESSION_ROWS_DELTA_PREFIX}${revision}`;
+  const rebuilt = rows.map((row) => ({ ...row }));
+  expect(shareSidebarSessionRows(rebuilt, base)).toEqual({
+    sessions: [],
+    rowsRevision: revision,
+    rowsUnchanged: true,
+  });
+  expect(shareSidebarSessionRows(rebuilt, revision).rowsUnchanged).toBe(true);
+  for (const changed of [
+    [{ ...rebuilt[0]!, updatedAt: 3 }, rebuilt[1]!],
+    [rebuilt[0]!],
+    [...rebuilt].reverse(),
+  ]) {
+    const result = shareSidebarSessionRows(changed, base);
+    expect(result.rowsUnchanged).toBeUndefined();
+    expect(result.rowsRevision).not.toBe(revision);
+  }
 });

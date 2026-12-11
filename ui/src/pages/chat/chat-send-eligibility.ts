@@ -1,6 +1,7 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
+  canSendFromAcceptedHistory,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
 } from "./chat-history-state.ts";
@@ -25,7 +26,7 @@ export function canSendVolatileQueueItem(
     host.connected &&
     !host.gatewayWorkPaused &&
     Boolean(host.client) &&
-    !host.chatLoading &&
+    (!host.chatLoading || canSendFromAcceptedHistory(host)) &&
     !isInitialChatHistoryUnavailable(host) &&
     !isExpiredIncognitoSession(host, routingSessionKey) &&
     !isChatBusy(host) &&

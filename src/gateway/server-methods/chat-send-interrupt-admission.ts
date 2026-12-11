@@ -41,10 +41,10 @@ export async function prepareChatSendInterruptAdmission(params: {
     if (operator.authority) {
       releaseUntransferredSharing = undefined;
     }
-    const assertCurrent = () => {
+    const assertCurrent = (capture = params.interruptCapture) => {
       params.assertCurrent?.();
       params.abortSignal.throwIfAborted();
-      if (params.interruptCapture) {
+      if (capture) {
         params.assertSessionTargetCurrent();
       }
     };
@@ -52,18 +52,19 @@ export async function prepareChatSendInterruptAdmission(params: {
       assertCurrent();
       return {
         operator,
-        interrupt: () => {
-          assertCurrent();
-          if (!params.interruptCapture) {
+        interrupt: (capture = params.interruptCapture) => {
+          const assertInterruptCurrent = () => assertCurrent(capture);
+          assertInterruptCurrent();
+          if (!capture) {
             return false;
           }
           const interruption = stopSession({
             source: "interrupt",
-            capture: params.interruptCapture,
-            assertCurrent,
+            capture,
+            assertCurrent: assertInterruptCurrent,
             onError: () => "continue",
           });
-          assertCurrent();
+          assertInterruptCurrent();
           return interruption.aborted || interruption.queuedCancelled > 0;
         },
       };

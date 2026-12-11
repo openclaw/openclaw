@@ -285,3 +285,37 @@ test.each(["write-error", "closed-before-callback"] as const)(
     });
   },
 );
+
+test("sends negotiated bootstrap before the slim authorization response and roster", async () => {
+  await withGatewayServer(async ({ port }) => {
+    const reader = await openBrowser(port, "slim-established");
+    expect((await reader.connect()).ok).toBe(true);
+    const joining = await openBrowser(port, "slim-joining", [
+      "slim-hello-v1",
+      "hello-presence-self",
+    ]);
+    const roster = waitForPresence(joining.socket, (row) => row.instanceId === "slim-established");
+    const result = await joining.connect();
+    expect(result.ok, JSON.stringify(result.error)).toBe(true);
+    await roster;
+    const frames = joining.frames.filter((frame) => frame.event !== "connect.challenge");
+    expect(frames[0]).toMatchObject({
+      event: "connect.hello-bootstrap",
+      payload: {
+        id: frames[1]?.id,
+        bootstrap: {
+          features: { methods: expect.arrayContaining(["health"]) },
+          snapshot: { presence: [expect.objectContaining({ instanceId: "slim-joining" })] },
+        },
+      },
+    });
+    expect(frames[0]?.payload).not.toHaveProperty("bootstrap.auth");
+    expect(frames[0]?.payload).not.toHaveProperty("bootstrap.pluginSurfaceUrls");
+    expect(frames[1]).toMatchObject({
+      type: "res",
+      payload: { type: "hello-ok", bootstrapPending: true, auth: { role: "operator" } },
+    });
+    expect(frames[1]?.payload).not.toHaveProperty("snapshot");
+    expect(frames[1]?.payload).not.toHaveProperty("features");
+  });
+});

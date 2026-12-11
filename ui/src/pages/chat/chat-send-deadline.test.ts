@@ -8,6 +8,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { readQueuedMessageById, removeQueuedMessage } from "./chat-queue.ts";
 import { requestChatSend } from "./chat-send-request.ts";
@@ -84,6 +85,8 @@ it.each(["send", "send-consumed"] as const)("bounds %s without a client deadline
   if (kind === "send-consumed") {
     expect(host.chatQueue).toEqual([]);
     expect(host.chatMessage).toBe("A newer draft");
+    await resumeStoredChatOutboxes(host);
+    expect(wire.send).toHaveBeenCalledOnce();
   } else {
     expect(host.chatQueue[0]).toMatchObject({ sendState: "waiting-reconnect", sendAttempts: 1 });
   }

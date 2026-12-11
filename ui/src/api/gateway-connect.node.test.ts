@@ -251,6 +251,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+      GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
@@ -273,6 +274,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.UI_COMMANDS,
       GATEWAY_CLIENT_CAPS.ULTRAFAST,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
+      GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG,
     ]);
     expect(connectFrame.params?.scopes).toEqual([...CONTROL_UI_OPERATOR_SCOPES]);
   });
@@ -354,4 +356,18 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(wsInstances).toHaveLength(2);
   });
+});
+
+it("preserves an unopened socket until the 30-second open budget expires", () => {
+  const client = createClient({ url: "ws://127.0.0.1:18789" });
+  client.start();
+  try {
+    vi.advanceTimersByTime(29_999);
+    expect(client.needsReachabilityReconnect).toBe(false);
+    expect(wsInstances).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(client.needsReachabilityReconnect).toBe(true);
+  } finally {
+    client.stop();
+  }
 });

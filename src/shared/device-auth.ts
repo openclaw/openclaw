@@ -1,5 +1,11 @@
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 
+export const PERSON_DEVICE_TOKEN_PREFIX = "person.";
+
+export function isPersonDeviceAuthToken(token: string | undefined): boolean {
+  return token?.startsWith(PERSON_DEVICE_TOKEN_PREFIX) === true;
+}
+
 /** Stored bearer token metadata for one authorized device role. */
 export type DeviceAuthEntry = {
   token: string;

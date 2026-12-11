@@ -1,14 +1,9 @@
 import { createHmac } from "node:crypto";
-import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
+import { normalizeDeviceAuthScopes, PERSON_DEVICE_TOKEN_PREFIX } from "../shared/device-auth.js";
 import type { DeviceAuthToken } from "./device-pairing.types.js";
 import { generatePairingToken } from "./pairing-token.js";
 
 const OPERATOR_SCOPE_PREFIX = "operator.";
-const PERSON_DEVICE_TOKEN_PREFIX = "person.";
-
-export function isPersonDeviceAuthToken(token: string | undefined): boolean {
-  return token?.startsWith(PERSON_DEVICE_TOKEN_PREFIX) === true;
-}
 
 export function deviceAuthTokenForWire(entry: DeviceAuthToken): string {
   return entry.person

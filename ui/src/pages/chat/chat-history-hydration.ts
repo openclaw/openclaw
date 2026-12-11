@@ -1,3 +1,4 @@
+import { traceChatDecision } from "../../api/gateway-chat-decision-trace.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   isVisibleChatHistoryMessage,
@@ -23,6 +24,7 @@ import {
 } from "./chat-history-snapshot.ts";
 import {
   beginHistoryRequest,
+  hasReconnectHistoryGap,
   chatHistoryRequests,
   getAcceptedChatHistorySession,
   ownsHistoryRequest,
@@ -79,6 +81,7 @@ export async function hydrateChatHistory(
   method: "chat.history" | "chat.startup",
   inputRunIds: string[],
   requestKeyPrefix: string,
+  compactTail: boolean,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   requests.historyRead?.abort();
@@ -200,17 +203,26 @@ export async function hydrateChatHistory(
     // admitted; subsequent activity arrives through its acknowledged full stream.
     const cursor = readChatHistoryCursor(state);
     const compactReceipt = matchesOpeningReceipt(true);
-    const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
+    const recovery = hasReconnectHistoryGap(state);
+    const compactOpening =
+      shouldRequestCompactOpening(state, compactReceipt) || compactTail || recovery;
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
-    let response = await request(cursor, compactOpening);
+    const rejected = requests.rejectedDelta;
+    let response =
+      rejected?.current() && rejected.cursor === cursor
+        ? ({ kind: "reset" } as const)
+        : await request(cursor, compactOpening).catch((error: unknown) => {
+            if (!recovery || !isCurrent() || !isRetryableChatReadError(error, method)) throw error;
+            return request(cursor, compactOpening);
+          });
     if (!isCurrent()) {
       return undefined;
     }
     if (
       compactPageRequested &&
-      cursor !== undefined &&
+      (cursor !== undefined || compactTail || recovery) &&
       state.chatMessages.length &&
-      !isHistoryCursor(response)
+      !("kind" in response)
     ) {
       const { compactOpeningOverlapsSavedHistory } = await import("./chat-history-held-gap.ts");
       if (!isCurrent()) {
@@ -218,22 +230,67 @@ export async function hydrateChatHistory(
       }
       if (!compactOpeningOverlapsSavedHistory(state, response)) {
         compactPageRequested = false;
-        response = await request(cursor);
+        if (
+          (compactTail || recovery) &&
+          !response.windowReset &&
+          historySessionId(response) === state.currentSessionId
+        ) {
+          const { bridgeCompactTail } = await import("./chat-history-held-gap.ts");
+          response = await bridgeCompactTail(
+            state,
+            client,
+            sessionKey,
+            requestAgentId,
+            response,
+            isCurrent,
+            read.signal,
+          );
+        } else if (!compactTail && !recovery) {
+          response = await request(cursor);
+        }
         if (!isCurrent()) {
           return undefined;
         }
       }
     }
-    const cursorReset = isHistoryCursor(response) && response.kind === "reset";
+    const cursorReset = "kind" in response && response.kind === "reset";
     if (cursorReset) {
-      // Retain the rejected cursor until publication so a superseding read
-      // repeats the reset and fills any held prefix before adopting its tail.
-      response = await request();
+      // Keep the reset recovery path across superseded reads, but do not send
+      // the same rejected cursor again while that recovery is pending.
+      if (cursor !== undefined) {
+        requests.rejectedDelta = {
+          cursor,
+          current: () =>
+            state.client === client &&
+            state.connectionEpoch === connectionEpoch &&
+            state.sessionKey === sessionKey &&
+            readChatHistoryCursor(state) === cursor,
+        };
+      }
+      response = await request(undefined, recovery);
+      if (
+        recovery &&
+        isCurrent() &&
+        !("kind" in response) &&
+        !response.windowReset &&
+        historySessionId(response) === state.currentSessionId
+      ) {
+        const { bridgeCompactTail } = await import("./chat-history-held-gap.ts");
+        response = await bridgeCompactTail(
+          state,
+          client,
+          sessionKey,
+          requestAgentId,
+          response,
+          isCurrent,
+          read.signal,
+        );
+      }
       if (!isCurrent()) {
         return undefined;
       }
     }
-    if (isHistoryCursor(response) && response.kind === "reset") {
+    if ("kind" in response && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
     }
     // The bounded run may refer to a row on this wire page. A held-gap fill can prepend rows.
@@ -260,10 +317,12 @@ export async function hydrateChatHistory(
     // Cursor resets may return a bounded tail, not a replacement display window.
     if (
       cursorReset &&
+      !recovery &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       fillHeldHistoryGap
     ) {
+      traceChatDecision({ event: "history", payload: response.inFlightRun }, "defer", "held-gap");
       response = await fillHeldHistoryGap(
         state,
         client,
@@ -277,6 +336,11 @@ export async function hydrateChatHistory(
         return undefined;
       }
     }
+    traceChatDecision(
+      { event: "history", payload: response.inFlightRun },
+      "accept",
+      "hydration-current",
+    );
     const nextSessionId = historySessionId(response);
     if (
       !nextSessionId ||

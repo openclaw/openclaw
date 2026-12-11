@@ -31,6 +31,7 @@ import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   readChatModelCatalogState,
+  refreshChatModelAuthStatus,
   refreshChatModelCatalogOnDemand,
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -403,7 +404,9 @@ export function renderChatPaneComposerControls(params: {
         },
         onModelPickerOpenChange: (open) => {
           state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
-          // The native picker already presents this transition.
+          if (open && !state.modelAuthStatusResult) {
+            void refreshChatModelAuthStatus(state);
+          }
         },
         onModelSelect: (next, targetSessionKey, agentRuntime) =>
           modelAccess.allowed && canPatch({ model: next, agentRuntime }, targetSessionKey)

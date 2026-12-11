@@ -27,6 +27,7 @@ import {
   readSessionProgressCard,
   sessionProgressCardsForGateway,
 } from "../../lib/session-progress-cards.ts";
+import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { GitHubPublicationBinding } from "../../lib/sessions/session-capability.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -34,7 +35,6 @@ import {
   resolveUiConversationIdentity,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
-import type { SwarmRosterHydrator } from "../../lib/sessions/swarm-roster.ts";
 import { SessionUnreadPatchGuard } from "../../lib/sessions/unread.ts";
 import type { ChatComposerCapabilityHost } from "./chat-composer-capability-host.tsx";
 import { projectChatFields } from "./chat-field-projection.ts";
@@ -187,12 +187,6 @@ export abstract class ChatPaneStateOwner {
         if (this.state) {
           this.reconcileWaitingApprovalSnapshot(snapshot.approvalQueue);
         }
-      }) ?? (() => {}),
-    );
-    // Configuration publications reconcile the scoped swarm hydrator outside rendering.
-    this.chatState.addCleanup(
-      this.context.runtimeConfig?.subscribe(() => {
-        this.refreshSwarmRoster();
       }) ?? (() => {}),
     );
     this.paneLifecycleRoot?.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
@@ -507,12 +501,27 @@ export abstract class ChatPaneStateOwner {
   protected projectChildRoster(
     target: ReturnType<typeof resolveUiConversationIdentity> | undefined,
   ) {
-    const sessions = target ? this.swarm.hydrator?.rows : undefined;
+    // Header and transcript may use known rows, but never own a child-list read.
+    const snapshot =
+      target &&
+      this.context?.sessions.listSnapshot?.({
+        ...childSessionListQuery(target.sessionKey),
+        ...(target.sessionKey === "global" ? { agentId: target.agentId } : {}),
+      });
+    const page = snapshot?.error ? undefined : snapshot?.result;
+    const pagination = snapshot?.pagination ?? page;
+    const complete = Boolean(
+      page &&
+      snapshot?.readSucceeded !== false &&
+      !pagination?.hasMore &&
+      (pagination?.totalCount == null || (pagination.count ?? 0) >= pagination.totalCount),
+    );
+    const sessions = page?.sessions ?? (target ? this.state?.sessionsResult?.sessions : undefined);
     return {
       subagentSessions: sessions,
-      subagentSessionsHydrated: Boolean(target && this.swarm.hydrator?.hydrated),
-      subagentSessionsUnavailable: Boolean(target && this.swarm.hydrator?.childrenUnavailable),
-      subagentSessionsPending: Boolean(target && this.swarm.hydrator?.pendingChildRead),
+      subagentSessionsHydrated: complete,
+      subagentSessionsUnavailable: false,
+      subagentSessionsPending: Boolean(snapshot?.loading),
       // Carry the admitted owner forward; route aliases do not identify child ancestry.
       subagentParentKey: target
         ? scopedSessionArtifactKey(target.sessionKey, target.agentId)
@@ -625,10 +634,6 @@ export abstract class ChatPaneStateOwner {
     expanded: boolean;
     pendingRoute?: boolean;
   };
-  readonly swarm: { hydrator: SwarmRosterHydrator | null; enabled: boolean } = {
-    hydrator: null,
-    enabled: true,
-  };
   readonly sessionDiscussion = createChatPaneDiscussionState();
   readonly pendingPanelToggles = {
     requests: new Map<SessionPanelToggleSlot, PendingSessionPanelToggle>(),
@@ -735,7 +740,6 @@ export abstract class ChatPaneStateOwner {
     layout: SidebarLayout,
     options?: Parameters<ChatPageHost["updateSidebarLayout"]>[1],
   ): void;
-  protected abstract refreshSwarmRoster(): void;
   protected abstract resolveBoardProvider(): BoardProvider;
   protected abstract handleBoardCommand(event: BoardCommandEvent): void;
   protected abstract reconcileWaitingApprovalSnapshot(

@@ -92,12 +92,21 @@ export async function probeGatewayReachability(
 export function createBrowserGatewaySocket(
   url: string,
   handlers: GatewayProtocolSocketHandlers,
+  onLocalClose?: (code?: number, reason?: string, openingTimeout?: boolean) => void,
+  preferSlowCompression = false,
+  openingTimeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
 ): GatewayProtocolSocket {
   const transportUrl = gatewayWebSocketTransportUrl(url);
+  const embedded = hasEmbedderTransport();
+  let browserUrl = transportUrl;
+  if (preferSlowCompression && !embedded && transportUrl.startsWith("wss:")) {
+    const endpoint = new URL(transportUrl);
+    endpoint.searchParams.set("slowCompression", "1");
+    browserUrl = endpoint.href;
+  }
   const socket =
-    (hasEmbedderTransport()
-      ? window["__openclawTransport"]?.createWebSocket(transportUrl)
-      : undefined) ?? new WebSocket(transportUrl);
+    (embedded ? window["__openclawTransport"]?.createWebSocket(transportUrl) : undefined) ??
+    new WebSocket(browserUrl);
   const listeners = new AbortController();
   const listenerOptions = { signal: listeners.signal };
   let opening = true;
@@ -134,7 +143,7 @@ export function createBrowserGatewaySocket(
     socket,
     "error",
     () => {
-      finishOpening();
+      // Some transports emit error without close. Leave the opening deadline armed.
       handlers.error(new Error("websocket error"));
     },
     listenerOptions,
@@ -149,15 +158,19 @@ export function createBrowserGatewaySocket(
     }
     opening = false;
     const reason = t("runtimeErrors.socketTimeout", {
-      milliseconds: String(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
+      milliseconds: String(openingTimeoutMs),
     });
     try {
       handlers.error(new Error(reason));
     } finally {
-      socket.close();
-      finishClose(1006, reason);
+      try {
+        onLocalClose?.(undefined, undefined, true);
+        socket.close();
+      } finally {
+        finishClose(1006, reason);
+      }
     }
-  }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+  }, openingTimeoutMs);
 
   return {
     isOpen: () => !listeners.signal.aborted && socket.readyState === WebSocket.OPEN,
@@ -168,6 +181,7 @@ export function createBrowserGatewaySocket(
       }
       finishOpening();
       // Browser-initiated closes reject the shared protocol's 1008 policy code.
+      onLocalClose?.(code, reason);
       socket.close(code === 1008 ? 4008 : code, reason);
       // A dead peer may never finish the native closing handshake. Retire locally,
       // preserving the owner's code rather than the browser-only wire translation.

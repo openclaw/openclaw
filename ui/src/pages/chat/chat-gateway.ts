@@ -7,6 +7,7 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
+import { traceChatDecision } from "../../api/gateway-chat-decision-trace.ts";
 import { t } from "../../i18n/index.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -151,6 +152,8 @@ export function handleChatGatewayEvent(
           __openclaw: { ...asRecord(incomingFinalMessage["__openclaw"]), id: injectedMessageId },
         }
       : incomingFinalMessage;
+  const trace = (decision: string, reason: string) =>
+    traceChatDecision({ event: "chat", seq: eventSeq, payload }, decision, reason);
   const hasPrivateDisplay = hasPrivateChatDisplay(normalizedFinalMessage);
   const terminalAfterSequence = (
     messages: unknown[],
@@ -180,6 +183,7 @@ export function handleChatGatewayEvent(
     payload.runId && authoritativeHistoryAppliedForRun(state, payload.runId) && sessionMatches,
   );
   if (!sessionMatches) {
+    trace("drop", "reducer-session-mismatch");
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
@@ -241,6 +245,7 @@ export function handleChatGatewayEvent(
     // A pre-steer durable reply cannot claim a later final from the same run.
     // This is an identity fence; the thread builder owns presentation order.
     const afterSequence = terminalAfterSequence(state.chatMessages, runId);
+    trace("publish", "visible-terminal-list");
     publishChatSessionProjectionMessages(state, visibleMessages, {
       scope,
       event: {
@@ -323,6 +328,7 @@ export function handleChatGatewayEvent(
     projectedRun.currentRun?.status !== "streaming"
   ) {
     if (payload.state === "delta") {
+      trace("drop", "already-terminal-run");
       return null;
     }
     if (payload.state === "error" || payload.state === "aborted") {
@@ -357,6 +363,7 @@ export function handleChatGatewayEvent(
           (!hasPrivateDisplay &&
             hasSessionProjectionAcceptedFinal(previousTerminalRun, incomingFinal))))
     ) {
+      trace("replace", "terminal-duplicate-or-hidden");
       reconcileOwnedTerminalRun();
       return payload.state;
     }
@@ -382,10 +389,12 @@ export function handleChatGatewayEvent(
   // Terminal events for the active client run carry runId; missing-runId events are unowned.
   // Final from another run (e.g. sub-agent announce): refresh history to show new message.
   if (state.chatRunId && payload.runId !== state.chatRunId) {
+    trace("route", "different-active-run");
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        publishVisibleTerminal(finalMessage, [...state.chatMessages, finalMessage], payload.runId);
+        const live = rememberLiveTerminalRun(finalMessage, payload.runId);
+        publishVisibleTerminal(finalMessage, [...state.chatMessages, live], payload.runId);
         return null;
       }
       return "final";
@@ -479,6 +488,7 @@ export function handleChatGatewayEvent(
       const hidden = isAssistantHeartbeatAckForDisplay(payload.message);
       // A replacement retires the previous baseline even when its new text is hidden;
       // ignoring it would keep already-saved text visible beside its durable row.
+      trace("publish", hidden ? "hidden-heartbeat-stream" : "visible-stream-update");
       if (payload.replace) {
         replaceChatStream(state, hidden ? "" : next);
       } else if (!hidden) {
@@ -488,11 +498,13 @@ export function handleChatGatewayEvent(
   } else if (payload.state === "final") {
     const finalMessage = normalizedFinalMessage;
     if (authoritativeTerminalMatches && !hasPrivateDisplay) {
+      trace("replace", "authoritative-history-owns-final");
       // History already owns this run's terminal message. Discard the live
       // projection; terminal cleanup below clears its remaining stream.
     } else if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
       publishTerminalStream(finalMessage, materializeVisibleStream());
     } else {
+      trace("publish", "terminal-without-display-message");
       publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
     }
     reconcileOwnedTerminalRun();

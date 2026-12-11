@@ -18,6 +18,7 @@ import {
 
 export type ConfigSnapshotLoadOptions = LoadConfigOptions & {
   background?: boolean;
+  requestSnapshot?: (isCurrent: () => boolean) => Promise<ConfigSnapshot>;
   beforeApplySnapshot?: () => void;
   onReadFailure?: () => boolean;
   snapshotOwner: {
@@ -144,7 +145,8 @@ async function readConfig(
     state.chatError = null;
   }
   try {
-    const res = await client.request<ConfigSnapshot>("config.get", {});
+    const res = await (options.requestSnapshot?.(isCurrent) ??
+      client.request<ConfigSnapshot>("config.get", {}));
     if (!isCurrent()) {
       return failure("The configuration refresh was superseded.");
     }

@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type {
   ConnectParams,
+  EventFrame,
   RequestFrame,
   ResponseFrame,
   errorShape,
@@ -146,6 +147,7 @@ export type GatewayConnectPhaseContext = {
     options?: Parameters<typeof errorShape>[2],
   ) => void;
   sendFrame: (obj: ResponseFrame) => Promise<void>;
+  sendHelloBootstrap?: (obj: EventFrame) => Promise<void>;
   /** Retire pre-auth ingress limits once hello-ok is accepted by the transport. */
   onHelloDelivered: () => void;
   onPairingWait: () => void;

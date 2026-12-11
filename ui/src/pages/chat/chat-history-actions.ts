@@ -67,7 +67,7 @@ export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string)
         state.chatError = formatUiError(result.error);
         return;
       }
-      await loadChatHistory(state, { supersedeInFlight: true });
+      await loadChatHistory(state, { supersedeInFlight: true, fullPage: true });
     })
     .finally(() => {
       cancelling.delete(input.id);
@@ -153,7 +153,7 @@ export async function rewindChatHistory(
         .filter((entry) => !entry.pending)
         .map((entry) => entry.message);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
-      await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+      await Promise.all([loadChatHistory(state, { fullPage: true }), loadChatBranches(state)]);
     };
     // Rewind commits history independently; only its unchanged composer package
     // receives the restored prompt.
@@ -211,7 +211,7 @@ export async function switchChatHistoryBranch(
       return false;
     }
     resetChatHistoryProjection(state, agentParams.agentId);
-    await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+    await Promise.all([loadChatHistory(state, { fullPage: true }), loadChatBranches(state)]);
     return viewIsCurrent();
   } catch (error) {
     if (viewIsCurrent()) {

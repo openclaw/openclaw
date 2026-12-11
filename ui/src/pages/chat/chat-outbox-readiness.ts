@@ -102,6 +102,7 @@ export async function reconcileStoredChatOutboxHead(
           ? { agentId: outbox.agentId }
           : {}),
         limit: 1,
+        maxBytes: 8 * 1024,
       },
       { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
