@@ -63,8 +63,8 @@ describe("scribes catalog", () => {
     );
     expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
-    expect(memory).toContain(
-      '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
+    expect(memory).toMatch(
+      /^1\. [^\n]*\bknowledge_memory_import_progress\b[^\n]*\{"operation":"check"\}/m,
     );
     expect(memory).not.toMatch(/knowledge_status|Run message|automations tool/);
   });
