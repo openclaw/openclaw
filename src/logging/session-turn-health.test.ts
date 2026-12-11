@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import { SessionTurnHealthWindow } from "./session-turn-health.js";
+
+describe("session turn health", () => {
+  it("deduplicates terminal signals, discards superseded attempts, and expires the five-minute boundary", () => {
+    const window = new SessionTurnHealthWindow();
+    const scope = { runId: "duplicate", ts: 1000, durationMs: 2000 };
+    window.record({ ...scope, type: "run.completed", outcome: "error", seq: 2 });
+    window.record({
+      ...scope,
+      type: "harness.run.error",
+      harnessId: "fixture",
+      phase: "send",
+      errorCategory: "other",
+      seq: 1,
+    });
+    window.record({
+      ...scope,
+      type: "message.processed",
+      channel: "web",
+      outcome: "error",
+      seq: 3,
+    });
+    window.record({ ...scope, type: "run.completed", runId: "retry", outcome: "error", seq: 4 });
+    window.record({
+      ...scope,
+      type: "run.completed",
+      runId: "retry",
+      outcome: "completed",
+      ts: 1001,
+      durationMs: 25,
+      seq: 5,
+    });
+    window.record({
+      ...scope,
+      type: "run.completed",
+      runId: "cancelled",
+      outcome: "aborted",
+      seq: 6,
+    });
+    window.record({
+      ...scope,
+      type: "message.processed",
+      channel: "web",
+      runId: "retry",
+      outcome: "completed",
+      ts: 1001,
+      durationMs: 100,
+      seq: 7,
+    });
+    expect(window.snapshot(300999)).toEqual({
+      turnErrors: 1,
+      replyLatency: { p95Ms: 100, sampleCount: 1 },
+    });
+    expect(window.snapshot(301000)).toEqual({
+      turnErrors: 0,
+      replyLatency: { p95Ms: 100, sampleCount: 1 },
+    });
+    expect(window.snapshot(301001)).toEqual({
+      turnErrors: 0,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+    });
+  });
+
+  it("evicts the oldest turns at capacity, and uses nearest-rank p95 only for successes", () => {
+    const window = new SessionTurnHealthWindow(21);
+    window.terminal("evicted", { at: 1, seq: 1, failed: true });
+    for (let i = 1; i <= 20; i++) {
+      window.terminal(String(i), { at: i + 1, seq: i + 1, failed: false, durationMs: i });
+    }
+    window.terminal("missing-stop", { at: 22, seq: 22, failed: true, durationMs: 500 });
+    expect(window.snapshot(30)).toEqual({
+      turnErrors: 1,
+      replyLatency: { p95Ms: 19, sampleCount: 20 },
+    });
+  });
+});

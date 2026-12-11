@@ -11,6 +11,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { recordResolvedSessionTurn } from "../../../logging/session-turn-health.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
@@ -559,6 +560,17 @@ async function completeEmbeddedRun(
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
   const continuationPending = !error && input.continuationPending;
+  if (!continuationPending && !input.attempt.yieldDetected) {
+    const failed =
+      Boolean(error) ||
+      terminalTimedOut ||
+      (!terminalAborted && !stopReason && !input.intentionalTerminalCompletion);
+    recordResolvedSessionTurn(
+      input.runParams.runId,
+      failed,
+      failed || terminalAborted ? undefined : Date.now() - input.startedAtMs,
+    );
+  }
   // Label only partial assistant prose: terminal tool output already completes
   // the reply, and a silent cron result must not gain a visible notice.
   const hasPartialAssistantText =

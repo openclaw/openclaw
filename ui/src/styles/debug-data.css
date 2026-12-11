@@ -126,3 +126,35 @@ openclaw-debug-page .code-block {
   flex: none;
   color: var(--muted);
 }
+
+.session-health__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.session-health__card {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.session-health__card dd {
+  margin: 2px 0;
+  color: var(--text);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.session-health__card[data-tone="ok"] dd {
+  color: var(--ok);
+}
+.session-health__card[data-tone="warn"] {
+  background: var(--warn-subtle);
+}
+.session-health__card[data-tone="critical"] {
+  background: var(--danger-subtle);
+}
+.session-health__samples {
+  overflow-wrap: anywhere;
+}
