@@ -28,6 +28,7 @@
   position: relative;
   flex: 0 1 288px;
   min-width: 180px;
+  margin-inline-end: auto;
 }
 
 .sessions-search__icon {
@@ -56,7 +57,6 @@
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--text) 6%, var(--bg-content));
   color: var(--text);
-  font: inherit;
   font-size: 14px;
   outline: none;
   text-overflow: ellipsis;
@@ -149,8 +149,6 @@
 }
 
 .sessions-controls .btn--ghost svg {
-  width: 16px;
-  height: 16px;
   color: var(--icon-interactive);
 }
 
@@ -177,18 +175,14 @@
   height: 36px;
   margin-inline-start: 4px;
   padding: 0 12px;
-  gap: 6px;
   border-radius: var(--radius-md);
   box-shadow: none;
   font-size: 14px;
   font-weight: 600;
-  text-decoration: none;
 }
 
 .sessions-controls .sessions-new-session svg,
 .sessions-controls .worktrees-new svg {
-  width: 16px;
-  height: 16px;
   stroke-width: 2.25px;
 }
 
@@ -281,22 +275,27 @@
   pointer-events: none;
 }
 
+.session-row {
+  --session-row-surface: transparent;
+}
+
 .session-row::before {
   content: "";
   position: absolute;
   z-index: -1;
   inset: 0 -12px;
   border-radius: var(--radius-md);
+  background: var(--session-row-surface);
 }
 
-.session-row:is(:hover, :focus-within)::before,
-.session-row--menu-open::before {
-  background: var(--surface-hover);
+.session-row:is(:hover, :focus-within),
+.session-row--menu-open {
+  --session-row-surface: var(--surface-hover);
 }
 
-.session-row--selected::before,
-.session-row--selected:is(:hover, :focus-within)::before {
-  background: var(--surface-selected);
+.session-row--selected,
+.session-row--selected:is(:hover, :focus-within) {
+  --session-row-surface: var(--surface-selected);
 }
 
 .session-row-item:is(:hover, :focus-within) > .session-row::after,
@@ -337,24 +336,17 @@
   border: 0;
   box-shadow: none;
   font-size: 14px;
-  mask-image: radial-gradient(
-    circle 10px at calc(100% - 6px) calc(100% - 6px),
-    transparent 9.5px,
-    black 10px
-  );
-}
-
-.session-row__lead .session-owner-chip__initials,
-.session-row__lead .viewer-avatar__initials {
-  translate: -2px -2px;
 }
 
 .session-row__lead--creator .session-row__agent {
   position: absolute;
-  inset-inline-end: -2px;
-  inset-block-end: -2px;
-  width: 16px;
-  height: 16px;
+  inset-inline-end: -3px;
+  inset-block-end: -3px;
+  width: 15px;
+  height: 15px;
+  box-shadow:
+    0 0 0 2px var(--session-row-surface),
+    0 0 0 2px var(--bg-content, var(--bg));
   font-size: 9px;
 }
 
@@ -368,7 +360,7 @@
   text-decoration: none;
 }
 
-a.session-row__main::after {
+:is(a, button).session-row__main::after {
   content: "";
   position: absolute;
   z-index: 0;
@@ -489,7 +481,6 @@ a.session-row__main::after {
 .session-row__error svg {
   width: 16px;
   height: 16px;
-  stroke-width: 2px;
 }
 
 .session-row__unread {
@@ -615,10 +606,8 @@ a.worktree-row__owner:focus-visible {
   border: 0;
   background: none;
   color: var(--muted);
-  font: inherit;
   font-size: 12px;
   line-height: 16px;
-  cursor: default;
 }
 
 .session-subagents-toggle:hover:where(:not(:disabled)) {
@@ -726,6 +715,64 @@ a.worktree-row__owner:focus-visible {
 
 .session-row input.oc-checkbox.oc-checkbox:checked {
   border-color: var(--accent);
+}
+
+.btn.primary.projects-register {
+  height: 36px;
+  padding: 0 12px;
+  box-shadow: none;
+  font-size: 14px;
+  font-weight: 600;
+
+  & > * {
+    display: contents;
+  }
+
+  & svg {
+    stroke-width: 2.25px;
+  }
+
+  & svg + svg {
+    width: 14px;
+    height: 14px;
+    margin-inline: -1px -2px;
+    stroke-width: 2px;
+    opacity: 0.8;
+  }
+}
+
+.projects-group__count {
+  margin-inline-start: 6px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.projects-row__icon {
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+
+  & svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.projects-row__main {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+}
+
+.projects-row__shared {
+  gap: 5px;
+
+  & svg {
+    width: 13px;
+    height: 13px;
+  }
 }
 
 .sessions-load-more {
@@ -928,7 +975,6 @@ a.worktree-row__owner:focus-visible {
 .sessions-transcript-search__result {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  text-decoration: none;
   gap: 5px;
   width: 100%;
   padding: var(--space-2) 0;
@@ -1141,22 +1187,11 @@ a.worktree-row__owner:focus-visible {
 }
 
 @media (max-width: 640px) {
-  :is(openclaw-sessions-page, openclaw-worktrees-page) .hub-page-header .page-subtitle {
-    display: none;
-  }
+  :is(openclaw-sessions-page, openclaw-worktrees-page, openclaw-projects-page) {
+    .hub-page-header .page-subtitle {
+      display: none;
+    }
 
-  openclaw-sessions-page .content-header.hub-page-header--stacked {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "title"
-      "tabs";
-  }
-
-  openclaw-sessions-page .sessions-hub-header .hub-page-header__actions {
-    display: none;
-  }
-
-  :is(openclaw-sessions-page, openclaw-worktrees-page) {
     .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs {
       min-width: 0;
       margin-block-start: 0;
@@ -1171,6 +1206,19 @@ a.worktree-row__owner:focus-visible {
       justify-content: center;
       padding: 12px 0 13px;
       font-size: 15px;
+    }
+  }
+
+  :is(openclaw-sessions-page, openclaw-projects-page) {
+    .content-header.hub-page-header--stacked {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "title"
+        "tabs";
+    }
+
+    .sessions-hub-header .hub-page-header__actions {
+      display: none;
     }
   }
 
@@ -1286,5 +1334,20 @@ a.worktree-row__owner:focus-visible {
 
   .session-row__facts {
     font-size: 12.5px;
+  }
+
+  openclaw-projects-page .sessions-search__input {
+    padding-inline-end: 12px;
+  }
+
+  .btn.primary.projects-register {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+
+    & svg {
+      width: 20px;
+      height: 20px;
+    }
   }
 }
