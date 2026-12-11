@@ -30,6 +30,7 @@ import {
   readGoalChatUserMessages,
 } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { prepareGatewayReplyRuntimeForTest } from "./test-helpers.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import { result as workerCommandResult } from "./worker-environments/bootstrap.test-support.js";
@@ -180,6 +181,7 @@ export function registerWorkerGoalChatCases(
       await patchSessionEntryCore(scope(), () => ({
         agentHarnessId: implicitRuntime ? undefined : runtime,
         modelSelectionLocked: !implicitRuntime,
+        abortedLastRun: mode === "continue",
       }));
       if (implicitRuntime) {
         expect(
@@ -358,6 +360,11 @@ export function registerWorkerGoalChatCases(
         }
       }
       async function runModel() {
+        await persistGatewaySessionLifecycleEvent({
+          agentId: "main",
+          sessionKey,
+          event: { runId: input.runId, ts: Date.now(), data: { phase: "start" } },
+        });
         const calls = runEmbeddedAgent.mock.calls.length;
         expect(loadSessionEntry(scope())?.goal?.status).toBe("active");
         modelExecuted();

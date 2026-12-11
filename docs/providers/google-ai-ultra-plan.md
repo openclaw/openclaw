@@ -129,18 +129,21 @@ For thinking levels and model capabilities, see [Google (Gemini)](/providers/goo
 
 Use Hydrogen or Flash-Lite for routine work to stretch your allowance. Larger reasoning models consume it faster. Start a fresh session when switching tasks.
 
-Google's plan does not support Google Search grounding (`google_search`), server-side Deep Research, File Search, image generation, or text-to-speech. Use a Gemini API key for these features.
+Google Search grounding works on the plan through Gemini `web_search` and uses your plan allowance. See [Gemini search](/tools/gemini-search) for setup. Server-side Deep Research, File Search, image generation, and text-to-speech still need a Gemini API key.
+
+Google's [pilot guide](https://ai.dev/connect) currently lists Google Search grounding as unsupported. OpenClaw uses the plan's Interactions endpoint, which accepts Google Search requests. Availability can change during the pilot; use a Gemini API key if Google refuses a plan search.
 
 ## Plan and Gemini API key together
 
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
-- **The plan comes first.** When both are configured, OpenClaw uses your plan.
+- **The plan comes first for model requests.** When both are configured, OpenClaw uses your plan.
 - **Image, video, and music generation use a Gemini API key.** The plan does not cover these requests. A key in the environment or provider config can be used and billed even when your auth order lists only the plan profile. With an explicit auth order, list a saved API-key profile in the order or bind it directly with `models.providers.google.apiKey` to use it for generation.
 - **Memory embeddings and audio/video understanding also need a Gemini API key.** OpenClaw uses a compatible key instead of the plan sign-in. The same key-selection rules apply as for generation.
 - **Image understanding works on the plan.** Choose a plan model for image understanding.
-- **Gemini web search and text-to-speech need configured API keys.** These features don't use your saved plan sign-in.
-- **No surprise billing.** Without an explicit auth order that includes both routes, a plan turn never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
+- **Gemini web search supports both.** Configured search API keys take precedence. Without one, OpenClaw uses your Google account, including a plan sign-in. The plan makes Gemini available in the normal search auto-detection order. Set `tools.web.search.provider` to `gemini` to select it explicitly. See [Gemini search](/tools/gemini-search) for key precedence and model selection.
+- **Text-to-speech needs a configured API key.** It doesn't use your plan sign-in.
+- **No surprise billing for model requests.** Without an explicit auth order that includes both routes, a plan model request never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
 - **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
   ```bash
@@ -190,6 +193,22 @@ Per-minute request limits are separate from the monthly allowance. OpenClaw retr
 ### No eligible plan
 
 If your subscription ended or Google finds no eligible plan, check that you signed in with the right account. [Upgrade to Ultra](https://ai.dev/ultra) or use a Gemini API key.
+
+### Gemini permission removed
+
+If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. OpenClaw asks Google to show consent again.
+
+OpenClaw checks each new sign-in with an immediate token renewal. If Google cannot verify the device proof, check the Gateway device's clock and sign in again.
+
+### Google disabled OpenClaw's sign-in
+
+If Google disables Gemini access for OpenClaw's sign-in, signing in again will not help. Use a Gemini API key instead.
+
+### Temporary request failures
+
+After sign-in or a plan upgrade, Google can report that a new permission has not taken effect yet. OpenClaw retries that response up to five times, after 2, 4, 8, 15, and 30 seconds. If it still fails, wait a few minutes before trying again; you do not need to sign in again.
+
+Before a response starts, OpenClaw retries HTTP 503 and 504 failures up to twice, after 2 and 4 seconds. For an expired access token, it renews the token and replays the request once. These HTTP retries apply only before streaming starts. Existing retry limits and request deadlines can stop retries sooner. Configured account or model fallback remains available after same-model retries stop.
 
 ## Sign out or disconnect
 
