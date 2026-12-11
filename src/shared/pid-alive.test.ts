@@ -101,6 +101,10 @@ it.each([
   ["recycled TID", "success", procStatus("S", "2", 41), false, true],
   ["last exited thread", "success", procStatus("X", "1"), false, true],
   ["live sibling threads", "EPERM", procStatus("X", "2"), true, false],
+  // A foreign-owned zombie answers the denied signal probe but procfs proves it terminal.
+  ["foreign zombie leader", "EPERM", procStatus("Z", "1"), false, true],
+  ["foreign zombie threads", "EPERM", procStatus("Z", "2"), true, false],
+  ["denied signal, unreadable procfs", "EPERM", undefined, true, false],
 ] as const)("Linux liveness: %s", async (_name, probe, status, alive, dead) => {
   mockKill(probe);
   mockProcReads({
