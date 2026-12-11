@@ -98,6 +98,8 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
+  // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 1,346,410 B
+  // over main 3c93b400fa7e (+248 B), with no added headroom.
   chatBootJsGzipBytes: 1_344_844,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
@@ -108,6 +110,8 @@ const controlUiPerformanceBudgets = {
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
   // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
   // 8caef416 over main 26050372, plus 64 B.
+  // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 829,713 B
+  // over main 3c93b400fa7e (+380 B), with no added headroom.
   newBootJsGzipBytes: 829_874,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.

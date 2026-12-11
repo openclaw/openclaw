@@ -102,7 +102,13 @@ export async function openHarnessToolLoopback(params: {
   const { attempt, assertActive } = params;
   const { hostOwnedTools, excludedTools } = params.options ?? {};
   const agentId = attempt.agentId?.trim();
-  if (attempt.disableTools === true || !agentId || !attempt.sessionKey || !params.config) {
+  if (
+    attempt.disableTools === true ||
+    attempt.trustedInternalHandoff?.settleBatch ||
+    !agentId ||
+    !attempt.sessionKey ||
+    !params.config
+  ) {
     return undefined;
   }
   const runtime = await startCliMcpLoopbackRuntime();
