@@ -1,4 +1,5 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
@@ -181,7 +182,7 @@ function resolveMediatedNativeTools(
   if (mode === "exact") {
     return new Set(
       (toolsAllow ?? [])
-        .map((name) => normalizeToolPolicyName(name))
+        .map(normalizeConcreteToolName)
         .filter((name) => NATIVE_TOOL_EXCLUDE.has(name)),
     );
   }
@@ -222,7 +223,7 @@ function isComputerAllowedByMcpScope(
   if (mode === "exact") {
     return (
       toolsAllow === undefined ||
-      toolsAllow.some((name) => normalizeToolPolicyName(name) === "computer")
+      toolsAllow.some((name) => normalizeConcreteToolName(name) === "computer")
     );
   }
   return applyEmbeddedAttemptToolsAllow([{ name: "computer" }], toolsAllow).length === 1;
@@ -476,10 +477,10 @@ function resolveAllowedLoopbackHandles(
   const toolOf = ([, tool]: Entry) => tool;
   const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
   if (mode === "exact") {
-    const allowed = new Set(toolsAllow.map(normalizeToolPolicyName).filter(Boolean));
+    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
     return new Map(
       filterToolEntries(entries, toolOf, withTool, (name) =>
-        allowed.has(normalizeToolPolicyName(name)),
+        allowed.has(normalizeConcreteToolName(name)),
       ),
     );
   }
