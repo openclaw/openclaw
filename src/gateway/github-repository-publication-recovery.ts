@@ -1,17 +1,20 @@
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import type { RepositoryGitHubPublicationRow } from "../state/github-publication-read.types.js";
 import { decodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import { readGitHubPublicationInWorker } from "../state/github-publication-worker.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createGitHubPublicationExecutionIdentity } from "./github-publication-execution-identity.js";
-import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
+import {
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationRequesterUnavailableError,
+  gitHubPublicationNextAction,
+} from "./github-publication-failure.js";
 import { reconcileGitHubPublicationPullRequest } from "./github-publication-pull-requests.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
-import type { GitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   listRepositoryGitHubPublicationsAsync,
@@ -35,6 +38,100 @@ import type {
   WorkerSessionTurnClaim,
 } from "./worker-environments/placement-store.js";
 import { SessionWorkspaceReservationBusyError } from "./worker-environments/placement-workspace-reservation.kernel.js";
+
+export type GitHubRepositoryPublicationRecoveryBackoff = ReturnType<
+  typeof createGitHubRepositoryPublicationRecoveryBackoff
+>;
+
+/** Backoff is process-local; the receipt age also bounds recovery across restarts. */
+export function createGitHubRepositoryPublicationRecoveryBackoff() {
+  const failures = new Map<
+    string,
+    { attempts: number; delayMs: number; retryAtMs: number; diagnostic: string }
+  >();
+  return {
+    clear: () => failures.clear(),
+    retain(requestIds: string[]) {
+      const pending = new Set(requestIds);
+      for (const requestId of failures.keys()) {
+        if (!pending.has(requestId)) {
+          failures.delete(requestId);
+        }
+      }
+    },
+    async run(
+      row: { request_id: string; created_at_ms: number },
+      operation: () => Promise<SessionGitHubPublicationResult | void | null>,
+      settle: (result: SessionGitHubPublicationResult) => Promise<SessionGitHubPublicationResult>,
+    ) {
+      const requestId = row.request_id;
+      const previous = failures.get(requestId);
+      if (previous && performance.now() < previous.retryAtMs) {
+        return;
+      }
+      const defer = (error: unknown) => {
+        const delayMs = Math.min((previous?.delayMs ?? 30_000) * 2, 30 * 60_000);
+        const deferred = {
+          attempts: (previous?.attempts ?? 0) + 1,
+          delayMs,
+          retryAtMs: performance.now() + delayMs,
+          diagnostic: redactToolPayloadText(formatErrorMessage(error)).slice(0, 2_048),
+        };
+        failures.set(requestId, deferred);
+        return deferred;
+      };
+      let result: SessionGitHubPublicationResult | void = undefined;
+      let failure: unknown;
+      try {
+        if ((previous?.attempts ?? 0) >= 3) {
+          throw new Error(previous?.diagnostic);
+        }
+        const attempted = await operation();
+        // A skipped attempt preserves prior failures; a healthy wait clears them.
+        if (attempted === null) {
+          return;
+        }
+        result = attempted;
+        if (!result || (result.status !== "requested" && result.status !== "publishing")) {
+          failures.delete(requestId);
+          return result;
+        }
+        failure = result.message;
+      } catch (error) {
+        failure = error;
+      }
+      // Three failed attempts suffice for transient outages. An old receipt gets one
+      // final attempt after restart, so frequent restarts cannot extend recovery forever.
+      const deferred = defer(failure);
+      if ((previous?.attempts ?? 0) >= 2 || Date.now() - row.created_at_ms >= 60 * 60_000) {
+        // A failed settlement retries only the receipt write, never GitHub effects.
+        deferred.attempts = 3;
+        const settled = await settle({
+          requestId,
+          status: "failed",
+          code: "unavailable",
+          message: "GitHub publication recovery stopped with an unconfirmed outcome.",
+          nextAction: gitHubPublicationNextAction(`Recovery stopped: ${deferred.diagnostic}`),
+        });
+        failures.delete(requestId);
+        return settled;
+      }
+      if (!result) {
+        throw failure;
+      }
+      return result;
+    },
+    describe(result: SessionGitHubPublicationResult): SessionGitHubPublicationResult {
+      const failure = failures.get(result.requestId);
+      return failure && (result.status === "requested" || result.status === "publishing")
+        ? {
+            ...result,
+            message: `Retrying in ${Math.max(0, Math.ceil(Math.min(failure.delayMs, failure.retryAtMs - performance.now()) / 1_000))} seconds: ${failure.diagnostic}`,
+          }
+        : result;
+    },
+  };
+}
 
 export async function observeRepositoryGitHubPublication(params: {
   execution: RepositoryGitHubPublicationExecutionAsync;
@@ -165,7 +262,7 @@ export async function settleDeniedRepositoryGitHubPublication(params: {
 
 export function createRepositoryGitHubPublicationRecovery(params: {
   placements: WorkerSessionPlacementStore;
-  recovery?: GitHubPublicationRecoveryBackoff;
+  recovery?: GitHubRepositoryPublicationRecoveryBackoff;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   disk?: RepositoryDiskPublicationSource;
   beginSharedRequest: (requestId: string) => Disposable | undefined;
