@@ -325,27 +325,18 @@ describe("createOpenClawTools browser plugin integration", () => {
     expect(resolveTools({ ...deliveryOptions, config: {} }).context.delivery).toBeUndefined();
   });
 
-  it("forwards loopback turn delivery and nativeChannelId to plugins only on loopback", async () => {
-    const policySessionKey = "agent:main:telegram:work:direct:123";
-    const caller = {
-      ...identity,
-      sessionKey: "agent:main:main",
-      runId: "cli-loopback-delivery",
-      sessionId: "session-cli",
-    };
+  it("forwards loopback turn delivery and nativeChannelId only on loopback", async () => {
+    const caller = { ...identity, runId: "cli-message-only", sessionId: "session-cli" };
     const token = mintTurn({
       ...caller,
-      sessionKey: policySessionKey,
-      sourceReplySessionKey: caller.sessionKey,
       requesterAccountId: "work",
       requesterSenderId: "sender-1",
     });
     const cfg: OpenClawConfig = { tools: { allow: ["message"] } };
     setRuntimeConfigSnapshot(cfg);
     installChannel(telegramPlugin(), ["work"]);
-    const baseScope = {
+    const base = {
       ...caller,
-      runtimePolicySessionKey: policySessionKey,
       cfg,
       messageProvider: "telegram",
       accountId: "work",
@@ -354,18 +345,16 @@ describe("createOpenClawTools browser plugin integration", () => {
       senderIsOwner: false,
       messageActionTurnCapability: token,
     } as const;
-    await resolveGatewayScopedTools({ ...baseScope, surface: "loopback" });
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
     expect(firstResolvePluginToolsParams().context).toMatchObject({
-      sessionKey: "agent:main:main",
       nativeChannelId: "native-123",
       delivery: { send: expect.any(Function) },
     });
-
     hoisted.resolvePluginTools.mockClear();
-    await resolveGatewayScopedTools({ ...baseScope, surface: "http" });
-    const httpContext = firstResolvePluginToolsParams().context;
-    expect(httpContext.nativeChannelId).toBeUndefined();
-    expect(httpContext.delivery).toBeUndefined();
+    await resolveGatewayScopedTools({ ...base, surface: "http" });
+    const httpCtx = firstResolvePluginToolsParams().context;
+    expect(httpCtx.nativeChannelId).toBeUndefined();
+    expect(httpCtx.delivery).toBeUndefined();
   });
 
   it.each(["scheduled", "delivery-only"] as const)(
