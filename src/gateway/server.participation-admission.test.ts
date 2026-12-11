@@ -205,10 +205,15 @@ it.for(["its invitation role was narrowed", "the session became Draft"] as const
 it("readmits pending native child and scheduled work under current invitation bounds", async ({
   signal,
 }) => {
+  let denyAccessRequest: ((id: string) => void) | undefined;
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
       const { sender, invited, carol, state, providerReplies, providerRequests, events } = fixture;
+      denyAccessRequest = (id) =>
+        void fixture.sender
+          .request("plugin.approval.resolve", { id, decision: "deny" }, { signal })
+          .catch(() => {});
       const root = path.dirname(await state.writeText("bounded-root/read-proof.txt", "READ_PROOF"));
       const outside = state.path("outside-proof.txt");
       const inside = path.join(root, "write-proof.txt");
@@ -585,7 +590,7 @@ it("readmits pending native child and scheduled work under current invitation bo
         await invokeStoredJob("wide");
         await expect(fs.access(outside)).rejects.toThrow();
         expect(outputs.join("\n")).toMatch(/outside|escapes|workspace|root/i);
-        expect(outputs.at(-1)).toMatch(/^exec is outside this participant's access/);
+        expect(outputs.at(-1)).toMatch(/^The session creator denied this call to exec/);
         expect(outputs.join("\n")).not.toContain("UNAUTHORIZED_EXEC");
         const retainedJob = (await loadCronJobsStore()).jobs.find((item) => item.id === job.id)!;
         expect(retainedJob.operatorSource?.source).toEqual(job.operatorSource?.source);
@@ -633,6 +638,12 @@ it("readmits pending native child and scheduled work under current invitation bo
       invitedScopes: ["operator.sessions.read", "operator.cron"],
       invitedTools: ["automations", "read", "write", "sessions_spawn"],
       cronEnabled: true,
+      onSenderEvent: (event) => {
+        const payload = event.payload as { id?: unknown } | undefined;
+        if (event.event === "plugin.approval.requested" && typeof payload?.id === "string") {
+          denyAccessRequest?.(payload.id);
+        }
+      },
       tools: {
         allow: ["automations", "read", "write", "sessions_spawn", "exec"],
         codeMode: { enabled: false },

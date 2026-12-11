@@ -7,7 +7,7 @@ import {
   buildConversationToolPolicyPipelineSteps,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
-import { gateParticipationTool } from "../participation-ceiling.js";
+import { holdParticipationTool } from "../participation-ceiling.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";
@@ -87,7 +87,7 @@ export function applyFinalEffectiveToolPolicy(
     participation: participationCeiling
       ? {
           toolsBeforeParticipation: applyPolicies(policies, () => {}, undefined, false),
-          gate: (tool) => gateParticipationTool(tool, participationCeiling),
+          gate: (tool) => holdParticipationTool(tool, participationCeiling),
         }
       : undefined,
     ownerOnlyDenied: new Set(),

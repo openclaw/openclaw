@@ -75,20 +75,36 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
   return availabilityBindings.get(tool)?.runPolicyDenied === true;
 }
 
+type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
+
+/** A refused call its owner may hold for a decision; `refuse` returns the gate's refusal. */
+export type HeldAgentToolCall = {
+  toolCallId: string;
+  params: unknown;
+  signal?: AbortSignal;
+  onUpdate?: Parameters<AnyAgentTool["execute"]>[3];
+  refuse: (message?: string, details?: Record<string, unknown>) => GatedToolResult;
+};
+
 /**
  * Keeps a tool's definition, so every turn of a session shares one prompt prefix,
- * while this turn may not run it.
+ * while this turn may not run it. `hold` receives the raw call before any preparation.
  */
 export function gateAgentToolExecution<T extends AnyAgentTool>(
   tool: T,
   message: string,
   details?: Record<string, unknown>,
+  hold?: (call: HeldAgentToolCall) => Promise<GatedToolResult>,
 ): T {
-  const execute: T["execute"] = async () =>
-    markToolExecutionRefused(textResult(message, { ...details, gated: true }), {
+  const refuse = (reason = message, extra?: Record<string, unknown>) =>
+    markToolExecutionRefused(textResult(reason, { ...details, ...extra, gated: true }), {
       kind: "gated",
-      reason: message,
+      reason,
     });
+  const execute: T["execute"] = hold
+    ? async (toolCallId, params, signal, onUpdate) =>
+        await hold({ toolCallId, params, signal, onUpdate, refuse })
+    : async () => refuse();
   markToolExecutionRefused(execute, { kind: "gated", reason: message, pureGate: true });
   return markAgentToolExecutionUnavailable(
     copyAgentToolAvailability(tool, {

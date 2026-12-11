@@ -19,6 +19,7 @@ import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 export async function prepareExecApprovalParticipation(
   identity: AgentRuntimeIdentity | undefined,
   cfg: OpenClawConfig,
+  options?: { creatorOnly?: true },
 ): Promise<ExecApprovalRecord["participation"]> {
   const captured = identity && captureActiveEmbeddedRunParticipation(identity);
   if (!captured || !identity) {
@@ -48,7 +49,7 @@ export async function prepareExecApprovalParticipation(
     const participantId = readResidentUserProfileId(captured.ceiling.profileId);
     return Object.freeze({
       creatorProfileId: sessionCreatorProfileId(target.entry.createdActor),
-      ...(identity.sessionKey !== captured.ceiling.sessionKey
+      ...(options?.creatorOnly || identity.sessionKey !== captured.ceiling.sessionKey
         ? { creatorOnly: true as const }
         : {}),
       participantProfileId: captured.ceiling.profileId,
@@ -98,7 +99,18 @@ export function authorizeParticipationExecApprovalMethod(params: {
   params: unknown;
   client: GatewayClient | null | undefined;
   manager: Pick<ExecApprovalManager, "getLiveSnapshot"> | undefined;
+  pluginManager?: Pick<ExecApprovalManager<unknown>, "getLiveSnapshot">;
 }): boolean | undefined {
+  if (params.method === "plugin.approval.request") {
+    // A participant's own access request carries no plugin owner; plugin approvals keep theirs.
+    const identity = params.client?.internal?.agentRuntimeIdentity;
+    return identity &&
+      !identity.approvalOwnerPluginId &&
+      !params.client?.invalidated &&
+      captureActiveEmbeddedRunParticipation(identity)
+      ? true
+      : undefined;
+  }
   if (params.method === "exec.approval.request" || params.method === "exec.approval.waitDecision") {
     const identity = params.client?.internal?.agentRuntimeIdentity;
     const captured = identity && captureActiveEmbeddedRunParticipation(identity);
@@ -125,22 +137,32 @@ export function authorizeParticipationExecApprovalMethod(params: {
       ? true
       : undefined;
   }
-  if (params.method !== "exec.approval.resolve" && params.method !== "approval.resolve") {
-    return undefined;
-  }
   if (
-    !isRecord(params.params) ||
-    typeof params.params.id !== "string" ||
-    (params.method === "approval.resolve" &&
-      params.params.kind !== undefined &&
-      params.params.kind !== "exec")
+    params.method !== "exec.approval.resolve" &&
+    params.method !== "plugin.approval.resolve" &&
+    params.method !== "approval.resolve"
   ) {
     return undefined;
   }
-  return canResolveParticipationExecApproval(
-    params.manager?.getLiveSnapshot(params.params.id),
-    params.client,
-  );
+  if (!isRecord(params.params) || typeof params.params.id !== "string") {
+    return undefined;
+  }
+  const id = params.params.id;
+  const kind =
+    params.method === "approval.resolve"
+      ? params.params.kind
+      : params.method === "plugin.approval.resolve"
+        ? "plugin"
+        : "exec";
+  const record =
+    kind === "exec"
+      ? params.manager?.getLiveSnapshot(id)
+      : kind === "plugin"
+        ? params.pluginManager?.getLiveSnapshot(id)
+        : kind === undefined
+          ? (params.manager?.getLiveSnapshot(id) ?? params.pluginManager?.getLiveSnapshot(id))
+          : undefined;
+  return canResolveParticipationExecApproval(record, params.client);
 }
 
 /** The initiating person can observe waiting status, never the command or reviewer decisions. */
