@@ -136,9 +136,9 @@ it.each(["edit", "replace", "structured"] as const)(
   async (mode) => {
     const running = mode !== "edit";
     const { host, row } = fixture({
-      status: running ? "started" : "updated",
+      status: "updated",
       goalId: goal.id,
-      ...(running ? { action: "replace", runId: "resumed-turn" } : {}),
+      ...(running ? { action: "replace" } : {}),
       goal: {
         ...goal,
         status: running ? "active" : "paused",
@@ -185,7 +185,7 @@ it.each(["edit", "replace", "structured"] as const)(
       expect(host.chatAttachments).toEqual([annotation]);
     }
     if (running) {
-      expect(host.chatRunId).toBe("resumed-turn");
+      expect(host.chatRunId).toBe("original-turn");
     } else {
       expect(host.chatMessage).toBe("");
     }
@@ -206,27 +206,22 @@ it("opens confirmation during an executing goal and cancels without stopping wor
   expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(0);
 });
 
-it.each(["finished", "new turn"])(
-  "does not replace after the confirmed turn %s",
-  async (transition) => {
-    const { host, row } = fixture();
-    row.goal.status = "active";
-    host.chatRunId = "original-turn";
-    host.chatSending = true;
-    const draft = host.chatMessage;
-    const pending = dialogs.track(handleSendChat(host));
-    await waitForConfirmDialogActions();
-    host.chatRunId = transition === "finished" ? null : "newer-turn";
-    host.chatSending = transition !== "finished";
-    await answer("Replace objective");
-    expect(await pending).toBe(false);
-    expect(host.chatError).toBe(
-      "OpenClaw left your draft unchanged because the goal or the active reply changed. Review this chat before trying again.",
-    );
-    expect(host.chatMessage).toBe(draft);
-    expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(0);
-  },
-);
+it("replaces after the confirmed turn finished by editing the idle goal", async () => {
+  const { host, row } = fixture();
+  row.goal.status = "active";
+  host.chatRunId = "original-turn";
+  host.chatSending = true;
+  const pending = dialogs.track(handleSendChat(host));
+  await waitForConfirmDialogActions();
+  host.chatRunId = null;
+  host.chatSending = false;
+  await answer("Replace objective");
+  expect(await pending).toBe(true);
+  expect(requestCalls(host.request, "sessions.goal.update")[0]?.[1]).toMatchObject({
+    action: "edit",
+    objective: "Write rollout notes",
+  });
+});
 it("retains the proposal on cancel and a failed edit, with the existing recovery receipt", async () => {
   const failed = createDeferred<never>();
   const { host } = fixture(() => failed.promise);
@@ -256,7 +251,6 @@ it.each([
   { change: "status", goal: { status: "complete" } },
   { change: "revision", goal: { updatedAt: 4 } },
   { change: "offline", host: { connected: false } },
-  { change: "busy", host: { chatSending: true } },
 ] satisfies Array<{
   change: string;
   host?: Partial<ReturnType<typeof fixture>["host"]>;

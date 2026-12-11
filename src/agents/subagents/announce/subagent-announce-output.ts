@@ -18,6 +18,7 @@ import { isContractToolCallBlock, readToolCallName } from "../../../shared/tool-
 import { sleep } from "../../../utils/sleep.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
+import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import type { LatestSubagentRunReadIndex } from "../registry/subagent-registry-queries.js";
 import type { SubagentRunReadRecord } from "../registry/subagent-registry-read.types.js";
@@ -411,7 +412,11 @@ export async function readChildCompletionFindings(
   }
   const findings = prepareChildCompletionFindings(
     results.map(({ child, text, turnTainted }) =>
-      Object.assign({}, child, { announceResult: text, turnTainted }),
+      Object.assign({}, child, {
+        announceResult: text,
+        leftoverCommands: describeEndedSubagentCommands(child.childSessionKey, child.childAgentId),
+        turnTainted,
+      }),
     ),
   );
   return { text: findings?.text, turnTainted: findings?.turnTainted, isCurrent };
