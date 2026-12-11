@@ -27,7 +27,14 @@ import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-type ViewKind = "pages" | "panels" | "accessories" | "widgets" | "inlineViews" | "replacements";
+type ViewKind =
+  | "pages"
+  | "panels"
+  | "accessories"
+  | "widgets"
+  | "inlineViews"
+  | "noticeViews"
+  | "replacements";
 
 type ViewRegistration = ControlUiRegistration<{ mount: ControlUiView<unknown> }>;
 type PluginViewProps = {
@@ -35,7 +42,6 @@ type PluginViewProps = {
   contributionKey: string;
   surface: ControlUiSurface;
   props: unknown;
-  fallback?: () => JSX.Element;
   mountDefaultView: ((target: HTMLElement) => () => void) | undefined;
   mountReplacementCompanion: ((target: HTMLElement) => () => void) | undefined;
   presented: boolean;
@@ -340,12 +346,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
       </Show>
       <Show
         when={available() && !error()}
-        fallback={
-          <>
-            {props.fallback?.()}
-            <MountedContent mount={props.mountDefaultView} />
-          </>
-        }
+        fallback={<MountedContent mount={props.mountDefaultView} />}
       >
         <Show when={!delegated()}>
           <MountedContent mount={props.mountReplacementCompanion} />
@@ -367,7 +368,6 @@ export const PluginView = defineSolidBridge<
     contributionKey: { default: "", attribute: false },
     surface: { default: "workspace", attribute: false },
     props: { default: {}, attribute: false },
-    fallback: { default: undefined, attribute: false },
     mountDefaultView: { default: undefined, attribute: false },
     mountReplacementCompanion: { default: undefined, attribute: false },
     presented: { default: true, type: Boolean },
@@ -451,12 +451,10 @@ export function PluginContribution(props: {
   contributionKey: string;
   props: unknown;
   presented?: boolean;
-  fallback?: () => JSX.Element;
 }) {
   return (
     <PluginView
       kind={props.kind}
-      fallback={props.fallback}
       contributionKey={props.contributionKey}
       props={props.props}
       presented={props.presented ?? true}

@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
+import { checkCandidateNotesCoverage } from "./check-release-notes-range.mts";
 import {
   decodePublicationDispatchEnvelope,
   dispatchEnvelopeFromInputs,
@@ -50,7 +51,10 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { execPlainGh } from "./lib/plain-gh.mjs";
-import { validateCandidateChangelog } from "./lib/release-candidate-changelog.mts";
+import {
+  validateCandidateChangelog,
+  validateCandidateChangelogSource,
+} from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
   resolveQualificationBaselines,
@@ -224,15 +228,15 @@ to a verified main revision that may advance before dispatch, never the qualific
 Pass --pin-admission-workflow with an exact P SHA to require that main remain unchanged;
 protected publication tags are always pinned. Missing C/Q or P
 contracts require a deliberate backport/tooling repair; there is no main fallback.
-Explicit main/protected qualification tooling retains the historical diagnostic
-route. Scheduled main qualification selects that route explicitly.
+Explicit main/protected qualification tooling retains the historical cross-revision
+nonpublish route. Scheduled main qualification selects that route explicitly.
 
 Retains a private request artifact before remote mutations. An existing --request-file
 always performs read-only reconciliation. --reconcile-request refuses a missing file.
 --resume-request continues an admitted candidate request before its first Q workflow
 POST, reusing an exact existing Q ref after interrupted creation. After a
 qualification POST it is observation-only, never a redispatch.
-Fresh validation checks committed mock exports before dispatch. For diagnostics or
+Fresh validation checks committed mock exports before dispatch. For older tooling or
 historical candidates, --skip-local-mock-preflight logs and skips only this local check.
 Build-only and retained requests are unchanged.
 Retain the artifact until operator cleanup; its loss never proves non-execution.
@@ -877,26 +881,27 @@ function preflightCandidateSigningProvenance(
 
 // pnpm release:candidate applies these gates after validation finishes; check
 // them first so an unpublishable candidate never spends a validation run.
-// Extended-stable publication does not use that checklist.
 function validatePublishCandidateChangelog(
   targetSha: string,
   targetContextRef: string,
   targetVersion: string,
 ) {
-  const packaged = parseReleaseVersion(targetVersion);
-  if (packaged && classifyReleaseTrain(packaged) === "extended-stable") {
-    return;
-  }
   const releaseTag =
     resolveReleaseContextIdentity(targetContextRef, targetVersion)?.releaseTag ??
     `v${targetVersion}`;
   try {
-    const checked = validateCandidateChangelog({
+    const input = {
       rootDir: process.cwd(),
       repository: REPOSITORY,
       tag: releaseTag,
       targetSha,
-    });
+    };
+    const packaged = parseReleaseVersion(targetVersion);
+    const checked =
+      packaged && classifyReleaseTrain(packaged) === "extended-stable"
+        ? validateCandidateChangelogSource(input)
+        : validateCandidateChangelog(input);
+    checkCandidateNotesCoverage(input);
     for (const diagnostic of checked.releaseNotesProvenance.diagnostics ?? []) {
       console.warn("Changelog warning: " + diagnostic);
     }
@@ -2308,7 +2313,7 @@ async function main() {
   }
   requireDispatch(
     args.trustedWorkflowRef === "candidate" || args.inputs.validation_purpose !== "publish",
-    "Fresh publication qualification must use admitted candidate qualification; explicit main/protected routes are diagnostic only. Reconcile historical requests by their retained file.",
+    "Fresh publication qualification must use admitted candidate qualification; explicit main/protected routes are nonpublish only. Reconcile historical requests by their retained file.",
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);

@@ -36,8 +36,9 @@ For product hotfixes:
   and low risk.
 
 These thresholds choose which `needed` fixes are picked. They never limit
-which hotfixes are reviewed: every eligible ledger hotfix still needs a recorded
-decision under the [full ledger review](hotfix-ledger-management.md#full-ledger-review).
+which fixes in the [last-two-release review set](hotfix-ledger-management.md#scoped-ledger-review)
+need a decision. Record qualifying discoveries before selection, including
+sibling release-only fixes flagged by that review rule.
 
 Assess actual impact, dependency closure, and maintenance risk, not just labels.
 These are selection defaults, not permission to expand frozen intake, bypass
@@ -189,6 +190,20 @@ existing backport ledger. Missing or unverified rows keep the group blocked.
 Do not silence a candidate merely because it is not a dependency, and do not
 automatically cherry-pick it.
 
+That audit is frozen when the pick is made. At freeze, read main again for
+commits that name a pick's source after it was picked, such as an undo:
+
+```bash
+pnpm release:backport-companions -- \
+  --candidate <final-candidate-sha> \
+  --scan-end <pinned-main-sha>
+```
+
+Publication preflight reports references as advisory leads. Neither commit
+wording nor shared files establish a correction. Review relevant leads and
+record the decision and evidence in the backport ledger or release handoff,
+not in candidate commits. The scan does not gate publication.
+
 Read callers and sibling consumers too. For an IPC-readiness consumer, check
 that the baseline's fixture producer emits the expected receipt and preserves
 any shell/file-readiness callers. For an imported fixture helper, check the
@@ -237,7 +252,7 @@ delegated. During open preparation, a maintainer may instead approve an exact,
 dependency-closed group while independent discovery continues. Record that
 approval and the unfinished audit scope; do not call the full inventory complete
 or advance its scan cursor until every entry is accounted for. Freezing requires a
-complete [full ledger review](hotfix-ledger-management.md#full-ledger-review);
+complete [last-two-release ledger review](hotfix-ledger-management.md#scoped-ledger-review);
 only operator waivers recorded on each named hotfix row allow an exception.
 Follow the
 [owner intake procedure](release-owner.md#prepare-and-admit-hotfixes) to integrate

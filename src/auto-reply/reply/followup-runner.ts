@@ -41,22 +41,21 @@ import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
-import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
-import { createCompactionNoticePayload } from "./compaction-notice.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation, createGoalContinuationReturn } from "./goal-continuation.js";
+import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
-import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
 import {
-  prepareReplyAgentTurn,
-  type AdmittedFollowupTurn,
-  type FollowupRunnerParams,
-} from "./reply-agent-turn-preparation.js";
+  isFollowupRunAborted,
+  type InternalFollowupRun,
+  type QueuedFollowupReplyBatch,
+} from "./queue/types.js";
+import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
   isReplyOperationStalledBeforeOutput,
@@ -66,9 +65,11 @@ import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
 
+type FollowupCompletion = Exclude<QueuedFollowupReplyBatch["completion"], { kind: "progress" }>;
+
 function resolveFollowupCompletion(
   outcome: AgentTurnExecutionResult["outcome"],
-): QueuedFollowupReplyBatch["completion"] {
+): FollowupCompletion {
   const meta = outcome.kind === "settled" ? outcome.result.meta : undefined;
   const failed =
     outcome.kind === "rejected" || (outcome.kind === "settled" && outcome.status === "failed");
@@ -153,7 +154,7 @@ export function createFollowupRunner(
       ),
     );
   const executeFollowup = async (
-    queued: FollowupRun,
+    queued: InternalFollowupRun,
     defaults: FollowupRunnerParams,
   ): Promise<void> => {
     let disposition: FollowupDrainDisposition = { kind: "retry", error: undefined };
@@ -162,8 +163,7 @@ export function createFollowupRunner(
     let activitySummaryCompletion: SessionActivitySummaryCompletion | undefined;
     let terminalPayloads: ReplyPayload[] = [];
     let progressContinuation: ProgressContinuationCapability | undefined;
-    const admissionNotices: ReplyPayload[] = [];
-    let completion: QueuedFollowupReplyBatch["completion"] = { kind: "completed" };
+    let completion: FollowupCompletion = { kind: "completed" };
     let executionEntered = false;
     // A revoked input settles visibly through its source, also before turn admission.
     let withheld = false;
@@ -217,38 +217,11 @@ export function createFollowupRunner(
           : { kind: "consumed" };
         return;
       }
-      const deliverCompactionNotice = async (
-        payload: ReplyPayload,
-        phase: import("./compaction-notice.js").CompactionNoticePhase,
-        turn: AdmittedFollowupTurn,
-      ) => {
-        const source = turn.queued.queuedFollowupReplyDisposition;
-        if (
-          phase !== "memory_flush_degraded" &&
-          source?.kind === "deliver" &&
-          source.deliver.ownsCompletion?.(turn.queued.originatingChannel)
-        ) {
-          admissionNotices.push(payload);
-          return;
-        }
-        await deliverProgress(turn, [payload], "block");
-      };
       const admission = await prepareReplyAgentTurn({
         queued,
         defaults,
         onOperationOwned: (owned) => {
           operation = owned;
-        },
-        onCompactionNotice: async (phase, text, turn) => {
-          await deliverCompactionNotice(
-            createCompactionNoticePayload({
-              phase,
-              text,
-              currentMessageId: resolveFollowupCurrentMessageId(turn.queued),
-            }),
-            phase,
-            turn,
-          );
         },
       });
       if (admission.kind === "skipped") {
@@ -262,6 +235,10 @@ export function createFollowupRunner(
       const turn: AdmittedFollowupTurn = admission.turn;
       operation = turn.operation;
       admittedTurn = turn;
+      if (admission.kind === "observed") {
+        disposition = { kind: "consumed" };
+        return;
+      }
       if (turn.session.kind === "session" && turn.session.storePath) {
         activitySummaryCompletion =
           resolveGatewayContext?.()?.sessionActivitySummaries?.beginCompletion(
@@ -330,15 +307,6 @@ export function createFollowupRunner(
           `followup queue: progress presentation failed after execution: ${formatErrorMessage(error)}`,
         );
         operation.fail("run_failed", error);
-      }
-      // Admission can fail after compaction. Publish its notices only once this
-      // execution is consumed and its terminal delivery owner can close the run.
-      if (
-        admissionNotices.length > 0 &&
-        turn.sendPolicy === "allow" &&
-        turn.queued.currentInboundEventKind !== "room_event"
-      ) {
-        await deliverProgress(turn, admissionNotices, "block");
       }
       if (
         execution.execution.outcome.kind === "settled" &&
@@ -415,13 +383,14 @@ export function createFollowupRunner(
       // source owner settles in finally. Allocate its successor before that boundary.
       if (
         completion.kind === "completed" &&
-        completedAccounting?.activeSessionEntry?.goal?.status === "active" &&
+        completedAccounting &&
         turn.session.kind === "session" &&
         turn.session.storePath
       ) {
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
-          enqueueGoalContinuation({
+          enqueueTurnSuccessor({
+            goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
             initialGoalId:
@@ -622,7 +591,7 @@ export function createFollowupRunner(
                 ? await routeReply({
                     payload: { text: refusal.message, isError: true },
                     channel: origin,
-                    to: queued.originatingTo,
+                    to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,
                     sessionKey,
                     accountId: queued.originatingAccountId,
@@ -648,7 +617,10 @@ export function createFollowupRunner(
       }
       try {
         if (admittedTurn) {
-          await settleQueuedFollowupPresentation(defaults.opts?.onQueuedFollowupSettled);
+          await settleQueuedFollowupPresentation(
+            defaults.opts?.onQueuedFollowupSettled,
+            completion.kind,
+          );
         }
       } finally {
         progressContinuation?.close();

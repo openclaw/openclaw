@@ -12,6 +12,8 @@ export type GatewayCloseOptions = {
   retainSharedState?: boolean;
   reason?: string;
   restartExpectedMs?: number | null;
+  /** Identity of the admitted update that owns this restart, when known. */
+  updateRunId?: string;
   drainTimeoutMs?: number | null;
   /** Process-owning host only: the process exits after close, releasing native watchers. */
   exitAfterClose?: boolean;
@@ -132,6 +134,8 @@ export type GatewayServerOptions = {
   startupConfigSnapshotRead?: import("../config/io.js").ReadConfigFileSnapshotWithPluginMetadataResult & {
     databaseEngineSelection?: import("../infra/database-engine/context.js").DatabaseEngineSelection;
   };
+  /** Obsolete recovery files selected during preflight, to unlink after readiness. */
+  pruneRecoveryImages?: import("../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup;
   /** Restart request override; direct servers fail closed on restart-required reloads. */
   hotReloadRecovery?: GatewayRestartEmitter;
 };

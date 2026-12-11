@@ -56,6 +56,7 @@ const serviceMock = vi.hoisted(() => ({
   notLoadedText: "not loaded",
   install: vi.fn(async (_opts?: GatewayServiceInstallArgs) => {}),
   isLoaded: vi.fn(async () => false),
+  readRuntime: vi.fn<GatewayService["readRuntime"]>(),
   readDefinitionMutationCapability: vi.fn<
     NonNullable<GatewayService["readDefinitionMutationCapability"]>
   >(async () => ({ kind: "writable" })),
@@ -180,6 +181,7 @@ describe("runDaemonInstall integration", () => {
     await fs.mkdir(tempHome, { mode: 0o700 });
     configPath = path.join(tempHome, "openclaw.json");
     process.env.HOME = accountHome;
+    delete process.env.XDG_CONFIG_HOME;
     process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${path.join(accountHome, "bus")}`;
     process.env.OPENCLAW_STATE_DIR = tempHome;
     process.env.OPENCLAW_CONFIG_PATH = configPath;
@@ -200,7 +202,7 @@ describe("runDaemonInstall integration", () => {
     await writeConfig({}, 2);
   });
 
-  it("migrates legacy runtime intent before planning and preserves a malformed pin", async () => {
+  it("copies legacy runtime intent before planning and preserves a malformed pin", async () => {
     await writeConfig({ gateway: { mode: "local" } });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const identity = ["gateway", "linux", resolveSystemdServiceName(process.env), configPath];
@@ -208,8 +210,21 @@ describe("runDaemonInstall integration", () => {
     writeConfigMachineState(key, { version: 99 });
     const command = { programArguments: [process.execPath, "/fixture/openclaw.mjs", "gateway"] };
     serviceMock.readCommand.mockResolvedValue(command);
+    closeOpenClawStateDatabaseForTest();
+    serviceMock.isLoaded.mockResolvedValue(true);
+    serviceMock.readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+    const owners = await import("../../infra/gateway-state-owner.js");
+    const { StateDatabaseOfflineMaintenanceError } =
+      await import("../../infra/gateway-state-owner-errors.js");
+    vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockImplementationOnce((pathname) => {
+      throw new StateDatabaseOfflineMaintenanceError(pathname, "startup maintenance", 42, true);
+    });
     await expect(runDaemonInstall({ json: true, force: true })).rejects.toThrow("__exit__:1");
-    expect(readConfigMachineState(key)).toBeUndefined();
+    // The copy needs no shared-state custody; Doctor retires the source row.
+    const { readDaemonRuntimePinMigrationReceipt } =
+      await import("../../daemon/runtime-pin-store.js");
+    expect(readDaemonRuntimePinMigrationReceipt(process.env)?.phase).toBe("copied");
+    expect(readConfigMachineState(key)).toEqual({ version: 99 });
     expect(() =>
       runtimePinState.readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),
     ).toThrow();
@@ -440,11 +455,7 @@ describe("runDaemonInstall integration", () => {
     );
     const before = await preparedSnapshotConfig();
     await expectPreservedConfig(before, "SERVICE_DEFINITION_SEALED");
-    expect((await fs.readdir(plannedState)).toSorted()).toEqual([
-      "control",
-      "gateway.systemd.env",
-      "tmp",
-    ]);
+    expect((await fs.readdir(plannedState)).toSorted()).toEqual(["control", "gateway.systemd.env"]);
     expect(await fs.readdir(path.join(plannedState, "control"))).toEqual(["services.sqlite"]);
     expect(await fs.readdir(effectiveState)).toEqual(["gateway.systemd.env"]);
   });
@@ -498,7 +509,7 @@ describe("runDaemonInstall integration", () => {
     const secret = "direct-install-capability-secret-canary";
     serviceMock.readDefinitionMutationCapability.mockRejectedValueOnce(new Error(secret));
     await expect(runDaemonInstall({ json: true, force: false })).rejects.toThrow("__exit__:1");
-    expect((await fs.readdir(tempHome)).toSorted()).toEqual(["control", "tmp"]);
+    expect((await fs.readdir(tempHome)).toSorted()).toEqual(["control"]);
     expect(await fs.readdir(path.join(tempHome, "control"))).toEqual(["services.sqlite"]);
     await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(serviceMock.readCommand).toHaveBeenCalledOnce();

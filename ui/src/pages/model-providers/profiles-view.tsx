@@ -6,7 +6,6 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -53,6 +52,10 @@ export function showProfileLogoutSuccess(warning?: string): void {
   });
 }
 
+export function configOrderBusyKey(provider: string): string {
+  return "config-order:" + provider;
+}
+
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
@@ -64,6 +67,8 @@ export type ProviderProfilesViewProps = {
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
+  /** Removes the provider's `auth.order` entry from configuration, for every agent. */
+  onClearConfigOrder: (cardId: string, provider: string) => void;
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
   /** A provider sign-in is open or settling; only one runs at a time. */
@@ -190,9 +195,6 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
           </Show>
         </div>
         {meta() ? <span>{meta()}</span> : undefined}
-        {isAccessTokenExpiry(props.profile) ? (
-          <span>{t("modelProviders.accessTokenExpiryHelp")}</span>
-        ) : undefined}
       </div>
     </>
   );
@@ -360,6 +362,27 @@ export function ProviderProfiles(
                     onClick={() => props.onProfileOrderChange(card().id, provider, null)}
                   >
                     {t("modelProviders.profiles.resetOrder")}
+                  </button>
+                )}
+              </For>
+              <For
+                each={groups().flatMap((group) =>
+                  group.lock === "auth-config" ? [group.provider] : [],
+                )}
+              >
+                {(provider) => (
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    disabled={!props.canMutate || props.busy[configOrderBusyKey(provider)]}
+                    title={
+                      !props.canMutate
+                        ? (props.mutationBlockedReason ?? "")
+                        : t("modelProviders.profiles.clearConfigOrderHint", { provider })
+                    }
+                    onClick={() => props.onClearConfigOrder(card().id, provider)}
+                  >
+                    {t("modelProviders.profiles.clearConfigOrder")}
                   </button>
                 )}
               </For>

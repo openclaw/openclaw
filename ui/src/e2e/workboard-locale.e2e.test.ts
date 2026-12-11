@@ -3,7 +3,11 @@ import { expect, it } from "vitest";
 import { makeBoard, makeCard } from "../pages/workboard/workboard.e2e.test-support.ts";
 import { configResponse } from "./appearance-prefs.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installWorkboardPage } from "./workboard-page.test-support.ts";
+import {
+  installEmptyBoard,
+  installWorkboardPage,
+  makeWorkingDoneColumns,
+} from "./workboard-page.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Workboard plugin locale catalog",
@@ -47,15 +51,7 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width: 1280, height: 1000 }, serviceWorkers: "block" },
         async ({ page }) => {
-          const columns = [
-            {
-              id: "working",
-              label: "Working",
-              description: "Active work",
-              match: { run: ["active"] },
-            },
-            { id: "done", label: "Done", description: "Completed work", fallback: true },
-          ];
+          const columns = makeWorkingDoneColumns();
           const board = {
             id: "sessions",
             name: "Team sessions",
@@ -66,11 +62,7 @@ suite.define(() => {
             archived: 0,
             byStatus: {},
           };
-          const gateway = await installWorkboardPage(page, suite.server.baseUrl, "sessions", {
-            "workboard.boards.list": { boards: [board] },
-            "workboard.cards.list": { boards: [board], cards: [] },
-            "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
-          });
+          const gateway = await installEmptyBoard(page, suite.server.baseUrl, board, columns);
           await page.addInitScript((initialLocale) => {
             localStorage.setItem("openclaw.i18n.locale", initialLocale);
           }, locale);

@@ -1,4 +1,5 @@
 import { afterAll, expect, it } from "vitest";
+import { resolveGatewayReloadPluginActivationCandidate } from "../gateway/plugin-activation-runtime-config.js";
 import { applyPluginAutoEnable, detectPluginAutoEnableCandidates } from "./plugin-auto-enable.js";
 import {
   makeIsolatedEnv,
@@ -38,6 +39,28 @@ const storage = {
 };
 
 afterAll(resetPluginAutoEnableTestState);
+
+it.each<[string, OpenClawConfig]>([
+  [
+    "OpenAI model selection",
+    {
+      auth: { profiles: { "openai:default": { provider: "openai", mode: "api_key" } } },
+      agents: {
+        defaults: {
+          model: { primary: "openai/gpt-5.4" },
+          models: { "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } } },
+        },
+      },
+    },
+  ],
+  [
+    "Google auth",
+    { auth: { profiles: { "google:default": { provider: "google", mode: "api_key" } } } },
+  ],
+])("keeps bundled default activation implicit on reload after %s", (_label, sourceConfig) => {
+  const candidate = resolveGatewayReloadPluginActivationCandidate({ sourceConfig, env });
+  expect(candidate.plugins).toBeUndefined();
+});
 
 it.each<[string, OpenClawConfig, ManifestPlugin["contracts"]]>([
   [

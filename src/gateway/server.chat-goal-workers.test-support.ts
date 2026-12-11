@@ -30,6 +30,7 @@ import {
   readGoalChatUserMessages,
 } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { prepareGatewayReplyRuntimeForTest } from "./test-helpers.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import { result as workerCommandResult } from "./worker-environments/bootstrap.test-support.js";
@@ -180,6 +181,7 @@ export function registerWorkerGoalChatCases(
       await patchSessionEntryCore(scope(), () => ({
         agentHarnessId: implicitRuntime ? undefined : runtime,
         modelSelectionLocked: !implicitRuntime,
+        abortedLastRun: mode === "continue",
       }));
       if (implicitRuntime) {
         expect(
@@ -358,6 +360,11 @@ export function registerWorkerGoalChatCases(
         }
       }
       async function runModel() {
+        await persistGatewaySessionLifecycleEvent({
+          agentId: "main",
+          sessionKey,
+          event: { runId: input.runId, ts: Date.now(), data: { phase: "start" } },
+        });
         const calls = runEmbeddedAgent.mock.calls.length;
         expect(loadSessionEntry(scope())?.goal?.status).toBe("active");
         modelExecuted();
@@ -572,7 +579,11 @@ export function registerWorkerGoalChatCases(
         await waitForDispatchEnd();
         const first = loadSessionEntry(scope())!.goal!;
         expect(first).toMatchObject({ status: "paused", continuationTurns: 0 });
-        expect(userMessages()).toHaveLength(1);
+        const goalMessage = (kind: string, operationId: string) => ({
+          __openclaw: { intent: { kind, version: 1, goalId: first.id, operationId } },
+        });
+        const startMessage = goalMessage("session-goal-start", request.idempotencyKey);
+        expect(userMessages()).toMatchObject([startMessage]);
         const resumeRequest = {
           sessionKey,
           sessionId,
@@ -628,7 +639,10 @@ export function registerWorkerGoalChatCases(
         expect(loadSessionEntry(scope())?.goal?.tokensUsed).toBeGreaterThan(0);
         expect(runEmbeddedAgent).toHaveBeenCalledTimes(4);
         expect(modelExecuted).toHaveBeenCalledTimes(4);
-        expect(userMessages()).toHaveLength(2);
+        expect(userMessages()).toMatchObject([
+          startMessage,
+          goalMessage("session-goal-resume", resumeRequest.operationId),
+        ]);
         context.dedupe.clear();
         const replay = await send();
         expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, goalId: first.id });

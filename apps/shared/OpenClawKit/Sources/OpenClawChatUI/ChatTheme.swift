@@ -73,6 +73,7 @@ public enum OpenClawChatTheme {
     private enum IOSPalette {
         #if os(iOS)
         static let lightMutedSurface = UIColor(red: 239 / 255.0, green: 238 / 255.0, blue: 237 / 255.0, alpha: 1)
+        static let darkMutedSurface = UIColor(red: 35 / 255.0, green: 35 / 255.0, blue: 34 / 255.0, alpha: 1)
         /// Assistant cards share the app's dark raised tone, but have a different light surface.
         static let darkRaisedSurface = OpenClawIOSBrand.raisedSurface.resolvedColor(
             with: UITraitCollection(userInterfaceStyle: .dark))
@@ -154,6 +155,12 @@ public enum OpenClawChatTheme {
         #endif
     }
 
+    #if os(iOS)
+    static var contentBlock: Color {
+        self.adaptiveColor(light: IOSPalette.lightMutedSurface, dark: IOSPalette.darkMutedSurface)
+    }
+    #endif
+
     static var userBubble: Color {
         #if os(macOS)
         // Follow the user's system accent; hosts can still override per-view
@@ -170,6 +177,27 @@ public enum OpenClawChatTheme {
 
     static var accent: Color {
         self.userBubble
+    }
+
+    #if os(iOS)
+    /// Filled primary buttons use ink, not the brand red; Send keeps its own red.
+    static var prominentFill: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentFill)
+    }
+
+    static var prominentForeground: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentForeground)
+    }
+    #endif
+
+    /// Unread marks keep the brand red on iOS, where the app's default tint is neutral ink; elsewhere they
+    /// follow the tint.
+    static var unreadMark: AnyShapeStyle {
+        #if os(iOS)
+        AnyShapeStyle(self.accent)
+        #else
+        AnyShapeStyle(.tint)
+        #endif
     }
 
     static var danger: Color {

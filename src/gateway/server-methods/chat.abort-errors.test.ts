@@ -164,13 +164,13 @@ it.each(["exact", "session cascade", "typed stop", "channel stop", "embedded sto
     operation.attachBackend({
       kind: "embedded",
       isStreaming: () => true,
-      cancel: () => requestRpcSourceCancellation(parent),
+      cancel: () => requestRpcSourceCancellation(parent, undefined),
     });
     const context = createChatAbortContext({ getRuntimeConfig: () => cfg });
     const embedded = createEmbeddedRunHandle({
       runId: "parent",
       abort: () => {
-        requestRpcSourceCancellation(parent);
+        requestRpcSourceCancellation(parent, undefined);
         clearActiveEmbeddedRun("parent-session", embedded, sessionKey);
       },
     });

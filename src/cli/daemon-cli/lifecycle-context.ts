@@ -30,7 +30,10 @@ export function createGatewayLifecycleContext(
   service: Pick<GatewayService, "readRuntime">,
   { command, env, config }: GatewayLifecycleFacts,
 ): GatewayLifecycleContext {
-  const port = parseTcpPortFromArgs(command?.programArguments) ?? resolveGatewayPort(config, env);
+  // Another account's unit does not choose the port this caller probes with its own credentials.
+  const port =
+    (command?.foreignServiceAccount ? null : parseTcpPortFromArgs(command?.programArguments)) ??
+    resolveGatewayPort(config, env);
   // Observation must not reacquire database custody after the native handoff.
   const commandInspection = command
     ? ({ kind: "present", command } as const)
@@ -81,6 +84,7 @@ export async function waitForGatewayUpdateRecovery(
   expectedVersion: string,
   expectedBuildId?: string,
   timeoutMs?: number,
+  requireHealthRpc?: boolean,
 ) {
   if (!expectedVersion?.trim()) {
     throw new Error("Recovery Gateway version is unavailable.");
@@ -98,6 +102,7 @@ export async function waitForGatewayUpdateRecovery(
     expectedBuildId,
     timeoutMs,
     requireRunningService: true,
+    requireHealthRpc,
   });
 }
 

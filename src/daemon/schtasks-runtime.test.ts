@@ -66,6 +66,7 @@ describe("scheduled task runtime derivation", () => {
         status: 0,
         stdout: JSON.stringify({
           state,
+          enabled: false,
           lastRunResult: result,
           lastRunTime: false,
           taskPath: "OpenClaw Gateway",
@@ -79,7 +80,9 @@ describe("scheduled task runtime derivation", () => {
           ],
         }),
       });
-      await expect(readRuntime()).resolves.toMatchObject({
+      const runtime = await readRuntime();
+      expect(runtime).not.toHaveProperty("enabled");
+      expect(runtime).toMatchObject({
         status,
         state: name,
         lastRunResult: typeof result === "number" ? String(result) : undefined,

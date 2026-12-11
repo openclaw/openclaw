@@ -32,7 +32,7 @@ const TYPE_ASSERTION_TEST_PATH_MARKERS = [
   "/mocks/",
 ];
 
-// Burn-down ledger for chained assertions — shrink only; see PR #124060/#124073/#124079/#124082.
+// Burn-down ledger for chained assertions — shrink only.
 export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts", // duplicate SDK installs make the Anthropic client class nominal
   "extensions/anthropic-vertex/stream-runtime.ts", // Undici and DOM fetch return types use distinct body namespaces
@@ -110,7 +110,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "packages/ai/src/transports/openai-responses-websocket.ts", // dual SDK ESM declarations split one client across nominal private fields
   "src/acp/client.ts", // Node and Web ReadableStream types live in separate namespaces.
   "src/acp/server.ts", // Node and Web ReadableStream types live in separate namespaces.
-  "src/agents/agent-hooks/compaction-safeguard.ts", // AgentMessage custom roles exceed the Copilot header message contract.
   "src/agents/agent-model-discovery.ts", // Persisted registry rows need a fully resolved model parser owner.
   "src/agents/embedded-agent-helpers/images.ts", // Assistant blocks cross the tool-image sanitizer's narrower block namespace.
   "src/agents/embedded-agent-runner/run/attempt-stream.ts", // Synthetic yield stream metadata is wider than the provider model contract.

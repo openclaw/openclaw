@@ -84,7 +84,7 @@ The background-process registry owns `durable_background_processes` in the share
 state database for Linux Gateway execution with systemd 250 or newer. Each row contains its opaque `id` primary key and registry-owned `record_json`.
 The typed record binds the systemd unit to
 an agent, session key, and exact session ID. It retains a generic command
-summary, working directory, log path, start and end times, terminal status, exit code,
+summary and an optional display title, working directory, log path, start and end times, terminal status, exit code,
 signal and reason, notification policy and settlement, cancellation intent, the
 captured output and result-retention bounds, and the requester's saved operator source
 (the same bounded value a queued message keeps), which the exit admits again against
@@ -340,8 +340,7 @@ allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals
 atomically, preserving event JSON text, identifiers, timestamps, and sequence.
 Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
+existing caps and eviction order, so corrected Unicode history may trim sooner.
 
 Normal runtime opens and automatic startup schema preparation leave existing
 accounting columns unchanged, including after the application version changes. If
@@ -874,6 +873,35 @@ written. Subsequent preparation, activation, and recovery reject unsupported
 generations before drain. Status and preview do not adopt the policy or migrate
 the control database. The inventory does not enable collection, disk-space
 reclamation, or host-maintenance deletion.
+
+### Session usage totals
+
+SQLite agent stores keep four usage tables beside the existing `cache_entries` rollup storage.
+The usage refresh creates them on first use; they do not change the numeric agent schema version,
+and builds that do not know them ignore them:
+
+- `session_usage_sources` maps each unique rollup key to a source ID, pricing fingerprint, and rollup update time.
+- `session_usage_quarters` stores token, cost, message, tool, error, latency, and timed-usage totals per source and quarter-hour.
+- `session_usage_models` stores model call counts and token and cost totals per source, quarter-hour, provider, and model.
+- `session_usage_tools` stores tool call counts per source, quarter-hour, and tool name.
+
+A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
+The usage refresh writes a source's rows in the same transaction as its rollup and partitions, replacing only the
+months it rewrites. A source's rows count only while `rollup_updated_at` equals the `updated_at` of its
+`session-cost-usage-rollup-v3` cache row; the refresh rebuilds missing or mismatched rows (first use, or a rollup
+rewritten by an older build) from the stored partitions without a transcript scan. Pruning a rollup deletes its rows.
+A port skips the tables; a SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no
+usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
+and PostgreSQL usage reports keep reading the stored quarter partitions.
+
+With the tables, the usage refresh creates one index on `session_nodes`: `session_nodes_usage_creator` on
+`session_key` and an expression over `entry_json` that holds the session ID, update time, created actor, delivery,
+model fields and family session IDs the Usage overview reads. The expression is NULL for an entry whose JSON or
+identity is invalid, so every write of `entry_json` succeeds, also from older builds, which keep the index current.
+The overview reads these fields from the index only, never the entry. Before the write transaction that creates the
+index, the refresh reads the same entries without holding a lock, so appends never wait for a cold build. The index
+adds no column and is not unique, so the schema check of current and older builds accepts it, and `min_reader` is
+unchanged. A port does not copy it; a SQLite destination creates it with the tables.
 
 ### Usage-ranked tool index
 

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -216,6 +217,49 @@ beforeEach(() => {
   );
 });
 
+it("restores missing dependencies without replacing the retained ClawHub plugin", async () => {
+  const entries = {
+    ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
+    "package.json": JSON.stringify({
+      ...JSON.parse(DEMO_PLUGIN_ARCHIVE_ENTRIES["package.json"]),
+      dependencies: { helper: "file:./vendor" },
+    }),
+    "vendor/package.json": JSON.stringify({
+      name: "helper",
+      version: "1.0.0",
+      main: "package.json",
+    }),
+  };
+  const archive = await createClawHubArchive(entries);
+  mockVersion({ sha256hash: archive.integrity });
+  mockDownload(archive);
+  const extensionsDir = await useRealInstaller(archive.archivePath);
+  const installPath = path.join(extensionsDir, "demo");
+  await fs.mkdir(path.join(installPath, "vendor"), { recursive: true });
+  for (const [file, contents] of Object.entries(entries)) {
+    await fs.writeFile(path.join(installPath, file), contents);
+  }
+  const entryPath = path.join(installPath, "index.js");
+  const entry = await fs.stat(entryPath);
+  const result = await installDemo({
+    extensionsDir,
+    mode: "update",
+    retainInstalled: {
+      installPath,
+      record: {
+        source: "clawhub",
+        clawhubPackage: "demo",
+        version: "2026.3.22",
+        artifactKind: "legacy-zip",
+        integrity: archive.integrity,
+      },
+    },
+  });
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(createRequire(entryPath)("helper")).toMatchObject({ name: "helper" });
+  expect((await fs.stat(entryPath)).ino).toBe(entry.ino);
+});
+
 it("does not publish a ClawHub plugin after authority closes during artifact review", async () => {
   const archive = await mockArchive({ entries: DEMO_PLUGIN_ARCHIVE_ENTRIES });
   const extensionsDir = await useRealInstaller(archive.archivePath);
@@ -281,6 +325,7 @@ it.each<[Record<string, unknown>, string | undefined, string]>([
 
 it("passes custom-registry provenance and authority to consent", async () => {
   const baseUrl = "https://plugins.example.test";
+  const onPluginArtifactAccept = vi.fn();
   const onBeforePluginArtifactCommit = vi.fn();
   const artifact = {
     pluginId: "demo",
@@ -288,14 +333,22 @@ it("passes custom-registry provenance and authority to consent", async () => {
     mode: "install" as const,
   };
   mocks.installArchive.mockImplementationOnce(
-    async (params: { onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler }) => {
+    async (params: {
+      onPluginArtifactAccept: PluginInstallArtifactConsentHandler;
+      onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
+    }) => {
+      await params.onPluginArtifactAccept(artifact);
       await params.onBeforePluginArtifactCommit(artifact);
       return { ok: true, pluginId: "demo", targetDir: "/tmp/openclaw/plugins/demo" };
     },
   );
-  const result = await installDemo({ baseUrl, onBeforePluginArtifactCommit });
+  const result = await installDemo({
+    baseUrl,
+    onPluginArtifactAccept,
+    onBeforePluginArtifactCommit,
+  });
   expect(result.ok).toBe(true);
-  expect(onBeforePluginArtifactCommit).toHaveBeenCalledWith({
+  const reviewed = {
     ...artifact,
     sourceRecord: {
       source: "clawhub",
@@ -305,7 +358,9 @@ it("passes custom-registry provenance and authority to consent", async () => {
       clawhubChannel: "official",
       integrity: DEMO_ARCHIVE_INTEGRITY,
     },
-  });
+  };
+  expect(onPluginArtifactAccept).toHaveBeenCalledWith(reviewed);
+  expect(onBeforePluginArtifactCommit).toHaveBeenCalledWith(reviewed);
   expect(installCall().installPolicyRequest?.source).toEqual({
     kind: "clawhub",
     authority: "third-party",

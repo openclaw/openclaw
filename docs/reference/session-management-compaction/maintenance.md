@@ -168,14 +168,17 @@ asynchronous restoration first. Storage and usage inventory can count cold
 transcripts without restoring them. Usage refreshes and exact-range reports read
 verified archive chunks directly when existing rollups cannot answer the request;
 they keep transcript payloads cold and store results in the existing usage cache.
-Full raw-transcript reads, exact event matching, message-presence checks, and
-latest-assistant text reads also consume verified archive chunks without restoring
-payloads. Matching preserves newest-first selection and active-branch membership;
-a stale active projection still uses restoration and reconciliation. These reads
-verify the entire archive before returning a result, so corruption cannot look
-like missing history. Repeated reads decompress the archive again rather than
-keeping its payload resident. Conversation writes, model-context reads, and activity-summary
-generation can restore the transcript.
+Full raw-transcript reads, restore, and explicit integrity verification read and
+verify every archive chunk. Exact event matching and latest-assistant reads scan
+newest-first; message-presence reads do the same. Each selective read verifies
+the chunk manifest and fully verifies every chunk it visits, then stops when its
+match is established. It may return without checking older chunks; a selective
+hit does not certify the untouched archive. Active matching uses the retained
+SQLite index and active projections when present. Legacy archives without the hot
+projection validate their archived index and active records, scanning all chunks;
+stale or unclassified projections still use restoration and reconciliation. Repeated
+reads decompress only visited chunks rather than keeping their payloads resident.
+Conversation writes, model-context reads, and activity-summary generation can restore the transcript.
 Archive/unarchive notifications check recap freshness before loading a transcript;
 a current recap does not trigger restoration. New activity and terminal runs still
 request recap work.
@@ -224,8 +227,12 @@ the worker checks the stored byte counts again without unpacking known-oversized
 events. An event whose encoded envelope and restore metadata cannot fit one chunk
 also stays in SQLite. Existing single-file archives remain readable unchanged.
 
-The worker writes, syncs, and verifies an immutable archive before a guarded
-transaction records its location. Readers then use the complete archive while
+The worker encodes and compresses chunks inside a read snapshot. It buffers up
+to 64 MiB of compressed chunks and closes the snapshot before verifying and
+publishing them. If a window exceeds that buffer, the worker publishes the
+buffered chunks and each remaining chunk in order inside the snapshot. A
+guarded writer transaction revalidates the session before recording its archive
+location. Readers then use the complete archive while
 background cleanup clears the retained navigation rows' payloads and search index.
 The archive preserves the original serialized events and their restore
 metadata. A failed or interrupted preparation leaves the SQLite transcript

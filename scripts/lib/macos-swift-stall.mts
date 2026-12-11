@@ -4,15 +4,17 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 
 const idleLimitMs = 5 * 60_000;
+const snapshotLeadMs = 2 * 60_000;
+const nativeSampleTimeoutMs = 30_000;
 
-async function diagnostic(bin: string, args: string[]): Promise<string> {
+async function diagnostic(bin: string, args: string[], timeoutMs = 15_000): Promise<string> {
   return new Promise((resolve) => {
     execFile(
       bin,
       args,
       {
         env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", DEVELOPER_DIR: process.env.DEVELOPER_DIR },
-        timeout: 15_000,
+        timeout: timeoutMs,
         maxBuffer: 16 * 1024 * 1024,
       },
       (error, stdout, stderr) =>
@@ -21,7 +23,7 @@ async function diagnostic(bin: string, args: string[]): Promise<string> {
   });
 }
 
-async function snapshot(file: string, heading: string): Promise<void> {
+async function snapshot(file: string, heading: string, jobDeadlineMs: number): Promise<void> {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, heading, { flag: "wx", mode: 0o600 });
   const ps = await diagnostic("/bin/ps", ["-axww", "-o", "pid=,ppid=,state=,%cpu=,comm="]);
@@ -54,9 +56,30 @@ async function snapshot(file: string, heading: string): Promise<void> {
   }
   const pid = String(helper);
   fs.appendFileSync(file, `\nNative thread stacks (PID ${pid})\n`);
+  if (jobDeadlineMs - Date.now() < nativeSampleTimeoutMs) {
+    fs.appendFileSync(
+      file,
+      await diagnostic("/usr/bin/sudo", [
+        "-n",
+        "/usr/sbin/spindump",
+        pid,
+        "1",
+        "10",
+        "-onlyTarget",
+        "-noIPC",
+        "-noSymbolicate",
+        "-noBinary",
+        "-noFile",
+      ]),
+    );
+  }
   fs.appendFileSync(
     file,
-    await diagnostic("/usr/bin/sample", [pid, "2", "10", "-file", "/dev/stdout"]),
+    await diagnostic(
+      "/usr/bin/sample",
+      [pid, "2", "10", "-file", "/dev/stdout"],
+      nativeSampleTimeoutMs,
+    ),
   );
   fs.appendFileSync(file, `\nSwift concurrency tasks (PID ${pid})\n`);
   // The SwiftPM helper requires a task port to inspect its suspended Swift tasks.
@@ -78,6 +101,7 @@ type StreamRecord = {
 };
 
 export function watchSwiftTestStall(stream: string, runnerTemp: string): () => Promise<void> {
+  const jobDeadlineMs = Number(process.env.MACOS_SWIFT_JOB_DEADLINE || Infinity) * 1000;
   const functions = new Set<string>();
   const outstanding = new Map<string, number>();
   let offset = 0;
@@ -104,6 +128,7 @@ export function watchSwiftTestStall(stream: string, runnerTemp: string): () => P
         ...ids,
         "",
       ].join("\n"),
+      jobDeadlineMs,
     ).catch((error: unknown) => console.error("[macos-native] Stall snapshot failed", error));
   }
 
@@ -178,8 +203,12 @@ export function watchSwiftTestStall(stream: string, runnerTemp: string): () => P
           }
         }
       }
-      if (outstanding.size && performance.now() - idleSince >= idleLimitMs) {
-        take("No Swift test or case completed for five minutes");
+      if (outstanding.size) {
+        if (performance.now() - idleSince >= idleLimitMs) {
+          take("No Swift test or case completed for five minutes");
+        } else if (Date.now() >= jobDeadlineMs - snapshotLeadMs) {
+          take("Within two minutes of the macOS Swift job timeout");
+        }
       }
     } catch (error) {
       clearInterval(timer);

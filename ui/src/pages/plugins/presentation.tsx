@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { takeGraphemes } from "../../lib/graphemes.ts";
+import { observeIntersection } from "../../lib/reactive/observers.ts";
 
 export function resolvePluginCatalogIconUrl(
   plugin: { pluginId?: string; imageUrl?: string },
@@ -76,11 +77,26 @@ type ArtTileProps = {
 
 export function PluginArtTile(props: ArtTileProps): JSX.Element {
   const slug = () => props.slug;
+  let tile!: HTMLSpanElement;
   let disposed = false;
   onSettled(() => {
-    const unregister = props.registerIcon?.(slug);
+    const register = props.registerIcon;
+    let unregister: (() => void) | undefined;
+    const stop =
+      register &&
+      observeIntersection(
+        [tile],
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            stop?.();
+            unregister = register(slug);
+          }
+        },
+        { scrollMargin: "64px 0px" },
+      );
     return () => {
       disposed = true;
+      stop?.();
       unregister?.();
     };
   });
@@ -115,51 +131,44 @@ export function PluginArtTile(props: ArtTileProps): JSX.Element {
       props.onIconError?.();
     }
   };
-  // Only the displayed image is admitted; failed sources stay failed until their URL changes.
+  const fallback = () => !source() && !pending();
   return (
-    <>
-      {source() || pending() ? (
-        <span
-          class={[
-            className(),
-            { "plugins-tile--white": props.whiteBackground, skeleton: pending() },
-          ]}
-          data-plugin-icon-id={slug()}
-          aria-hidden="true"
-        >
-          <Show when={source()} keyed>
-            {(url) => (
-              <img
-                class="plugins-icon"
-                src={url}
-                alt=""
-                loading="eager"
-                decoding="async"
-                hidden={pending()}
-                onLoad={() => settle(url, "ready")}
-                onError={() => settle(url, "failed")}
-              />
-            )}
-          </Show>
-        </span>
-      ) : (
-        <span
-          class={[
-            className(),
-            `${className()}--fallback`,
-            { "plugins-tile--neutral": props.neutralFallback },
-          ]}
-          data-plugin-icon-id={slug()}
-          style={
-            className() === "plugins-tile" && !props.neutralFallback
-              ? { background: `linear-gradient(135deg, ${gradient()[0]}, ${gradient()[1]})` }
-              : undefined
-          }
-          aria-hidden="true"
-        >
-          {monogram() && !props.neutralFallback ? <span>{monogram()}</span> : <Icon name="plug" />}
-        </span>
-      )}
-    </>
+    <span
+      ref={(element) => (tile = element)}
+      class={[
+        className(),
+        fallback() && `${className()}--fallback`,
+        {
+          "plugins-tile--white": !fallback() && props.whiteBackground,
+          "plugins-tile--neutral": fallback() && props.neutralFallback,
+          skeleton: pending(),
+        },
+      ]}
+      data-plugin-icon-id={slug()}
+      aria-hidden="true"
+      style={
+        fallback() && className() === "plugins-tile" && !props.neutralFallback
+          ? { background: `linear-gradient(135deg, ${gradient()[0]}, ${gradient()[1]})` }
+          : undefined
+      }
+    >
+      <Show when={source()} keyed>
+        {(url) => (
+          <img
+            class="plugins-icon"
+            src={url}
+            alt=""
+            loading="eager"
+            decoding="async"
+            hidden={pending()}
+            onLoad={() => settle(url, "ready")}
+            onError={() => settle(url, "failed")}
+          />
+        )}
+      </Show>
+      <Show when={fallback()}>
+        {monogram() && !props.neutralFallback ? <span>{monogram()}</span> : <Icon name="plug" />}
+      </Show>
+    </span>
   );
 }

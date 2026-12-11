@@ -85,6 +85,40 @@ bindings through the same profile classification used by chat requests, includin
 provider and base-URL compatibility checks. Values that do not name a stored
 profile remain literal keys. Saving a key does not change the stored binding format.
 
+## Which credential a request uses
+
+By default, model, image, video, and other provider requests use the first
+available credential in this order:
+
+1. A profile selected for the session or request, such as `model@profile`.
+2. A saved profile named by `models.providers.<id>.apiKey` (a profile binding).
+3. `models.providers.<id>.apiKey` when that provider also sets `auth: "api-key"`.
+4. Saved auth profiles for the provider, in its auth order: the stored
+   `models auth order` override, then `auth.order.<provider>`, then the default order.
+5. The provider's environment variable, such as `OPENROUTER_API_KEY`, from the
+   Gateway process environment or `env.vars`.
+6. `models.providers.<id>.apiKey` without `auth: "api-key"`.
+
+Some provider paths check the environment variable first. OpenAI image generation
+with an explicit `models.providers.openai.apiKey` uses `OPENAI_API_KEY` before
+profile bindings and the configured key when that variable is set, so update or
+unset it when rotating that key.
+
+A saved profile therefore wins over an environment variable for the same
+provider. Putting a new key in an environment variable or `env.vars` does not
+replace an old saved key: requests still try the saved key first, so a stale
+saved key keeps failing. To rotate a key,
+update the saved profile as described in
+[Replace an API key](/cli/models#replace-an-api-key). To use the environment key
+instead, remove the saved profile with `openclaw models auth logout <profileId>`.
+
+With the Gateway running, `openclaw models auth list --provider <id>` notes when a
+saved profile hides an environment key. Media generation failures with HTTP 401
+or 403 name the credential source they used, such as
+`auth source: profile openrouter:default`.
+Plugin tools with their own key settings, such as web search, document their own
+key lookup.
+
 ## Setup replacements
 
 Setup replacement credentials are saved under separate profile IDs with an
@@ -114,6 +148,13 @@ and first-run noninteractive setup retain their existing behavior.
 Agent auth inheritance is read-through. When an agent has no local profile, it resolves profiles from the shared auth store at runtime without copying secret material into its own credential store (`agents/<agentId>/agent/openclaw-agent.sqlite`). The shared store lives in `state/openclaw.sqlite` after `openclaw doctor --fix` performs the one-time relocation. Until then, doctor reports the legacy `agents/main/agent/openclaw-agent.sqlite` owner and leaves that agent undeletable.
 
 When `agents.defaults.authInheritance.agentId` names another agent, Doctor relocates that agent's credentials if `main` has none. If both stores contain credentials, Doctor leaves both untouched and reports a recoverable warning: keep the credentials agents should share in one store, then rerun `openclaw doctor --fix`. Agent-private credentials stay local. This repair applies during relocation; it does not change stores that have already completed the shared-state cutover.
+
+When `main` has left the agent roster and `agents.defaults.authInheritance.agentId`
+still names `main`, `openclaw models auth login --agent main --provider <id>` signs in
+to the shared credential store, and every agent without its own profile for that
+provider uses the new sign-in. This sign-in saves credentials only: it changes no
+agent's model or model policy, rejects `--set-default`, and leaves agent-private
+credentials in place. Other unknown agent IDs are still rejected.
 
 OAuth sibling synchronization writes the selected primary profile first, then the discovered shared owner before other siblings. This preserves read-through inheritance regardless of filesystem directory order. A shared owner outside the selected agents tree is not added to the synchronization targets.
 
@@ -433,8 +474,9 @@ existing credential owner:
   Control UI **Models** page (shown for `refresh_failed`), or run
   `openclaw models auth login --provider <id>` for the affected agent/profile. Personal model accounts reconnect from
   **Settings → Profile → Connected accounts**, not the system auth store.
-- Shared MCP OAuth: run `openclaw mcp logout <name>`, then
-  `openclaw mcp login <name>`. Per-requester MCP users use their own sign-in flow.
+- Shared MCP OAuth: ask the agent to connect `<name>` in a direct chat, or run
+  `openclaw mcp login <name>`. The saved tokens stay until the new sign-in
+  completes. Per-requester MCP users use their own sign-in flow.
 - GitHub accounts: reconnect the affected shared or personal connection through
   its existing account setup, preserving the intended account identity.
 - Twitch: reauthorize the configured bot account and replace its configured
@@ -470,7 +512,10 @@ OAuth re-authentication preserves an existing profile id only when the provider'
 ## Explicit auth order filtering
 
 - When `auth.order.<provider>` or the auth-store order override is set for a provider, `models status --probe` only checks profile ids that remain in the resolved auth order for that provider. The stored override wins over `auth.order` config.
+- Saving an API key can activate a profile already listed ahead of a subscription profile: a new key, or a replacement for a key that is disabled or cooling down. If that switches a configured model to metered API-key access, OpenClaw reports the billing-route change when saving the key. `models.authSetApiKey` returns these lines in `billingRouteWarnings`, apart from `warning`, which still means the provider settings may not be applied yet. A move caused by the save's config change instead, such as binding a provider connection to the key, is logged with the other config-write billing lines but not returned.
+- Setting or clearing an agent's stored auth order reports changes to any agent's billing routes it affects. The `models.authOrderSet` response includes the notices in `billingRouteWarnings`.
 - A stored profile for that provider that is omitted from the explicit order is not silently tried later. Check output reports it with `reasonCode: excluded_by_auth_order` and the detail `Excluded by auth.order for this provider.`
+- A compatible saved profile bound by `models.providers.<provider>.apiKey` takes precedence over fallback order. Both named and provider-wide checks include that binding; a named check still tests only the requested profile, without adding direct config or environment keys.
 - A valid session user pin is an explicit per-session exception: OpenClaw tries that profile first even when it is omitted from the provider order, then uses the ordered same-provider profiles as retry candidates. A cooldown or disabled window applies only to the affected profile; it does not suppress its eligible siblings.
 
 Prepared agent requests use their selected plugin metadata, configuration, workspace, and environment for auth profile eligibility, ordering, and environment credential evidence. An empty selected plugin set remains authoritative; another request’s plugin aliases cannot add profiles or change the credential owner.

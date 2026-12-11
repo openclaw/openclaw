@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -52,7 +53,11 @@ const SYSTEMD_NODE_DOTENV_FILENAME = "node.systemd.env";
 
 export function resolveSystemdUnitPathForName(env: GatewayServiceEnv, name: string): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  return path.posix.join(home, ".config", "systemd", "user", `${name}.service`);
+  const configHome =
+    env.XDG_CONFIG_HOME && path.posix.isAbsolute(env.XDG_CONFIG_HOME)
+      ? env.XDG_CONFIG_HOME
+      : path.posix.join(home, ".config");
+  return path.posix.join(configHome, "systemd", "user", `${name}.service`);
 }
 
 export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
@@ -86,6 +91,42 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
   launcher: "command",
   environment: true,
 } satisfies GatewayServiceManagedOverrides;
+
+// systemd reports FragmentPath/DropInPaths under its own HOME spelling (for example
+// /home/<user> when /home -> var/home) without realpath(). Match only when both paths
+// refer to the exact same regular file in the same canonical directory (never a file
+// symlink or a cross-directory hardlink).
+async function isSameRegularFileDirectoryAlias(
+  candidate: string,
+  target: string,
+): Promise<boolean> {
+  if (candidate === target) {
+    return true;
+  }
+  if (path.posix.basename(candidate) !== path.posix.basename(target)) {
+    return false;
+  }
+  try {
+    const [candidateStat, targetStat] = await Promise.all([
+      fs.lstat(candidate, { bigint: true }),
+      fs.lstat(target, { bigint: true }),
+    ]);
+    if (
+      !candidateStat.isFile() ||
+      !targetStat.isFile() ||
+      !sameFileIdentity(candidateStat, targetStat)
+    ) {
+      return false;
+    }
+    const [candidateDir, targetDir] = await Promise.all([
+      fs.realpath(path.posix.dirname(candidate)),
+      fs.realpath(path.posix.dirname(target)),
+    ]);
+    return candidateDir === targetDir;
+  } catch {
+    return false;
+  }
+}
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
@@ -290,23 +331,47 @@ async function readSystemdManagerCommand(
       (user === account.username ||
         user === String(account.uid) ||
         (user === "" && account.uid === 0));
+    // Root may inspect any account's unit; only a non-root caller reading another
+    // account's unit must not adopt that unit's endpoint and credentials.
+    const foreignServiceAccount =
+      account && !sameAccount && account.uid !== 0 && typeof user === "string"
+        ? user || "root"
+        : undefined;
 
     await binding?.verify();
+    const expectedUnitPath = systemScope
+      ? undefined
+      : (target?.unitPath ?? resolveSystemdUnitPath(env));
+    const effectiveSourcePath =
+      expectedUnitPath && (await isSameRegularFileDirectoryAlias(sourcePath, expectedUnitPath))
+        ? expectedUnitPath
+        : sourcePath;
     if (locationOnly) {
       return {
         programArguments,
         workingDirectory: workingDirectory.replace(/^!/, ""),
-        sourcePath,
+        sourcePath: effectiveSourcePath,
       };
     }
-    const managedDefinition =
-      !systemScope && sourcePath === (target?.unitPath ?? resolveSystemdUnitPath(env))
-        ? localDefinition
-        : null;
+    const effectiveDropInPaths =
+      effectiveSourcePath === expectedUnitPath && sourcePath !== expectedUnitPath
+        ? await Promise.all(
+            dropInPaths.map(async (dropInPath) => {
+              const candidate = path.posix.join(
+                `${expectedUnitPath}.d`,
+                path.posix.basename(dropInPath),
+              );
+              return (await isSameRegularFileDirectoryAlias(dropInPath, candidate))
+                ? candidate
+                : dropInPath;
+            }),
+          )
+        : dropInPaths;
+    const managedDefinition = effectiveSourcePath === expectedUnitPath ? localDefinition : null;
     const managedOverrides =
       !reloadPending && managedDefinition
         ? await readSystemdDropInOverrides(
-            dropInPaths,
+            effectiveDropInPaths,
             managedUnsetEnvironment,
             env,
             fileSpecs,
@@ -344,9 +409,10 @@ async function readSystemdManagerCommand(
     return {
       ...snapshot,
       ...(managedDefinition && managedOverrides ? { managedDefinition, managedOverrides } : {}),
-      sourcePath,
-      definitionPaths: [sourcePath, ...dropInPaths],
+      sourcePath: effectiveSourcePath,
+      definitionPaths: [effectiveSourcePath, ...effectiveDropInPaths],
       ...(reloadPending ? { reloadPending: true } : {}),
+      ...(foreignServiceAccount !== undefined ? { foreignServiceAccount } : {}),
     };
   } finally {
     await close();

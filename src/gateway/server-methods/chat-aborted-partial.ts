@@ -19,7 +19,7 @@ export type ChatAbortOrigin = "rpc" | "stop-command" | "placement-abandon";
 export type ChatAbortSessionSnapshot = Result<
   Pick<
     Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
-    "cfg" | "storePath" | "entry" | "canonicalKey" | "agentId"
+    "cfg" | "storePath" | "entry" | "canonicalKey" | "agentId" | "readSource"
   >,
   unknown
 >;
@@ -175,6 +175,7 @@ export function armAbortedPartialFallback(params: {
         return;
       }
       const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(entry);
+      const target = entry.input.target;
       const abortOrigin: ChatAbortOrigin =
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
       // Resolves to the user-visible warning when the partial was not saved.
@@ -192,6 +193,16 @@ export function armAbortedPartialFallback(params: {
           if (isCliPartialOutputRejected(producerError)) {
             return undefined;
           }
+          const selected = await session;
+          if (
+            selected.ok &&
+            target &&
+            (selected.value.storePath !== target.storeScope ||
+              (target.physicalStorePath !== undefined &&
+                selected.value.readSource?.path !== target.physicalStorePath))
+          ) {
+            throw new Error("Aborted partial target does not match the captured store");
+          }
           const snapshot = captureAbortedPartial({
             runId,
             sessionKey,
@@ -199,7 +210,7 @@ export function armAbortedPartialFallback(params: {
             agentId,
             text,
             abortOrigin,
-            session: await session,
+            session: selected,
           });
           const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
           warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });

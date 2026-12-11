@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import { DEFAULT_PARTICIPATION_TOOLS } from "../agents/participation-ceiling.js";
+import {
+  DEFAULT_PARTICIPATION_TOOLS,
+  participationAllowsTool,
+} from "../agents/participation-ceiling.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
@@ -176,6 +179,34 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       invitedTools.push("sessions_list");
       expect(result.authorization?.participationCeiling?.tools).not.toContain("sessions_list");
       result.authorization?.release?.();
+    }
+    // The default invitation permits a separately authorized editor, not new cron rights
+    // for a read-only guest or an override of a role’s explicit tools.
+    guestRole.scopes.push("operator.cron");
+    client.connect.scopes = ["operator.sessions.read", "operator.cron"];
+    for (const tools of [undefined, [], ["read"], ["automations"]]) {
+      guestRole.sessions.invitedTools = tools;
+      setRuntimeConfigSnapshot(cfg);
+      const result = await resolveSessionMutationAuthorizationAsync({
+        client,
+        context,
+        method: "chat.send",
+        requestParams: scope,
+        participationRequired: true,
+      });
+      try {
+        const ceiling = result.authorization?.participationCeiling;
+        expect(ceiling).toBeDefined();
+        if (!ceiling) {
+          throw new Error("expected send invitation");
+        }
+        expect(Boolean(ceiling.personalAutomationEdits)).toBe(tools === undefined);
+        expect(participationAllowsTool(ceiling, "automations")).toBe(
+          !tools || tools.includes("automations"),
+        );
+      } finally {
+        result.authorization?.release?.();
+      }
     }
     delete guestRole.sessions.invitedTools;
     delete guestRole.sessions.maxInvitedAccess;

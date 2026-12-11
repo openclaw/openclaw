@@ -42,11 +42,7 @@ import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { claimAgentSessionWriter } from "./run/session-bootstrap.js";
 import { createEmbeddedRunSessionPromptState } from "./run/session-prompt-state.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
-import {
-  compactionAssistantFixture,
-  makeTerminalInput,
-  textAssistant,
-} from "./run/terminal-resolution.test-support.js";
+import { makeTerminalInput, textAssistant } from "./run/terminal-resolution.test-support.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 
 const assertActive = () => {};
@@ -428,10 +424,7 @@ describe("embedded run session prompt state", () => {
   it("retains compaction continuation across reasoning and empty retries", async () => {
     await using state = await createState();
     const retryState = createEmbeddedRunTerminalRetryState();
-    const compactionAssistant = compactionAssistantFixture("cmp-shared-state");
-    await expect(retryAssistant(state, compactionAssistant, retryState)).resolves.toEqual({
-      action: "retry",
-    });
+    state.activateCompactionContinuation("Continue from the compacted transcript.");
 
     const reasoningAssistant = buildEmbeddedRunnerAssistant({
       content: [
@@ -515,6 +508,20 @@ describe("embedded run session prompt state", () => {
       projectionGate.release();
       waitForProjection.mockRestore();
     }
+  });
+
+  it("keeps failed-tool guidance and clears the pending repetition hint on compaction", async () => {
+    await using state = await createState();
+    state.continueFromCurrentTranscript({
+      unsettledTail: true,
+      includeToolFailureInstruction: true,
+      afterRepetition: true,
+    });
+    expect(state.activePrompt.override).toBe(CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    expect(state.activePrompt.afterRepetition).toBe(true);
+    state.continueFromCurrentTranscript({ unsettledTail: true, afterRepetition: true });
+    state.activateCompactionContinuation("Continue after compaction.");
+    expect(state.activePrompt.afterRepetition).toBeUndefined();
   });
 
   it("adds failed-tool guidance to current-transcript continuation", async () => {
@@ -621,7 +628,7 @@ describe("embedded run session prompt state", () => {
     expect(state.activePrompt.internal).toBe(false);
   });
 
-  it("persists before_agent_run block markers through the blocked path", async () => {
+  it("acknowledges the already persisted policy refusal without writing it again", async () => {
     const blockedMessage = {
       ...makeUserMessage("[blocked by before_agent_run]"),
       __openclaw: {
@@ -631,19 +638,15 @@ describe("embedded run session prompt state", () => {
         },
       },
     };
-    const persistApproved = vi.fn(async () => undefined);
-    const persistBlocked = vi.fn(async () => persisted(blockedMessage, "msg-user-blocked"));
-    await using state = await recordedState({ persistApproved, persistBlocked });
+    await using state = await recordedState();
     const { recorder, persistedCallback } = state;
 
     state.onUserMessagePersisted(blockedMessage);
     await state.waitForCurrentUserMessagePersistence();
 
-    expect(persistApproved).not.toHaveBeenCalled();
-    expect(persistBlocked).toHaveBeenCalledWith(blockedMessage);
-    expect(recorder.markRuntimePersistencePending).toHaveBeenCalledOnce();
-    expect(recorder.markBlocked).not.toHaveBeenCalled();
-    expect(recorder.markRuntimePersisted).not.toHaveBeenCalled();
+    expect(recorder.persistApproved).not.toHaveBeenCalled();
+    expect(recorder.persistBlocked).not.toHaveBeenCalled();
+    expect(recorder.markBlocked).toHaveBeenCalledOnce();
     expect(persistedCallback).toHaveBeenCalledWith(blockedMessage);
     expect(state.activePrompt.persisted).toBe(true);
   });

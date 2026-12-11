@@ -12,7 +12,12 @@ import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
 import { loadBrowserPanelImage } from "./browser-panel-surface.ts";
 import { browserRouteKey } from "./browser-target.ts";
 
-type BrowserScreencastMeta = { url: string; title: string; passkeyPending?: boolean };
+type BrowserScreencastMeta = {
+  url: string;
+  title: string;
+  passkeyPending?: boolean;
+  navigated?: boolean;
+};
 type BrowserScreencastFrame = {
   blob: Blob;
   url: string;
@@ -90,6 +95,7 @@ class BrowserScreencastClient {
           });
         } else if (message.type === "meta") {
           this.options.onMeta({
+            ...(message.navigated === true && { navigated: true }),
             url: message.url,
             title: message.title,
             ...(message.passkeyPending === true && { passkeyPending: true }),
@@ -137,7 +143,7 @@ const RETRY_DELAY_MS = 10_000;
 const RESIZE_RESTART_DEBOUNCE_MS = 500;
 
 interface BrowserPanelStreamHost extends BrowserPanelStateWriter<
-  "activeTargetId" | "view" | "tabs" | "loading" | "passkeyPending"
+  "activeTargetId" | "view" | "tabs" | "loading" | "passkeyPending" | "selectMenu"
 > {
   readonly host: BrowserPanelHost;
   readonly mode: "interact" | "annotate" | "inspect";
@@ -380,6 +386,9 @@ export class BrowserPanelStream {
   private updateMetadata(attempt: Attempt, metadata: BrowserScreencastMeta): void {
     if (!this.current(attempt)) {
       return;
+    }
+    if (metadata.navigated) {
+      this.host.selectMenu?.dismiss();
     }
     attempt.metadata = metadata;
     this.host.setState("passkeyPending", metadata.passkeyPending === true);

@@ -157,6 +157,7 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
       record?.action === "prepare_pr" ||
       record?.action === "refresh_base" ||
       record?.action === "edit" ||
+      record?.action === "rebase" ||
       record?.action === "request_review" ||
       record?.action === "upload_evidence" ||
       (record?.action === "ready" && record.publishingSessionKey === undefined)
@@ -188,7 +189,9 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
     return typeof runtimeId === "string" && runtimeId ? [WRITE_SCOPE] : [READ_SCOPE];
   }
   if (method === "channels.pairing.approve") {
-    return record?.bootstrapCommandOwner === true ? [PAIRING_SCOPE, ADMIN_SCOPE] : [PAIRING_SCOPE];
+    return record?.bootstrapCommandOwner === true || record?.linkProfileId !== undefined
+      ? [PAIRING_SCOPE, ADMIN_SCOPE]
+      : [PAIRING_SCOPE];
   }
   if (method === "fs.listDir") {
     const targetsNode = record && Object.hasOwn(record, "nodeId");
@@ -386,7 +389,13 @@ export function requiresSessionParticipation(
   }
   if (
     isParticipantPublicationMethod(method, params) ||
-    ["chat.send", "chat.abort", "session.typing", "session.suggestions.add"].includes(method)
+    [
+      "chat.send",
+      "chat.abort",
+      "chat.videoUpload",
+      "session.typing",
+      "session.suggestions.add",
+    ].includes(method)
   ) {
     return true;
   }

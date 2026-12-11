@@ -158,9 +158,11 @@ surfaces:
   record-and-dispatch wiring
 - `readAgentRunTerminalOutcome(dispatchResult)` from
   `openclaw/plugin-sdk/channel-inbound` when terminal reactions or status UI
-  must distinguish a completed core agent run from a recovered failed run. It
-  returns `"completed"` or `"failed"` only when a core run actually started,
-  and `undefined` for commands, dedupe, busy, pre-run abort, and custom dispatch
+  must distinguish a completed core agent run from a recovered failed run or a
+  stopped one. It returns `"completed"`, `"failed"`, or `"aborted"` (the user
+  stopped the run, for example with `/stop`; show it as stopped, not as a
+  failure) only when a core run actually started, and `undefined` for commands,
+  dedupe, busy, pre-run abort, and custom dispatch
   results. Delivery counts and visibility remain transport facts, including
   successful delivery of an error payload; the process-local carrier is not
   serialized to JSON.
@@ -192,6 +194,8 @@ It is optional context, not an explicit reply target: core does not attach it as
 `replyToId`. The channel decides whether to use it for implicit correlation,
 while preserving explicit targets, null opt-outs, and reply-mode filtering.
 Internal and inter-session turns do not supply this external message fact.
+Routed replies can also supply `to` and `sessionKey` so a channel can match that
+message to a thread created by the same turn without redirecting other replies.
 
 Auth-only channels can usually stop at the default path: core handles
 approvals and the plugin just exposes outbound/auth capabilities. Native

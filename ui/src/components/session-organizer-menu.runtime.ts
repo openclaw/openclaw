@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import type { runSessionNavigationAction } from "../lib/sessions/session-menu-navigation.ts";
 import {
@@ -98,10 +99,11 @@ export async function runSessionAction(
     case "move-to-top-level":
       return organizer.promoteSession(session);
     case "move-to-group":
-      if (action.category === null || session.category !== action.category) {
-        return organizer.assignSessionCategory(session, action.category);
-      }
-      return undefined;
+      return organizer.assignSessionCategory(
+        session,
+        action.category,
+        action.category !== null && organizer.isPersonalSessionPin(session.key),
+      );
     case "new-group":
       return createSessionGroup(organizer, [session]);
     case "wake":
@@ -171,8 +173,9 @@ export async function createSessionGroup(
   }
   const signal = organizer.deps.sessionData.sessionDraftSignal;
   await runDialog(organizer, scope, async () => {
-    const { createSessionGroupDialog } =
-      await import("./session-organizer-group-dialogs.runtime.ts");
+    const { createSessionGroupDialog } = await retryControlUiImport(
+      () => import("./session-organizer-group-dialogs.runtime.ts"),
+    );
     await createSessionGroupDialog(organizer.deps, scope, signal, sessions, organizer.notify);
   });
 }
@@ -187,8 +190,9 @@ export async function renameSessionGroupFromMenu(
   }
   const signal = organizer.deps.sessionData.sessionDraftSignal;
   await runDialog(organizer, scope, async () => {
-    const { renameSessionGroupDialog } =
-      await import("./session-organizer-group-dialogs.runtime.ts");
+    const { renameSessionGroupDialog } = await retryControlUiImport(
+      () => import("./session-organizer-group-dialogs.runtime.ts"),
+    );
     await renameSessionGroupDialog(organizer.deps, scope, signal, group, (next) => {
       const from = `category:${group}`;
       if (organizer.collapsedSessionSections.has(from)) {
@@ -234,8 +238,9 @@ export async function editSessionGroupDefaults(
     return;
   }
   await runDialog(organizer, scope, async () => {
-    const { editSessionGroupDefaultsDialog } =
-      await import("./session-organizer-group-dialogs.runtime.ts");
+    const { editSessionGroupDefaultsDialog } = await retryControlUiImport(
+      () => import("./session-organizer-group-dialogs.runtime.ts"),
+    );
     await editSessionGroupDefaultsDialog(organizer.deps, scope, group);
   });
 }

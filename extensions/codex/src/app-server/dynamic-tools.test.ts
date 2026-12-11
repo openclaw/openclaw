@@ -45,7 +45,6 @@ import {
   handleDynamicToolCallWithTimeout,
   toCodexDynamicToolProtocolResponse,
 } from "./dynamic-tool-execution.js";
-import { filterCodexDynamicTools } from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
@@ -62,6 +61,7 @@ import {
   createDynamicToolCall,
   type BridgeOptions,
 } from "./dynamic-tools.test-support.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolCallResponse,
@@ -477,6 +477,7 @@ describe("createCodexDynamicToolBridge", () => {
   it("keeps model-visible tools stable when plugin discovery order changes", () => {
     const tools = [
       createTool("web_search"),
+      createTool("legacy_deferred", { catalogMode: "on-demand" }),
       createTool("computer", { catalogMode: "direct-only" }),
       createTool("agents_list"),
       createTool("openclaw"),
@@ -491,11 +492,20 @@ describe("createCodexDynamicToolBridge", () => {
     expect(codexDynamicToolsFingerprint(forward.specs)).toBe(
       codexDynamicToolsFingerprint(reversed.specs),
     );
-    expect(specNames(forward.specs)).toEqual(["agents_list", "openclaw", "web_search", "computer"]);
+    expect(specNames(forward.specs)).toEqual([
+      "agents_list",
+      "openclaw",
+      "legacy_deferred",
+      "web_search",
+      "computer",
+    ]);
     expect(forward.specs.filter((spec) => spec.type === "namespace")).toEqual([
       expect.objectContaining({
         name: CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE,
-        tools: [expect.objectContaining({ name: "web_search", deferLoading: true })],
+        tools: [
+          expect.objectContaining({ name: "legacy_deferred", deferLoading: true }),
+          expect.objectContaining({ name: "web_search", deferLoading: true }),
+        ],
       }),
       expect.objectContaining({
         name: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
@@ -1515,7 +1525,7 @@ describe("Codex tool operator hints", () => {
       );
       const response = await bridge.handleToolCall(call, { onAgentToolResult });
       const hint = "workspace-contained by configuration";
-      // Host root escapes carry model-visible worker binding guidance (#184901).
+      // Host root escapes carry model-visible worker binding guidance.
       const message = `Path escapes sandbox root (${root}): ${outside}. Keep file paths within the bound root. For an authorized task in another repository, when session and sender policy permit, use a worker bound to that repository; when starting one with sessions_spawn, set cwd to that repository. Changing exec workdir does not rebind file tools.`;
       expect(toCodexDynamicToolProtocolResponse(response)).toEqual({
         contentItems: inputText(message),
@@ -1533,4 +1543,3 @@ describe("Codex tool operator hints", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
