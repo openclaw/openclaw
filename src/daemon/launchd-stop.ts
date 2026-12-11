@@ -633,7 +633,7 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     }
   }
 
-  const jobWorkingDirectory = probe.workingDirectory ?? plistCommand?.workingDirectory;
+  const jobWorkingDirectory = probe.workingDirectory ?? plistCommand?.workingDirectory ?? "/";
   const jobEnv: NodeJS.ProcessEnv = {
     ...(inferredHome ? { HOME: inferredHome } : {}),
     ...plistCommand?.environment,

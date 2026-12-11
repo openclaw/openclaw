@@ -868,6 +868,58 @@ describe("launchd process ancestry guards", () => {
   );
 
   it.each([
+    ["matching root cwd", "/", true],
+    ["different descendant cwd", "/tmp/scratch", false],
+  ] as const)(
+    "defaults omitted WorkingDirectory to native root when resolving relative selectors (%s)",
+    async (_case, descendantCwd, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"], {
+        HOME: "/Users/test",
+        OPENCLAW_STATE_DIR: "Users/test/prod-state",
+      });
+      state.printOutput = [
+        "state = running",
+        "pid = 4242",
+        "arguments = {",
+        "\t/usr/local/bin/node",
+        "\t/opt/openclaw/dist/index.js",
+        "\tgateway",
+        "}",
+        "environment = {",
+        "\tHOME => /Users/test",
+        "\tOPENCLAW_STATE_DIR => Users/test/prod-state",
+        "}",
+      ].join("\n");
+
+      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(descendantCwd);
+      try {
+        const descendantEnv = {
+          ...ENV,
+          OPENCLAW_STATE_DIR: "Users/test/prod-state",
+        };
+        using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+        await expect(parkCurrentLaunchAgentForMaintenance({ port: 18789 })).resolves.toBe(
+          shouldPark,
+        );
+
+        if (shouldPark) {
+          expectServiceCalls("print", "disable");
+          expect(park).toHaveBeenCalledWith({
+            env: descendantEnv,
+            waitForPid: process.pid,
+          });
+        } else {
+          expectServiceCalls("print");
+          expect(park).not.toHaveBeenCalled();
+        }
+      } finally {
+        cwdSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     ["config gateway.port", JSON.stringify({ gateway: { port: 18789 } }), 29674, false],
     ["default gateway port without config", null, 29674, false],
     ["matching config gateway.port", JSON.stringify({ gateway: { port: 18789 } }), 18789, true],
