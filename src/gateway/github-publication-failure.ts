@@ -23,7 +23,7 @@ export type GitHubPublicationPreparation = {
 const RETRY_HINT = "Retry the publication.";
 
 /** One redacted line, then the retry hint: the whole failure a user or agent sees. */
-export function gitHubPublicationNextAction(message: string): string {
+function gitHubPublicationNextAction(message: string): string {
   const line = redactToolPayloadText(
     sanitizeForLog(message.split(/\r?\n/u, 1)[0]!.trim()).replace(
       /\b[a-z][a-z\d+.-]*:\/\/\S+/giu,
