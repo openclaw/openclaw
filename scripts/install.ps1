@@ -2682,7 +2682,6 @@ function Main {
             } catch {
                 Write-Host "[!] Could not retire the previous npm install: $($_.Exception.Message)" -ForegroundColor Red
                 Fail-Install
-                # A failed uninstall may already have removed part of npm's package or shims.
                 $npmLauncher = Join-Path $previousNpmRoot "openclaw.mjs"
                 $oldShim = if ($npmShimBackup) { $npmShimBackup.BackupPath } else { $previousCommand }
                 $expectedLauncher = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw/openclaw.mjs"
