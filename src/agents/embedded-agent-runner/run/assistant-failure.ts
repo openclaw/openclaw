@@ -310,7 +310,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   if (
     !continuationFallback &&
     !signalOwnedInterruption &&
-    authFailure &&
+    assistantFailoverReason === "auth" &&
     !listedModelRejection &&
     (await preparedRuntime.maybeRefreshRuntimeAuthForAuthError(
       failedAssistant?.errorMessage ?? "",

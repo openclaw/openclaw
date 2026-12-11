@@ -61,6 +61,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
   const props: UsageProps = {
     data: {
       loading: false,
+      manualRefreshPending: false,
       querySubmitting: false,
       read: null,
       exporting: false,

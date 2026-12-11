@@ -36,7 +36,10 @@ import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wra
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
-import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
+import {
+  buildRepetitionRecoveryReminder,
+  TRANSCRIPT_CONTINUATION_PROMPT,
+} from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
@@ -69,6 +72,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
+    | "afterRepetition"
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
@@ -167,8 +171,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           await input.persistToolResultProjections();
           assertRequestCurrent();
-          const requestContext = context;
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const requestContext =
+            foregroundRequest &&
+            !attemptDispatched &&
+            attempt.afterRepetition &&
+            attempt.skipPreparedUserTurnMessage
+              ? { ...context, messages: [...context.messages, buildRepetitionRecoveryReminder()] }
+              : context;
           // Observe before V2 decides: only this observation can anchor the request's
           // measured prefix. A checkpoint request is observed again as its own request.
           const fixedTokenPressure = foregroundRequest
@@ -197,9 +207,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
-              requestContext,
+              context,
               options,
-              requestAnchor,
+              requestContext === context ? requestAnchor : undefined,
               fixedTokenPressure,
               assembledView,
             );

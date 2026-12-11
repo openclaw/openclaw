@@ -274,7 +274,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         ? {
             uncommitted: diffContent.uncommitted,
             onRequestUncommitted: state.connected ? diffContent.requestUncommitted : undefined,
-            onOpenUncommitted: () => {
+            onOpenUncommitted: (source: HTMLButtonElement) => {
               if (
                 !isCurrentSessionWorkspace(state, diffWorkspace) ||
                 diffWorkspace.diffContent !== diffContent
@@ -293,6 +293,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               };
               trackSessionCheckoutSidebar(content);
               diffWorkspace.diffContent = content;
+              this.reviewReturn = { content, source };
               state.handleOpenSidebar(content);
               this.navigateMobileHost({
                 area: "panels",
