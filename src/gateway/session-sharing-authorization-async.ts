@@ -33,8 +33,10 @@ import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-cha
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
+import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -85,6 +87,7 @@ type SessionPrincipalRunParams = {
   sessionKey: string;
   sessionId: string;
   storePath?: string;
+  operation?: "activity-summary";
   /** System turns retain the session's principal, rather than an explicit input sender. */
   sessionPrincipal?: true;
   /** Restart continuations retain a recorded original source when one exists. */
@@ -164,20 +167,22 @@ export async function prepareSessionPrincipalRunAuthority(
 ): Promise<
   RestoredGatewayOperatorAuthority & {
     assertCurrent: () => void;
+    storePath: string;
     participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   }
 > {
-  params.assertCurrent?.();
   const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
   let admitted = params.restored;
   let identity: PreparedUserProfileIdentity | undefined;
   let sharing: ReturnType<typeof resolveSessionMutationAuthorization>["authorization"];
+  let storePath: string | undefined;
   const release = () => {
     sharing?.release?.();
     admitted?.release();
     identity?.release();
   };
   try {
+    params.assertCurrent?.();
     const assertCurrent = () => params.assertCurrent?.();
     if (!admitted && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
@@ -221,6 +226,9 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const requiredScope = ceiling ? "operator.sessions.read" : "operator.sessions.write";
     if (resolveMissingOperatorScope([requiredScope], scopes) !== null) {
+      if (params.operation === "activity-summary") {
+        throw new OperatorRefusalError("role-denies");
+      }
       throw new Error("Session principal has no current run authority.");
     }
     // A policy adapter identifies the resolved person without manufacturing a transport grant.
@@ -264,7 +272,7 @@ export async function prepareSessionPrincipalRunAuthority(
         if (
           !target ||
           target.agentId !== params.agentId ||
-          target.entry.archivedAt !== undefined ||
+          (target.entry.archivedAt !== undefined && params.operation !== "activity-summary") ||
           (delegatedTarget && !target.entry.delegatedOperatorSource) ||
           (origin &&
             !matchesSessionParticipationSource(
@@ -280,10 +288,18 @@ export async function prepareSessionPrincipalRunAuthority(
         ) {
           throw new Error("Session is unavailable for this principal.");
         }
+        storePath = target.readSource?.path ?? target.storePath;
       },
     });
     sharing = resolved.authorization;
     if (resolved.error) {
+      if (
+        params.operation === "activity-summary" &&
+        (resolved.error.code === ErrorCodes.FORBIDDEN ||
+          resolved.error.code === ErrorCodes.INVALID_REQUEST)
+      ) {
+        throw new OperatorRefusalError("invitation-ended");
+      }
       throw new Error(resolved.error.message);
     }
     if (
@@ -301,10 +317,15 @@ export async function prepareSessionPrincipalRunAuthority(
       { synchronousCheck: true },
     );
     assertAccessCurrent();
+    if (!storePath) {
+      throw new Error("Session is unavailable for this principal.");
+    }
+    admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
     return {
       ...admitted,
       release,
       assertCurrent: assertAccessCurrent,
+      storePath,
       participationCeiling: sharing.participationCeiling,
     };
   } catch (error) {

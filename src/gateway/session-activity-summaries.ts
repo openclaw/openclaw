@@ -46,6 +46,7 @@ import {
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
+import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
   beginActivitySummaryCompletion,
@@ -124,6 +125,7 @@ export type SessionActivitySummaryService = {
 export function createSessionActivitySummaries(deps: {
   scheduler: GatewayScheduler;
   getConfig: () => OpenClawConfig;
+  resolveGatewayContext?: GatewayContextResolver;
   getSessionRowProjection?: () => SessionRowProjection | undefined;
   onChanged: (target: ActivitySummaryTarget & { storePath: string }) => void;
 }): SessionActivitySummaryService {
@@ -326,6 +328,12 @@ export function createSessionActivitySummaries(deps: {
       const entry = state.entry;
       const recapAuthority = createActivitySummaryAuthority({
         agentId: state.agentId,
+        session: {
+          context: deps.resolveGatewayContext?.(),
+          sessionKey: state.key,
+          sessionId: state.sessionId,
+          storePath: state.storePath,
+        },
         getEntry: () => state.entry,
         getConfig: () => cfg,
         assertCurrent: () => {
@@ -380,6 +388,7 @@ export function createSessionActivitySummaries(deps: {
       state.controller = controller;
       const identity = {
         ...scope(state),
+        storePath: admission.storePath ?? state.storePath,
         runId: randomUUID(),
         sessionId: state.sessionId,
         initiatingPersonalOperator: admission.operatorAuthority,

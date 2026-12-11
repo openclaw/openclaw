@@ -29,6 +29,7 @@ import { getSessionColdStorageStatus } from "../config/sessions/session-cold-sto
 import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { assignSessionOwnerInWorker } from "../config/sessions/session-metadata-write.async.js";
+import { addSessionMemberInWorker } from "../config/sessions/session-sharing-store.async.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerAgentRunContext, clearAgentRunContext } from "../infra/agent-run-registry.js";
@@ -58,6 +59,10 @@ import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
+import {
+  callSessionSharingHandler,
+  sessionSharingTestContext,
+} from "./server-methods/sessions-sharing.test-support.js";
 import { handleUsersSetRole } from "./server-methods/users-role.js";
 import {
   createContext,
@@ -78,6 +83,7 @@ import {
   target,
   terminal,
 } from "./session-activity-summaries.test-support.js";
+import * as recapSource from "./session-activity-summary-source.js";
 import { projectSessionActivitySummary } from "./session-activity-summary-state.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import type { defaultCompleteModel, defaultPrepareModel } from "./session-observer-model.js";
@@ -130,6 +136,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     createSessionActivitySummaries({
       scheduler: createTestGatewayScheduler(),
       getConfig: () => cfg,
+      resolveGatewayContext: () => sessionSharingTestContext(vi.fn(), cfg),
       getSessionRowProjection: () => residentProjection,
       onChanged: changed,
     });
@@ -278,6 +285,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
 
   it("finishes an admitted operator recap after model policy changes and refuses the next recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
+    cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
+    setRuntimeConfigSnapshot(cfg);
+    await addSessionMemberInWorker(scope, {
+      identityId: profile.id,
+      addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
+    });
     const alias = await ensureCanonicalUserProfileForEmail("recap-alias@example.test");
     await assignSessionOwnerInWorker(scope, {
       expectedSessionId: scope.sessionId,
@@ -322,10 +335,50 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(read()?.activitySummary).toMatchObject(summary(4));
   });
 
+  it("keeps the captured route policy while preparing person admission", async () => {
+    const { profile, provider } = await operatorRecaps(["test/utility"]);
+    cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
+    setRuntimeConfigSnapshot(cfg);
+    await addSessionMemberInWorker(scope, {
+      identityId: profile.id,
+      addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
+    });
+    await assignSessionOwnerInWorker(scope, {
+      expectedSessionId: scope.sessionId,
+      owner: { type: "human", id: profile.id },
+      assignedBy: { type: "system", id: "gateway" },
+    });
+    await messages(2);
+    const readSource = recapSource.readActivitySummarySource;
+    vi.spyOn(recapSource, "readActivitySummarySource").mockImplementationOnce(async (request) => {
+      const source = await readSource(request);
+      cfg.gateway!.roles!.definitions.member!.modelPolicy = { allow: [] };
+      setRuntimeConfigSnapshot(cfg);
+      return source;
+    });
+    const work = new AsyncWorkScope();
+    await work.track(() => ensureRecap(target));
+    await work.drain();
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(read()?.activitySummary).toMatchObject(summary(2));
+    expect(view()).toMatchObject({ state: "current", text: completedText });
+    await messages(1, 2);
+    const next = new AsyncWorkScope();
+    await next.track(() => ensureRecap(target));
+    await next.drain();
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(read()?.activitySummary).toMatchObject(summary(2));
+  });
+
   it.each(["direct write", "terminal completion", "taken terminal completion"] as const)(
     "rejects a held recap after users.setRole removes its owner's access: %s",
     async (path) => {
       const { profile } = await operatorRecaps(["test/utility"]);
+      cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
+      await addSessionMemberInWorker(scope, {
+        identityId: profile.id,
+        addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
+      });
       cfg.gateway!.roles!.definitions.revoked = {
         agents: [],
         sessions: { others: "none" },
@@ -346,7 +399,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         path !== "direct write"
           ? service.beginCompletion({ ...target, storePath: currentStore() }, read())
           : undefined;
-      if (borrowed) {
+      if (path !== "direct write") {
         expect(borrowed).toBeDefined();
         await work.track(() => terminal(service));
       }
@@ -455,6 +508,58 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       }
     },
   );
+
+  it("stops an invited owner's recap and refuses fresh work after membership removal", async () => {
+    const { profile } = await operatorRecaps(["test/utility"]);
+    cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
+    setRuntimeConfigSnapshot(cfg);
+    const creator = await ensureCanonicalGatewayOwnerProfile("Synthetic creator");
+    await seedConversation(scope, "The irrigation checklist is complete.", {
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: creator.id },
+    });
+    await assignSessionOwnerInWorker(scope, {
+      expectedSessionId: scope.sessionId,
+      owner: { type: "human", id: profile.id },
+      assignedBy: { type: "human", id: creator.id },
+    });
+    await addSessionMemberInWorker(scope, {
+      identityId: profile.id,
+      addedBy: creator.id,
+    });
+    const { completion, start } = holdCompletion();
+    const work = new AsyncWorkScope();
+    await work.track(start);
+    const context = sessionSharingTestContext(vi.fn(), cfg);
+    context.sessionActivitySummaries = service;
+    const removed = await callSessionSharingHandler(
+      "session.members.remove",
+      { sessionKey: target.key, identityId: profile.id },
+      context,
+      createOperatorClient({ profileId: creator.id, scopes: ["operator.admin"] }),
+    );
+    expect(removed[0]?.slice(0, 2)).toEqual([
+      true,
+      { ok: true, sessionKey: target.key, identityId: profile.id, workStop: "stopped" },
+    ]);
+    completion.resolve(result("Removed owner's result must not be stored."));
+    await work.drain();
+    const afterRemoval = read()?.activitySummary;
+    await messages(1, 2);
+    await awaitPublication(
+      () => ensureRecap(target),
+      () => ["unavailable", "current"].includes(view()?.state ?? ""),
+    );
+    expect({
+      afterRemoval,
+      fresh: read()?.activitySummary,
+      calls: complete.mock.calls.length,
+    }).toEqual({
+      afterRemoval: undefined,
+      fresh: undefined,
+      calls: 1,
+    });
+  });
 
   it("denies profile-created recaps after a nonhuman assignment while service recaps complete", async () => {
     const { profile, provider } = await operatorRecaps([]);
@@ -793,6 +898,18 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   });
 
   it("refreshes new work, catches up after archiving, and makes no calls for idle metadata changes", async () => {
+    const { profile } = await operatorRecaps(["test/utility"]);
+    cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
+    setRuntimeConfigSnapshot(cfg);
+    await assignSessionOwnerInWorker(scope, {
+      expectedSessionId: scope.sessionId,
+      owner: { type: "human", id: profile.id },
+      assignedBy: { type: "system", id: "gateway" },
+    });
+    await addSessionMemberInWorker(scope, {
+      identityId: profile.id,
+      addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
+    });
     await messages(2);
     const initialWork = new AsyncWorkScope();
     await initialWork.track(() => ensureRecap(target));

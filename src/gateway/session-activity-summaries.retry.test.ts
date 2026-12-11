@@ -39,6 +39,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { sessionSharingTestContext } from "./server-methods/sessions-sharing.test-support.js";
 import {
   createSessionActivitySummaries,
   type SessionActivitySummaryService,
@@ -136,6 +137,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     createSessionActivitySummaries({
       scheduler,
       getConfig: () => cfg,
+      resolveGatewayContext: () => sessionSharingTestContext(vi.fn(), cfg),
       onChanged: changed,
     });
 
@@ -242,7 +244,13 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
         gateway: { roles: { default: "member", definitions: { member } } },
       };
       setRuntimeConfigSnapshot(cfg);
-      const target = await addSession(1);
+      const target = { agentId: "main", key: "agent:main:recap-1" };
+      await seedRecapConversation(
+        scope(target),
+        "Request 1",
+        { createdActor: { type: "human", source: "profile", id: profile.id } },
+        "message-1",
+      );
       await assignSessionOwnerInWorker(scope(target), {
         expectedSessionId: scope(target).sessionId,
         owner: {
