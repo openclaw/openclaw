@@ -116,12 +116,43 @@ Generate the efficiency report from the second suite summary with
 `qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
 A live pair counts only when both cells pass, record configured selection, and their
 billed assistant turns came from the expected runtimes. Failed or skipped cells
-appear under **Gate Failures**; their pairs receive no efficiency grade and do not
+appear under **Cache Continuity Failures**; their pairs receive no efficiency grade and do not
 enter the aggregate. If either runtime records
 no usage for a required scenario, the report names the scenario and runtime under
-**Gate Failures**. The pair does not count as a saving or enter the aggregate.
+**Cache Continuity Failures**. The pair does not count as a saving or enter the aggregate.
 A resumed Codex turn cannot supply the missing usage for a turn that yielded.
 Mock estimates remain available offline.
+
+The live command uses the report’s `pass` verdict to reject measured zero-read
+cache loss after proven warmth in the same session, provider/model, and known
+compaction segment. A positive cache write on the miss does not hide the loss.
+Only committed transcript compaction entries or completed native compaction
+activities start a new segment. Replacing a retained provider checkpoint does
+not establish a boundary. Failed, incomplete, or unknown checkpoints cannot
+reset warmth. Missing selected transcripts, unknown model identity, unmeasured
+post-warm turns, and incoherent accounting fail the live verdict. Explicit malformed
+counters fail evidence checks before normalization; absent optional counters keep
+their existing fallbacks.
+
+A native Codex turn can bill responses from both sides of compaction in one
+assistant row. Its full bill remains, but that turn cannot establish warmth in
+the new segment. QA matches the completed activity’s native turn ID to the
+assistant’s existing mirror metadata; missing identity fails evidence checks.
+Later identified turns can establish warmth and expose a subsequent zero-read loss.
+
+Warm compaction summaries are billed auxiliary calls. Their usage remains with
+the session accounting owner, not ordinary assistant history or the conversational
+warm-cache baseline. QA does not record or reconstruct provider wire histories.
+Focused transport tests protect request prefixes, affinity, and replay behavior;
+this transcript gate does not certify those properties or detect partial cache
+loss within a billed turn.
+
+The report’s `costDiagnosticPass` retains the unchanged processed-token
+calculation and 15% cross-session cost comparison. Partial cache-read decreases,
+including intentional upstream Codex reasoning retention, do not fail the
+zero-read gate. No whole-scenario exception hides complete losses or missing
+evidence. For non-live reports, `pass` retains cost semantics. Mock cache-loss
+controls are synthetic and do not replace live proof.
 
 ## Provider mock lanes
 
