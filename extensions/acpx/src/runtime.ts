@@ -570,19 +570,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     });
   }
 
-  // Any separate observer/admission can adopt a just-created native delegate.
-  private readonly provisional = new WeakMap<AcpxGeneration, object>();
-
   private async runInGeneration<T>(
     target: BridgeSession & { acpxRecordId?: string; bridgeSession?: BridgeSession | null },
     scope: { generation: AcpxGeneration; closeRecord?: AcpLoadedSessionRecord },
     run: () => Promise<T>,
   ): Promise<T> {
-    if (this.provisional.get(scope.generation) !== target) {
-      this.provisional.delete(scope.generation);
-    }
     const recordId = target.acpxRecordId ?? scope.generation.resource;
-    const release = this.generationRegistry.retainGenerationOperation(scope.generation, recordId);
+    const release = this.generationRegistry.retainGenerationOperation(
+      scope.generation,
+      recordId,
+      target,
+    );
     const idle = this.idleWorkers.get(recordId);
     this.cancelIdleReap(recordId);
     const reaping = this.reapingWorkers.get(recordId);
@@ -1031,7 +1029,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           generation.pendingAdmissions === 1,
         );
         if (isolate) {
-          this.provisional.set(generation, target);
+          generation.provisionalOwner = target;
         }
         const resolved = await this.ensureSessionUnlocked(target, generation, isolate);
         const record = generation.records.get(resolved.acpxRecordId ?? resource);
@@ -1052,13 +1050,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           });
         }
         this.generationRegistry.assertCurrentGeneration(generation);
-        if (onPreflightRelease && this.provisional.get(generation) === target) {
-          this.provisional.set(generation, handle);
+        if (onPreflightRelease && generation.provisionalOwner === target) {
+          generation.provisionalOwner = handle;
           onPreflightRelease(async () => {
-            if (this.provisional.get(generation) !== handle) {
+            if (generation.provisionalOwner !== handle) {
               return;
             }
-            this.provisional.delete(generation);
+            generation.provisionalOwner = undefined;
             const id = handle.acpxRecordId ?? resource;
             await this.generationRegistry.abandonPreflight(generation);
             if (generation.retired && this.idleWorkers.get(id)?.generation === generation) {
@@ -1203,7 +1201,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       });
     const turnPromise = this.runWithOperationSnapshot(input.handle, (snapshot) => {
       const { command, generation } = snapshot;
-      this.provisional.delete(generation);
       const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
       const scope = { generation, onRecordSaved: followTurnBackendSession(input, snapshot) };
       return this.sessionScope.run(resolveBridgeSession(input.handle), () =>
@@ -1426,7 +1423,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     // Reset detaches the old lane immediately. Admitted operations retain its
     // cleanup custody until they settle; the successor owns an independent lane.
     const resource = assertAcpxSessionOwnerLocator(input, this.legacyBareSessionKeys);
-    this.generationRegistry.prepareFresh(resource);
+    this.generationRegistry.prepareFresh(resource, input.persistedHandle?.backendSessionId);
     // The validated reset retires this startup record before metadata is cleared.
     this.legacyBareSessionKeys.delete(resource);
   }
@@ -1452,7 +1449,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           (intent === "prepare-fresh" || input.discardPersistentState) &&
           decodeAcpxRuntimeHandleState(input.handle.runtimeSessionName)?.mode !== "oneshot"
         ) {
-          this.generationRegistry.retireGeneration(generation);
+          this.generationRegistry.retireGeneration(generation, snapshot.record?.acpSessionId);
           this.legacyBareSessionKeys.delete(generation.resource);
         }
         // Freeze physical cleanup ownership before close can yield or mutate its

@@ -23,7 +23,7 @@ export type AcpLoadedSessionRecord =
   | undefined;
 export type ResetAwareSessionStore = Omit<AcpSessionStore, "load"> & {
   load: (sessionKey: string) => Promise<AcpLoadedSessionRecord>;
-  markFresh: (sessionKey: string) => void;
+  markFresh: (sessionKey: string, invalidatedAcpSessionId?: string) => void;
   isFresh: (sessionKey: string) => boolean;
   loadForClose: (sessionKey: string) => Promise<AcpLoadedSessionRecord>;
 };
@@ -68,6 +68,7 @@ export type AcpxGeneration = {
   awaitPriorWrites: boolean;
   records: Map<string, NonNullable<AcpLoadedSessionRecord>>;
   closeCompleted: boolean;
+  provisionalOwner?: object;
   delegate?: BaseAcpxRuntime;
   nativeTools?: boolean;
 };
@@ -129,6 +130,9 @@ export function selectCurrentSessionLease(params: {
   return selected;
 }
 
+const MAX_RESET_MARKS = 1024;
+const RESET_MARK_TTL_MS = 60 * 60_000;
+
 export function createResetAwareSessionStore(
   baseStore: AcpSessionStore,
   params?: {
@@ -138,7 +142,18 @@ export function createResetAwareSessionStore(
     wrapperRoot?: string;
   },
 ): ResetAwareSessionStore {
-  const freshSessionKeys = new Map<string, { markedAtMs: number }>();
+  const freshSessionKeys = new Map<
+    string,
+    { markedAtMs: number; invalidatedAcpSessionId?: string }
+  >();
+  function freshMark(key: string) {
+    const mark = freshSessionKeys.get(key);
+    if (mark && Date.now() - mark.markedAtMs > RESET_MARK_TTL_MS) {
+      freshSessionKeys.delete(key);
+      return undefined;
+    }
+    return mark;
+  }
   const stateQueue = new KeyedAsyncQueue();
   const pendingWrites = new Map<string, Set<Promise<void>>>();
 
@@ -154,15 +169,15 @@ export function createResetAwareSessionStore(
       const normalized = sessionId.trim();
       const resource = scope?.generation.resource ?? normalized;
       const pending = pendingWrites.get(normalized);
-      if (pending && (scope?.generation.awaitPriorWrites || freshSessionKeys.has(resource))) {
+      if (pending && (scope?.generation.awaitPriorWrites || freshMark(resource))) {
         await Promise.allSettled(pending);
       }
       if (scope?.generation.retired) {
         return undefined;
       }
-      const freshSince = freshSessionKeys.get(normalized);
+      const freshSince = freshMark(normalized);
       const record = await baseStore.load(sessionId);
-      const currentMark = freshSessionKeys.get(normalized);
+      const currentMark = freshMark(normalized);
       if (scope?.generation.retired || (currentMark && currentMark !== freshSince)) {
         return undefined;
       }
@@ -173,7 +188,16 @@ export function createResetAwareSessionStore(
           record.acpx?.reset_on_next_ensure === true ||
           record.acpxRecordId !== normalized ||
           (record.name !== undefined && record.name !== normalized) ||
-          !(Date.parse(record.createdAt) > freshSince.markedAtMs)
+          !record.acpSessionId ||
+          record.acpSessionId === freshSince.invalidatedAcpSessionId
+        ) {
+          return undefined;
+        }
+        const createdAtMs = Date.parse(record.createdAt);
+        if (
+          !(freshSince.invalidatedAcpSessionId
+            ? createdAtMs >= freshSince.markedAtMs
+            : createdAtMs > freshSince.markedAtMs)
         ) {
           return undefined;
         }
@@ -212,7 +236,7 @@ export function createResetAwareSessionStore(
       // to the same physical record conflict, including terminal reset markers.
       const resource = record.acpxRecordId;
       const sessionName = record.name;
-      const freshSince = sessionName && freshSessionKeys.get(sessionName);
+      const freshSince = sessionName && freshMark(sessionName);
       const retiredCloseRecord =
         scope?.generation.retired && record.closed && record.acpx?.reset_on_next_ensure === true
           ? scope.closeRecord
@@ -329,11 +353,22 @@ export function createResetAwareSessionStore(
     },
     // Snapshot cleanup without joining a blocked writer or consulting fresh-name markers.
     loadForClose: (sessionKey) => baseStore.load(sessionKey),
-    isFresh: (sessionKey) => freshSessionKeys.has(sessionKey),
-    markFresh(sessionKey: string): void {
+    isFresh: (sessionKey) => Boolean(freshMark(sessionKey.trim())),
+    markFresh(sessionKey, invalidatedAcpSessionId) {
       const normalized = sessionKey.trim();
-      if (normalized) {
-        freshSessionKeys.set(normalized, { markedAtMs: Date.now() });
+      if (!normalized) {
+        return;
+      }
+      const markedAtMs = Date.now();
+      freshSessionKeys.delete(normalized);
+      freshSessionKeys.set(normalized, { markedAtMs, invalidatedAcpSessionId });
+      for (const [key, mark] of freshSessionKeys) {
+        if (
+          freshSessionKeys.size > MAX_RESET_MARKS ||
+          markedAtMs - mark.markedAtMs > RESET_MARK_TTL_MS
+        ) {
+          freshSessionKeys.delete(key);
+        }
       }
     },
   };

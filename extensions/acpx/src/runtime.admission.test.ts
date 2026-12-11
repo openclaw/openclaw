@@ -173,30 +173,57 @@ it("follows this turn's recovered backend ID before prompt delivery and through 
 }, 25000);
 
 it.each([
-  ["older", -1, false, false],
-  ["same millisecond", 0, false, false],
-  ["closed", 1, true, false],
-  ["reset pending", 1, false, true],
-  ["invalid date", Number.NaN, false, false],
+  ["older", -1, false, false, "previous", false],
+  ["same millisecond, invalidated ID", 0, false, false, "disk", false],
+  ["same millisecond, unknown prior ID", 0, false, false, undefined, false],
+  ["same millisecond, successor ID", 0, false, false, "previous", true],
+  ["later, unknown prior ID", 1, false, false, undefined, true],
+  ["closed", 1, true, false, "previous", false],
+  ["reset pending", 1, false, true, "previous", false],
+  ["invalid date", Number.NaN, false, false, "previous", false],
 ] as const)(
-  "keeps a %s disk record behind the reset mark",
-  async (_label, offset, closed, reset) => {
+  "reset mark visibility: %s",
+  async (_label, offset, closed, reset, invalidated, visible) => {
     const { baseStore } = makeManagedRuntime();
     const record = await baseStore.load();
     const store = createResetAwareSessionStore(baseStore);
     const now = Date.parse(record.createdAt);
     vi.spyOn(Date, "now").mockReturnValue(now);
-    store.markFresh(record.acpxRecordId);
+    store.markFresh(record.acpxRecordId, invalidated);
     await baseStore.save({
       ...record,
+      acpSessionId: "disk",
       createdAt: Number.isFinite(offset) ? new Date(now + offset).toISOString() : "invalid",
       closed,
       acpx: { ...record.acpx, reset_on_next_ensure: reset },
     });
-    expect(await store.load(record.acpxRecordId)).toBeUndefined();
-    expect(store.isFresh(record.acpxRecordId)).toBe(true);
+    expect((await store.load(record.acpxRecordId))?.acpSessionId).toBe(
+      visible ? "disk" : undefined,
+    );
+    expect(store.isFresh(record.acpxRecordId)).toBe(!visible);
   },
 );
+
+it("bounds reset marks and keeps refreshed marks until they expire", async () => {
+  const { baseStore } = makeManagedRuntime();
+  const store = createResetAwareSessionStore(baseStore);
+  const record = await baseStore.load();
+  const key = record.acpxRecordId;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.createdAt));
+  store.markFresh(key);
+  for (let i = 1; i < 1024; ++i) {
+    store.markFresh(String(i));
+  }
+  store.markFresh(key);
+  store.markFresh("new");
+  expect(store.isFresh("1")).toBe(false);
+  expect(store.isFresh(key)).toBe(true);
+  clock.mockReturnValue(Date.parse(record.createdAt) + 3_600_001);
+  store.markFresh("recent");
+  expect(store.isFresh(key)).toBe(false);
+  expect((await store.load(key))?.acpSessionId).toBe(record.acpSessionId);
+  expect(store.isFresh("recent")).toBe(true);
+});
 
 it.each(["load", "save"] as const)(
   "does not clear a concurrent same-millisecond reset during %s",
@@ -238,11 +265,20 @@ it("reuses a sibling runtime's post-reset persistent record instead of creating 
     expect((await second.ensureSession(admissionInput)).backendSessionId).toBe(
       original.backendSessionId,
     );
-    await Promise.all([
-      first.prepareFreshSession(admissionTarget),
-      second.prepareFreshSession(admissionTarget),
-    ]);
-    const successor = await first.ensureSession(admissionInput);
+    const instant = new Date();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let successor: RuntimeHandle;
+    try {
+      vi.setSystemTime(instant);
+      await Promise.all([
+        first.prepareFreshSession(admissionTarget),
+        second.prepareFreshSession(admissionTarget),
+      ]);
+      successor = await first.ensureSession(admissionInput);
+      expect((await store.load(successor.acpxRecordId!))?.createdAt).toBe(instant.toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
     expect(successor.backendSessionId).not.toBe(original.backendSessionId);
     expect((await promptJson(first, successor, "after reset")).history).toEqual(["after reset"]);
     const recovered = await second.ensureSession(admissionInput);

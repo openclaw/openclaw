@@ -394,7 +394,10 @@ export async function runAcpHarnessAttempt(params: {
         ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
         : undefined;
     assertActive();
-    const prepared = await retryStaleHandle(prepareSession, contained);
+    const prepared = await retryStaleHandle(prepareSession, contained, async () => {
+      mcpServers = undefined;
+      await closeLoopback();
+    });
     const lastRequestId = lastRecordedRequestId(prepared.status.lastRequestId);
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(

@@ -40,12 +40,12 @@ export class AcpxGenerationRegistry {
     return captured?.owner === this.generationOwner ? captured : this.currentGeneration(resource);
   }
 
-  prepareFresh(resource: string): void {
+  prepareFresh(resource: string, invalidatedAcpSessionId?: string): void {
     const generation = this.generations.get(resource);
     if (generation) {
-      this.retireGeneration(generation);
+      this.retireGeneration(generation, invalidatedAcpSessionId);
     } else {
-      this.sessionStore.markFresh(resource);
+      this.sessionStore.markFresh(resource, invalidatedAcpSessionId);
     }
   }
 
@@ -119,11 +119,14 @@ export class AcpxGenerationRegistry {
     }
   }
 
-  retireGeneration(generation: AcpxGeneration): void {
+  retireGeneration(generation: AcpxGeneration, invalidatedAcpSessionId?: string): void {
     generation.retired = true;
     if (this.generations.get(generation.resource) === generation) {
       this.generations.delete(generation.resource);
-      this.sessionStore.markFresh(generation.resource);
+      this.sessionStore.markFresh(
+        generation.resource,
+        generation.records.get(generation.resource)?.acpSessionId ?? invalidatedAcpSessionId,
+      );
     }
     this.releaseRetiredDelegate(generation);
   }
@@ -170,7 +173,14 @@ export class AcpxGenerationRegistry {
     );
   }
 
-  retainGenerationOperation(generation: AcpxGeneration, recordId: string): () => void {
+  retainGenerationOperation(
+    generation: AcpxGeneration,
+    recordId: string,
+    target?: object,
+  ): () => void {
+    if (generation.provisionalOwner !== target) {
+      generation.provisionalOwner = undefined;
+    }
     generation.activeOperations += 1;
     generation.activeRecordOperations.set(
       recordId,

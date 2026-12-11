@@ -251,6 +251,86 @@ it.each([false, true])(
   25000,
 );
 
+it("releases the actual attached admission when aborted before configuration", async () => {
+  const live = new Set<string>();
+  let launches = 0;
+  await withProcessRuntime(
+    "acpx-abort-reattachment",
+    async ({ runtime, directory }) => {
+      const abort = new AbortController();
+      const ensure = runtime.ensureSession.bind(runtime);
+      const released: number[] = [];
+      let admissions = 0;
+      vi.spyOn(runtime, "ensureSession").mockImplementation(async (input) => {
+        const admission = ++admissions;
+        const handle = await ensure({
+          ...input,
+          onPreflightRelease: (release) =>
+            input.onPreflightRelease?.(async () => {
+              released.push(admission);
+              await release();
+            }),
+        });
+        if (admission === 2) {
+          abort.abort();
+        }
+        return handle;
+      });
+      const result = await runAttempt(
+        withTools(makeInput({ abortSignal: abort.signal })),
+        runtime,
+        [process.execPath, ownerAgentScript, directory, "--http-mcp"],
+      );
+      expect(result.terminal.kind).toBe("aborted");
+      expect(admissions).toBe(2);
+      expect(released).toEqual([2]);
+      expect(toolsMock.close).toHaveBeenCalledTimes(1);
+      expect(launches).toBeGreaterThan(0);
+      expect(live.size).toBe(0);
+    },
+    {
+      processLifecycle: {
+        onSpawned: ({ launchId }) => {
+          launches++;
+          live.add(launchId);
+        },
+        onExit: ({ launchId }) => {
+          live.delete(launchId);
+        },
+      },
+    },
+  );
+}, 25000);
+
+it.each([true, false])(
+  "re-probes speculative native tools before retry (supported=%s)",
+  async (supported) => {
+    const runtime = toolsRuntime();
+    runtime.advertisesHttpMcp.mockResolvedValueOnce(true).mockResolvedValue(supported);
+    runtime.getStatus.mockRejectedValueOnce(
+      new AcpRuntimeError("ACP_TURN_FAILED", "stale", { detailCode: ACPX_STALE_HANDLE }),
+    );
+    const first = loopback("first");
+    const close = vi.fn(async () => undefined);
+    toolsMock.open
+      .mockResolvedValueOnce({ ...first, close })
+      .mockResolvedValueOnce(loopback("second"));
+    streamMock.consume.mockImplementationOnce(async () => {
+      expect(close).toHaveBeenCalledTimes(1);
+      return { terminalStatus: "completed" };
+    });
+    const result = await runToolsTurn(makeInput(), runtime);
+    expect(result.terminal.kind).toBe("ok");
+    const calls = vi.mocked(runtime.ensureSession).mock.calls;
+    expect(calls).toHaveLength(supported ? 4 : 3);
+    expect(calls[2]?.[0]).toMatchObject({
+      bridgeSession: expect.not.objectContaining({ mcpServers: expect.anything() }),
+    });
+    expect(toolsMock.open).toHaveBeenCalledTimes(supported ? 2 : 1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+  },
+);
 it.each([
   ["healthy", 1, 1, 0, "ok", true],
   ["stale setup and submit", 2, 1, 0, "failed", true],
