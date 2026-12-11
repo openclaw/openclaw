@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import type { ProviderResolveModelRoutesContext } from "../plugin-sdk/provider-model-types.js";
-import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveProviderModelRoutes } from "../plugins/provider-model-routes.js";
 import { estimateUsageCost } from "../utils/usage-format.js";
 import {
@@ -384,92 +383,6 @@ describe("applyModelDefaults catalog seeding", () => {
     expect(resolveModelRoutes.mock.calls[0]?.[0]).toMatchObject({
       requestTransportOverrides: "none",
     });
-  });
-
-  it("seeds catalog compat on declared alternateBaseUrls but not on custom endpoints", () => {
-    const regionalRegistry = {
-      plugins: [
-        createPluginManifestRecordFixture({
-          id: "moonshot",
-          providers: ["moonshot"],
-          modelCatalog: {
-            providers: {
-              moonshot: {
-                baseUrl: "https://api.moonshot.ai/v1",
-                alternateBaseUrls: ["https://api.moonshot.cn/v1"],
-                api: "openai-completions",
-                models: [
-                  {
-                    id: "kimi-k3",
-                    compat: {
-                      codeMode: "preferred",
-                      defaultThinkingLevel: "max",
-                    },
-                  },
-                  {
-                    id: "kimi-anthropic",
-                    api: "anthropic-messages",
-                    compat: {
-                      codeMode: "preferred",
-                    },
-                  },
-                ],
-              },
-            },
-          },
-        }),
-      ],
-    };
-    const cnModel = materializedModel(
-      {
-        models: {
-          providers: {
-            moonshot: {
-              baseUrl: "https://api.moonshot.cn/v1",
-              api: "openai-completions",
-              models: [modelDefinition("kimi-k3")],
-            },
-          },
-        },
-      },
-      regionalRegistry,
-      "moonshot",
-    );
-    expect(cnModel.compat).toEqual({ codeMode: "preferred", defaultThinkingLevel: "max" });
-
-    const proxyModel = materializedModel(
-      {
-        models: {
-          providers: {
-            moonshot: {
-              baseUrl: "https://proxy.example.test/v1",
-              api: "openai-completions",
-              models: [modelDefinition("kimi-k3")],
-            },
-          },
-        },
-      },
-      regionalRegistry,
-      "moonshot",
-    );
-    expect(proxyModel.compat).toBeUndefined();
-
-    const apiOverrideModel = materializedModel(
-      {
-        models: {
-          providers: {
-            moonshot: {
-              baseUrl: "https://api.moonshot.cn/v1",
-              api: "anthropic-messages",
-              models: [modelDefinition("kimi-anthropic")],
-            },
-          },
-        },
-      },
-      regionalRegistry,
-      "moonshot",
-    );
-    expect(apiOverrideModel.compat).toBeUndefined();
   });
 
   const catalogFlatCost = { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 };

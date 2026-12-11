@@ -72,44 +72,6 @@ describe("models-config merge", () => {
     }
   });
 
-  it("fills missing catalog compat on alternate baseUrls while preserving authored overrides", () => {
-    const regionalUrl = "https://regional.example/v1";
-    const catalog = provider({ models: [model({ family: "meta", compat: catalogCompat })] });
-    const mergedRegionalInherited = merge.mergeProviderModels(
-      catalog,
-      provider({ baseUrl: regionalUrl, models: [model()] }),
-      { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
-    );
-    expect([
-      mergedRegionalInherited.models[0]?.family,
-      mergedRegionalInherited.models[0]?.compat,
-    ]).toEqual(["meta", catalogCompat]);
-    const mergedRegionalOverride = merge.mergeProviderModels(
-      catalog,
-      provider({
-        baseUrl: regionalUrl,
-        models: [model({ compat: { supportsTools: false } })],
-      }),
-      { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
-    );
-    expect([
-      mergedRegionalOverride.models[0]?.family,
-      mergedRegionalOverride.models[0]?.compat,
-    ]).toEqual(["meta", { supportsTools: false, supportsTemperature: false }]);
-    const mergedCustom = merge.mergeProviderModels(
-      catalog,
-      provider({
-        baseUrl: "https://proxy.example/v1",
-        models: [model({ compat: configuredCompat })],
-      }),
-      { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
-    );
-    expect([mergedCustom.models[0]?.family, mergedCustom.models[0]?.compat]).toEqual([
-      undefined,
-      configuredCompat,
-    ]);
-  });
-
   it("normalizes providers, retaining valid secrets and dropping invalid stale catalogs", () => {
     const merged = mergeSecrets(merge.mergeProviders({ explicit: { openai: provider() } }), {
       invalid: provider({ baseUrl: undefined }),

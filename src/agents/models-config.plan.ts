@@ -280,7 +280,6 @@ async function resolveProvidersForModelsJson(params: {
     implicit: implicitProviders,
     explicit: explicitProviders,
     sourceModelFields,
-    providerCatalogBaseUrls: context.pluginMetadataSnapshot?.owners.providerCatalogBaseUrls,
   });
 }
 

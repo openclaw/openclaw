@@ -5,7 +5,7 @@ import {
   type ThinkingCatalogPolicyCarrier,
 } from "../plugins/provider-thinking-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
+import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
 function mergeCatalogFields<T extends object>(
@@ -23,15 +23,7 @@ function catalogRouteChanges(base: ModelCatalogEntry, overlay: ModelCatalogEntry
     (overlay.api !== undefined && base.api !== undefined && overlay.api !== base.api) ||
     (overlay.baseUrl !== undefined &&
       base.baseUrl !== undefined &&
-      !modelTransportRoutesMatch(
-        {
-          api: base.api ?? overlay.api,
-          baseUrl: base.baseUrl,
-          primaryBaseUrl: base.primaryBaseUrl,
-          alternateBaseUrls: base.alternateBaseUrls,
-        },
-        { api: overlay.api ?? base.api, baseUrl: overlay.baseUrl },
-      ))
+      normalizeCatalogRouteBaseUrl(overlay.baseUrl) !== normalizeCatalogRouteBaseUrl(base.baseUrl))
   );
 }
 
@@ -39,8 +31,6 @@ function clearRouteBoundCatalogMetadata(
   entry: ModelCatalogEntry & ThinkingCatalogPolicyCarrier,
 ): ModelCatalogEntry {
   const {
-    primaryBaseUrl: _primaryBaseUrl,
-    alternateBaseUrls: _alternateBaseUrls,
     contextWindow: _contextWindow,
     contextWindowSource: _contextWindowSource,
     contextCapacitySource: _contextCapacitySource,
@@ -147,16 +137,6 @@ export function overlayCatalogMetadata(
     ...(routeChanged ? { name: overlay.name } : {}),
     ...(applyRoute && overlay.api !== undefined ? { api: overlay.api } : {}),
     ...(applyRoute && overlay.baseUrl !== undefined ? { baseUrl: overlay.baseUrl } : {}),
-    ...(applyRoute &&
-    overlay.baseUrl !== undefined &&
-    !clearBaseCapabilities &&
-    (base.primaryBaseUrl || base.baseUrl) &&
-    base.alternateBaseUrls?.length
-      ? {
-          primaryBaseUrl: base.primaryBaseUrl ?? base.baseUrl,
-          alternateBaseUrls: [...base.alternateBaseUrls],
-        }
-      : {}),
     ...(overlay.contextWindow !== undefined ? { contextWindow: overlay.contextWindow } : {}),
     ...(overlay.contextWindow !== undefined
       ? { contextWindowSource: overlay.contextWindowSource }

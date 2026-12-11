@@ -321,7 +321,6 @@ export async function assembleModelCatalogBundle(options: {
         // Routed per-vendor utility defaults are resolved only from installed manifests.
         const {
           authScope: _authScope,
-          alternateBaseUrls: _alternateBaseUrls,
           recommendedModels: _retired,
           family: _family,
           defaultUtilityModels: _routedUtilityDefaults,
@@ -764,7 +763,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
         continue;
       }
       const {
-        alternateBaseUrls: _alternateBaseUrls,
         family: _family,
         defaultUtilityModels: _routedUtilityDefaults,
         ...hostedProvider

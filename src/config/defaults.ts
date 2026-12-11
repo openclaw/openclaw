@@ -166,9 +166,7 @@ type CatalogSeedModel = Pick<
   | "maxTokens"
   | "thinkingLevelMap"
   | "compat"
-> & {
-  alternateBaseUrls?: readonly string[];
-};
+>;
 
 /**
  * Indexes plugin manifest catalog rows so configured model entries can inherit
@@ -209,11 +207,6 @@ function buildManifestCatalogModelLookup(
                 ...metadata,
                 api: model.api ?? provider.api,
                 baseUrl: model.baseUrl ?? provider.baseUrl,
-                ...(model.baseUrl === undefined &&
-                (model.api === undefined || model.api === provider.api) &&
-                provider.alternateBaseUrls?.length
-                  ? { alternateBaseUrls: provider.alternateBaseUrls }
-                  : {}),
               });
             }
           }

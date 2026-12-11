@@ -397,21 +397,17 @@ export class ModelRegistry {
       // Plugin catalog failures can return salvaged models; root failures return empty.
     }
 
-    const providerCatalogBaseUrls = this.pluginMetadataSnapshot?.owners.providerCatalogBaseUrls;
     const providers = mergeProviderSources(
-      [
-        replace
-          ? {}
-          : Object.fromEntries(
-              Object.entries(this.staticProviderConfigs ?? {}).map(([provider, config]) => [
-                provider,
-                captureProviderSource(config, "static"),
-              ]),
-            ),
-        capturedPluginResult.providers,
-        customResult.providers,
-      ],
-      providerCatalogBaseUrls,
+      replace
+        ? {}
+        : Object.fromEntries(
+            Object.entries(this.staticProviderConfigs ?? {}).map(([provider, config]) => [
+              provider,
+              captureProviderSource(config, "static"),
+            ]),
+          ),
+      capturedPluginResult.providers,
+      customResult.providers,
     );
     const sourceFields = buildSourceModelFields(
       materializeConfiguredProviderCatalogModels(
@@ -445,7 +441,6 @@ export class ModelRegistry {
             providerId,
             modelIdMatching: "exact",
             sourceModelFields: sourceFields,
-            catalogBaseUrls: providerCatalogBaseUrls?.get(providerId),
           })
         : current;
       this.providerRequestConfigs.delete(providerId);
@@ -485,10 +480,7 @@ export class ModelRegistry {
           requireGeneratedCatalog: true,
         },
       );
-      providers = mergeProviderSources(
-        [providers, result.providers],
-        this.pluginMetadataSnapshot?.owners.providerCatalogBaseUrls,
-      );
+      providers = mergeProviderSources(providers, result.providers);
       if (result.error) {
         errors.push(result.error);
       }
@@ -602,10 +594,7 @@ export class ModelRegistry {
           );
         }
         const pluginResult = this.loadCapturedPluginCatalogs(pluginCatalogs);
-        sourceProviders = mergeProviderSources(
-          [pluginResult.providers, sourceProviders],
-          this.pluginMetadataSnapshot?.owners.providerCatalogBaseUrls,
-        );
+        sourceProviders = mergeProviderSources(pluginResult.providers, sourceProviders);
         if (pluginResult.error) {
           pluginCatalogErrors.push(
             `${pluginResult.error}\nRun openclaw doctor --fix to repair persisted generated provider catalogs.`,

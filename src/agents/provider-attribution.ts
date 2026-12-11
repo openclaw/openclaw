@@ -9,17 +9,14 @@ import type {
 } from "../plugins/manifest.js";
 import {
   isPluginProviderEndpointClass,
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
 } from "../plugins/plugin-metadata-provider-facts.js";
 import {
   getCurrentPluginMetadataSnapshotRequiredRuntime as getCurrentPluginMetadataSnapshot,
   loadPluginMetadataSnapshotRuntime as loadPluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot-required.js";
-import type {
-  PluginMetadataSnapshotOwnerMaps,
-  PluginProviderCatalogRouteBaseUrls,
-} from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
+import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 import { asBoolean } from "../utils/boolean.js";
 import type { RuntimeVersionEnv } from "../version.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
@@ -170,37 +167,19 @@ type ProviderMetadataOwners = {
   providerRequests: ReadonlyMap<string, PluginManifestProviderRequestProvider>;
 };
 
-function resolveCurrentMetadataOwners(
+function resolveProviderMetadataOwners(
   prepared?: PluginMetadataSnapshotOwnerMaps,
-): PluginMetadataSnapshotOwnerMaps {
-  return (
+): ProviderMetadataOwners {
+  const owners =
     prepared ??
     getCurrentPluginMetadataSnapshot({
       allowWorkspaceScopedSnapshot: true,
     })?.owners ??
-    loadPluginMetadataSnapshot({ config: {} }).owners
-  );
-}
-
-function resolveProviderMetadataOwners(
-  prepared?: PluginMetadataSnapshotOwnerMaps,
-): ProviderMetadataOwners {
-  const owners = resolveCurrentMetadataOwners(prepared);
+    loadPluginMetadataSnapshot({ config: {} }).owners;
   return {
     providerEndpoints: owners.providerEndpoints ?? [],
     providerRequests: owners.providerRequests ?? new Map(),
   };
-}
-
-/** Resolves provider-declared native catalog base URLs from the same metadata owner snapshot as endpoint classification. */
-export function resolveProviderCatalogBaseUrls(
-  provider: string,
-  prepared?: PluginMetadataSnapshotOwnerMaps,
-): PluginProviderCatalogRouteBaseUrls | undefined {
-  const normalized = normalizeProviderId(provider);
-  return normalized
-    ? resolveCurrentMetadataOwners(prepared).providerCatalogBaseUrls?.get(normalized)
-    : undefined;
 }
 
 function resolveManifestProviderRequest(

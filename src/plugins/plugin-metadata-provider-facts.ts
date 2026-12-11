@@ -12,7 +12,6 @@ import type { PluginManifestProviderEndpoint } from "./manifest.js";
 import type {
   PluginProviderAuthAliasCandidate,
   PluginProviderAuthContribution,
-  PluginProviderCatalogRouteBaseUrls,
 } from "./plugin-metadata-snapshot.types.js";
 import { collectPluginProviderRequestOwners } from "./plugin-provider-request-policy.js";
 import { PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
@@ -38,30 +37,6 @@ export function normalizePluginProviderBaseUrl(value: string): string | undefine
   url.hash = "";
   url.search = "";
   return normalizeOptionalLowercaseString(url.toString().replace(/\/+$/, ""));
-}
-
-function hostMatchesSuffix(host: string, suffix: string): boolean {
-  if (!suffix) {
-    return false;
-  }
-  return suffix.startsWith(".") || suffix.startsWith("-")
-    ? host.endsWith(suffix)
-    : host === suffix || host.endsWith(`.${suffix}`);
-}
-
-/** Matches endpoint facts normalized by their metadata or catalog preparation owner. */
-export function matchesPluginProviderEndpoint(
-  endpoint: PluginManifestProviderEndpoint,
-  params: {
-    host: string;
-    normalizedBaseUrl?: string;
-  },
-): boolean {
-  return (
-    (endpoint.hosts ?? []).includes(params.host) ||
-    (endpoint.hostSuffixes ?? []).some((suffix) => hostMatchesSuffix(params.host, suffix)) ||
-    Boolean(params.normalizedBaseUrl && endpoint.baseUrls?.includes(params.normalizedBaseUrl))
-  );
 }
 
 export function prepareProviderEndpoints(
@@ -167,7 +142,6 @@ export function buildPluginMetadataProviderFacts(
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
   const providerNames = new Map<string, string>();
-  const providerCatalogBaseUrls = new Map<string, PluginProviderCatalogRouteBaseUrls>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
@@ -186,38 +160,6 @@ export function buildPluginMetadataProviderFacts(
       const provider = normalizeProviderId(rawProvider);
       if (declared.has(provider) && !providerNames.has(provider)) {
         providerNames.set(provider, name);
-      }
-    }
-    const catalogProviders = plugin.modelCatalog?.providers;
-    if (catalogProviders) {
-      for (const [rawProvider, catalogProvider] of Object.entries(catalogProviders)) {
-        const provider = normalizeProviderId(rawProvider);
-        if (
-          provider &&
-          catalogProvider.baseUrl &&
-          catalogProvider.alternateBaseUrls?.length &&
-          !providerCatalogBaseUrls.has(provider)
-        ) {
-          providerCatalogBaseUrls.set(provider, {
-            ...(catalogProvider.api ? { api: catalogProvider.api } : {}),
-            baseUrls: [catalogProvider.baseUrl, ...catalogProvider.alternateBaseUrls],
-          });
-        }
-      }
-      for (const [rawAlias, aliasTarget] of Object.entries(plugin.modelCatalog?.aliases ?? {})) {
-        const alias = normalizeProviderId(rawAlias);
-        const target = normalizeProviderId(aliasTarget.provider);
-        const targetProvider = catalogProviders[target];
-        const targetBaseUrls = providerCatalogBaseUrls.get(target);
-        if (
-          alias &&
-          targetBaseUrls &&
-          !aliasTarget.baseUrl &&
-          (!aliasTarget.api || aliasTarget.api === targetProvider?.api) &&
-          !providerCatalogBaseUrls.has(alias)
-        ) {
-          providerCatalogBaseUrls.set(alias, targetBaseUrls);
-        }
       }
     }
     if (enabledPluginIds?.has(plugin.id)) {
@@ -257,7 +199,6 @@ export function buildPluginMetadataProviderFacts(
     providerRequests,
     providerAuthContributions,
     providerNames,
-    providerCatalogBaseUrls,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

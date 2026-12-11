@@ -42,7 +42,6 @@
     "providers": {
       "stepfun": {
         "baseUrl": "https://api.stepfun.ai/v1",
-        "alternateBaseUrls": ["https://api.stepfun.com/v1"],
         "api": "openai-completions",
         "family": "stepfun",
         "models": [
@@ -104,7 +103,6 @@
       },
       "stepfun-plan": {
         "baseUrl": "https://api.stepfun.ai/step_plan/v1",
-        "alternateBaseUrls": ["https://api.stepfun.com/step_plan/v1"],
         "api": "openai-completions",
         "family": "stepfun",
         "models": [

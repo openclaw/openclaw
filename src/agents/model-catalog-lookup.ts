@@ -31,8 +31,6 @@ type ModelRunCapabilityEntry = {
   id: string;
   api?: string;
   baseUrl?: string;
-  primaryBaseUrl?: string;
-  alternateBaseUrls?: readonly string[];
   input?: readonly ModelInputType[];
   compat?: unknown;
 };
@@ -42,12 +40,7 @@ export type PreparedModelThinkingCapability = Readonly<{
   modelId: string;
   agentRuntime: string;
   /** Present only when the capability came from a physical provider route. */
-  route?: Readonly<{
-    api: string;
-    baseUrl: string;
-    primaryBaseUrl?: string;
-    alternateBaseUrls?: readonly string[];
-  }>;
+  route?: Readonly<{ api: string; baseUrl: string }>;
   compat: ModelThinkingCompat;
 }>;
 
@@ -72,7 +65,7 @@ export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat
 /** Freezes thinking capability from the selected prepared catalog row. */
 function prepareModelThinkingCapability(params: {
   entry: ModelRunCapabilityEntry | undefined;
-  route?: Pick<ModelRunCapabilityEntry, "api" | "baseUrl" | "primaryBaseUrl" | "alternateBaseUrls">;
+  route?: Pick<ModelRunCapabilityEntry, "api" | "baseUrl">;
   agentRuntime: string;
 }): PreparedModelThinkingCapability | undefined {
   const compat = projectModelThinkingCompat(params.entry?.compat);
@@ -88,24 +81,11 @@ function prepareModelThinkingCapability(params: {
   if (agentRuntime === "openclaw" && (!api || !baseUrl)) {
     return undefined;
   }
-  const primaryBaseUrl = normalizeOptionalString(routeSource?.primaryBaseUrl);
-  const alternateBaseUrls = routeSource?.alternateBaseUrls?.length
-    ? [...routeSource.alternateBaseUrls]
-    : undefined;
   return {
     provider,
     modelId,
     agentRuntime,
-    ...(api && baseUrl
-      ? {
-          route: {
-            api,
-            baseUrl,
-            ...(primaryBaseUrl ? { primaryBaseUrl } : {}),
-            ...(alternateBaseUrls ? { alternateBaseUrls } : {}),
-          },
-        }
-      : {}),
+    ...(api && baseUrl ? { route: { api, baseUrl } } : {}),
     compat,
   };
 }
@@ -128,10 +108,7 @@ export function resolvePreparedModelThinkingCompat(params: {
     normalizeProviderId(params.model.provider) !== capability.provider ||
     runtimeModelId !== preparedModelId ||
     normalizeLowercaseStringOrEmpty(params.agentRuntime) !== capability.agentRuntime ||
-    (capability.route &&
-      (!params.model.api ||
-        !params.model.baseUrl ||
-        !modelTransportRoutesMatch(capability.route, params.model)))
+    (capability.route && !modelTransportRoutesMatch(params.model, capability.route))
   ) {
     return undefined;
   }

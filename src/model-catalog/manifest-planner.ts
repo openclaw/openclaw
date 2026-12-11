@@ -207,27 +207,14 @@ export function planManifestModelCatalogRows(params: {
         const remoteModelIds = remoteModels.length
           ? new Set(remoteModels.map((model) => model.id))
           : undefined;
-        const providerDefaults = (() => {
-          if (!remoteProvider) {
-            return providerCatalog;
-          }
-          const {
-            alternateBaseUrls: trustedAlternateBaseUrls,
-            ...trustedProviderWithoutAlternates
-          } = providerCatalog;
-          const { alternateBaseUrls: _remoteAlternates, ...remoteWithoutAlternates } =
-            remoteProvider;
-          const keepAlternateBaseUrls =
-            Boolean(trustedAlternateBaseUrls?.length) &&
-            (!remoteProvider.api || remoteProvider.api === providerCatalog.api);
-          return {
-            ...trustedProviderWithoutAlternates,
-            ...remoteWithoutAlternates,
-            ...(providerCatalog.baseUrl ? { baseUrl: providerCatalog.baseUrl } : {}),
-            ...(keepAlternateBaseUrls ? { alternateBaseUrls: trustedAlternateBaseUrls } : {}),
-            ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
-          };
-        })();
+        const providerDefaults = remoteProvider
+          ? {
+              ...providerCatalog,
+              ...remoteProvider,
+              ...(providerCatalog.baseUrl ? { baseUrl: providerCatalog.baseUrl } : {}),
+              ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
+            }
+          : providerCatalog;
         let rows = normalizeManifestProviderRows({
           provider: plannedProvider,
           providerCatalog: {
@@ -285,11 +272,8 @@ export function planManifestModelCatalogRows(params: {
           discovery: plugin.modelCatalog?.discovery?.[normalizedProvider],
           rows: alias
             ? rows.map((row) => {
-                const dropAlternates =
-                  Boolean(alias.baseUrl) || (Boolean(alias.api) && alias.api !== row.api);
-                const { alternateBaseUrls: _droppedAlternates, ...rowWithoutAlternates } = row;
                 const routed = {
-                  ...(dropAlternates ? rowWithoutAlternates : row),
+                  ...row,
                   ...(alias.api ? { api: alias.api } : {}),
                   ...(alias.baseUrl ? { baseUrl: alias.baseUrl } : {}),
                 };

@@ -7,10 +7,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginManifestProviderEndpoint } from "./manifest-types.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
   prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
 export function hasConfiguredModelProvider(params: {
   provider: string;
@@ -76,9 +76,6 @@ export function isProviderCatalogSourceAllowed(params: {
   const baseUrls = [
     alias?.baseUrl,
     provider?.baseUrl,
-    ...(alias?.baseUrl || (alias?.api && alias.api !== provider?.api)
-      ? []
-      : (provider?.alternateBaseUrls ?? [])),
     ...(provider?.models ?? []).map((model) => model.baseUrl),
   ].filter((baseUrl): baseUrl is string => Boolean(baseUrl));
   const endpoints = prepareProviderEndpoints(params.plugin.providerEndpoints);

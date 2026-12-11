@@ -24,11 +24,7 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import {
-  modelTransportRoutesMatch,
-  withCatalogAlternateBaseUrls,
-  type CatalogAlternateBaseUrls,
-} from "../model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
@@ -36,10 +32,7 @@ import {
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
 import { resolveCatalogOwnedModelCompat } from "../model-thinking-compat.js";
-import {
-  resolveProviderCatalogBaseUrls,
-  resolveProviderEndpoint,
-} from "../provider-attribution.js";
+import { resolveProviderEndpoint } from "../provider-attribution.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
@@ -84,16 +77,7 @@ function hasConfiguredModelRouteSupport(params: {
   if (!params.catalogModel) {
     return false;
   }
-  const providerCatalogBaseUrls = resolveProviderCatalogBaseUrls(
-    params.provider,
-    params.providerMetadataOwners,
-  );
-  if (
-    modelTransportRoutesMatch(
-      withCatalogAlternateBaseUrls(params.catalogModel, providerCatalogBaseUrls),
-      params.route,
-    )
-  ) {
+  if (modelTransportRoutesMatch(params.catalogModel, params.route)) {
     return true;
   }
   const aliasTransport = params.manifestAlias.transport;
@@ -229,14 +213,12 @@ export function resolveConfiguredProviderConfig(
 export function mergeCatalogInlineModel(
   catalogModel: ProviderRuntimeModel | undefined,
   inlineModel: Model,
-  catalogBaseUrls?: CatalogAlternateBaseUrls,
 ): Model {
   if (!catalogModel) {
     return inlineModel;
   }
-  const catalogRoute = withCatalogAlternateBaseUrls(catalogModel, catalogBaseUrls);
   const compat = resolveCatalogOwnedModelCompat({
-    catalogRoute,
+    catalogRoute: catalogModel,
     catalogCompat: catalogModel.compat,
     configuredRoute: inlineModel,
     configuredCompat: inlineModel.compat,
@@ -264,7 +246,7 @@ export function mergeCatalogInlineModel(
     contextTokens: inlineModel.contextTokens ?? catalogModel.contextTokens,
     parameterCount:
       inlineModel.parameterCount ??
-      (modelTransportRoutesMatch(catalogRoute, inlineModel)
+      (modelTransportRoutesMatch(catalogModel, inlineModel)
         ? catalogModel.parameterCount
         : undefined),
     compat,
@@ -568,41 +550,24 @@ export function applyConfiguredProviderOverrides(params: {
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
-  const providerCatalogBaseUrls = resolveProviderCatalogBaseUrls(
-    params.provider,
-    params.providerMetadataOwners,
-  );
-  const discoveredRoute = withCatalogAlternateBaseUrls(discoveredModel, providerCatalogBaseUrls);
   if (
-    discoveredRoute &&
+    discoveredModel &&
     !params.staticCatalogModel &&
-    !modelTransportRoutesMatch(discoveredRoute, resolvedTransport)
+    !modelTransportRoutesMatch(discoveredModel, resolvedTransport)
   ) {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
-    if (
-      staticCatalogModel &&
-      modelTransportRoutesMatch(
-        withCatalogAlternateBaseUrls(staticCatalogModel, providerCatalogBaseUrls),
-        resolvedTransport,
-      )
-    ) {
+    if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
       hasCatalogOwnedModel = true;
     }
   }
-  const catalogRoute = withCatalogAlternateBaseUrls(
-    {
-      api: catalogModel?.api ?? configuredStaticCatalogModel?.api,
-      baseUrl: catalogModel?.baseUrl ?? configuredStaticCatalogModel?.baseUrl,
-    },
-    providerCatalogBaseUrls,
-  );
+  const catalogRoute = {
+    api: catalogModel?.api ?? configuredStaticCatalogModel?.api,
+    baseUrl: catalogModel?.baseUrl ?? configuredStaticCatalogModel?.baseUrl,
+  };
   const configuredCatalogCompat =
     configuredStaticCatalogModel &&
-    modelTransportRoutesMatch(
-      withCatalogAlternateBaseUrls(configuredStaticCatalogModel, providerCatalogBaseUrls),
-      catalogRoute,
-    )
+    modelTransportRoutesMatch(configuredStaticCatalogModel, catalogRoute)
       ? configuredStaticCatalogModel.compat
       : undefined;
   const catalogCompat =
@@ -693,10 +658,10 @@ export function applyConfiguredProviderOverrides(params: {
             (!discoveredModel ? configuredStaticCatalogModel?.contextTokens : undefined),
           parameterCount:
             metadataOverrideModel?.parameterCount ??
-            (discoveredRoute && modelTransportRoutesMatch(discoveredRoute, resolvedTransport)
-              ? discoveredModel?.parameterCount
+            (discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
+              ? discoveredModel.parameterCount
               : undefined) ??
-            (catalogModel && modelTransportRoutesMatch(catalogRoute, resolvedTransport)
+            (catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
               ? catalogModel.parameterCount
               : undefined),
           // An unknown wire cap stays omitted; the context window is not an output limit.

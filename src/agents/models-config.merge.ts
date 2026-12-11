@@ -13,11 +13,7 @@ import type {
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
-import {
-  modelTransportRoutesMatch,
-  withCatalogAlternateBaseUrls,
-  type CatalogAlternateBaseUrls,
-} from "./model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
 export function normalizeProviderMapKeys<T>(
@@ -78,7 +74,6 @@ type ProviderModelMergeOptions = {
   providerId: string;
   modelIdMatching?: "exact";
   sourceModelFields?: SourceModelFields;
-  catalogBaseUrls?: CatalogAlternateBaseUrls;
 };
 
 export function buildSourceModelFields(
@@ -168,13 +163,10 @@ export function mergeProviderModels(
       explicitMaxTokens === undefined
         ? implicitModel.maxTokensSource
         : explicitModel.maxTokensSource;
-    const catalogRoute = withCatalogAlternateBaseUrls(
-      {
-        api: implicitModel.api ?? implicit.api,
-        baseUrl: implicitModel.baseUrl ?? implicit.baseUrl,
-      },
-      options?.catalogBaseUrls,
-    );
+    const catalogRoute = {
+      api: implicitModel.api ?? implicit.api,
+      baseUrl: implicitModel.baseUrl ?? implicit.baseUrl,
+    };
     const configuredRoute = {
       api: explicitModel.api ?? explicit.api ?? catalogRoute.api,
       baseUrl: explicitModel.baseUrl ?? explicit.baseUrl ?? catalogRoute.baseUrl,
@@ -193,7 +185,7 @@ export function mergeProviderModels(
     const family = explicitModel.family ?? (catalogRouteMatches ? implicitModel.family : undefined);
     const contextSelection = explicitModel.contextWindows
       ? explicitModel
-      : catalogRouteMatches
+      : modelTransportRoutesMatch(catalogRoute, configuredRoute)
         ? implicitModel
         : undefined;
 
@@ -262,7 +254,6 @@ export function mergeProviders(params: {
   implicit?: Record<string, ProviderConfig> | null;
   explicit?: Record<string, ProviderConfig> | null;
   sourceModelFields?: SourceModelFields;
-  providerCatalogBaseUrls?: ReadonlyMap<string, CatalogAlternateBaseUrls>;
 }): Record<string, ProviderConfig> {
   const out = normalizeProviderMapKeys(params.implicit);
   for (const [providerKey, explicit] of Object.entries(normalizeProviderMapKeys(params.explicit))) {
@@ -271,7 +262,6 @@ export function mergeProviders(params: {
       ? mergeProviderModels(implicit, explicit, {
           providerId: providerKey,
           sourceModelFields: params.sourceModelFields,
-          catalogBaseUrls: params.providerCatalogBaseUrls?.get(providerKey),
         })
       : explicit;
   }

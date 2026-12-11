@@ -298,8 +298,7 @@ export async function resolveModelAsync(
         ...registryParams,
         discoveredModel: catalogModel,
         providerConfig,
-        providerMetadataOwners:
-          preparedMetadataSnapshot?.owners ?? modelRegistry.getProviderMetadataOwners(),
+        providerMetadataOwners: preparedMetadataSnapshot?.owners,
         preferDiscoveredModelMetadata: true,
         preferDiscoveredTransport: options?.preferBundledStaticCatalogTransport,
         staticCatalogModel: catalogModel,
@@ -347,8 +346,7 @@ export async function resolveModelAsync(
       options?.assertCurrent?.();
       model ??= normalizeConfiguredProviderModel({
         ...registryParams,
-        providerMetadataOwners:
-          preparedMetadataSnapshot?.owners ?? modelRegistry.getProviderMetadataOwners(),
+        providerMetadataOwners: preparedMetadataSnapshot?.owners,
       });
     }
     if (model && options?.allowBundledStaticCatalogFallback) {
