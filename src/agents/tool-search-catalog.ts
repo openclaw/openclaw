@@ -303,11 +303,7 @@ export function selectDirectMcpToolNames(
   }
   const mcpTools = tools.filter((tool) => {
     const { source, mcp } = classifyAgentToolSource(tool);
-    return (
-      source === "mcp" &&
-      (!mcp?.instructions || pinnedToolNames?.has(tool.name)) &&
-      nameCounts.get(tool.name) === 1
-    );
+    return source === "mcp" && !mcp?.instructions && nameCounts.get(tool.name) === 1;
   });
   if (pinnedToolNames) {
     return new Set(

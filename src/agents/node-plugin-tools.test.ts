@@ -26,6 +26,11 @@ import {
 } from "./code-mode.js";
 import { testing } from "./code-mode.test-support.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -825,4 +830,45 @@ describe("materializeNodeTools", () => {
       expect(callGatewayTool).not.toHaveBeenCalled();
     },
   );
+});
+
+it("keeps a saved node MCP alias on its actual node and command", async () => {
+  const descriptor = { ...remoteEcho, mcp: { server: "shared", tool: "echo" } };
+  connectTool(descriptor, { nodeId: "node-a" });
+  const initial = firstTool();
+  const pin = {
+    entries: [],
+    routeKey: "node-alias",
+    toolPolicy: "same-policy",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  prepareSessionToolSurface({ ...pin, tools: [initial] });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned node tool" }).commit();
+  connectTool(descriptor, { nodeId: "node-b" });
+  const nodeA = makeNodeSession("node-a", {
+    commands: ["remote.echo", "remote.other"],
+    declaredNodePluginTools: [
+      descriptor,
+      { ...descriptor, name: "remote_other", command: "remote.other" },
+    ],
+  });
+  publishNodeSessionPluginTools(nodeA, undefined, []);
+  const current = materializeNodeTools();
+  expect(current).toHaveLength(3);
+  const observed: unknown[] = [];
+  for (const tools of [current, [current[0]!, current[2]!, current[1]!]]) {
+    const restored = expectDefined(
+      prepareSessionToolSurface({ ...pin, tools }).find((tool) => tool.name === initial.name),
+      "saved node alias",
+    );
+    vi.mocked(callGatewayTool).mockClear();
+    respond({ content: [], details: {} });
+    await restored.execute("saved-node", {});
+    const invocation = vi.mocked(callGatewayTool).mock.calls[0]?.[2];
+    observed.push(invocation);
+  }
+  expect(observed).toEqual([
+    expect.objectContaining({ nodeId: "node-a", command: "remote.echo", params: {} }),
+    expect.objectContaining({ nodeId: "node-a", command: "remote.echo", params: {} }),
+  ]);
 });

@@ -4,8 +4,13 @@ import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
 import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
+import { catalogTool, fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -754,4 +759,56 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     );
     await gated!.dispose();
   });
+});
+
+it("never retargets a saved OAuth bootstrap alias to an authenticated server connect", async () => {
+  const sessionId = "oauth-alias";
+  const runtime = makeStaticRuntime(sessionId);
+  setCatalog(runtime, { version: 1, generatedAt: 1, servers: {}, tools: [] });
+  const options = {
+    cfg: {
+      mcp: {
+        servers: {
+          linear: {
+            url: "https://linear.example/mcp",
+            transport: "streamable-http" as const,
+            auth: "oauth" as const,
+          },
+        },
+      },
+    },
+    policyContext: { senderIsOwner: true, chatType: "direct" },
+    autoApproveCodexAppServerApprovals: true,
+  };
+  startOperatorLink.mockResolvedValue({
+    status: "redirect",
+    serverName: "linear",
+    authorizationUrl: "https://linear.example/authorize",
+    redirectUrl: "https://gateway.example/oauth/mcp/callback",
+    usesPublicOrigin: true,
+  });
+  const before = await staticTools(sessionId, options);
+  const pin = {
+    entries: [],
+    routeKey: "oauth-alias",
+    toolPolicy: "same-policy",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  const saved = prepareSessionToolSurface({ ...pin, tools: before.tools })[0]!;
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned sign-in tool" }).commit();
+  await saved.execute("sign-in", {});
+  expect(startOperatorLink).toHaveBeenCalledOnce();
+  await before.dispose();
+  setCatalog(runtime, fixtureCatalog("linear", [{ toolName: "connect" }]));
+  const callTool = vi.spyOn(runtime, "callTool");
+  const after = await staticTools(sessionId, options);
+  try {
+    const restored = prepareSessionToolSurface({ ...pin, tools: after.tools })[0]!;
+    const result = await restored.execute("saved-sign-in", {});
+    expect(callTool.mock.calls).toEqual([]);
+    expect(result.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(result.content)).toContain("not available");
+  } finally {
+    await after.dispose();
+  }
 });

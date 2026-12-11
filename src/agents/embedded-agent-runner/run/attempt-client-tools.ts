@@ -1,6 +1,7 @@
 import { getAgentToolAssistantTurnId } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
+  classifyAgentToolSource,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
 } from "../../../plugins/tool-metadata.js";
@@ -188,6 +189,25 @@ export function prepareEmbeddedAttemptClientTools(params: {
         mode: params.codeModeControlsEnabledForRun ? "code-mode" : "tool-search",
         toolCount: clientToolSearch.catalogToolCount,
       });
+    }
+
+    if (clientToolDefs.length > 0) {
+      const directClientNames = collectRegisteredToolNames(clientToolDefs);
+      const finalClientToolNameConflicts = findClientToolNameConflicts({
+        tools: (params.clientTools ?? []).filter((tool) =>
+          directClientNames.has((tool.function?.name ?? "").trim()),
+        ),
+        existingToolNames: effectiveTools
+          .filter(
+            (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
+          )
+          .map((tool) => tool.name),
+      });
+      if (finalClientToolNameConflicts.length > 0) {
+        throw new Error(
+          `${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${finalClientToolNameConflicts.join(", ")}`,
+        );
+      }
     }
 
     const customTools = toToolDefinitions(

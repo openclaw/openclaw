@@ -2,6 +2,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { fixtureCatalog } from "../../agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -25,6 +27,12 @@ import {
   createToolSearchTools,
   resolveToolSearchConfig,
 } from "../../tool-search.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+} from "../session-prompt-state.js";
+import { isClientToolNameConflictError } from "../tool-name-allowlist.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
 
@@ -205,4 +213,58 @@ describe("prompt tool policy with the session registry", () => {
       }
     },
   );
+});
+
+it("never dispatches a restored MCP alias to a direct client shadow", async () => {
+  const execute = vi.fn(async () => ({ content: [], details: { owner: "mcp" } }));
+  const catalog = fixtureCatalog("weather", [{ toolName: "probe" }]);
+  const initial = buildBundleMcpToolsFromCatalog({ catalog, createExecute: () => execute });
+  const alias = initial[0]!.name;
+  const pin = {
+    entries: [],
+    routeKey: "client-alias",
+    toolPolicy: "same-policy",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  prepareSessionToolSurface({ ...pin, tools: initial });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned MCP tool" }).commit();
+  const current = buildBundleMcpToolsFromCatalog({
+    catalog,
+    reservedToolNames: [alias],
+    createExecute: () => execute,
+  });
+  const config: OpenClawConfig = {
+    tools: { codeMode: false, toolSearch: { mode: "tools", include: [{ source: "mcp" }] } },
+  };
+  let prepared: ReturnType<typeof prepareEmbeddedAttemptClientTools>;
+  try {
+    prepared = prepareEmbeddedAttemptClientTools({
+      attempt: { config, sessionId: "client-alias", runId: "client-alias" },
+      catalogToolHookContext: undefined,
+      codeModeControlsEnabledForRun: false,
+      deferredDirectoryToolsCallable: false,
+      effectiveTools: current,
+      pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools }),
+      replaySafetyOptions: { declaredReplaySafe: () => undefined },
+      sessionAgentId: "main",
+      toolSearchConfig: resolveToolSearchConfig(config),
+      toolSearchRuntimeConfig: config,
+      uncompactedEffectiveTools: current,
+      clientTools: [createClientToolDefinition(alias)],
+    });
+  } catch (error) {
+    expect(isClientToolNameConflictError(error)).toBe(true);
+    expect(String(error)).toContain(alias);
+    expect(execute).not.toHaveBeenCalled();
+    return;
+  }
+  const { session } = await createTestSession({ customTools: prepared.allCustomTools });
+  session.setActiveToolsByName(prepared.sessionToolAllowlist);
+  const registered = expectDefined(
+    session.agent.state.tools.find((tool) => tool.name === alias),
+    "saved alias in the real session registry",
+  );
+  await registered.execute("saved-alias", {});
+  expect(prepared.clientToolCallSlots).toEqual([]);
+  expect(execute).toHaveBeenCalledOnce();
 });

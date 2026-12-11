@@ -40,7 +40,10 @@ import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
-import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
+import {
+  bindAgentToolExecutionLocation,
+  bindAgentToolNodeInvocation,
+} from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isKnownCoreToolId } from "./core-tool-facts.js";
@@ -694,6 +697,9 @@ function* resolveOpenClawPluginToolSteps(
         kind: "gateway",
         timeout: { minimumMs: NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS + MCP_ELICITATION_TIMEOUT_MS },
       });
+    }
+    if (descriptor.mcp) {
+      bindAgentToolNodeInvocation(tool, { nodeId: entry.nodeId, command: entry.command });
     }
     setPluginToolMeta(tool, {
       pluginId: descriptor.pluginId,

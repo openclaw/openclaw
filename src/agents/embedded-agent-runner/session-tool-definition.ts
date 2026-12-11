@@ -4,6 +4,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { retainOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { getAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 
 export type SessionToolDefinition = Pick<AnyAgentTool, "name" | "description" | "parameters"> & {
@@ -12,9 +13,18 @@ export type SessionToolDefinition = Pick<AnyAgentTool, "name" | "description" | 
 
 export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
   const mcp = getPluginToolMeta(tool)?.mcp;
-  return mcp
-    ? JSON.stringify([mcp.serverName, mcp.node?.id ?? null, mcp.operation, mcp.toolName])
-    : null;
+  if (!mcp) {
+    return null;
+  }
+  const invocation = getAgentToolNodeInvocation(tool);
+  return JSON.stringify([
+    mcp.serverName,
+    invocation?.nodeId ?? mcp.node?.id ?? null,
+    invocation?.command ?? null,
+    mcp.operation,
+    mcp.toolName,
+    mcp.oauthConnectBootstrap === true,
+  ]);
 }
 
 export function indexSessionTools(tools: readonly AnyAgentTool[]): Map<string, AnyAgentTool> {

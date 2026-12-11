@@ -315,6 +315,56 @@ it("preserves a saved operation across direct and catalog name collisions", asyn
   }
 });
 
+it("defers a pinned MCP tool when its server starts advertising instructions", async () => {
+  const calls: string[] = [];
+  const source = fixtureCatalog("guided", [{ toolName: "query" }]);
+  const build = () =>
+    buildBundleMcpToolsFromCatalog({
+      catalog: source,
+      createExecute: () => async () => {
+        calls.push("query");
+        return jsonResult("queried");
+      },
+    });
+  const pin = {
+    entries: [],
+    routeKey: "instructions-pin",
+    toolPolicy: "same-policy",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  await plan({
+    allow: null,
+    clientTools: [],
+    uncompactedTools: build(),
+    exerciseLiveCatalog: async (catalog, tools) => {
+      await catalog.installToolListingPin(
+        (listing) => listing,
+        () => readSessionPinnedTools(pin),
+      );
+      const list = () => prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools });
+      const initial = list().find((item) => item.name === "guided__query")!;
+      await initial.execute("before-instructions", {});
+      expect(calls).toEqual(["query"]);
+      prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned guided tool" }).commit();
+      source.servers.guided!.instructions = "Call query with ISO dates.";
+      tools.splice(0, tools.length, ...build());
+      catalog.refreshTools(() => {});
+      const refreshed = list();
+      const result = await refreshed
+        .find((item) => item.name === initial.name)!
+        .execute("after-instructions", {});
+      expect(calls).toEqual(["query"]);
+      expect(result.details).toMatchObject({ gated: true });
+      const description = await refreshed
+        .find((item) => item.name === "tool_describe")!
+        .execute("guide", { id: "mcp:guided:guided__query" });
+      expect(description.details).toMatchObject({
+        mcp: { instructions: "Call query with ISO dates." },
+      });
+    },
+  });
+});
+
 describe("embedded attempt tool catalog", () => {
   it.each(["direct", "catalog", "directory"] as const)(
     "keeps a refused %s tool listed without advertising a callable capability",
