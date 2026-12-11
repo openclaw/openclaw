@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { useConfigCliIntegrationHarness } from "../cli/config-cli.integration.test-harness.js";
-import { createPreUpdateConfigSnapshot } from "./backup-rotation.js";
+import { createPreUpdateConfigSnapshot, prepareConfigFileWrite } from "./backup-rotation.js";
 import { withExecutor } from "./config-executor.test-support.js";
 import {
   expectPosixMode,
@@ -68,6 +68,31 @@ const createSnapshot = (
   });
 
 describe("config backup rotation", () => {
+  it("preserves recovery history when the backup transform refuses staging", async () => {
+    await withTempHome(async () => {
+      const configPath = resolveConfigPathFromTempState();
+      const paths = ["", ".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4"].map(
+        (suffix) => `${configPath}${suffix}`,
+      );
+      for (const [index, file] of paths.entries()) {
+        await fs.writeFile(file, `recovery-${index}`);
+      }
+      const before = await Promise.all(paths.map((file) => fs.readFile(file, "utf8")));
+      await expect(
+        prepareConfigFileWrite({
+          configPath,
+          content: "next",
+          previousRaw: before[0]!,
+          fsModule: fsNode,
+          transformBackup: () => {
+            throw new Error("backup transform refused");
+          },
+        }),
+      ).rejects.toThrow("backup transform refused");
+      expect(await Promise.all(paths.map((file) => fs.readFile(file, "utf8")))).toEqual(before);
+    });
+  });
+
   it("openclaw config set keeps five recovery points and preserves manual and pre-update backups", async () => {
     const original = '{"gateway":{"mode":"local","port":19000}}\n';
     await withConfig("openclaw-config-backup-ring-", original, async ({ configPath }) => {

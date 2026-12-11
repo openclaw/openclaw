@@ -596,7 +596,7 @@ export async function runSecretsAudit(
     });
   }
 
-  for (const source of listSecretsConfigBackupSources(snapshot)) {
+  for (const source of listSecretsConfigBackupSources(snapshot, { env })) {
     let backupPaths: string[];
     try {
       backupPaths = listConfigBackupPaths(source.path);

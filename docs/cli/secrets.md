@@ -266,7 +266,7 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 
 ### Why no rollback backups
 
-After a successful `secrets apply`, config `.bak*` backups no longer contain plaintext at the plan's migrated credential paths. Apply scrubs those fields through the config backup owner, including older generations, while preserving unrelated backup data. Reapplying a plan also cleans matching backup residue when the active config already uses SecretRefs. Normal config writes still rotate their backups.
+After a successful `secrets apply`, config `.bak*` backups no longer contain plaintext at the plan's migrated credential paths. Apply scrubs existing backup files before saving the config, and the normal config writer stages the new backup with those fields removed before rotating recovery history. Unrelated backup data is preserved. Reapplying a plan also cleans matching backup residue when the active config already uses SecretRefs. Normal config writes still rotate their backups.
 
 Safety comes from strict preflight plus atomic file replacement, with best-effort in-memory restore on failure. Backup cleanup failures fail the apply instead of reporting success; backup fields already scrubbed stay scrubbed. Changed JSON5 backups are rewritten as JSON, so their comments and formatting are not retained.
 

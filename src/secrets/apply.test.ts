@@ -278,6 +278,9 @@ describe("secrets apply", () => {
         await writeJsonFile(backupPath, { ...source, gateway: { port: 19000 + index } });
       }
       const plan = targetPlan(createOpenAiProviderTarget());
+      const archivePath = `${sourcePath}.bak.archive`;
+      await fs.mkdir(archivePath);
+      await fs.writeFile(path.join(archivePath, "operator-note"), "retain this directory");
       const before = await Promise.all(backupPaths.map(readText));
       await apply(plan, false);
       expect(await Promise.all(backupPaths.map(readText))).toEqual(before);
@@ -296,6 +299,7 @@ describe("secrets apply", () => {
       }
       expect(await readJsonFile(`${sourcePath}.bak.1`)).toHaveProperty("gateway.port", 19000);
       expect(await readJsonFile(`${sourcePath}.bak.4`)).toHaveProperty("gateway.port", 19003);
+      expect(await readText(path.join(archivePath, "operator-note"))).toBe("retain this directory");
       for (const backupPath of backupPaths) {
         if (process.platform !== "win32") {
           expect((await fs.stat(backupPath)).mode & 0o777).toBe(0o600);
@@ -312,7 +316,7 @@ describe("secrets apply", () => {
   );
 
   it.each([false, true])(
-    "restores live config when backup scrubbing fails (include: %s)",
+    "restores live config and recovery history when backup scrubbing fails (include: %s)",
     async (included) => {
       const plaintext = "synthetic-backup-rollback-key";
       const models = { providers: { openai: createOpenAiProviderConfig(plaintext) } };
@@ -324,6 +328,21 @@ describe("secrets apply", () => {
         await writeJsonFile(sourcePath, models);
       }
       const before = await readText(sourcePath);
+      const backupPaths = [".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4"].map(
+        (suffix) => `${sourcePath}${suffix}`,
+      );
+      const preservedPaths = [
+        ...backupPaths,
+        `${sourcePath}.bak.manual`,
+        `${sourcePath}.pre-update`,
+      ];
+      for (const [index, backupPath] of preservedPaths.entries()) {
+        await writeJsonFile(backupPath, {
+          ...(included ? models : { models }),
+          gateway: { port: 19000 + index },
+        });
+      }
+      const recoveryBefore = await Promise.all(preservedPaths.map(readText));
       const renameSync = fsNode.renameSync;
       vi.spyOn(fsNode, "renameSync").mockImplementation((from, to) => {
         if (
@@ -339,8 +358,104 @@ describe("secrets apply", () => {
         "injected backup scrub failure",
       );
       expect(await readText(sourcePath)).toBe(before);
+      expect(await Promise.all(preservedPaths.map(readText))).toEqual(recoveryBefore);
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "scrubs the physical backup of an aliased include",
+    async () => {
+      const sourcePath = path.join(fixture.stateDir, "provider-config.json");
+      const aliasPath = path.join(fixture.stateDir, "provider-alias.json");
+      const source = {
+        providers: { openai: createOpenAiProviderConfig("aliased-backup-plaintext") },
+      };
+      await writeJsonFile(sourcePath, source);
+      await writeJsonFile(`${sourcePath}.bak`, { ...source, gateway: { port: 19001 } });
+      await fs.symlink(sourcePath, aliasPath);
+      await writeConfig({ models: { $include: "provider-alias.json" } });
+
+      await apply(targetPlan(createOpenAiProviderTarget()));
+
+      expect(await readJsonFile(sourcePath)).toHaveProperty(
+        "providers.openai.apiKey",
+        OPENAI_API_KEY_ENV_REF,
+      );
+      expect(await readText(`${sourcePath}.bak`)).not.toContain("aliased-backup-plaintext");
+      expect(await readText(`${sourcePath}.bak.1`)).not.toContain("aliased-backup-plaintext");
+      expect(await readJsonFile(`${sourcePath}.bak.1`)).toHaveProperty("gateway.port", 19001);
+      expect((await fs.lstat(aliasPath)).isSymbolicLink()).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not scrub external backups through a directory alias",
+    async () => {
+      const externalDir = path.join(fixture.rootDir, "external-includes");
+      const externalPath = path.join(externalDir, "config.json");
+      await fs.mkdir(externalDir);
+      await fs.symlink(externalDir, path.join(fixture.stateDir, "external-alias"));
+      fixture.env.OPENCLAW_INCLUDE_ROOTS = externalDir;
+      await writeJsonFile(externalPath, {
+        models: { providers: { openai: createOpenAiProviderConfig(OPENAI_API_KEY_ENV_REF) } },
+      });
+      await writeJsonFile(`${externalPath}.bak`, {
+        models: { providers: { openai: createOpenAiProviderConfig("external-backup-plaintext") } },
+      });
+      await writeConfig({ $include: "external-alias/config.json" });
+      const before = await readText(`${externalPath}.bak`);
+
+      await expect(apply(targetPlan(createOpenAiProviderTarget()))).rejects.toThrow(
+        "Cannot scrub backups of external config include",
+      );
+      expect(await readText(`${externalPath}.bak`)).toBe(before);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "refuses cleanup through a root-file alias (already migrated: %s)",
+    async (migrated) => {
+      const sourcePath = path.join(fixture.rootDir, "external-config.json");
+      await writeConfig({
+        models: {
+          providers: {
+            openai: createOpenAiProviderConfig(
+              migrated ? OPENAI_API_KEY_ENV_REF : "root-alias-plaintext",
+            ),
+          },
+        },
+      });
+      await fs.rename(fixture.configPath, sourcePath);
+      await fs.symlink(sourcePath, fixture.configPath);
+      await writeJsonFile(`${sourcePath}.bak`, {
+        models: { providers: { openai: createOpenAiProviderConfig("root-alias-plaintext") } },
+      });
+      const paths = [sourcePath, `${sourcePath}.bak`];
+      const before = await Promise.all(paths.map(readText));
+      const plan = targetPlan(createOpenAiProviderTarget());
+      await apply(plan, false);
+
+      await expect(apply(plan)).rejects.toThrow("Config writes need a regular file");
+      expect(await Promise.all(paths.map(readText))).toEqual(before);
+    },
+  );
+
+  it("refuses backup-only cleanup for externally managed config", async () => {
+    await writeConfig({
+      models: { providers: { openai: createOpenAiProviderConfig(OPENAI_API_KEY_ENV_REF) } },
+    });
+    const backupPath = `${fixture.configPath}.bak`;
+    await writeJsonFile(backupPath, {
+      models: { providers: { openai: createOpenAiProviderConfig("managed-backup-plaintext") } },
+    });
+    const before = await readText(backupPath);
+    fixture.env.OPENCLAW_CONFIG_READONLY = "1";
+
+    await expect(apply(targetPlan(createOpenAiProviderTarget()))).rejects.toThrow(
+      "externally managed",
+    );
+    expect(await readText(backupPath)).toBe(before);
+  });
 
   it("does not scrub backups of read-only external full-config includes", async () => {
     const externalPath = path.join(fixture.rootDir, "external-config.json");

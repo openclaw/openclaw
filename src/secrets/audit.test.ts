@@ -311,6 +311,24 @@ describe("secrets audit", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "audits physical backups behind include aliases",
+    async () => {
+      const sourcePath = path.join(fixture.stateDir, "providers.json");
+      await writeJsonFile(sourcePath, { openai: modelProvider() });
+      await fs.symlink(sourcePath, path.join(fixture.stateDir, "providers-alias.json"));
+      await writeConfig({ models: { providers: { $include: "providers-alias.json" } } });
+      const backupPath = `${sourcePath}.bak`;
+      await writeJsonFile(backupPath, { openai: modelProvider("included-backup-plaintext") });
+
+      expectFinding(await audit(), {
+        code: "PLAINTEXT_FOUND",
+        file: backupPath,
+        jsonPath: "models.providers.openai.apiKey",
+      });
+    },
+  );
+
   it("keeps malformed file provider contents out of audit findings", async () => {
     const filePath = path.join(fixture.rootDir, "secrets.json");
     await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });

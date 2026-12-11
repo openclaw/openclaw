@@ -1,9 +1,10 @@
-import fs from "node:fs";
 import path from "node:path";
 import { rewriteConfigBackups } from "../config/backup-rotation.js";
+import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
+import { resolveIncludeRoots } from "../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { rejectConfigNonFiniteNumbers } from "../config/value-tree.js";
-import { isPathInside } from "../security/scan-paths.js";
+import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { classifyConfigSecretTarget } from "./config-secret-target.js";
 import { deletePathStrict, getPath } from "./path-utils.js";
@@ -16,24 +17,44 @@ type ConfigBackupSource = {
   writable: boolean;
 };
 
-export function listSecretsConfigBackupSources(snapshot: ConfigFileSnapshot): ConfigBackupSource[] {
-  const sources: ConfigBackupSource[] = [{ path: snapshot.path, prefix: [], writable: true }];
-  const configRoot = snapshot.includeProvenance?.length
-    ? fs.realpathSync(path.dirname(snapshot.path))
-    : undefined;
+export function listSecretsConfigBackupSources(
+  snapshot: ConfigFileSnapshot,
+  options: {
+    env: NodeJS.ProcessEnv;
+    includeFileTargetsForWrite?: Record<string, string>;
+  },
+): ConfigBackupSource[] {
+  const sources: ConfigBackupSource[] = [
+    {
+      path: realpathViaExistingPrefixSync(snapshot.path) ?? path.resolve(snapshot.path),
+      prefix: [],
+      writable: true,
+    },
+  ];
+  const allowedRoots = resolveIncludeRoots(options.env);
   for (const ownership of snapshot.includeProvenance ?? []) {
     for (const targetPath of ownership.targetPaths ??
       (ownership.targetPath ? [ownership.targetPath] : [])) {
+      const canonicalPath =
+        options.includeFileTargetsForWrite?.[path.normalize(targetPath)] ??
+        resolveConfigIncludeWritePath({
+          configPath: snapshot.path,
+          includePath: targetPath,
+          allowedRoots,
+        });
       if (
         !sources.some(
           (source) =>
-            source.path === targetPath && source.prefix.join("\0") === ownership.path.join("\0"),
+            source.path === canonicalPath && source.prefix.join("\0") === ownership.path.join("\0"),
         )
       ) {
         sources.push({
-          path: targetPath,
+          path: canonicalPath,
           prefix: ownership.path,
-          writable: configRoot !== undefined && isPathInside(configRoot, targetPath),
+          writable: isInternalIncludeWriteTarget({
+            configPath: snapshot.path,
+            includePath: canonicalPath,
+          }),
         });
       }
     }
@@ -73,15 +94,67 @@ export function parseSecretsConfigBackup(params: {
   return value;
 }
 
-export function scrubSecretsConfigBackups(params: {
+type ConfigBackupSelection = {
   snapshot: ConfigFileSnapshot;
+  sources: readonly ConfigBackupSource[];
   targetPaths: readonly string[][];
   env: NodeJS.ProcessEnv;
-  write: boolean;
-}): string[] {
+};
+
+function scrubSecretsConfigBackupSource(
+  params: ConfigBackupSelection & {
+    source: ConfigBackupSource;
+    raw: string;
+    backupPath: string;
+  },
+): string {
   const selectedPaths = new Set(params.targetPaths.map((segments) => JSON.stringify(segments)));
+  const config = parseSecretsConfigBackup(params);
+  let changed = false;
+  for (const target of discoverConfigSecretTargets(config, { env: params.env })) {
+    if (
+      selectedPaths.has(JSON.stringify(target.pathSegments)) &&
+      classifyConfigSecretTarget(config, target).plaintext
+    ) {
+      changed = deletePathStrict(config, target.pathSegments) || changed;
+    }
+  }
+  if (!changed) {
+    return params.raw;
+  }
+  if (!params.source.writable) {
+    throw new Error(`Cannot scrub backups of external config include ${params.source.path}`);
+  }
+  const value =
+    params.source.prefix.length === 0 ? config : getPath(config, [...params.source.prefix]);
+  rejectConfigNonFiniteNumbers(value);
+  return `${JSON.stringify(value ?? null, null, 2)}\n`;
+}
+
+export function createSecretsConfigBackupTransform(params: ConfigBackupSelection) {
+  return (raw: string, configPath: string): string => {
+    const matching = params.sources.filter((source) => source.path === configPath);
+    if (matching.length === 0) {
+      throw new Error(`Cannot identify config backup source ${configPath}`);
+    }
+    let scrubbed = raw;
+    for (const source of matching) {
+      scrubbed = scrubSecretsConfigBackupSource({
+        ...params,
+        source,
+        raw: scrubbed,
+        backupPath: `${configPath}.bak`,
+      });
+    }
+    return scrubbed;
+  };
+}
+
+export function scrubSecretsConfigBackups(
+  params: ConfigBackupSelection & { write: boolean },
+): string[] {
   const changedFiles = new Set<string>();
-  for (const source of listSecretsConfigBackupSources(params.snapshot)) {
+  for (const source of params.sources) {
     if (
       !params.targetPaths.some((segments) =>
         source.prefix.every((segment, index) => segments[index] === segment),
@@ -91,32 +164,7 @@ export function scrubSecretsConfigBackups(params: {
     }
     for (const changedPath of rewriteConfigBackups(
       source.path,
-      (raw, backupPath) => {
-        const config = parseSecretsConfigBackup({
-          raw,
-          backupPath,
-          source,
-          snapshot: params.snapshot,
-        });
-        let changed = false;
-        for (const target of discoverConfigSecretTargets(config, { env: params.env })) {
-          if (
-            selectedPaths.has(JSON.stringify(target.pathSegments)) &&
-            classifyConfigSecretTarget(config, target).plaintext
-          ) {
-            changed = deletePathStrict(config, target.pathSegments) || changed;
-          }
-        }
-        if (!changed) {
-          return raw;
-        }
-        if (!source.writable) {
-          throw new Error(`Cannot scrub backups of external config include ${source.path}`);
-        }
-        const value = source.prefix.length === 0 ? config : getPath(config, [...source.prefix]);
-        rejectConfigNonFiniteNumbers(value);
-        return `${JSON.stringify(value ?? null, null, 2)}\n`;
-      },
+      (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
       params.write,
     )) {
       changedFiles.add(changedPath);

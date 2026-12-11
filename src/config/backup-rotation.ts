@@ -23,9 +23,9 @@ export function listConfigBackupPaths(configPath: string): string[] {
   const prefix = `${path.basename(configPath)}.bak`;
   try {
     return fs
-      .readdirSync(directory)
-      .filter((name) => name.startsWith(prefix))
-      .map((name) => path.join(directory, name))
+      .readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.name.startsWith(prefix) && !entry.isDirectory())
+      .map((entry) => path.join(directory, entry.name))
       .toSorted();
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
@@ -98,6 +98,7 @@ export async function prepareConfigFileWrite(
     configPath: string;
     content: string;
     previousRaw: string | null;
+    transformBackup?: (raw: string, configPath: string) => string;
     warn?: (message: string) => void;
     fsModule: typeof fs;
     assertCurrent?: () => void;
@@ -127,9 +128,13 @@ export async function prepareConfigFileWrite(
   assertCurrent?.();
   // Refuse invalid source bytes before staging them as recovery history.
   assertBeforeMutation();
+  const previousRaw =
+    params.previousRaw === null
+      ? null
+      : (params.transformBackup?.(params.previousRaw, configPath) ?? params.previousRaw);
   let backup: Awaited<ReturnType<typeof tempFile>> | undefined;
   try {
-    if (params.previousRaw !== null) {
+    if (previousRaw !== null) {
       backup = await tempFile({
         rootDir: path.dirname(configPath),
         prefix: "openclaw-config-backup",
@@ -138,7 +143,7 @@ export async function prepareConfigFileWrite(
       assertCurrent?.();
       await using handle = await fsModule.promises.open(backup.path, "wx", 0o600);
       assertCurrent?.();
-      await handle.writeFile(params.previousRaw, "utf8");
+      await handle.writeFile(previousRaw, "utf8");
       assertCurrent?.();
       if (params.durable) {
         await handle.sync();
