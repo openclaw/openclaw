@@ -3,12 +3,14 @@ import * as cliBackends from "../plugins/cli-backends.runtime.js";
 import { resolveSessionForkModel } from "./session-fork-run.js";
 
 it.each([
-  ["claude-cli", "anthropic", "anthropic:second"],
-  ["claude-cli", "other-provider", undefined],
-  ["other-cli", "anthropic", undefined],
+  ["claude-cli", "anthropic", "user", "anthropic:second"],
+  ["claude-cli", "anthropic", "user-link", "anthropic:second"],
+  ["claude-cli", "anthropic", "auto", undefined],
+  ["claude-cli", "other-provider", "user", undefined],
+  ["other-cli", "anthropic", "user", undefined],
 ] as const)(
-  "selects the fork profile for %s serving %s",
-  (provider, modelProvider, authProfileId) => {
+  "selects the fork profile for %s serving %s (%s selection)",
+  (provider, modelProvider, source, authProfileId) => {
     const backend = {
       id: provider,
       modelProvider,
@@ -25,7 +27,7 @@ it.each([
         sessionId: "parent",
         updatedAt: 1,
         authProfileOverride: "anthropic:second",
-        authProfileOverrideSource: "user",
+        authProfileOverrideSource: source,
       },
       turnModel: { provider, model },
     });

@@ -3,6 +3,7 @@ import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
@@ -196,7 +197,7 @@ export function resolveSessionForkModel(params: {
   const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
   const turnModel = params.turnModel ?? sessionModel;
   const pinnedCliBackend =
-    params.entry.authProfileOverride &&
+    resolveCollapsedSessionAuthPinSource(params.entry) === "user" &&
     turnModel &&
     resolveBundledCliBackendAuthPolicy(turnModel.provider)?.strictSelectedProfile
       ? resolveRuntimeCliBackends("metadata").find((backend) => backend.id === turnModel.provider)
