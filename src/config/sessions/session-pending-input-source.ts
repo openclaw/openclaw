@@ -1,23 +1,36 @@
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
-import { prepareSqliteScope, resolveSqliteScope } from "./session-accessor.sqlite-scope.js";
+import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
-import type { PendingInputSourceRead } from "./session-pending-input-operations.types.js";
+import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
+import type { PendingInputSourceSnapshot } from "./session-pending-input-operations.types.js";
+import type { RegisteredRunOccurrence } from "./session-pending-input-source.types.js";
 import type { PendingInputScope } from "./session-pending-input-store.js";
-import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
-import { captureSessionStoreReadTarget } from "./session-store-read-target.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
-import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import {
+  parseSessionPendingInputMessage,
+  readSessionPendingInputEndCause,
+} from "./session-pending-input-value.js";
+import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
+import type { InternalSessionEntry } from "./types.js";
 
-async function readPendingInputSource(
+async function readPendingInputSource<T>(
   scope: PendingInputScope,
   idempotencyKey: string,
   pendingOnly: boolean,
+  includeCompletion: boolean,
+  consume: (snapshot: PendingInputSourceSnapshot) => T,
+  registeredRun?: RegisteredRunOccurrence,
 ) {
+  const sessionId = scope.sessionId;
+  const sessionKey = scope.sessionKey;
   const memory = captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} });
   if (memory) {
+    if (registeredRun) {
+      return undefined;
+    }
     return withSessionActorStorage(
       scope,
       {
@@ -31,9 +44,10 @@ async function readPendingInputSource(
             input: {
               kind: "source",
               sessionKey: binding.actor.target.sessionKey,
-              sessionId: scope.sessionId,
+              sessionId,
               idempotencyKey,
               pendingOnly,
+              includeCompletion,
             },
           },
           binding.authority,
@@ -42,69 +56,115 @@ async function readPendingInputSource(
           throw new Error("Submitted input returned a different operation");
         }
         const entry = binding.actor.snapshot(binding.authority)?.entry;
-        return {
-          path: binding.path,
-          snapshot,
-          assertCurrent() {
-            const current =
-              memory.binding?.actor.target.sessionKey === binding.actor.target.sessionKey
-                ? memory.binding.actor.snapshot(memory.authority)
-                : memory.owner?.readSession(binding.actor.target.sessionKey, memory.authority);
-            if (
-              !current?.entry ||
-              current.entry.sessionId !== entry?.sessionId ||
-              current.entry.lifecycleRevision !== entry?.lifecycleRevision
-            ) {
-              throw new Error("Submitted input session was closed or replaced");
-            }
-          },
-        };
+        const current =
+          memory.binding?.actor.target.sessionKey === binding.actor.target.sessionKey
+            ? memory.binding.actor.snapshot(memory.authority)
+            : memory.owner?.readSession(binding.actor.target.sessionKey, memory.authority);
+        if (
+          snapshot.current &&
+          (!current?.entry ||
+            current.entry.sessionId !== entry?.sessionId ||
+            current.entry.lifecycleRevision !== entry?.lifecycleRevision)
+        ) {
+          throw new Error("Submitted input session was closed or replaced");
+        }
+        return consume(snapshot);
       },
     );
   }
-  const captured = {
-    ...scope,
-    env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
-  };
-  const logical = resolveSqliteScope({ ...captured, storePath: undefined });
-  const input: PendingInputSourceRead = {
-    kind: "source",
-    sessionKey: logical.sessionKey,
-    sessionId: captured.sessionId,
-    idempotencyKey,
-    pendingOnly,
-  };
-  const target = captureSessionStoreReadTarget(
-    captured,
-    "Submitted input changed its captured database owner",
+  return withSessionTranscriptReadSource(
+    scope,
+    async ({ scope: captured, resolved, owner, expectedIdentity, assertCurrent }) => {
+      if (!expectedIdentity) {
+        return undefined;
+      }
+      const snapshot = await owner.readPendingInputSource({
+        input: {
+          kind: "source",
+          sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
+          registeredRun,
+          sessionId,
+          idempotencyKey,
+          pendingOnly,
+          includeCompletion,
+        },
+        env: captured.env,
+        source: {
+          agentId: resolved.databaseAgentId ?? resolved.agentId,
+          path: captured.storePath,
+          databaseIdentity: expectedIdentity.key.slice(5),
+          databaseBirthtime: expectedIdentity.birthtime,
+        },
+      });
+      assertCurrent();
+      return consume(snapshot);
+    },
+    undefined,
+    sessionStoreLane,
   );
-  const resolved = await prepareSqliteScope(captured);
-  const { options, identity, source, assertCurrent } = target.resolve(resolved);
-  if (!identity.key.startsWith("file:")) {
+}
+
+export function hasRegisteredRunInput(
+  scope: PendingInputScope,
+  wireKey: string,
+  registeredRun: RegisteredRunOccurrence,
+) {
+  return readPendingInputSource(
+    scope,
+    wireKey.trim(),
+    false,
+    false,
+    ({ committed }) =>
+      committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
+    registeredRun,
+  );
+}
+
+/** A successor can claim a yielded session's writer before consuming its own input. */
+export async function readQueuedWriterInputForYieldedSession(
+  scope: Omit<PendingInputScope, "sessionId">,
+  entry: InternalSessionEntry,
+) {
+  const writer = entry.activeWriterRunId;
+  if (
+    !writer ||
+    !entry.lifecycleRunId ||
+    writer === entry.lifecycleRunId ||
+    entry.status !== undefined ||
+    !Number.isFinite(entry.endedAt) ||
+    entry.pendingFinalDelivery
+  ) {
     return undefined;
   }
-  assertCurrent();
-  const snapshot = await withSessionHistoryWorkerDatabase(
-    options,
-    (owner) =>
-      owner.readPendingInputSource({
-        input: { ...input, sessionKey: resolved.sessionKey },
-        env: captured.env,
-        source,
-      }),
-    targetDiscoveryLane,
+  return readPendingInputSource(
+    { ...scope, sessionId: entry.sessionId },
+    `${writer}:user`,
+    true,
+    false,
+    ({ current, pending }) =>
+      current &&
+      pending?.run_id === writer &&
+      pending.state === "queued" &&
+      pending.consumed_event_id === null
+        ? pending
+        : undefined,
   );
-  assertCurrent();
-  return { path: identity.canonicalPath, snapshot, assertCurrent };
 }
 
 /** Read one admitted source for explicit retry comparison; this never authorizes replay. */
 export function readSessionSubmittedInput(
   scope: PendingInputScope,
   idempotencyKey: string,
-  options: { includeSource: true },
+  options: { includeSource: true; includeCompletion?: boolean },
 ): Promise<
-  | { message: PersistedUserTurnMessage; source: "pending" | "transcript"; messageSeq?: number }
+  | {
+      message: PersistedUserTurnMessage;
+      source: "pending" | "transcript";
+      messageSeq?: number;
+      state?: string;
+      endCause?: SessionPendingInputEndCause;
+      completion?: AgentRunTerminalOutcome;
+    }
   | undefined
 >;
 export function readSessionSubmittedInput(
@@ -114,23 +174,34 @@ export function readSessionSubmittedInput(
 export async function readSessionSubmittedInput(
   scope: PendingInputScope,
   idempotencyKey: string,
-  options?: { includeSource: true },
+  options?: { includeSource: true; includeCompletion?: boolean },
 ) {
-  const source = await readPendingInputSource(scope, idempotencyKey, false);
-  if (!source?.snapshot.current) {
-    return undefined;
-  }
-  source.assertCurrent();
-  const { pending, committed, committedMessageSeq } = source.snapshot;
-  const message = pending ? parseSessionPendingInputMessage(pending.message_json) : committed;
-  if (!message || readMessageIdempotencyKey(message) !== idempotencyKey) {
-    return undefined;
-  }
-  return options?.includeSource
-    ? {
-        message,
-        source: pending ? ("pending" as const) : ("transcript" as const),
-        ...(committedMessageSeq !== undefined ? { messageSeq: committedMessageSeq } : {}),
+  return readPendingInputSource(
+    scope,
+    idempotencyKey,
+    false,
+    options?.includeCompletion === true,
+    (snapshot) => {
+      if (!snapshot.current) {
+        return undefined;
       }
-    : message;
+      const { pending, committed, committedMessageSeq } = snapshot;
+      const message = pending ? parseSessionPendingInputMessage(pending.message_json) : committed;
+      if (!message || readMessageIdempotencyKey(message) !== idempotencyKey) {
+        return undefined;
+      }
+      return options?.includeSource
+        ? {
+            message,
+            ...(snapshot.completion ? { completion: snapshot.completion } : {}),
+            // A consumed receipt still supplies the original request, not its aggregate transcript.
+            source: pending ? ("pending" as const) : ("transcript" as const),
+            ...(pending && pending.consumed_event_id == null
+              ? { state: pending.state, endCause: readSessionPendingInputEndCause(pending) }
+              : {}),
+            ...(committedMessageSeq !== undefined ? { messageSeq: committedMessageSeq } : {}),
+          }
+        : message;
+    },
+  );
 }

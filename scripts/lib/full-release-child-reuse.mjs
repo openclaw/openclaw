@@ -3,11 +3,14 @@ import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   composeReleaseChildAttemptEvidence,
+  resolveReleaseAttemptJobs,
   evidenceReadRetryDelay,
   isReleaseGhServerError,
+  matchesReleaseChildAttemptEvidence,
   readReleaseJobListing,
   releaseChildSpec,
   releaseCompositeJobsSha256,
+  terminalPolicyPass,
   validateReleaseChildRunProvenance,
 } from "../full-release-validation-policy.mjs";
 import {
@@ -21,6 +24,12 @@ import {
 } from "./full-release-evidence.mjs";
 import { execGhRead, execGhReadAsync } from "./plain-gh.mjs";
 import { isRecord } from "./record-shared.mjs";
+import {
+  decodeReleaseValidationSource,
+  isWaived,
+  readReleaseValidationWaiversAsync,
+  RELEASE_VALIDATION_WAIVERS_PATH,
+} from "./release-validation-waivers.mjs";
 
 const MAX_RUNS = 100;
 const MAX_ARTIFACT_PROBES = 40;
@@ -34,6 +43,16 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 function requireEvidence(condition, message) {
   if (!condition) {
     throw new Error(`Full release child evidence ${message}`);
+  }
+}
+
+class ChildEvidenceUnavailableError extends Error {}
+
+async function readChildEvidence(operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    throw new ChildEvidenceUnavailableError(error.message, { cause: error });
   }
 }
 
@@ -70,6 +89,12 @@ function requestValue(request) {
     "request identity or current parent workflow SHA is invalid",
   );
   const spec = releaseChildSpec(request.role);
+  if (request.role === "stableClientCompatibility") {
+    requireEvidence(
+      request.inputs?.target_sha === request.targetSha,
+      "stable client target_sha differs from the exact product source",
+    );
+  }
   return { ...request, inputs: normalizedInputs(request.inputs), spec };
 }
 
@@ -226,7 +251,8 @@ function validateRun(run, selection, request) {
     run.run_attempt === selection.runAttempt &&
       run.run_attempt <= MAX_ATTEMPTS &&
       run.status === "completed" &&
-      run.conclusion === "success" &&
+      (run.conclusion === "success" ||
+        (request.policyTargetVersion && typeof run.conclusion === "string" && run.conclusion)) &&
       run.head_repository?.full_name === request.repository,
     "child is not the current successful attempt",
   );
@@ -254,8 +280,7 @@ async function readAttemptJobs(deps, run, runAttempt) {
             (job) =>
               String(job.run_id) === String(run.id) &&
               job.run_attempt === runAttempt &&
-              job.head_sha === run.head_sha &&
-              job.status === "completed",
+              job.head_sha === run.head_sha,
           ),
         "job inventory is incomplete or belongs to another attempt",
       );
@@ -263,6 +288,10 @@ async function readAttemptJobs(deps, run, runAttempt) {
       if (jobs.length >= total) {
         requireEvidence(jobs.length === total, "job inventory count changed");
         deps.immutableReads?.selectJobPageSize(path, perPage);
+        requireEvidence(
+          resolveReleaseAttemptJobs(jobs, runAttempt).every((job) => job.status === "completed"),
+          "job inventory contains unfinished executions",
+        );
         return jobs;
       }
     }
@@ -271,7 +300,9 @@ async function readAttemptJobs(deps, run, runAttempt) {
 }
 
 function validatePublisher(jobs, receipt) {
-  const publishers = jobs.filter((job) => job.name === PUBLISHER_JOB);
+  const publishers = resolveReleaseAttemptJobs(jobs, receipt.effectiveRunAttempt).filter(
+    (job) => job.name === PUBLISHER_JOB,
+  );
   requireEvidence(
     publishers.length === 1 &&
       String(publishers[0].id) === receipt.publisher?.jobId &&
@@ -321,20 +352,35 @@ function validateSelectionIdentity(selection, request) {
 }
 
 async function validateEvidence(selection, request, deps) {
-  requireEvidence(
-    selection.workflowSha === request.workflowSha,
-    `tooling ${selection.workflowSha} differs from current parent ${request.workflowSha}; same tooling is required`,
-  );
   validateSelectionIdentity(selection, request);
   const run = await deps.github(`actions/runs/${selection.runId}`);
   validateRun(run, selection, request);
-  if (selection.workflowSha !== request.targetSha) {
-    const lineage = await deps.github(`compare/${selection.workflowSha}...main?per_page=1`);
-    requireEvidence(
-      ["ahead", "identical"].includes(lineage?.status) &&
-        lineage.merge_base_commit?.sha === selection.workflowSha,
-      "workflow SHA is not a main ancestor or the candidate SHA",
+  if (
+    selection.workflowSha !== request.targetSha &&
+    (!request.policyTargetVersion || selection.workflowSha !== request.workflowSha)
+  ) {
+    const lineageTarget = request.policyTargetVersion ? request.workflowSha : "main";
+    const lineage = await deps.github(
+      `compare/${selection.workflowSha}...${lineageTarget}?per_page=1`,
     );
+    const producerIsAncestor =
+      ["ahead", "identical"].includes(lineage?.status) &&
+      lineage.merge_base_commit?.sha === selection.workflowSha;
+    if (!producerIsAncestor) {
+      const producerDiff =
+        request.policyTargetVersion && lineage?.merge_base_commit?.sha === request.targetSha
+          ? await deps.github(`compare/${request.targetSha}...${selection.workflowSha}?per_page=1`)
+          : null;
+      requireEvidence(
+        producerDiff?.status === "ahead" &&
+          producerDiff.ahead_by === 1 &&
+          producerDiff.merge_base_commit?.sha === request.targetSha &&
+          producerDiff.files?.length === 1 &&
+          producerDiff.files[0]?.filename === RELEASE_VALIDATION_WAIVERS_PATH &&
+          producerDiff.files[0]?.status === "modified",
+        "workflow SHA is neither an eligible ancestor nor candidate-bound tooling",
+      );
+    }
   }
   // The archive owner returns fresh metadata; validate that one acquisition below.
   const downloaded = await deps.downloadArchive({
@@ -390,7 +436,8 @@ async function validateEvidence(selection, request, deps) {
       receipt.dispatchId === origin(selection, request) &&
       receipt.sourceParentRunId === selection.sourceParentRunId &&
       receipt.sourceParentAttempt === selection.sourceParentAttempt &&
-      receipt.workloadConclusion === "success" &&
+      (receipt.workloadConclusion === "success" ||
+        (request.policyTargetVersion && receipt.workloadConclusion === "failure")) &&
       canonical(normalizedInputs(receipt.inputs)) === canonical(request.inputs),
     "receipt target, origin, or exact dispatch inputs changed",
   );
@@ -415,17 +462,40 @@ async function validateEvidence(selection, request, deps) {
     attempts,
     expected: expectedRun(selection, request),
     run,
+    recordedJobs: receipt.jobs,
   });
   composite.jobs = composite.jobs.filter((job) => job.name !== PUBLISHER_JOB);
   composite.compositeJobsSha256 = releaseCompositeJobsSha256(composite);
   requireEvidence(
     composite.jobs.length > 0 &&
-      composite.jobs.every((job) => ["success", "neutral"].includes(job.conclusion)) &&
-      Object.entries(composite).every(
-        ([key, value]) => canonical(receipt[key]) === canonical(value),
-      ),
+      (request.policyTargetVersion ||
+        composite.jobs.every((job) => ["success", "neutral"].includes(job.conclusion))) &&
+      matchesReleaseChildAttemptEvidence(receipt, composite),
     "receipt does not match the complete live composite workload",
   );
+  // P evaluates raw executions against the current admitted candidate and Q grants.
+  if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
+    const child = {
+      key: request.role,
+      runId: String(run.id),
+      runAttempt: run.run_attempt,
+      status: run.status,
+      conclusion: run.conclusion,
+      jobs: composite.jobs,
+    };
+    requireEvidence(
+      await readChildEvidence(() =>
+        terminalPolicyPass(
+          child,
+          request.policyTargetVersion,
+          request.targetSha,
+          request.waiverPolicy,
+          request.requiredJobs,
+        ),
+      ),
+      "workload does not pass recovery release policy",
+    );
+  }
   // The source parent is the pinned dispatch origin, not a live evidence producer.
   // Its later reruns do not supersede the independently checked child attempt.
   // Read the exact origin below, including when immutable payloads are replayed.
@@ -447,18 +517,72 @@ async function validateEvidence(selection, request, deps) {
   // A rerun begun during verification invalidates the previously sealed attempt.
   const currentRun = await deps.github(`actions/runs/${selection.runId}`);
   validateRun(currentRun, selection, request);
-  return { selection: { ...selection, receiptSha256: sha256 }, receipt, run: currentRun, jobs };
+  return {
+    selection: { ...selection, receiptSha256: sha256 },
+    receipt,
+    run: currentRun,
+    jobs,
+    compositeJobs: composite.jobs,
+  };
 }
 
 export async function validateReusableReleaseChild(selection, request, deps = {}) {
   const normalized = requestValue(request);
+  const resolved = dependencies(request.repository, deps);
+  if (request.policyTargetVersion) {
+    // Receipt recovery may supply the policy from its separately authenticated admission.
+    normalized.waiverPolicy =
+      deps.waiverPolicy ??
+      (await readReleaseValidationWaiversAsync(async (sourcePath) =>
+        decodeReleaseValidationSource(
+          await resolved.github("contents/" + sourcePath + "?ref=" + request.workflowSha),
+          sourcePath,
+        ),
+      ));
+  }
+  requireEvidence(
+    !isWaived(
+      {
+        targetVersion: request.policyTargetVersion,
+        targetSha: request.targetSha,
+        childRole: request.role,
+      },
+      normalized.waiverPolicy,
+    ),
+    "waived child does not require a reuse receipt",
+  );
   requireEvidence(/^[a-f0-9]{64}$/u.test(selection?.receiptSha256), "selection omitted its digest");
-  return validateEvidence(selection, normalized, dependencies(request.repository, deps));
+  return validateEvidence(selection, normalized, resolved);
 }
 
 export async function discoverReusableReleaseChild(request, deps = {}) {
   const normalized = requestValue(request);
-  const resolved = dependencies(request.repository, deps);
+  const { github, downloadArchive, ...options } = dependencies(request.repository, deps);
+  const resolved = {
+    ...options,
+    github: (...args) => readChildEvidence(() => github(...args)),
+    downloadArchive: (params) => readChildEvidence(() => downloadArchive(params)),
+  };
+  if (request.policyTargetVersion) {
+    normalized.waiverPolicy = await readReleaseValidationWaiversAsync(async (sourcePath) =>
+      decodeReleaseValidationSource(
+        await resolved.github("contents/" + sourcePath + "?ref=" + request.workflowSha),
+        sourcePath,
+      ),
+    );
+  }
+  if (
+    isWaived(
+      {
+        targetVersion: request.policyTargetVersion,
+        targetSha: request.targetSha,
+        childRole: request.role,
+      },
+      normalized.waiverPolicy,
+    )
+  ) {
+    return null;
+  }
   const report = deps.report ?? console.error;
   const inventory = await resolved.github(
     `actions/workflows/${normalized.spec.workflow}/runs?event=workflow_dispatch&per_page=${MAX_RUNS}`,
@@ -467,6 +591,7 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
   let scanned = 0;
   let probed = 0;
   let evaluated = 0;
+  let lookupError;
   const skipped = {};
   const skip = (reason) => {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
@@ -477,7 +602,10 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
     );
   for (const run of inventory.workflow_runs.slice(0, MAX_RUNS)) {
     scanned += 1;
-    if (run.status !== "completed" || run.conclusion !== "success") {
+    if (
+      run.status !== "completed" ||
+      (run.conclusion !== "success" && !normalized.policyTargetVersion)
+    ) {
       skip("not-green");
       continue;
     }
@@ -521,14 +649,6 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
         skip("target receipt absent");
         continue;
       }
-      // Older tooling cannot pass validation; keep it off the full-validation budget.
-      if (run.head_sha !== request.workflowSha) {
-        skip("other tooling");
-        report(
-          `run ${run.id} ${run.display_title}: rejected: tooling ${run.head_sha} differs from current parent ${request.workflowSha}; same tooling is required`,
-        );
-        continue;
-      }
       evaluated += 1;
       requireEvidence(matching.length === 1, "receipt artifact is ambiguous");
       const selection = {
@@ -547,15 +667,21 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
         inputs: normalized.inputs,
       };
       const verified = await validateEvidence(selection, normalized, resolved);
-      report(`run ${run.id} ${run.display_title}: reused: verified receipt and same tooling`);
+      report(`run ${run.id} ${run.display_title}: reused: verified child receipt`);
       summary(true);
       return verified.selection;
     } catch (error) {
+      if (error instanceof ChildEvidenceUnavailableError) {
+        lookupError ??= error;
+      }
       if (evaluated === previousEvaluated) {
         skip("artifact probe failed");
       }
       report(`run ${run.id} ${run.display_title}: rejected: ${error.message}`);
     }
+  }
+  if (lookupError) {
+    throw lookupError;
   }
   summary(false);
   return null;

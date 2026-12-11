@@ -40,7 +40,7 @@ import {
   type SessionTranscriptReplayGroup,
   type SessionTranscriptReplaySelection,
 } from "../config/sessions/session-transcript-replay.types.js";
-import { targetDiscoveryLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { recordAssistantManagedMediaUrls } from "../config/sessions/transcript-assistant-delivery.js";
 import {
   resolveMirroredTranscriptText,
@@ -84,10 +84,20 @@ import {
   isDeliveryMirrorAssistantMessage,
 } from "./session-transcript-mirror-correlation.js";
 
+export async function filterAnsweredChannelHistory(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").filterAnsweredChannelHistory
+  >[0],
+) {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.filterAnsweredChannelHistory(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/session-accessor.js";
+export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
 export {
@@ -483,7 +493,7 @@ export async function appendAssistantMirrorMessageByIdentity(
             params.signal?.throwIfAborted();
           },
           undefined,
-          targetDiscoveryLane,
+          sessionStoreLane,
         );
     if (!currentEntry?.sessionId) {
       return { ok: false, reason: "missing active session", code: "blocked" };
@@ -539,7 +549,7 @@ export async function appendAssistantMirrorMessageByIdentity(
               },
               undefined,
               params.signal,
-              targetDiscoveryLane,
+              sessionStoreLane,
             ).readLatestActiveMessage();
             events = latest ? [latest.event] : [];
           } catch (error) {

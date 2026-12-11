@@ -112,6 +112,16 @@ suite.define(() => {
               return pane?.state.chatMessages.length === count;
             }, fixture.live.length);
             if (anchor === "end" && appendedPairs === 1) {
+              // The prior end still looks settled until the completed run's resize is measured.
+              await page.waitForFunction(() => {
+                const run = document.querySelector<HTMLElement>(
+                  '.chat-thread .chat-virtual-row[data-virtual-row-key^="agent-run:"]:not([data-prepared-row])',
+                );
+                return (
+                  run?.textContent.includes("The synthetic inspection is complete.") &&
+                  Math.abs(run.getBoundingClientRect().height - Number(run.dataset.rowSize)) <= 0.5
+                );
+              });
               await page.waitForFunction(refreshedTranscriptIsAtEnd);
             }
             await page.evaluate(afterTwoFrames);
@@ -241,7 +251,7 @@ suite.define(() => {
       await expect.poll(() => followUp.count()).toBe(1);
       await page.locator(".agent-chat__composer-combobox textarea").focus();
       await page.keyboard.press("ControlOrMeta+f");
-      const search = page.getByRole("textbox", { name: "Search messages", exact: true });
+      const search = page.getByRole("textbox", { name: "Search loaded messages", exact: true });
       await search.fill("Verification 24");
       await expect.poll(() => followUp.count()).toBe(0);
       expect(await body.textContent()).toBe(liveText);

@@ -40,6 +40,7 @@ import {
 import {
   OPENAI_GPT_LIVE_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_AUTHORED_PLATFORM_AUTH_UNAVAILABLE,
+  OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_PUBLIC_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_PUBLIC_AUTHORED_PLATFORM_AUTH_UNAVAILABLE,
 } from "./realtime-quicksilver-redaction.js";
@@ -47,6 +48,7 @@ import {
   OPENAI_GPT_LIVE_MODELS,
   OPENAI_GPT_LIVE_MODEL_PREFIX,
   isOpenAIGptLiveSubscriptionModel,
+  requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
 } from "./realtime-quicksilver.js";
 
@@ -63,7 +65,7 @@ export type OpenAIRealtimeVoiceBridgeConfig = RealtimeVoiceBridgeCreateRequest &
     callId?: string;
     gaSessionPolicy?: RealtimeGaSessionPolicy;
     voice?: OpenAIRealtimeVoice;
-    logger: Pick<import("openclaw/plugin-sdk/plugin-entry").PluginLogger, "warn">;
+    logger: Pick<import("openclaw/plugin-sdk/plugin-entry").PluginLogger, "debug" | "warn">;
   };
 
 export const OPENAI_REALTIME_DEFAULT_MODEL = "gpt-realtime-2.1";
@@ -501,6 +503,9 @@ export async function resolveOpenAIQuicksilverBridgeAuth(
       return subscriptionAuth;
     }
   }
+  if (requiresOpenAIGptLiveSubscriptionAuth(params.model)) {
+    throw new Error(OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED);
+  }
   const platformAuth = await resolveOpenAIRealtimePlatformAuth(params, runtime);
   if (platformAuth) {
     return { type: "api-key" as const, token: platformAuth };
@@ -584,6 +589,7 @@ export async function hasOpenAIChatGptSubscriptionAuthInputAsync(
   params: {
     cfg: RealtimeVoiceBrowserSessionCreateRequest["cfg"] | undefined;
     agentId?: string;
+    profileTypes?: readonly ("oauth" | "token")[];
   },
   {
     isProviderAuthProfileConfiguredAsync,
@@ -599,7 +605,7 @@ export async function hasOpenAIChatGptSubscriptionAuthInputAsync(
     cfg: params.cfg,
     agentDir:
       params.cfg && params.agentId ? resolveAgentDir(params.cfg, params.agentId) : undefined,
-    profileTypes: OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
+    profileTypes: params.profileTypes ?? OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
     includeExternalCliAuth: false,
   });
 }

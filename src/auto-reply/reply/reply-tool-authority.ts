@@ -4,10 +4,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
-import {
-  assertAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   resolveConversationCapabilityPolicy,
@@ -26,7 +23,11 @@ import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
-import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import {
+  resolveRunSessionSandboxGrant,
+  resolveSandboxRuntimeStatus,
+  type SandboxExecutionGrant,
+} from "../../agents/sandbox/runtime-status.js";
 import {
   prepareSessionCapabilityRead,
   type SessionCapabilityStore,
@@ -56,6 +57,7 @@ import {
   type ReplyMessageJoinObservation,
 } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
 import { MessageInjectionPolicyMismatchError } from "./message-injection-authority.js";
@@ -66,6 +68,7 @@ import {
   type CapturedReplyToolAuthoritySession,
 } from "./reply-tool-authority-cohort.js";
 import {
+  assertIssuedOperatorAuthority,
   captureReplyToolAuthorityContinuation,
   projectReplyToolAuthorityInput,
 } from "./reply-tool-authority-inbound.js";
@@ -184,13 +187,6 @@ export function resolveReplyOperatorAuthorityKey(
   ]);
 }
 
-function assertCurrentOperatorAuthority(authority: AdmittedRunOperatorAuthority | undefined): void {
-  if (authority) {
-    assertAdmittedRunOperatorAuthority(authority);
-    authority.assertCurrent();
-  }
-}
-
 /** Fingerprints the complete model-facing tool authority owned by one queued turn. */
 function resolveFollowupRunToolAuthorityFingerprint(
   snapshot: ReplyToolAuthorityInput,
@@ -199,7 +195,7 @@ function resolveFollowupRunToolAuthorityFingerprint(
   const execution = snapshot.run;
   const { provider, model, capabilityProfile } = preparedContext;
   const authority = snapshot.operatorAuthority;
-  assertCurrentOperatorAuthority(authority);
+  assertIssuedOperatorAuthority(authority);
   const { screenTarget, themeProfileId } = resolveReplyPersonalToolTargets(
     snapshot,
     capabilityProfile,
@@ -303,6 +299,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
   entry: SessionEntry | undefined,
   narrow?: ReplyToolAuthorityNarrow,
   preparedSessionCapabilityStore?: SessionCapabilityStore,
+  grant?: SandboxExecutionGrant,
 ) {
   const sandbox = resolveSandboxRuntimeStatus({
     cfg: input.run.config,
@@ -310,6 +307,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
     sessionKey: input.run.sessionKey,
     classificationSessionKey: input.run.runtimePolicySessionKey ?? input.run.sessionKey,
     preparedSessionEntry: entry ?? null,
+    grant,
   });
   const preparedInput = narrow?.(input, sandbox) ?? input;
   return resolveFollowupRunToolAuthorityFingerprint(
@@ -389,19 +387,20 @@ export function prepareReplyToolAuthority(
         ? resolveSessionStorePathCore(configuredStore, { agentId, env })
         : undefined,
     },
-    () => assertCurrentOperatorAuthority(snapshot.operatorAuthority),
+    () => assertIssuedOperatorAuthority(snapshot.operatorAuthority),
   );
   const readMemoryEntry = memory?.readEntry;
   const memoryCapabilities = memory?.capabilities;
   let captured: CapturedReplyToolAuthoritySession | undefined;
   let capturedReadPlan: GatewaySessionEntryReadPlan | undefined;
+  let grantRead: { grant?: SandboxExecutionGrant } | undefined;
   const releases = new Set<() => void>();
   let closed = false;
   const assertOpen = () => {
     if (closed) {
       throw new Error("Reply tool authority is closed");
     }
-    assertCurrentOperatorAuthority(snapshot.operatorAuthority);
+    assertIssuedOperatorAuthority(snapshot.operatorAuthority);
   };
   const close = () => {
     closed = true;
@@ -450,15 +449,25 @@ export function prepareReplyToolAuthority(
         readMemoryEntry ? readMemoryEntry() : entry,
         narrow,
         memoryCapabilities,
+        grantRead?.grant,
       );
     }).catch((error: unknown) => {
       assertEntry?.release();
       throw error;
     });
+    try {
+      await capturedReadPlan?.revalidate();
+    } catch (error) {
+      prepared.release();
+      assertEntry?.release();
+      throw error;
+    }
     releases.add(prepared.release);
     return {
       read: prepared.read,
       evaluate(nextInput: ReplyToolAuthorityInput, nextRoute: ReplyToolAuthorityRoute | undefined) {
+        assertOpen();
+        capturedReadPlan?.assertLegacyCurrent();
         selectedInput = nextInput;
         selectedRoute = nextRoute;
         return prepared.read();
@@ -467,7 +476,7 @@ export function prepareReplyToolAuthority(
   };
   const prepareFresh = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
     assertOpen();
-    assertCurrentOperatorAuthority(input.operatorAuthority);
+    assertIssuedOperatorAuthority(input.operatorAuthority);
     let entry: SessionEntry | undefined;
     if (readMemoryEntry) {
       entry = readMemoryEntry();
@@ -489,8 +498,22 @@ export function prepareReplyToolAuthority(
     }
     return prepareEntry(input, route, entry);
   };
-  const prepare = (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) =>
-    memory
+  // The peer policy key classifies the mode; the run session's own row keeps its required sandbox.
+  const readGrant = async () =>
+    (grantRead ??= {
+      grant: await resolveRunSessionSandboxGrant(
+        {
+          cfg: snapshot.run.config,
+          agentId: snapshot.run.agentId,
+          sessionKey: snapshot.run.sessionKey,
+          classificationSessionKey: sessionKey,
+        },
+        { env, cwd: process.cwd(), assertCurrent: assertOpen },
+      ),
+    }).grant;
+  const prepare = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
+    await readGrant();
+    return memory
       ? prepareFresh(input, route)
       : withReplyToolAuthorityCohort({
           reader: resolveReader?.(),
@@ -501,6 +524,7 @@ export function prepareReplyToolAuthority(
           prepare: () => prepareFresh(input, route),
           consume: (entry) => prepareEntry(input, route, entry),
         });
+  };
   type PreparedFingerprint = Awaited<ReturnType<typeof prepare>>;
   let fingerprintRead: PreparedFingerprint | undefined;
   let projectionRead: PreparedFingerprint | undefined;
@@ -510,7 +534,7 @@ export function prepareReplyToolAuthority(
   ) => {
     const prepared = await prepare(projectInput(caller), route);
     if (!("requesterOrigin" in caller)) {
-      assertCurrentOperatorAuthority(caller.operatorAuthority);
+      assertIssuedOperatorAuthority(caller.operatorAuthority);
     }
     projectionRead = prepared;
     return prepared.read();
@@ -528,6 +552,14 @@ export function prepareReplyToolAuthority(
   const result = {
     close,
     requesterPrincipalKey,
+    // Only genuine human channel ingress opts into strict native answers. The
+    // delivery route can point at a channel even for a Gateway client turn.
+    questionAnswerPrincipalKey:
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel) &&
+      snapshot.run.config?.messages?.queue?.allowCollaborativeSteering === false
+        ? (requesterPrincipalKey ?? null)
+        : undefined,
     personalToolOwner: {
       operatorAuthority: snapshot.operatorAuthority,
       requesterOrigin: captureRequesterOrigin({
@@ -599,9 +631,11 @@ export function prepareReplyToolAuthority(
           assertCurrent();
           const participant = caller && "kind" in caller ? caller.caller : caller;
           if (participant && !("requesterOrigin" in participant)) {
-            assertCurrentOperatorAuthority(participant.operatorAuthority);
+            assertIssuedOperatorAuthority(participant.operatorAuthority);
           }
         };
+        const grant = await readGrant();
+        assertCallerCurrent();
         if (readMemoryEntry) {
           const policy = await prepareSessionCapabilityRead(() => {
             assertCallerCurrent();
@@ -614,6 +648,7 @@ export function prepareReplyToolAuthority(
                     readMemoryEntry(),
                     undefined,
                     memoryCapabilities,
+                    grant,
                   ) === expected,
               )
             ) {
@@ -661,7 +696,14 @@ export function prepareReplyToolAuthority(
           }
           for (const input of policyInputs) {
             if (
-              resolvePreparedReplyToolAuthorityFingerprint(input, route, entry, narrow) !== expected
+              resolvePreparedReplyToolAuthorityFingerprint(
+                input,
+                route,
+                entry,
+                narrow,
+                undefined,
+                grant,
+              ) !== expected
             ) {
               throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
             }
@@ -689,9 +731,15 @@ export function prepareReplyToolAuthority(
           installCurrent(currentReads);
           policy.read();
         };
+        const assertLegacyCurrent = () => {
+          assertCallerCurrent();
+          plan?.assertLegacyCurrent();
+          policy.read();
+        };
         const prepared: PreparedQuestionCallerRead = {
           reads,
           assertPrepared,
+          assertLegacyCurrent,
           prepareCurrent: () => withSessionEntriesFromStoresInWorker(reads, assertPrepared),
           retainCurrent() {
             policy.read();
@@ -700,7 +748,7 @@ export function prepareReplyToolAuthority(
         };
         recordPreparedToolAuthorityRead({
           ...prepared,
-          assertLegacyCurrent: policy.read,
+          assertLegacyCurrent,
         });
         return prepared;
       },

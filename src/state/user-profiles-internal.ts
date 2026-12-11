@@ -18,6 +18,10 @@ import { userProfileDisplayName } from "../shared/user-profile-display-name.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { stageUserProfileEmailBindingChange } from "./user-profile-events.js";
 import type { UserProfileMutationContext } from "./user-profile-mutation.js";
+import {
+  openClawIdInvitePlaceholderProvider,
+  openClawIdProfileProvider,
+} from "./user-profile-openclaw-id.types.js";
 import type {
   UserProfileAvatar,
   UserProfileAvatarInspection,
@@ -122,6 +126,7 @@ export function projectUserProfileListItem(
       .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right))),
     githubIdentity: row.githubIdentity ? { ...row.githubIdentity } : null,
     hasAvatar: row.has_avatar === 1,
+    ...(row.invitePlaceholder ? { invitePending: true as const } : {}),
   };
 }
 
@@ -243,18 +248,53 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
             .$asScalar()
             .as("gateway_owner_created_at")
         : eb.val<number | null>(null).as("gateway_owner_created_at"),
+    )
+    .select((eb) =>
+      tableExists(db, "user_profile_identities")
+        ? eb
+            .exists(
+              eb
+                .selectFrom("user_profile_identities")
+                .select("profile_id")
+                .where("provider", "=", openClawIdProfileProvider)
+                .whereRef("profile_id", "=", "user_profiles.id"),
+            )
+            .as("has_openclaw_id_identity")
+        : eb.val(0).as("has_openclaw_id_identity"),
+    )
+    .select((eb) =>
+      tableExists(db, "user_profile_identities")
+        ? eb
+            .exists(
+              eb
+                .selectFrom("user_profile_identities")
+                .select("profile_id")
+                .where("provider", "=", openClawIdInvitePlaceholderProvider)
+                .whereRef("profile_id", "=", "user_profiles.id"),
+            )
+            .as("invite_placeholder")
+        : eb.val(0).as("invite_placeholder"),
     );
   const rows = executeSqliteQuerySync(db, ids ? query.where("id", "in", ids) : query).rows;
   // Worker transfer removes SQLite rows' null prototype; compare plain descriptors on both sides.
-  return rows.map(({ gateway_owner_created_at, ...row }): [string, ProfileDisplayRow] => [
-    row.id,
-    {
-      ...row,
-      ...(gateway_owner_created_at == null
-        ? {}
-        : { gatewayOwnerCreatedAt: gateway_owner_created_at }),
-    },
-  ]);
+  return rows.map(
+    ({
+      gateway_owner_created_at,
+      has_openclaw_id_identity,
+      invite_placeholder,
+      ...row
+    }): [string, ProfileDisplayRow] => [
+      row.id,
+      {
+        ...row,
+        ...(has_openclaw_id_identity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(invite_placeholder ? { invitePlaceholder: true } : {}),
+        ...(gateway_owner_created_at == null
+          ? {}
+          : { gatewayOwnerCreatedAt: gateway_owner_created_at }),
+      },
+    ],
+  );
 }
 
 function normalizeUserProfileAvatarMime(value: string | null): UserProfileAvatarMime | null {
@@ -477,6 +517,7 @@ export function projectUserProfileDisplay(
         ? `${profile.avatar_sha256}-${avatarMime.slice("image/".length)}`
         : String(profile.updated_at),
     hasAvatar: profile.has_avatar === 1,
+    ...(profile.invitePlaceholder ? { invitePending: true as const } : {}),
   };
 }
 
@@ -513,6 +554,9 @@ export function projectCatalogUserProfileIdentity(
   return (
     profile && {
       profileId: profile.id,
+      ...(profile.openclawIdAccountIds
+        ? { openclawIdAccountIds: profile.openclawIdAccountIds }
+        : {}),
       role: profile.role ?? null,
       githubLogin: profile.githubLogin ?? null,
       aliases: new Set(
@@ -585,6 +629,9 @@ export function bindPreparedUserProfileIdentity(
     const profile = assertCurrent(requiredEmailBindingIds, requiredGithubAccountIds);
     return {
       profileId,
+      ...(profile.openclawIdAccountIds
+        ? { openclawIdAccountIds: profile.openclawIdAccountIds }
+        : {}),
       assignedRole: profile.role || null,
       githubLogin: profile.githubLogin ?? null,
     };
@@ -614,8 +661,12 @@ export function bindPreparedUserProfileIdentity(
       return {
         profile: {
           profileId: profile.profileId,
+          ...(profile.openclawIdAccountIds
+            ? { openclawIdAccountIds: profile.openclawIdAccountIds }
+            : {}),
           emails: [...(bindings.emailsByProfile.get(profileId) ?? [])].toSorted(),
           ...projectUserProfileGitHubFacts(rows.get(profileId)),
+          ...(rows.get(profileId)?.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
           assignedRole: profile.assignedRole,
           githubLogin: profile.githubLogin,
         },

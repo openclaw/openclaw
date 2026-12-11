@@ -8,11 +8,9 @@ import {
   prepareGitHubPublicationRepositoryIdentity,
   type readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
-import { parseGitHubPublicationBaseBranch } from "./github-publication-base.js";
 import {
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationBranchChangedError,
-  GitHubPublicationSessionBranchMismatchError,
   GitHubPublicationWorkspaceChangedError,
 } from "./github-publication-failure.js";
 import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
@@ -27,6 +25,10 @@ import {
   type PublishedGitHubPullRequest,
 } from "./github-publication-pull-requests.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
+import {
+  gitHubBranchPresence,
+  resolveRecordedPublicationBaseBranch,
+} from "./github-publication-recorded-base.js";
 import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity } from "./github-publication-session.types.js";
 import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
@@ -153,17 +155,6 @@ export async function prepareGitHubPublicationTarget(params: {
         "The original PR preparation is incomplete or its publisher host changed.",
       );
     }
-    const localBranch = await requirePublicationCommand(
-      ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-      { cwd: worktree.path },
-    );
-    assertCurrent();
-    if (localBranch !== worktree.branch) {
-      throw new GitHubPublicationSessionBranchMismatchError({
-        session: worktree.branch,
-        checkedOut: localBranch,
-      });
-    }
     return {
       pushRepository: pr.head.repository,
       repository: pr.base.repository,
@@ -182,17 +173,8 @@ export async function prepareGitHubPublicationTarget(params: {
     throw new Error("GitHub publication requires a GitHub remote.");
   }
   const pushRepository = `${remote.owner}/${remote.repo}`;
-  const branch = await requirePublicationCommand(
-    ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-    { cwd: worktree.path },
-  );
-  assertCurrent();
-  if (branch !== worktree.branch) {
-    throw new GitHubPublicationSessionBranchMismatchError({
-      session: worktree.branch,
-      checkedOut: branch,
-    });
-  }
+  // Publication pushes HEAD's commit to the recorded session branch; the local name may differ.
+  const branch = worktree.branch;
   const raw = await requirePublicationCommand(
     [
       "gh",
@@ -214,7 +196,17 @@ export async function prepareGitHubPublicationTarget(params: {
   const repository = `${target.pullRequest.owner}/${target.pullRequest.repo}`;
   const baseBranch = target.fork
     ? target.pullRequest.defaultBranch
-    : parseGitHubPublicationBaseBranch(worktree.baseRef, target.pullRequest.defaultBranch);
+    : await resolveRecordedPublicationBaseBranch({
+        cwd: worktree.path,
+        baseRef: worktree.baseRef,
+        defaultBranch: target.pullRequest.defaultBranch,
+        remoteBranchExists: gitHubBranchPresence({
+          repository,
+          host: githubHost,
+          env: params.identity.env,
+        }),
+      });
+  assertCurrent();
   if (!target.fork && branch === baseBranch) {
     throw new GitHubPublicationWorkspaceChangedError(
       "GitHub publication branch changed to its pull request base.",

@@ -4,17 +4,21 @@
 import type { ReasoningLevel, ThinkLevel } from "../auto-reply/thinking.js";
 import type { AssistantMessage } from "../llm/types.js";
 import type { HookRunner } from "../plugins/hooks.js";
+import type { UserTranscriptContext } from "./embedded-agent-runner/run/attempt-llm-boundary.types.js";
 import type { EmbeddedRunAttemptInternalParams } from "./embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { PreparedProviderFailoverOwner } from "./failover/provider-patterns.js";
 import type { AgentMessage } from "./runtime/index.js";
 import type { AgentSession } from "./sessions/index.js";
+import type { ToolSearchCatalogRef } from "./tool-search-types.js";
+import type { RunToolUsageRecorder } from "./tool-usage-recorder.js";
 import type { NormalizedUsage } from "./usage.js";
 export type { BlockReplyChunking } from "./embedded-agent-subscribe.shared-types.js";
 
 export type SubscribeEmbeddedAgentSessionParams = Pick<
   EmbeddedRunAttemptParams,
   | "runId"
+  | "clientCaps"
   | "lifecycleGeneration"
   | "messageChannel"
   | "initialReplayState"
@@ -39,6 +43,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "blockReplyChunking"
   | "onPartialReply"
   | "onAssistantMessageStart"
+  | "onCommentaryText"
   | "onAgentEvent"
   | "onToolStreamBoundary"
   | "enforceFinalTag"
@@ -56,6 +61,12 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "internalEvents"
 > & {
   session: AgentSession;
+  /** Attempt-owned runtime/transcript pairs, including consumed steering inputs. */
+  getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
+  /** Created only by the opted-in embedded attempt; absent for incognito and other harnesses. */
+  toolUsageRecorder?: RunToolUsageRecorder;
+  /** Bound source ids for direct calls, refreshed with the native tool surface. */
+  toolUsageIdsByName?: ReadonlyMap<string, string>;
   hookRunner?: HookRunner;
   reasoningMode?: ReasoningLevel;
   thinkingLevel?: ThinkLevel;
@@ -115,6 +126,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   builtinToolNames?: ReadonlySet<string>;
   /** Exact raw names of core-owned tools registered for this run. */
   coreBuiltinToolNames?: ReadonlySet<string>;
+  toolSearchCatalogRef?: ToolSearchCatalogRef;
   /** Exact registered tool names whose concrete instances are safe to replay. */
   replaySafeToolNames?: ReadonlySet<string>;
   /** Exact names of the marked Code Mode `exec` control tool(s) registered for this run. */

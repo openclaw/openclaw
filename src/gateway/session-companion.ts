@@ -1,13 +1,14 @@
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
-import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-runtime.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import {
   createSessionCompanionAskRuntime,
   type SessionCompanionAskDeps,
 } from "./session-companion-ask.js";
+import { resolveSessionCompanionRoute } from "./session-companion-policy.js";
 import {
   sessionCompanionScopePrefix,
   sessionCompanionThreadKey,
@@ -20,8 +21,10 @@ type SessionCompanionTarget = { sessionKey: string; agentId: string; ownerId: st
 
 export type SessionCompanionService = {
   ask: ReturnType<typeof createSessionCompanionAskRuntime>["ask"];
-  state: (target: SessionCompanionTarget) => SessionsCompanionStateResult;
-  reset: (target: SessionCompanionTarget) => void;
+  state: (
+    target: SessionCompanionTarget & { entry?: SessionEntry },
+  ) => SessionsCompanionStateResult;
+  reset: (target: SessionCompanionTarget & { cancelAskId?: string }) => boolean;
   dispose: () => void;
 };
 
@@ -102,9 +105,9 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
   });
 
   // Names the utility route an unpinned question uses, in the picker's provider/model form.
-  const resolveDefaultModel = (agentId: string) => {
+  const resolveDefaultModel = (agentId: string, entry?: SessionEntry) => {
     const cfg = deps.getConfig();
-    const modelRef = resolveUtilityModelRefForAgent({ cfg, agentId });
+    const { modelRef } = resolveSessionCompanionRoute(cfg, agentId, entry);
     const selection = modelRef
       ? resolveSimpleCompletionSelectionForAgent({ cfg, agentId, modelRef })
       : null;
@@ -117,7 +120,7 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
       const agentId = target.agentId.trim();
       const key = sessionCompanionThreadKey(target.sessionKey.trim(), agentId, target.ownerId);
       const thread = threads.get(key);
-      const defaults = resolveDefaultModel(agentId);
+      const defaults = resolveDefaultModel(agentId, target.entry);
       if (!thread) {
         return { exchanges: [], ...defaults };
       }
@@ -131,11 +134,13 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
       const sessionKey = target.sessionKey.trim();
       const agentId = target.agentId.trim();
       if (sessionKey && agentId) {
-        resetThread(
-          sessionCompanionThreadKey(sessionKey, agentId, target.ownerId),
-          "explicit-reset",
-        );
+        const key = sessionCompanionThreadKey(sessionKey, agentId, target.ownerId);
+        if (target.cancelAskId) {
+          return askRuntime.cancel(key, "stopped", target.cancelAskId);
+        }
+        resetThread(key, "explicit-reset");
       }
+      return true;
     },
     dispose() {
       disposed = true;

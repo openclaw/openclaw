@@ -15,6 +15,7 @@ import {
 } from "./attempt-results.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { readCodexRateLimitsRevision, readRecentCodexRateLimits } from "./rate-limit-cache.js";
@@ -33,7 +34,7 @@ import {
   canClearCodexBindingForRecovery,
   clearCodexBindingAfterInvalidImagePayload,
   retireCodexTransportAfterFailure,
-  shouldUseFreshCodexThreadAfterContextEngineOverflow,
+  shouldUseFreshCodexThreadAfterContextOverflow,
 } from "./run-attempt-state.js";
 import type { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
@@ -197,8 +198,9 @@ export async function finalizeCodexAttempt(
       );
     }
     if (
+      !params.providerReviewAcknowledgment &&
       resourceState.thread.connectionScope !== "supervision" &&
-      shouldUseFreshCodexThreadAfterContextEngineOverflow({
+      shouldUseFreshCodexThreadAfterContextOverflow({
         error: enrichedPromptError,
         contextEngineActive: Boolean(activeContextEngine),
         thread: resourceState.thread,
@@ -206,7 +208,7 @@ export async function finalizeCodexAttempt(
       canClearBindingForRecovery("clearing a native context after overflow")
     ) {
       embeddedAgentLog.warn(
-        "codex app-server context-engine turn overflowed after resume; clearing thread binding for recovery",
+        "codex app-server context overflow; clearing thread binding for next-turn recovery",
         {
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
@@ -222,7 +224,7 @@ export async function finalizeCodexAttempt(
     }
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
       client: resourceState.client,
-      message: enrichedPromptErrorMessage,
+      promptError: enrichedPromptError,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });
@@ -232,7 +234,7 @@ export async function finalizeCodexAttempt(
         authProfileId: startupAuthProfileId,
         rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
       });
-      enrichedPromptError = new CodexUsageLimitPromptError(refreshedUsageLimitPromptError.message);
+      enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     } else if (
       enrichedPromptError instanceof CodexUsageLimitPromptError &&
       state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
@@ -510,9 +512,15 @@ export async function finalizeCodexAttempt(
         modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
         modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
         authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
-        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs).map(
-          (tool) => tool.name,
-        ),
+        // Report the surface the model could call; a listed tool this turn refuses is left out.
+        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
+          .map((tool) => tool.name)
+          .filter(
+            (name) =>
+              !attemptTools.toolBridge.availableTools.some(
+                (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
+              ),
+          ),
         compacted: (result.compactionCount ?? 0) > 0,
         senderId: params.senderId ?? undefined,
         foregroundPromptContext: buildEmbeddedForegroundPromptContext(

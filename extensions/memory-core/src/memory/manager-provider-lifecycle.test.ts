@@ -20,7 +20,7 @@ type LifecycleFields = {
   computeProviderKey: () => string;
   ensureProviderInitialized: () => Promise<void>;
   resetProviderInitializationForRetry: () => void;
-  markLocalEmbeddingProviderDegraded: (error: unknown) => void;
+  markEmbeddingProviderFailure: (error: unknown) => void;
   activateFallbackProvider: (reason: string) => Promise<boolean>;
   withTimeout: <T>(promise: Promise<T>, timeoutMs: number, message: string) => Promise<T>;
   indexFile: (entry: MemoryIndexWorkItem["entry"], source: "memory") => Promise<void>;
@@ -177,26 +177,46 @@ describe("memory index", () => {
     expect(afterClockStep).toBeNull();
   });
 
-  it("clears cached embedding probe readiness when local embeddings degrade", async () => {
-    const manager = await getPersistentManager(createCfg({}));
-
+  it("reports current readiness when a reindex retires a previously ready local provider", async () => {
+    const manager = await getFreshManager(
+      createCfg({ provider: "local", fallback: "none" }),
+      "cli",
+    );
     await expect(manager.probeEmbeddingAvailability()).resolves.toEqual({ ok: true });
+    await expect(manager.probeVectorAvailability()).resolves.toBe(true);
     expect(manager.getCachedEmbeddingAvailability()?.ok).toBe(true);
-    const fields = fieldsOf(manager);
-    fields.provider = {
-      id: "local",
-      model: "local-model",
-      embed: async () => [1, 0],
-      embedBatch: async (texts) => texts.map(() => [1, 0]),
-      close: async () => {},
-    };
 
-    fields.markLocalEmbeddingProviderDegraded(providerFixture.createLocalWorkerExitError());
+    const error = providerFixture.createLocalWorkerExitError();
+    providerFixture.embedBatchPermanentFailure = error;
+    await manager.sync({ reason: "cli", force: true });
 
+    expect(await manager.statusAsync()).toMatchObject({
+      provider: "none",
+      lastSyncError: expect.stringContaining(error.message),
+      vector: { storeAvailable: true, semanticAvailable: false, available: false },
+    });
     expect(manager.getCachedEmbeddingAvailability()).toBeNull();
     await expect(manager.probeEmbeddingAvailability()).resolves.toMatchObject({
       ok: false,
       error: expect.stringContaining("Local embeddings degraded"),
+    });
+  });
+
+  it("reports unknown semantic readiness when fallback initialization fails during reindex", async () => {
+    const manager = await getFreshManager(
+      createCfg({ provider: "local", fallback: "fallback-provider" }),
+      "cli",
+    );
+    await expect(manager.probeVectorAvailability()).resolves.toBe(true);
+    providerFixture.embedBatchPermanentFailure = providerFixture.createLocalWorkerExitError();
+    providerFixture.providerCreationFailure = "fallback-provider";
+
+    await expect(manager.sync({ reason: "cli" })).rejects.toThrow(
+      "provider creation failed: fallback-provider",
+    );
+    expect(await manager.statusAsync()).toMatchObject({
+      custom: { providerState: { mode: "pending" } },
+      vector: { storeAvailable: true, semanticAvailable: undefined, available: undefined },
     });
   });
 
@@ -212,7 +232,7 @@ describe("memory index", () => {
       } else {
         assert.ok(fields.provider, "Expected a test embedding provider");
         fields.provider.id = "local";
-        fields.markLocalEmbeddingProviderDegraded(providerFixture.createLocalWorkerExitError());
+        fields.markEmbeddingProviderFailure(providerFixture.createLocalWorkerExitError());
       }
       await vi.waitFor(() => expect(providerFixture.providerCloseCalls).toBe(1));
       const callsBefore = providerFixture.providerCalls.length;
@@ -343,7 +363,7 @@ describe("memory index", () => {
     try {
       const embeddingsStarted = Promise.all([firstEmbedding.entered, secondEmbedding.entered]);
       await fields.withTimeout(embeddingsStarted, 5_000, "concurrent embeddings did not start");
-      fields.markLocalEmbeddingProviderDegraded(providerFixture.createLocalWorkerExitError());
+      fields.markEmbeddingProviderFailure(providerFixture.createLocalWorkerExitError());
       await vi.waitFor(() => expect(fields.provider).toBeNull());
       fallbackPromise = fields.activateFallbackProvider("local worker exited");
       firstEmbedding.release();
