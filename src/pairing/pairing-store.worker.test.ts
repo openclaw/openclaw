@@ -7,8 +7,17 @@ import { observeHostDataSql } from "../../test/helpers/sqlite-statement-executio
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { generateUniqueCode } from "./pairing-store-model.js";
 import {
@@ -57,6 +66,49 @@ function fixture(
 function sql(query: string, ...values: SQLInputValue[]) {
   database.db.prepare(query).run(...values);
 }
+
+it("approves through the current plugin after a pre-write replacement refusal", async () => {
+  const channel = "pairing-replacement";
+  const f = fixture(channel, [request("alice")]);
+  const original = captureActivePluginRegistrySnapshot();
+  const previous = createOwnedTestInstance(channel);
+  const reached = createDeferredCore();
+  const retiredNormalize = previous.wrap((entry: string) => entry);
+  const registry = (normalizeAllowEntry: (entry: string) => string) =>
+    createTestRegistry([
+      {
+        pluginId: channel,
+        source: "test",
+        plugin: {
+          ...createChannelTestPluginBase({ id: channel }),
+          pairing: { idLabel: "peer", normalizeAllowEntry },
+        },
+      },
+    ]);
+  const first = registry((entry) => {
+    reached.resolve();
+    return retiredNormalize(entry);
+  });
+  setActivePluginRegistry(first);
+  const release = previous.reserveReplacement();
+  previous.quiesce();
+  const pending = withPluginRuntimeRegistryScope(first, () =>
+    f.approve({ pairingAdapter: undefined }),
+  );
+  void pending.catch(() => {});
+  try {
+    await reached.promise;
+    expect(f.read()).toEqual(f.before);
+    setActivePluginRegistry(registry((entry) => `current-${entry}`));
+    release();
+    await expect(pending).resolves.toMatchObject({ id: "alice" });
+    expect(f.read()).toMatchObject({ requests: [], allowFrom: { alpha: ["current-alice"] } });
+  } finally {
+    release();
+    await pending.catch(() => {});
+    restoreActivePluginRegistrySnapshot(original);
+  }
+});
 
 it("skips malformed persisted requests and ignores stale account metadata", async () => {
   const f = fixture("malformed");

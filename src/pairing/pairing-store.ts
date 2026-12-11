@@ -11,6 +11,8 @@ import { getPairingAdapter } from "../channels/plugins/pairing.js";
 import type { ChannelPairingAdapter } from "../channels/plugins/pairing.types.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { recordWorkerMessage } from "../infra/worker-message-metrics.js";
+import { isPluginReloadingError } from "../plugins/plugin-replacement-retry.js";
+import { runOutsidePluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -58,83 +60,102 @@ type PairingOptions = {
   assertCurrent?: () => void;
 };
 
-function mutatePairing(params: PairingOptions, mutation: PairingMutation) {
+async function mutatePairing(params: PairingOptions, mutation: PairingMutation) {
   const channel = safeChannelKey(params.channel);
   const assertCurrent = params.assertCurrent;
-  const adapter =
-    mutation.action === "resolve" && mutation.approval !== "dismiss"
-      ? resolvePairingAdapter(params.channel, params.pairingAdapter)
-      : undefined;
-  if (
-    mutation.action === "resolve" &&
-    (adapter?.normalizeAllowEntry || adapter?.resolveApprovalStoreEntry)
-  ) {
+  if (mutation.action === "resolve" && mutation.approval !== "dismiss") {
     mutation.approval = "host";
   }
   const context = captureOpenClawStateWorkerContext({ env: params.env ?? process.env });
-  return runOpenClawStateWorkerOperation(
-    context,
-    (scope) =>
-      scope.execute({
-        type: "channelPairing.mutate",
-        input: { channel, mutation },
-      }),
-    {
-      assertCurrent,
-      createAdmission: () => ({
-        nativeLocations: [context.admission.databasePath],
-        admission: createSqliteWorkerOperationAdmission((request, grant) => {
-          context.admission.assertCurrent();
-          assertCurrent?.();
-          const facts = request.facts;
-          if (!isRecord(facts) || facts.channel !== channel) {
-            throw new Error("Channel pairing requires its captured mutation authority");
-          }
-          if (
-            request.stage === "prepare" &&
-            facts.kind === "channel-pairing-approval" &&
-            mutation.action === "resolve" &&
-            mutation.approval === "host" &&
-            isRecord(facts.entry) &&
-            typeof facts.entry.id === "string" &&
-            facts.replyPort instanceof MessagePort
-          ) {
-            const meta: Record<string, string> = {};
-            if (facts.entry.meta !== undefined) {
-              if (!isRecord(facts.entry.meta)) {
-                throw new Error("Invalid channel pairing approval metadata");
+  for (let attempt = 0; ; attempt++) {
+    let preparationFailure: unknown;
+    try {
+      return await runOpenClawStateWorkerOperation(
+        context,
+        (scope) =>
+          scope.execute({
+            type: "channelPairing.mutate",
+            input: { channel, mutation },
+          }),
+        {
+          assertCurrent,
+          createAdmission: () => ({
+            nativeLocations: [context.admission.databasePath],
+            admission: createSqliteWorkerOperationAdmission((request, grant) => {
+              context.admission.assertCurrent();
+              assertCurrent?.();
+              const facts = request.facts;
+              if (!isRecord(facts) || facts.channel !== channel) {
+                throw new Error("Channel pairing requires its captured mutation authority");
               }
-              for (const [key, value] of Object.entries(facts.entry.meta)) {
-                if (typeof value !== "string") {
-                  throw new Error("Invalid channel pairing approval metadata");
+              if (
+                request.stage === "prepare" &&
+                facts.kind === "channel-pairing-approval" &&
+                mutation.action === "resolve" &&
+                mutation.approval === "host" &&
+                isRecord(facts.entry) &&
+                typeof facts.entry.id === "string" &&
+                facts.replyPort instanceof MessagePort
+              ) {
+                const meta: Record<string, string> = {};
+                if (facts.entry.meta !== undefined) {
+                  if (!isRecord(facts.entry.meta)) {
+                    throw new Error("Invalid channel pairing approval metadata");
+                  }
+                  for (const [key, value] of Object.entries(facts.entry.meta)) {
+                    if (typeof value !== "string") {
+                      throw new Error("Invalid channel pairing approval metadata");
+                    }
+                    meta[key] = value;
+                  }
                 }
-                meta[key] = value;
+                const entry = { id: facts.entry.id, ...(facts.entry.meta ? { meta } : {}) };
+                const normalize = () => {
+                  const adapter = resolvePairingAdapter(params.channel, params.pairingAdapter);
+                  const approval = adapter?.resolveApprovalStoreEntry
+                    ? adapter.resolveApprovalStoreEntry({
+                        id: entry.id,
+                        ...(entry.meta ? { meta: entry.meta } : {}),
+                      })
+                    : entry.id;
+                  return approval == null ? "" : normalizeAllowFromInput(approval, adapter);
+                };
+                let normalized: string;
+                try {
+                  normalized = params.pairingAdapter
+                    ? normalize()
+                    : runOutsidePluginRuntimeRegistryScope(normalize);
+                } catch (error) {
+                  preparationFailure = error;
+                  throw error;
+                }
+                context.admission.assertCurrent();
+                assertCurrent?.();
+                facts.replyPort.postMessage(normalized, []);
+                recordWorkerMessage("admission", "to_worker", normalized.length * 2);
+              } else if (
+                facts.kind !== "channel-pairing" ||
+                (request.stage !== "transaction" && request.stage !== "commit")
+              ) {
+                throw new Error("Unexpected channel pairing admission request");
               }
-            }
-            // The private worker port carries the selected row; plugin code stays outside SQL.
-            const entry = { id: facts.entry.id, ...(facts.entry.meta ? { meta } : {}) };
-            const approval = adapter?.resolveApprovalStoreEntry
-              ? adapter.resolveApprovalStoreEntry({
-                  id: entry.id,
-                  ...(entry.meta ? { meta: entry.meta } : {}),
-                })
-              : entry.id;
-            const normalized = approval == null ? "" : normalizeAllowFromInput(approval, adapter);
-            context.admission.assertCurrent();
-            assertCurrent?.();
-            facts.replyPort.postMessage(normalized, []);
-            recordWorkerMessage("admission", "to_worker", normalized.length * 2);
-          } else if (
-            facts.kind !== "channel-pairing" ||
-            (request.stage !== "transaction" && request.stage !== "commit")
-          ) {
-            throw new Error("Unexpected channel pairing admission request");
-          }
-          grant();
-        }),
-      }),
-    },
-  );
+              grant();
+            }),
+          }),
+        },
+      );
+    } catch (error) {
+      if (
+        attempt !== 0 ||
+        params.pairingAdapter ||
+        error !== preparationFailure ||
+        !isPluginReloadingError(error)
+      ) {
+        throw error;
+      }
+      await error.replacement;
+    }
+  }
 }
 
 /** @deprecated Await readChannelAllowFromStore; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
