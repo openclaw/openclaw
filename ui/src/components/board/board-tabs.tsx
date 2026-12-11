@@ -187,19 +187,20 @@ export function BoardTabs(props: {
         />
         <Show when={overflow().length > 0}>
           {(_shown) => {
-            let menu!: HTMLDivElement;
+            let menu: HTMLDivElement | undefined;
             onSettled(() => () => {
-              if (menu.contains(activeElementFor(menu))) {
-                queueMicrotask(() => {
-                  const current = nodes();
-                  if (current?.track.isConnected && !overflow().length) {
-                    current.tab(props.activeTabId)?.focus({ preventScroll: true });
-                  }
-                });
+              if (!menu?.contains(activeElementFor(menu)) || overflow().length) {
+                return;
               }
+              const selected = nodes()?.tab(props.activeTabId);
+              queueMicrotask(() => {
+                if (selected?.isConnected) {
+                  selected.focus({ preventScroll: true });
+                }
+              });
             });
             return (
-              <div ref={menu} class="board-tabs__overflow">
+              <div ref={(element) => (menu = element)} class="board-tabs__overflow">
                 <Menu
                   id={overflowId}
                   panelClass="board-tabs__overflow-panel"
