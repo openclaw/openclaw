@@ -8,6 +8,7 @@ import type { PreparedPostSessionPluginMigration } from "../infra/state-migratio
 const note = vi.hoisted(() => vi.fn());
 const reconcileSubagentArchivePage = vi.hoisted(() => vi.fn());
 
+// mock-isolation: Simulate an unavailable session store without opening a database worker.
 vi.mock("../config/sessions/session-subagent-archive.js", () => ({ reconcileSubagentArchivePage }));
 const repairReservedIncognitoSessionKeys = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionDeliveryStates = vi.hoisted(() => vi.fn());
