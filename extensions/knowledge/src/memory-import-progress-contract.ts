@@ -395,13 +395,19 @@ function workspaceDateEvidence(
         event === assertion ||
         local.some((date) => {
           const sentence = sentences.containing(date.start)!;
+          const before = words(excerpt.slice(Math.max(start, sentence.index), date.start));
+          const after = words(
+            excerpt.slice(date.end, Math.min(end, sentence.index + sentence.segment.length)),
+          );
           return (
-            (words(excerpt.slice(start, date.start)) &&
-              (" " + words(excerpt.slice(sentence.index, date.start))).endsWith(" " + assertion)) ||
-            (words(excerpt.slice(date.end, end)) &&
-              (
-                words(excerpt.slice(date.end, sentence.index + sentence.segment.length)) + " "
-              ).startsWith(assertion + " "))
+            (" " + before).endsWith(" " + assertion) ||
+            (after + " ").startsWith(assertion + " ") ||
+            (field === "occurred_at" &&
+              date.start === sentence.index &&
+              after.replace(
+                /^(?:is|was) (?:when |the (?:day|date) (?:when |that |on which )?)/u,
+                "",
+              ) === assertion)
           );
         });
       if (bound) {

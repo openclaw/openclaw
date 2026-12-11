@@ -490,6 +490,18 @@ it.each([
     "2022-03-02",
     "The Orchard committee met.",
   ],
+  [
+    "March 2, 2022 was when the Orchard committee met.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+  ],
+  [
+    "March 2, 2022 was not when the Orchard committee met.",
+    "2022-03-02",
+    undefined,
+    "The Orchard committee met.",
+  ],
   ["The Orchard committee met after the second of March, 2022.", "2022-03-02", undefined],
   ["Le comité Orchard s’est réuni le 2 mars 2022.", "2022-03-02", "2022-03-02"],
   ["The Orchard committee met on the last Friday of March 2022.", "2022-03-25", undefined],
