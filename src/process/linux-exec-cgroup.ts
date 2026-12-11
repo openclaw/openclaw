@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
+import { getHostExecMemoryBudget } from "./child-memory.js";
 import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
@@ -345,7 +346,6 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
     return;
   }
   try {
-    const { getHostExecMemoryBudget } = await import("./child-memory.js");
     const root = resolveGatewayServiceCgroupDirectory();
     // A nested Gateway or helper must not resize its parent's budget.
     if (!root || service.relative !== `${root.slice(cgroupMount.length)}/gateway`) {
