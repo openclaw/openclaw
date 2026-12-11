@@ -159,8 +159,9 @@ export function expandExplicitSkillReferences(params: {
           available.push(command);
         }
       } else if (allCommands !== params.skillCommands) {
-        unavailable = findSkillCommand(allCommands, name);
-        if (unavailable) {
+        const hidden = findSkillCommand(allCommands, name);
+        if (hidden && !hidden.promptTemplate) {
+          unavailable = hidden;
           break;
         }
       }

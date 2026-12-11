@@ -110,9 +110,19 @@ describe("Claude bundle command discovery", () => {
         expect(loadCommands(["workflows:review"]).map((command) => command.name)).toEqual([
           "workflows_review_2",
         ]);
+        writeArtifacts(homeDir, {
+          "skills/office_hours/SKILL.md": markdown(
+            "Native skill.",
+            "name: office_hours",
+            "description: Office hours",
+          ),
+        });
         const entries = {
-          first: { workspace: homeDir, skills: ["workflows-review"] },
-          second: { workspace: homeDir, skills: ["workflows:review"] },
+          first: { workspace: homeDir, skills: ["workflows-review", "office_hours"] },
+          second: {
+            workspace: homeDir,
+            skills: ["workflows:review", "office_hours", "office-hours"],
+          },
         };
         const shared = await prepareSkillCommandsForAgents({
           cfg: {
@@ -122,6 +132,8 @@ describe("Claude bundle command discovery", () => {
           },
         });
         expect(shared.map((command) => command.name).toSorted()).toEqual([
+          "office_hours",
+          "office_hours_2",
           "workflows_review",
           "workflows_review_2",
         ]);

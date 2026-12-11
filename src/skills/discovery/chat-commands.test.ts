@@ -126,10 +126,10 @@ describe("skill commands", () => {
       body: "Review this workflow.\n\nFocus on:\nretries",
       skills: [bundleCommand],
     });
-    expect(expand("Keep $workflows_review literal.", [bundleCommand])).toEqual({
-      body: "Keep $workflows_review literal.",
-      skills: [],
-    });
+    const text = "Keep $workflows_review literal.";
+    for (const visible of [[bundleCommand], []]) {
+      expect(expand(text, visible, [bundleCommand])).toEqual({ body: text, skills: [] });
+    }
   });
 
   it("leaves unknown leading slash commands byte-identical", () => {
