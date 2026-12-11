@@ -119,11 +119,14 @@ case-insensitive. If `allowedChatIds` is non-empty and OpenClaw cannot
 resolve a conversation id for the session, active memory skips the turn
 instead of guessing.
 
-For Telegram forum groups, either list accepts a group ID such as
+Use bare IDs for Telegram: neither list strips a `telegram:` or
+`telegram:group:` prefix. For forums, either list accepts a group ID such as
 `-1001234567890` (the group and all its topics, including future topics) or
 an exact topic ID such as `-1001234567890:topic:42` (only that topic).
 You can allow a group and deny individual topics. Allowing a topic does not
-override a denial of its group.
+override a denial of its group. In a Telegram DM, denying user `123` also
+denies that user's topics. To allow a DM topic, list its exact ID (for
+example, `123:topic:42`); allowing `123` alone does not allow the topic.
 
 For WebChat Home and dashboard chats, add the chat's exact session key to
 `allowedChatIds`. Find **Key** in the Control UI's session details. For example,

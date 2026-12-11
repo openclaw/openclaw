@@ -1389,9 +1389,13 @@ describe("active-memory plugin", () => {
   const forumGroup = "-1001234567890";
   const topic = `${forumGroup}:topic:42`;
   const sibling = `${forumGroup}:topic:43`;
-  const topicKey = `telegram:group:${topic}`;
-  const siblingKey = `telegram:group:${sibling}`;
-  it.each([
+  const telegram = "agent:main:telegram";
+  const topicKey = `${telegram}:group:${topic}`;
+  const siblingKey = `${telegram}:group:${sibling}`;
+  const dmTopic = "123:topic:42";
+  const home = "agent:main:main";
+  const linkedThread = `${telegram}:direct:alice:thread:123:42`;
+  it.each<[string, string, string[], string[], boolean, string?, string?]>([
     ["allows a topic in an allowed group", topicKey, [forumGroup], [], true],
     ["denies every topic in a denied group", siblingKey, [], [forumGroup], false],
     ["cannot allow a topic in a denied group", topicKey, [topic], [forumGroup], false],
@@ -1400,23 +1404,117 @@ describe("active-memory plugin", () => {
     ["allows a sibling of a denied topic", siblingKey, [forumGroup], [topic], true],
     ["allows an exact topic", topicKey, [topic], [], true],
     ["does not allow siblings of that topic", siblingKey, [topic], [], false],
-    ["matches the group root exactly", `telegram:group:${forumGroup}`, [forumGroup], [], true],
-    ["does not expand a DM topic", "telegram:direct:123:topic:42", ["123"], [], false],
-    ["does not expand other providers", `feishu:group:${topic}`, [forumGroup], [], false],
-    ["matches other providers exactly", `feishu:group:${topic}`, [topic], [], true],
-  ] as const)(
+    ["matches the group root exactly", `${telegram}:group:${forumGroup}`, [forumGroup], [], true],
+    [
+      "allows topic 0 in an account-scoped group",
+      `${telegram}:botAcct:group:${forumGroup}:topic:0`,
+      [forumGroup],
+      [],
+      true,
+    ],
+    [
+      "allows topic 1 after a compound account prefix",
+      `${telegram}:bot::acct:group:${forumGroup}:topic:1`,
+      [forumGroup],
+      [],
+      true,
+    ],
+    [
+      "ignores surrounding whitespace and key case",
+      `  ${topicKey.toUpperCase()}  `,
+      [forumGroup],
+      [],
+      true,
+    ],
+    [
+      "does not match a shorter group or topic ID",
+      topicKey,
+      [forumGroup],
+      ["-100123", `${forumGroup}:topic:4`],
+      true,
+    ],
+    ["allows a group from the hook channel ID", home, [forumGroup], [], true, topic],
+    ["denies a group from the hook channel ID", home, [topic], [forumGroup], false, topic],
+    [
+      "does not expand a fallback from another provider",
+      home,
+      [forumGroup],
+      [],
+      false,
+      topic,
+      "feishu",
+    ],
+    [
+      "does not extend a user allowance to DM topics",
+      `${telegram}:direct:${dmTopic}`,
+      ["123"],
+      [],
+      false,
+    ],
+    ["allows an exactly listed DM topic", `${telegram}:direct:${dmTopic}`, [dmTopic], [], true],
+    ["denies a user's direct topic", `${telegram}:direct:${dmTopic}`, [dmTopic], ["123"], false],
+    ["denies a user's legacy dm topic", `${telegram}:dm:${dmTopic}`, [], ["123"], false],
+    ["allows the exact main-scope DM thread", `${home}:thread:123:42`, [dmTopic], [], true],
+    [
+      "denies the exact peer-scoped DM thread",
+      `${telegram}:direct:123:thread:123:42`,
+      [],
+      [dmTopic],
+      false,
+    ],
+    [
+      "does not allow DM threads via a user ID",
+      `${telegram}:direct:123:thread:42`,
+      ["123"],
+      [],
+      false,
+    ],
+    [
+      "denies the user of a main-scope DM thread",
+      `${home}:thread:123:42`,
+      [dmTopic],
+      ["123"],
+      false,
+    ],
+    ["denies the Telegram user of a linked DM peer", linkedThread, [dmTopic], ["123"], false],
+    ["honors existing linked-peer denials", linkedThread, [dmTopic], ["alice"], false],
+    ["allows an exact linked DM topic", linkedThread, [dmTopic], [], true],
+    ["denies a DM topic from the hook channel ID", home, [dmTopic], ["123"], false, dmTopic],
+    [
+      "does not expand other providers",
+      `agent:main:feishu:group:${topic}`,
+      [forumGroup],
+      [],
+      false,
+      topic,
+      "feishu",
+    ],
+    [
+      "matches other providers exactly",
+      `agent:main:feishu:group:${topic}`,
+      [topic],
+      [],
+      true,
+      topic,
+      "feishu",
+    ],
+  ])(
     "chat ID policy: %s",
-    async (_name, peer, allowedChatIds, deniedChatIds, eligible) => {
+    async (
+      _name,
+      sessionKey,
+      allowedChatIds,
+      deniedChatIds,
+      eligible,
+      channelId = "telegram",
+      messageProvider = "telegram",
+    ) => {
       registerPluginConfig({
         allowedChatTypes: ["group", "direct"],
         allowedChatIds,
         deniedChatIds,
       });
-      await runRecall({
-        sessionKey: `agent:main:${peer}`,
-        messageProvider: peer.split(":")[0],
-        channelId: peer.split(":").slice(2).join(":"),
-      });
+      await runRecall({ sessionKey, messageProvider, channelId });
       expect(runEmbeddedAgent).toHaveBeenCalledTimes(eligible ? 1 : 0);
     },
   );
