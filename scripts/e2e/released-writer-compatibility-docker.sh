@@ -56,7 +56,7 @@ case "$operation" in
       -e "OPENCLAW_RELEASED_WRITER_ROLE=$role" \
       -e "RELEASED_WRITER_OUTPUT=$output" \
       "$image" bash -c 'node "$1/scripts/e2e/released-writer-compatibility.mjs" verify-guest "$2" "$3" && shift 3 && exec "$@"' _ "$ROOT_DIR" "$output" "$role" node scripts/run-vitest.mjs src/state/released-writer-compatibility.integration.test.ts \
-      --maxWorkers=1 -t "$selector" --reporter=json --outputFile="$output/$role.json"
+      --pool=forks --maxWorkers=1 -t "$selector" --reporter=json --outputFile="$output/$role.json"
     ;;
   *) exit 2 ;;
 esac

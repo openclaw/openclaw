@@ -435,6 +435,31 @@ describe("physical store diagnostics", () => {
     },
   );
 
+  it.each([
+    { version: 42, minReader: undefined },
+    { version: 43, minReader: 43 },
+    { version: 44, minReader: 43 },
+  ])(
+    "accepts compatible state writer $version without inventing a migration",
+    async ({ version, minReader }) => {
+      const input = await stateStore(version);
+      if (minReader !== undefined) {
+        using db = openNodeSqliteDatabase(input.path!);
+        db.exec(`ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER;
+        UPDATE config_machine_state SET min_reader = ${minReader}
+        WHERE state_key = 'state.schema.contentVersion'`);
+      }
+      const result = await inspectUnchanged(input);
+      expect(result.schema).toEqual({
+        versioning: "versioned",
+        version,
+        expectedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+        pending: 0,
+      });
+      expect(result.issues).toEqual([]);
+    },
+  );
+
   it("admits current state content while its published header still fences an older updater", async () => {
     const input = await stateStore(15, OPENCLAW_STATE_SCHEMA_VERSION);
     const stateDescriptor = input.descriptor;

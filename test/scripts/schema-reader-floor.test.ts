@@ -170,7 +170,7 @@ it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
   const state = current.state.version;
   const messages = evaluate("state", {
     bump: 1,
-    postgresSteps: [{ version: state + 1, minReader: state }],
+    postgresSteps: [{ version: state + 1, minReader: baseFloor("state") }],
   });
   expect(messages[1]).toContain("has no check that a step is additive");
 });

@@ -111,7 +111,7 @@ async function inspectPostgres(
             );
             return;
           }
-          observeVersion(result, metadata.version);
+          observeVersion(result, metadata.version, metadata.minReader);
           const stored = await client.query<{ metadata: unknown }>(
             `SELECT to_jsonb(meta) AS metadata FROM ${quote(engine.namespace)}.openclaw_schema_meta AS meta`,
           );

@@ -1,6 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
+} from "../../state/openclaw-schema-versions.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "../../state/openclaw-state-db-maintenance.js";
-import { readStateSchemaContentVersion } from "../../state/openclaw-state-db-schema-version.js";
+import {
+  readStateSchemaContentVersion,
+  readStateSchemaMinReader,
+} from "../../state/openclaw-state-db-schema-version.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../gateway-owner-lease.read.js";
 import type { GatewayOwnerLeaseIdentity } from "../gateway-owner-lease.types.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schema-facts.js";
@@ -8,6 +15,7 @@ import type { DatabaseStoreDiagnostic } from "./diagnostic-record.js";
 import { readEngineAnchorIdentity } from "./physical-store-inspection.js";
 import type { BackupEngine } from "./physical-store.js";
 import type { PortDescriptor } from "./port-types.js";
+import { isValidSchemaMinReader } from "./schema-floor.js";
 
 export function observeLease(
   result: DatabaseStoreDiagnostic,
@@ -24,11 +32,25 @@ export function observeLease(
   }
 }
 
-export function observeVersion(result: DatabaseStoreDiagnostic, version: number) {
+export function observeVersion(
+  result: DatabaseStoreDiagnostic,
+  version: number,
+  minReader = version,
+) {
   result.schema.versioning = "versioned";
   result.schema.version = version;
   const expected = result.schema.expectedVersion;
   if (expected === null) {
+    return;
+  }
+  if (
+    result.family === "state" &&
+    expected === OPENCLAW_STATE_SCHEMA_VERSION &&
+    version >= STATE_SQLITE_LAYOUT_VERSION &&
+    isValidSchemaMinReader(version, minReader) &&
+    minReader <= OPENCLAW_STATE_SCHEMA_VERSION
+  ) {
+    result.schema.pending = 0;
     return;
   }
   result.schema.pending = Math.max(0, expected - version);
@@ -61,7 +83,7 @@ function inspectSqlite(
       assertOpenClawStateDatabaseForMaintenance(db, {
         pathname: "shared-state diagnostic snapshot",
       });
-      observeVersion(result, version);
+      observeVersion(result, version, readStateSchemaMinReader(db));
     } else if (descriptor?.inspectSqliteSource) {
       const source = descriptor.inspectSqliteSource(db);
       observeVersion(result, source.version);

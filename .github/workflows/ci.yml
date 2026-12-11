@@ -7132,6 +7132,7 @@ jobs:
       - android-access-native
       - docker-seed-e2e
       - published-driver-update
+      - released-writer-compatibility
       - postgres-conformance
       - schema-reader-floor
     if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && github.repository == 'openclaw/openclaw' && !github.event.pull_request.draft && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
