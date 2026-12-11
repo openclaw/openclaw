@@ -98,6 +98,9 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
+  // Chat history reconnect (#217645): measured 1,346,401 B (+112 B over paired base 93b8c130)
+  // plus 64 B headroom, less the 2,278 B math allowance added below.
+  // Historical reconnect allowance only; no additional increase to the main cap below.
   // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 1,346,410 B
   // over main 3c93b400fa7e (+248 B), with no added headroom.
   // One transcript scrollTop writer: measured 1,346,775 B (+370 B over paired base 27fe099d);
@@ -114,6 +117,9 @@ const controlUiPerformanceBudgets = {
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
   // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
   // 8caef416 over main 26050372, plus 64 B.
+  // Chat history reconnect (#217645): measured 829,445 B (+112 B over paired base 93b8c130)
+  // plus 64 B headroom.
+  // Historical reconnect allowance only; no additional increase to the main cap below.
   // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 829,713 B
   // over main 3c93b400fa7e (+380 B), with no added headroom.
   // One transcript scrollTop writer: hosted paired build measured +353 B over its merge base;
