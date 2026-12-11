@@ -21,6 +21,7 @@ import type { SessionRepositoryWorkspaceRecord } from "../state/session-reposito
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
+import { parseGroupKey } from "./session-group-key.js";
 import { materializeSessionRowIfChanged } from "./session-row-materialization.js";
 import {
   prepareSessionRowModelSearch,
@@ -45,7 +46,6 @@ import {
   resolveGatewaySessionKind,
 } from "./session-utils-display.js";
 import { readSessionRowInputs } from "./session-utils-row.js";
-import { parseGroupKey } from "./session-utils-store.js";
 
 /** Bind live projection state to the same prepared or resident source-read boundary. */
 export function createSessionRowModelFactsReader(params: {

@@ -22,10 +22,12 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { SessionActorProfileIdentity } from "./session-identity-projection.js";
 import { filterSessionEntries } from "./session-list-filters.js";
 import { createPersonalSessionPinRank, sortAndLimitSessionEntries } from "./session-list-order.js";
-import type { SessionListPageInput, SessionListPageResult } from "./session-list-page.types.js";
+import type {
+  SessionListPageEntry,
+  SessionListPageInput,
+  SessionListPageResult,
+} from "./session-list-page.types.js";
 import { readSessionListSelectionFacts } from "./session-list-target.js";
-import { resolveSessionVisibility } from "./session-sharing-policy.js";
-import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
@@ -39,7 +41,7 @@ export function readSessionListPage(request: SessionListPageInput): SessionListP
         const snapshot = readSessionEntryCache(database, { cache: true, projection: "list" });
         const kysely = getNodeSqliteKysely<DB>(database.db);
         const boards = new Set(
-          tableExists(database.db, "board_widgets")
+          tableExists(database.db, "board_tabs")
             ? executeSqliteQuerySync(
                 database.db,
                 kysely.selectFrom("board_tabs").select("session_key").distinct(),
@@ -86,7 +88,7 @@ function filterPage(
   members: ReadonlyMap<string, ReadonlySet<string>>,
 ): SessionListPageResult {
   const { opts, now } = request;
-  const cfg = request.config as OpenClawConfig;
+  const cfg: OpenClawConfig = request.config;
   const profiles = new Map<string, SessionActorProfileIdentity | undefined>(request.profiles);
   const ownerAgentIds = new Set(request.ownerAgentIds);
   const configured = request.configuredAgentIds && new Set(request.configuredAgentIds);
@@ -136,7 +138,7 @@ function filterPage(
         (viewer.sessionCap !== "none" &&
           (viewer.sessionCap !== "invited" ||
             [...(members.get(key) ?? [])].some((id) => creatorIds.has(id))) &&
-          resolveSessionVisibility(entry) !== "draft");
+          entry.visibility !== "draft");
       if (!visible) {
         continue;
       }
@@ -153,13 +155,9 @@ function filterPage(
     });
     pairs.push([key, entry]);
   }
-  const personalPins =
-    request.personalPins === undefined ? undefined : new Map(request.personalPins ?? []);
+  const personalPins = request.personalPins && new Map(request.personalPins);
   const sortBy = opts.sortBy ?? "updatedAt";
-  const personalPinRank = createPersonalSessionPinRank(
-    request.personalPins === undefined ? undefined : (personalPins ?? null),
-    now,
-  );
+  const personalPinRank = createPersonalSessionPinRank(personalPins, now);
   const rank = sortBy === "updatedAt" ? personalPinRank : undefined;
   const sorted = sortAndLimitSessionEntries(pairs, undefined, sortBy, rank);
   const filtered = filterSessionEntries(
@@ -170,13 +168,12 @@ function filterPage(
       entries: (archived) =>
         sorted.filter(([, entry]) => matchesSessionArchiveFilter(entry, archived)),
       entriesSorted: true,
-      personalPins,
+      personalPins: personalPins ?? undefined,
       personalPinRank,
       agentScoped: true,
       getTarget: (key) => targets.get(key),
       configuredAgentIds: ownerAgentIds,
       userProfileIdentityById: profiles,
-      getRowContext: () => ({}) as SessionListRowContext,
       restrictProfileReferences: viewer !== undefined,
       viewerProfileId: request.viewerProfileId,
       ownerFirstActorId: request.ownerFirstActorId,
@@ -184,8 +181,11 @@ function filterPage(
     },
     { offset: 0, limit: request.pageEnd, ownerLimit: request.ownerLimit },
   );
-  const withAgent = ([key, entry]: [string, SessionEntry]) =>
-    [key, entry, targets.get(key)!.agentId] as [string, SessionEntry, string];
+  const withAgent = ([key, entry]: [string, SessionEntry]): SessionListPageEntry => [
+    key,
+    entry,
+    targets.get(key)!.agentId,
+  ];
   return {
     kind: "session-list-page",
     entries: filtered.entries.map(withAgent),

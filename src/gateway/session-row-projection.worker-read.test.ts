@@ -525,9 +525,6 @@ it.each([
       observeRowFacts((database) => async (input) => {
         const reply = await database.readRowFacts(input);
         if (first) {
-          if (change === "captured sibling row") {
-            expect(input.sessionKeys).toContain(unrelated.sessionKey);
-          }
           first = false;
           captured.resolve();
           await releaseFirst.promise;

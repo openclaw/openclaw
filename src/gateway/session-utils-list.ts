@@ -6,6 +6,7 @@ import {
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -23,7 +24,10 @@ import { gatewayClientSessionCreator } from "./server-methods/gateway-client-ide
 import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
 import { resolveGatewayModelSelectionPolicy } from "./server-methods/session-model-selection-policy.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
-import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
+import {
+  readPreparedGatewayModelCatalogMetadata,
+  readPreparedGatewayModelMetadata,
+} from "./server-model-catalog-view.js";
 import {
   addSessionOwnerFacetIdentity,
   sortSessionOwnerFacet,
@@ -352,6 +356,14 @@ export function prepareSessionRowSelection(
     opts,
     now,
     modelCatalog,
+    resolveModelIdentity: ((entry, agentId, subagentModel) =>
+      resolveSessionModelIdentityRef(cfg, entry, agentId, subagentModel, {
+        allowPluginNormalization: false,
+        manifestPlugins: readPreparedGatewayModelCatalogMetadata(
+          modelCatalog instanceof Map ? modelCatalog.get(agentId) : undefined,
+        ),
+        configuredDefaultModelByAgent: rowContext.configuredDefaultModelByAgent,
+      })) satisfies SessionListFilterParams["resolveModelIdentity"],
     entries,
     createdEntries: selection.createdEntries,
     partitions: retained ? selected.partitions : undefined,
@@ -568,7 +580,10 @@ export async function listProjectedSessions(params: {
 }): Promise<SessionsListResult> {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
   if (exactKey === undefined && !params.residentSelection && !needsResidentSessionSelection(opts)) {
-    const page = listSessionWorkerPage(params);
+    const page = await projection.withSelectionPreparation(async () => {
+      const selected = await listSessionWorkerPage(params);
+      return selected && presentSessionListPage(params, selected);
+    });
     if (page) {
       return page;
     }
@@ -663,13 +678,16 @@ export async function listProjectedSessions(params: {
         diagnostics?.mark("materialize");
       }
     };
-    return presentSessionListPage(params, selectPage, {
-      waitStarted,
-      yieldCount,
-      dirtyRowCount,
-      materializedBefore,
-      prepareSyncMs: () => prepareSyncMs,
-      selection: selectionPreparation,
+    return presentSessionListPage(params, {
+      select: selectPage,
+      stats: {
+        waitStarted,
+        yieldCount,
+        dirtyRowCount,
+        materializedBefore,
+        prepareSyncMs: () => prepareSyncMs,
+        selection: selectionPreparation,
+      },
     });
   });
 }
@@ -687,14 +705,19 @@ type SessionListPageSelection = {
 
 export function presentSessionListPage(
   params: Parameters<typeof listProjectedSessions>[0],
-  selectPage: () => SessionListPageSelection,
-  stats: {
-    waitStarted: number;
-    yieldCount: number;
-    dirtyRowCount: number;
-    materializedBefore: number;
-    prepareSyncMs: () => number;
-    selection?: SessionRowSelectionPreparationOptions;
+  {
+    select: selectPage,
+    stats,
+  }: {
+    select: () => SessionListPageSelection;
+    stats: {
+      waitStarted: number;
+      yieldCount: number;
+      dirtyRowCount: number;
+      materializedBefore: number;
+      prepareSyncMs: () => number;
+      selection?: SessionRowSelectionPreparationOptions;
+    };
   },
 ): Promise<SessionsListResult> {
   const { projection, opts, context, client, diagnostics } = params;
@@ -767,7 +790,7 @@ export function presentSessionListPage(
             rowOptions[Number(includeTranscriptFields)]![
               opts.activeOnly && sentinel(target.key) ? 1 : 0
             ]!,
-            "readable",
+            client === undefined ? undefined : "readable",
           );
           if (!sharedRow || !record) {
             continue;

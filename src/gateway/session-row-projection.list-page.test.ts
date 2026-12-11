@@ -159,7 +159,7 @@ describe("list preparation", () => {
         publishSubagentRunChanges();
         expect(await listParent()).toEqual([children[0]]);
         expect(keysOf(await listRows(projection, { limit: 1, offset: 1 }))).toEqual([children[0]]);
-        expect(reads.mock.calls.filter(([, , lane]) => lane !== sessionStoreLane)).toEqual([]);
+        expect(reads.mock.calls.filter((call) => call[2] !== sessionStoreLane)).toEqual([]);
         expect(sql.queries).toEqual([]);
       } finally {
         sql.restore();
@@ -457,7 +457,7 @@ describe("list preparation", () => {
         expect(rendered.toSorted()).toEqual(keys.slice(-10).toSorted());
         expect([
           Math.max(...materialized),
-          reads.mock.calls.filter(([, , lane]) => lane !== sessionStoreLane),
+          reads.mock.calls.filter((call) => call[2] !== sessionStoreLane),
           sql.queries,
         ]).toEqual([10, [], []]);
         await projection.ensureMaterialized();
@@ -475,7 +475,7 @@ describe("list preparation", () => {
         expect(lookups.mock.calls.length).toBeLessThanOrEqual(4 * 5 * 2);
         expect([rendered, projection.materializedCount, sql.queries]).toEqual([[], 10, []]);
         expect([
-          reads.mock.calls.filter(([, , lane]) => lane !== sessionStoreLane),
+          reads.mock.calls.filter((call) => call[2] !== sessionStoreLane),
           canonicalize.mock.calls,
         ]).toEqual([[], []]);
       } finally {

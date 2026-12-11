@@ -170,3 +170,15 @@ export function buildUpdatedSessionGoalObjective(
   // Rewording keeps status and token accounting; only the target moves.
   return { ...accounted, objective, updatedAt: now };
 }
+
+export function resolveSessionGoalDisplayState(
+  entry: Pick<SessionEntry, "goal" | "totalTokens" | "totalTokensFresh" | "totalTokensVersion">,
+  now?: number,
+  options?: { adoptFreshBaseline?: boolean },
+): SessionGoal | undefined {
+  return accountSessionGoalUsage(
+    entry,
+    typeof now === "number" && Number.isFinite(now) ? now : Date.now(),
+    options,
+  );
+}

@@ -2,7 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { buildGroupDisplayName } from "../config/sessions/group-display.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
-import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-utils-store.js";
+import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-group-key.js";
 
 /** The matcher and its conservative vocabulary must use the same model fields. */
 export function addSessionListSearchModelFields(

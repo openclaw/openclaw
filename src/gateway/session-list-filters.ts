@@ -6,7 +6,6 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
 import {
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
@@ -24,7 +23,6 @@ import {
   normalizeSessionSearchTitleFromLiteral,
 } from "../shared/session-search-text.js";
 import type { SessionActivityPulse, SessionOwnerFacetIdentity } from "../shared/session-types.js";
-import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
 import {
   projectSessionOwner,
   addSessionOwnerFacetIdentity,
@@ -98,12 +96,17 @@ export type SessionListFilterParams = {
   getModelFacts?: SessionListModelFactsLookup;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
+  resolveModelIdentity?: (
+    entry: SessionEntry,
+    agentId: string,
+    subagentModel: string | undefined,
+  ) => Parameters<typeof addSessionListSearchModelFields>[1];
   opts: SessionsListParams;
   now: number;
   userProfileIdentityById?: Map<string, SessionActorProfileIdentity | undefined>;
   configuredAgentIds: ReadonlySet<string>;
   identityNames?: ReadonlyMap<string, string>;
-  getRowContext: SessionListRowContextProvider;
+  getRowContext?: SessionListRowContextProvider;
   entryFilter?: (
     key: string,
     entry: SessionEntry,
@@ -163,7 +166,8 @@ export function filterSessionEntries(
 ): SessionListFilteredEntries {
   const { cfg, opts, now, configuredAgentIds } = params;
   let rowContext: SessionListRowContext | undefined;
-  const getRowContext = () => (rowContext ??= params.getRowContext());
+  const getRowContext = () =>
+    (rowContext ??= expectDefined(params.getRowContext, "session list row context")());
   const search = normalizeSessionSearchLiteral(opts.search);
   const activeMinutes =
     typeof opts.activeMinutes === "number" && Number.isFinite(opts.activeMinutes)
@@ -189,7 +193,7 @@ export function filterSessionEntries(
   const pulsePeople = activityPulse && opts.includePeople ? new Set<string>() : undefined;
   const identities =
     params.userProfileIdentityById ?? new Map<string, SessionActorProfileIdentity | undefined>();
-  const identityProjection = getRowContext().identityProjection;
+  const identityProjection = params.getRowContext && getRowContext().identityProjection;
   const projectOwner = identityProjection?.owner ?? projectSessionOwner;
   const projectPeople = identityProjection?.people ?? projectSessionPeople;
   const profileRelation = opts.profileRelation
@@ -403,13 +407,11 @@ export function filterSessionEntries(
           ]);
           if (
             matchesModelRefs(modelKey, () => [
-              resolveSessionModelIdentityRef(cfg, entry, agentId, subagentRun?.model, {
-                allowPluginNormalization: false,
-                manifestPlugins: readPreparedGatewayModelCatalogMetadata(
-                  params.modelCatalog instanceof Map ? params.modelCatalog.get(agentId) : undefined,
-                ),
-                configuredDefaultModelByAgent: getRowContext().configuredDefaultModelByAgent,
-              }),
+              expectDefined(params.resolveModelIdentity, "prepared search model identity")(
+                entry,
+                agentId,
+                subagentRun?.model,
+              ),
             ])
           ) {
             return true;

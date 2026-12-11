@@ -8,7 +8,9 @@ import {
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
+  resolveSessionGoalDisplayState,
 } from "./goals-transitions.js";
+export { resolveSessionGoalDisplayState } from "./goals-transitions.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
@@ -56,14 +58,6 @@ function recordGoalChange(
     agentId: options.agentId,
     summary,
   });
-}
-
-export function resolveSessionGoalDisplayState(
-  entry: Pick<SessionEntry, "goal" | "totalTokens" | "totalTokensFresh" | "totalTokensVersion">,
-  now?: number,
-  options?: { adoptFreshBaseline?: boolean },
-): SessionGoal | undefined {
-  return accountSessionGoalUsage(entry, nowMs(now), options);
 }
 
 export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {

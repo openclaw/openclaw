@@ -7,8 +7,8 @@ import type {
   SessionClassification,
   SessionPeerKind,
 } from "../../packages/gateway-protocol/src/index.js";
-import type { SessionEntry } from "../config/sessions.js";
-import { resolveAgentMainSessionKey } from "../config/sessions.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey, parseSessionDeliveryRoute } from "../routing/session-key.js";
 import {

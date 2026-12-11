@@ -12,17 +12,23 @@ import { SESSIONS_LIST_OWNER_LIMIT } from "../shared/session-list-limits.js";
 import { listResidentUserProfileIds } from "../state/user-profile-list.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
+import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
+import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import {
   addSessionOwnerFacetIdentity,
   sortSessionOwnerFacet,
 } from "./session-identity-projection.js";
-import { createPersonalSessionPinRank, mergeSessionEntryPages } from "./session-list-order.js";
-import type { SessionListPageInput } from "./session-list-page.types.js";
+import type { SessionListDiagnostics } from "./session-list-diagnostics.types.js";
+import {
+  createPersonalSessionPinRank,
+  mergeSessionEntryPages,
+  type SessionEntryPair,
+} from "./session-list-order.js";
+import type { SessionListPageEntry, SessionListPageInput } from "./session-list-page.types.js";
 import { awaitSessionProjectionPreparation } from "./session-projection-work.js";
+import { prepareSessionRowSharing } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { presentSessionListPage, type listProjectedSessions } from "./session-utils-list.js";
-import type { SessionsListResult } from "./session-utils.types.js";
 
 export function needsResidentSessionSelection(opts: SessionsListParams) {
   return Boolean(
@@ -31,6 +37,8 @@ export function needsResidentSessionSelection(opts: SessionsListParams) {
     opts.spawnedBy ||
     opts.search?.trim() ||
     opts.activityPulseBoundaries ||
+    opts.activeMinutes !== undefined ||
+    opts.hasBoard !== undefined ||
     opts.includeOwnerSessionCounts ||
     opts.includePeople ||
     opts.involvingProfileId ||
@@ -39,40 +47,33 @@ export function needsResidentSessionSelection(opts: SessionsListParams) {
   );
 }
 
-export function listSessionWorkerPage(
-  params: Parameters<typeof listProjectedSessions>[0],
-): Promise<SessionsListResult> | undefined {
-  const { projection, opts } = params;
-  const { scope } = projection.state;
-  const selected = scope(opts);
-  const { env, stores } = projection.scopeStores(selected.paths);
-  if (
-    !stores.length ||
-    stores.length !== selected.paths.size ||
-    stores.some((store) => typeof store.identity !== "string")
-  ) {
-    return undefined;
-  }
-  return readSessionWorkerPage(params, selected, env, stores);
-}
-
-async function readSessionWorkerPage(
-  params: Parameters<typeof listProjectedSessions>[0],
-  selected: ReturnType<SessionRowProjection["state"]["scope"]>,
-  env: NodeJS.ProcessEnv,
-  stores: ReturnType<SessionRowProjection["scopeStores"]>["stores"],
-): Promise<SessionsListResult> {
-  const { projection, opts, client } = params;
+export async function listSessionWorkerPage(params: {
+  projection: SessionRowProjection;
+  opts: SessionsListParams;
+  context?: GatewayRequestContext;
+  client?: GatewayClient | null;
+  personalPins?: ReadonlyMap<string, number> | null;
+  diagnostics?: SessionListDiagnostics;
+}) {
+  const { projection, opts, client, diagnostics } = params;
+  diagnostics?.mark("materialize");
   const waitStarted = performance.now();
+  const preparation = { metadataOnly: true, includeCatalog: true, keys: new Map() };
   await awaitSessionProjectionPreparation(
-    projection.prepareSelection({
-      metadataOnly: true,
-      includeCatalog: true,
-      yieldForCatalog: true,
-      keys: new Map(),
-    }),
+    projection.prepareSelection({ ...preparation, yieldForCatalog: true }),
     () => !projection.membershipPublished,
   );
+  if (projection.needsSelectionPreparation(preparation)) {
+    return undefined;
+  }
+  const selected = projection.state.scope(opts);
+  const { env, stores: scoped } = projection.scopeStores(selected.paths);
+  const stores = scoped.flatMap(({ identity, ...store }) =>
+    typeof identity === "string" ? [{ ...store, identity }] : [],
+  );
+  if (!stores.length || stores.length !== selected.paths.size) {
+    return undefined;
+  }
   const { cfg } = projection.state;
   const now = Date.now();
   const limit = resolveOptionalIntegerOption(opts.limit, { min: 1 }) ?? 100;
@@ -87,14 +88,14 @@ async function readSessionWorkerPage(
   const sharing =
     client === undefined
       ? undefined
-      : prepareSessionRowPublication(projection, now)(client).getPresentation().sharing;
+      : prepareSessionRowSharing(projection.state.policyConfig, client);
   const viewer = sharing?.entryFilter && {
     creatorIds: sharing.creatorIds,
-    sessionCap: sharing.creatorIds.length ? sharing.sessionCap : ("none" as const),
+    sessionCap: sharing.creatorIds.length ? sharing.sessionCap : "none",
   };
   const profiles = listResidentUserProfileIds().flatMap((id) => {
     const display = resolveCurrentUserProfileDisplay(id);
-    return display.kind === "resolved" ? [[id, display] as [string, typeof display]] : [];
+    return display.kind === "resolved" ? [[id, display] satisfies [string, typeof display]] : [];
   });
   const base: Omit<
     SessionListPageInput,
@@ -112,7 +113,7 @@ async function readSessionWorkerPage(
     ...(viewer ? { viewer } : {}),
     viewerProfileId: viewerId,
     ownerFirstActorId: opts.ownerFirst ? viewerId : undefined,
-    personalPins: params.personalPins === undefined ? undefined : [...(params.personalPins ?? [])],
+    personalPins: params.personalPins && [...params.personalPins],
     pageEnd,
     ownerLimit,
   };
@@ -126,7 +127,7 @@ async function readSessionWorkerPage(
           ...base,
           rowAgentId: store.agentId,
           excludeKeys: [...sentinels],
-          expectedIdentity: { key: `file:${String(store.identity)}`, birthtime: store.birthtime },
+          expectedIdentity: { key: `file:${store.identity}`, birthtime: store.birthtime },
         });
         page.sentinels.forEach((key) => sentinels.add(key));
         results.push({ store, page });
@@ -162,7 +163,7 @@ async function readSessionWorkerPage(
   const sortBy = opts.sortBy ?? "updatedAt";
   const rank =
     sortBy === "updatedAt" ? createPersonalSessionPinRank(params.personalPins, now) : undefined;
-  const pair = ([key, entry]: [string, ...unknown[]]) => [key, entry] as [string, never];
+  const pair = ([key, entry]: SessionListPageEntry): SessionEntryPair => [key, entry];
   const merged = mergeSessionEntryPages(
     pages.map(({ page }) => page.entries.map(pair)),
     pageEnd,
@@ -181,18 +182,47 @@ async function readSessionWorkerPage(
   const ownedKeys = new Set(owned.map(([key]) => key));
   const nextOffset = offset + shared.length;
   const hasMore = nextOffset < totalCount;
-  const prepareStarted = performance.now();
-  return presentSessionListPage(
-    params,
-    () => ({
+  let prepareSyncMs = 0;
+  return {
+    select: () => {
+      const started = performance.now();
+      const syncCpu = diagnostics?.startSyncCpu();
+      diagnostics?.mark("storeLoad");
+      try {
+        return selectPage();
+      } finally {
+        diagnostics?.finishSyncCpu("prepareThreadCpuMs", syncCpu);
+        prepareSyncMs += performance.now() - started;
+        diagnostics?.mark("materialize");
+      }
+    },
+    stats: {
+      waitStarted,
+      yieldCount: 1,
+      dirtyRowCount: projection.dirtyRowCount,
+      materializedBefore: projection.materializedCount,
+      prepareSyncMs: () => prepareSyncMs,
+    },
+  };
+  function selectPage() {
+    return {
       now,
-      presentation: prepareSessionRowPublication(projection, now)(client).getPresentation(),
+      presentation: prepareSessionRowPublication(projection, now)(
+        client,
+        params.context &&
+          createVisibleActiveSessionRunProjector(
+            projection.state.rowContext.projectedAgentRuns,
+            undefined,
+            params.context.resolveGatewayContext,
+            projection.physicalPaths,
+          ),
+      ).getPresentation(),
       prepared: {
         cfg,
         opts,
         modelCatalog: projection.state.modelCatalog,
         storePath: selected.path,
-        getTarget: (key) => targets.get(key),
+        getTarget: (key: string) => targets.get(key),
       },
       selection: {
         entries: [...owned, ...shared.filter(([key]) => !ownedKeys.has(key))],
@@ -205,13 +235,6 @@ async function readSessionWorkerPage(
         hasMore,
         ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
       },
-    }),
-    {
-      waitStarted,
-      yieldCount: 0,
-      dirtyRowCount: projection.dirtyRowCount,
-      materializedBefore: projection.materializedCount,
-      prepareSyncMs: () => prepareStarted - waitStarted,
-    },
-  );
+    };
+  }
 }

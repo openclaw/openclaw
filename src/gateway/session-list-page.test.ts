@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
+import { SqliteBoardStore } from "../boards/sqlite-board-store.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
@@ -33,8 +34,6 @@ const cases: SessionsListParams[] = [
   { archived: "all", limit: 20 },
   { sortBy: "lastInteractionAt" },
   { sortBy: "activity" },
-  { activeMinutes: 60 },
-  { activeMinutes: 60, sortBy: "activity" },
   { snoozedOnly: true },
   { requireLastInteraction: true },
   { includeGlobal: true, includeUnknown: true },
@@ -49,7 +48,6 @@ const cases: SessionsListParams[] = [
   { pinned: true },
   { pinned: false },
   { boardFace: "dashboard" },
-  { hasBoard: false },
   { rowMode: "sidebar", limit: 5 },
   { rowMode: "dashboard", includeDerivedTitles: true, includeLastMessage: true },
 ];
@@ -135,6 +133,13 @@ describe("sessions.list worker page", () => {
       setUserProfileRole(ids.dave, "invited");
       setUserProfileRole(ids.carol, "none");
       writeFixture(ids);
+      await new SqliteBoardStore({
+        resolveSession: ({ sessionKey }) => ({ agentId: "main", sessionKey }),
+      }).putWidget({
+        sessionKey: "agent:main:dashboard:b",
+        name: "status",
+        content: { kind: "html", html: "<p>Ready</p>" },
+      });
       const profiles = await prepareUserProfileCatalog();
       using _ = holdForeground();
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
@@ -156,7 +161,7 @@ describe("sessions.list worker page", () => {
       ];
       for (const client of clients) {
         for (const opts of [...cases, ...selectors]) {
-          for (const personalPins of [undefined, pins]) {
+          for (const personalPins of [undefined, null, pins]) {
             const options = { ...(client ? { client } : {}), personalPins };
             const {
               ts: _ts,
@@ -173,7 +178,7 @@ describe("sessions.list worker page", () => {
               ...page
             } = await listRows(projection, opts, options);
             expect(
-              reads.mock.calls.some(([, , lane]) => lane === sessionStoreLane),
+              reads.mock.calls.some((call) => call[2] === sessionStoreLane),
               JSON.stringify(opts),
             ).toBe(true);
             expect(

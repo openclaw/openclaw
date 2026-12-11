@@ -5,12 +5,12 @@ import {
   SESSION_SIDEBAR_ROW_FIELDS,
 } from "../../packages/gateway-protocol/src/session-row-fields.js";
 import { buildSubagentSessionListReadIndex } from "../agents/subagents/registry/subagent-registry-read.js";
+import { resolveSessionGoalDisplayState } from "../config/sessions/goals-transitions.js";
+import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import {
   isTerminalSessionStatus,
-  resolveSessionGoalDisplayState,
   type InternalSessionEntry as SessionEntry,
-} from "../config/sessions.js";
-import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
+} from "../config/sessions/types.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -18,6 +18,7 @@ import {
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { classifySessionKind } from "../sessions/classify-session-kind.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
+import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-group-key.js";
 import type {
   SessionListActiveRunProjector,
   SessionListRowContext,
@@ -27,7 +28,6 @@ import {
   shouldPropagateChildActivity,
   type SessionChildLink,
 } from "./session-utils-core.js";
-import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-utils-store.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEntry) {

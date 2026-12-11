@@ -319,6 +319,8 @@ test("preserves viewer pages across publications while bounding shared predicate
           using clock = vi.spyOn(Date, "now").mockReturnValue(60_000);
           const recent = () => read(clients[0], { activeMinutes: 1 });
           expect((await recent()).totalCount).toBe(golden[revision]![0]!.total);
+          selectEntries.mockClear();
+          expect((await recent()).totalCount).toBe(golden[revision]![0]!.total);
           clock.mockReturnValue(120_000);
           expect((await recent()).sessions).toEqual([]);
         }
