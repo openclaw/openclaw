@@ -28,7 +28,7 @@ vi.mock("./llama-server-assets.js", async (importOriginal) => ({
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE } from "./defaults.js";
-import { startDirectIoProbe } from "./direct-io-default.js";
+import { lookupDirectIoDefault, startDirectIoProbe } from "./direct-io-default.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import { ensureManagedLlamaServerForChat, prepareManagedLlamaServer } from "./managed-server.js";
 
@@ -274,14 +274,24 @@ it("removes the owned line on a non-Linux Gateway without a lookup", async () =>
   expect(mocks.lookupLlamaServerCuda).not.toHaveBeenCalled();
 });
 
+// The pinned managed Linux x64 runtimes: the CPU build and the speed-up helper's CUDA build.
+const MANAGED_ASSETS = {
+  cpu: selectLlamaServerAsset("linux", "x64"),
+  cuda: selectLlamaServerAsset("linux", "x64", {
+    kind: "cuda",
+    devices: [{ driverVersion: "570.26", computeCapability: 8.9 }],
+    speedUp: true,
+  }),
+};
+
 it.each(["cpu", "cuda"] as const)(
-  "uses a managed Linux asset's %s backend without a lookup",
+  "keeps llama.cpp's default for a managed Linux %s asset without a lookup",
   async (backend) => {
     const root = tempDirs.make("llama-server-direct-io-managed-");
     const { presetPath, command } = useManagedPreset(root);
-    const asset = { ...selectLlamaServerAsset("linux", "x64"), backend };
+    const asset = MANAGED_ASSETS[backend];
     mocks.ensureLlamaServerInstalled.mockResolvedValue({ command, asset });
-    mocks.lookupLlamaServerCuda.mockReturnValue(backend !== "cuda");
+    mocks.lookupLlamaServerCuda.mockReturnValue(true);
     await withMockedPlatform("linux", () =>
       prepareManagedLlamaServer({
         asset,
@@ -290,11 +300,26 @@ it.each(["cpu", "cuda"] as const)(
         embeddingModelPath: "/models/embedding.gguf",
       }),
     );
-    const preset = await fs.readFile(presetPath, "utf8");
-    expect(preset.includes(OWNED)).toBe(backend === "cuda");
+    expect(await fs.readFile(presetPath, "utf8")).not.toContain("load-mode");
     expect(mocks.lookupLlamaServerCuda).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  { name: "a managed Linux x64 CUDA asset", asset: MANAGED_ASSETS.cuda, expected: false },
+  { name: "a managed Linux x64 CPU asset", asset: MANAGED_ASSETS.cpu, expected: false },
+  { name: "an operator's CUDA command", asset: undefined, expected: true },
+])("answers $expected for $name", ({ asset, expected }) => {
+  const command = "/opt/llama/custom-server";
+  mocks.lookupLlamaServerCuda.mockReturnValue(true);
+  const answer = withMockedPlatform("linux", () =>
+    lookupDirectIoDefault({ command, asset, chatModel: CHAT }),
+  );
+  expect(answer).toBe(expected);
+  expect(mocks.lookupLlamaServerCuda.mock.calls).toEqual(
+    asset ? [] : [[command, { cwd: undefined, env: undefined }]],
+  );
+});
 
 it("recognizes the default managed installation by its path", async () => {
   const { presetPath } = useManagedPreset(tempDirs.make("llama-server-direct-io-install-"));

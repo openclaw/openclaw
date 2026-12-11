@@ -250,9 +250,9 @@ of 34.8). With the file already cached, it took 4.2-4.3 seconds instead of 3.4
 (33.6 GB: 5.5 instead of 5.6). Direct I/O bypasses the page cache, so every reload reads the
 file from disk again. If the file cannot be opened with direct I/O, or a read
 fails with `EFAULT` or `EINVAL`, llama.cpp continues with buffered reads. The
-managed Linux builds are CPU builds, where direct I/O was not faster and cached
-loads were slower (measured with the b10809 CPU build), so they keep llama.cpp's
-default, as do Windows and macOS.
+managed builds, CPU or CUDA, keep llama.cpp's default, as do Windows and macOS:
+the speed-up was measured only on your own CUDA server, and with the b10809 CPU
+build direct I/O was not faster and cached loads were slower.
 The embedding section is never changed.
 
 No request waits for the two commands. The Gateway starts them in the

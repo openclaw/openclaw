@@ -36,16 +36,18 @@ export function lookupDirectIoDefault(params: {
   if (process.platform !== "linux" || (!hasGenerationModels && !params.serviceSignal)) {
     return false;
   }
-  const managed = params.asset ?? findManagedLlamaServerAsset(params.command);
-  const answer = managed
-    ? managed.backend === "cuda"
-    : lookupLlamaServerCuda(params.command, {
-        cwd: params.localService?.cwd,
-        env: params.localService?.env,
-        ...(params.serviceSignal && { signal: params.serviceSignal }),
-        // The Gateway service still owns a probe that a later request starts for a model
-        // outside its empty inventory.
-        ...(!hasGenerationModels && { registerOnly: true }),
-      });
+  // Managed builds, CPU or CUDA, keep llama.cpp's default: it was measured only on operators'
+  // own CUDA builds.
+  if (params.asset ?? findManagedLlamaServerAsset(params.command)) {
+    return false;
+  }
+  const answer = lookupLlamaServerCuda(params.command, {
+    cwd: params.localService?.cwd,
+    env: params.localService?.env,
+    ...(params.serviceSignal && { signal: params.serviceSignal }),
+    // The Gateway service still owns a probe that a later request starts for a model
+    // outside its empty inventory.
+    ...(!hasGenerationModels && { registerOnly: true }),
+  });
   return hasGenerationModels && answer;
 }
