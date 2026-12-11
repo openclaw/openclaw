@@ -3,6 +3,7 @@ import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
 import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { resolveGatewayService } from "../../daemon/service.js";
 import { ignoreMissingPath } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { sameFsObject } from "../../infra/path-case.js";
@@ -13,6 +14,7 @@ import { isUpdateGatewayReadinessPending } from "../../infra/update-run-step.js"
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { createNullWriter } from "../../shared/null-writer.js";
 import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
 import { isVerifiedUpdateRollback } from "../../shared/update-outcome.js";
 import { commitVerifiedUpdatePluginCohort } from "./update-command-cohort.js";
@@ -560,8 +562,26 @@ async function finishSettledUpdate(
           await resolveGatewayInstallEntrypoint(postUpdateRoot),
         ))
       ) {
-        resultWithPostUpdate.reason = "manual-gateway-start";
-        resultWithPostUpdate.verification = { serviceRunning: false };
+        try {
+          await withUpdateStateReleasedAcrossRestart(params.opts.run, () =>
+            resolveGatewayService().start({
+              env: restartContext.gatewayServiceEnv,
+              stdout: createNullWriter(),
+              assertCurrent,
+            }),
+          );
+          if (params.opts.run) {
+            recordUpdateRunStep(
+              params.opts.run.runId,
+              { step: "service-start", status: "completed", endedAtMs: Date.now() },
+              params.opts.run,
+            );
+          }
+        } catch (error) {
+          defaultRuntime.error(`Gateway start failed: ${formatErrorMessage(error)}`);
+          resultWithPostUpdate.reason = "manual-gateway-start";
+          resultWithPostUpdate.verification = { serviceRunning: false };
+        }
         await completeMaintenance();
         return resultWithPostUpdate;
       }

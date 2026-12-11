@@ -11,7 +11,7 @@ import {
   resolveStartupEntryPath,
 } from "../../daemon/schtasks-layout.js";
 import * as scheduler from "../../daemon/schtasks-state-probe.js";
-import type { GatewayServiceState } from "../../daemon/service-types.js";
+import type { GatewayService, GatewayServiceState } from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-support.js";
@@ -224,7 +224,7 @@ describe("post-activation failure settlement without inference", () => {
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   });
 
-  it.each(["terminal", "handoff"])("finishes a stopped login-item update: %s", async (owner) => {
+  it.each(["terminal", "handoff"])("starts a stopped login item: %s", async (owner) => {
     const params = fixture();
     const run = params.opts.run!;
     const root = dirs.make("startup-package-");
@@ -279,20 +279,28 @@ describe("post-activation failure settlement without inference", () => {
     mocks.readService.mockResolvedValue(state);
     mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
     recordUpdateRunStep(run.runId, { step: "service-stop", status: "completed" }, run);
+    const start = vi.fn<GatewayService["start"]>(async () => {});
+    const service = resolveGatewayService();
+    vi.mocked(resolveGatewayService).mockReturnValue({ ...service, start });
     const finished = finishUpdate(params, { candidateRuntime: true, adoptedFinalization: true });
     if (owner === "handoff") {
       await expect(finished).rejects.toBeInstanceOf(UpdateCommandFailure);
       expect(mocks.restart).toHaveBeenCalledOnce();
+      expect(start).not.toHaveBeenCalled();
       expect(getUpdateRun(run.runId, run)?.status).not.toBe("succeeded");
       return;
     }
     await finished;
     const row = getUpdateRun(run.runId, run)!;
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ env: expect.objectContaining({ APPDATA: env.APPDATA }) }),
+    );
     expect(row).toMatchObject({ status: "succeeded", phase: "finished" });
-    expect(row.origin.nextAction).toBe("To start the Gateway, run `openclaw gateway start`.");
-    expect(row.verification.serviceRunning).toBe(false);
-    expect(row.confirmedAtMs).toBeNull();
-    expect(findUpdateGatewayStop([row])).toBeUndefined();
+    expect(row.reason).not.toBe("manual-gateway-start");
+    expect(row.steps).toContainEqual(
+      expect.objectContaining({ step: "service-start", status: "completed" }),
+    );
+    expect(findUpdateGatewayStop([row])).toEqual({ runId: run.runId, started: true });
     expect(mocks.restart).not.toHaveBeenCalled();
   });
 
