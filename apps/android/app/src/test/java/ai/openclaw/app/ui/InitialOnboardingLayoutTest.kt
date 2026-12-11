@@ -737,6 +737,12 @@ class InitialOnboardingLayoutTest {
         composeRule.waitForIdle()
       }
 
+      fun assertManualApprovalGuidance() {
+        composeRule.onNodeWithText("openclaw nodes approve REQUEST_ID").assertIsDisplayed()
+        composeRule.onNodeWithText("Use the requestId from the pending command in the approve command.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Copy approval command").assertIsDisplayed()
+      }
+
       composeRule.onNodeWithText("Continue").performClick()
       composeRule.onNodeWithText("Set up manually").performClick()
       composeRule.onNode(hasSetTextAction() and hasText("Host")).performScrollTo().performTextReplacement("127.0.0.1")
@@ -747,6 +753,7 @@ class InitialOnboardingLayoutTest {
       // Socket I/O uses wall time; do not spend the UI observation timeout while waiting for it.
       composeRule.mainClock.autoAdvance = false
       composeRule.mainClock.advanceTimeByFrame()
+      assertManualApprovalGuidance()
 
       fun awaitHeldRefresh() {
         composeRule.waitUntil(timeoutMillis = 10_000) {
@@ -790,6 +797,7 @@ class InitialOnboardingLayoutTest {
         awaitUnapprovedRefreshCompletion()
         composeRule.onNodeWithText("Still waiting for approval").assertDoesNotExist()
         composeRule.onNodeWithText("I have approved").assertIsDisplayed().assertIsEnabled()
+        assertManualApprovalGuidance()
       }
 
       // A new user check can report waiting again; dismissal does not suppress later feedback.

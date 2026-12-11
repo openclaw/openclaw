@@ -2112,14 +2112,22 @@ private fun NodeApprovalScreen(
         ApprovalCommandBlock(command = "openclaw nodes pending", onCopy = { onCopyCommand("openclaw nodes pending") })
         if (approveCommand != null) {
           ApprovalCommandBlock(command = approveCommand, onCopy = { onCopyCommand(approveCommand) })
+        } else {
           Text(
-            text = nativeString("Use the requestId from the pending command in the approve command."),
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.textSubtle,
+            text = "openclaw nodes approve REQUEST_ID",
+            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+            color = ClawTheme.colors.text,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
           )
         }
+        Text(
+          text = nativeString("Use the requestId from the pending command in the approve command."),
+          style = ClawTheme.type.caption,
+          color = ClawTheme.colors.textSubtle,
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth(),
+        )
       }
     }
     action.errorText?.let { error ->
