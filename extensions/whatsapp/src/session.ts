@@ -1,8 +1,10 @@
 import type { Agent } from "node:https";
+import { Browsers } from "baileys";
 import type {
   GroupMetadata,
   SignalDataTypeMap,
   SignalKeyStore,
+  WABrowserDescription,
   WAMessageKey,
   WAVersion,
   proto,
@@ -46,6 +48,7 @@ export { newConnectionId } from "./reconnect.js";
 export {
   getWebAuthAgeMs,
   logoutWeb,
+  prepareWebAuthForLogin,
   readWebAuthExistsForDecision,
   readWebSelfId,
   WHATSAPP_AUTH_UNSTABLE_CODE,
@@ -62,6 +65,8 @@ const LOGGED_OUT_STATUS = 401;
 const WHATSAPP_WEBSOCKET_PROXY_TARGET = "https://mmg.whatsapp.net/";
 const CREDS_FLUSH_TIMEOUT_MESSAGE =
   "Queued WhatsApp creds save did not finish before auth bootstrap; skipping repair and continuing with primary creds.";
+const WHATSAPP_BROWSER: WABrowserDescription = ["openclaw", "cli", VERSION];
+export const WHATSAPP_PHONE_CODE_BROWSER = Browsers.macOS("Chrome");
 const OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV = "OPENCLAW_WHATSAPP_WEB_SOCKET_URL";
 const LIVE_WA_WEB_VERSION_TIMEOUT_MS = 10_000;
 
@@ -128,6 +133,8 @@ export async function createWaSocket(
     getMessage?: (key: WAMessageKey) => Promise<proto.IMessage | undefined>;
     cachedGroupMetadata?: (jid: string) => Promise<GroupMetadata | undefined>;
     waWebSocketUrl?: string | URL;
+    qrTimeoutMs?: number;
+    browser?: WABrowserDescription;
   } & WhatsAppSocketTimingOptions = {},
 ): Promise<ReturnType<typeof makeWASocket>> {
   return await createWaSocketInternal(printQr, verbose, opts, "normal");
@@ -178,11 +185,18 @@ async function createWaSocketInternal(
   };
   const socketRef: { current?: ReturnType<typeof makeWASocket> } = {};
   let pendingSocketAbort: { error: unknown } | undefined;
+  const observesCredentialPersistence = Boolean(
+    opts.beforeCredentialPersistence ||
+    opts.onCredentialPersistenceError ||
+    opts.onCredentialPersistenceTask,
+  );
   const reportCredentialPersistenceError = (error: unknown) => {
-    if (socketRef.current) {
-      abortSocketAfterCredentialPersistenceFailure(socketRef.current, error);
-    } else {
-      pendingSocketAbort = { error };
+    if (observesCredentialPersistence) {
+      if (socketRef.current) {
+        abortSocketAfterCredentialPersistenceFailure(socketRef.current, error);
+      } else {
+        pendingSocketAbort = { error };
+      }
     }
     opts.onCredentialPersistenceError?.(error);
   };
@@ -203,18 +217,21 @@ async function createWaSocketInternal(
       }
     : state.keys;
   const cachedSignalKeys = makeCacheableSignalKeyStore(persistedSignalKeys, logger);
-  const signalKeys: SignalKeyStore = opts.beforeCredentialPersistence
+  const signalKeys: SignalKeyStore = observesCredentialPersistence
     ? {
         ...cachedSignalKeys,
         get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]) {
-          return observeCredentialPersistence(Promise.resolve(cachedSignalKeys.get(type, ids)));
+          return observeCredentialPersistence(
+            Promise.resolve(cachedSignalKeys.get(type, ids)),
+            true,
+          );
         },
         set(data) {
           return observeCredentialPersistence(Promise.resolve(cachedSignalKeys.set(data)), true);
         },
       }
     : cachedSignalKeys;
-  const makeSignalRepository = opts.onCredentialPersistenceTask
+  const makeSignalRepository = observesCredentialPersistence
     ? (...args: Parameters<typeof createBaileysSignalRepository>) => {
         const repository = createBaileysSignalRepository(...args);
         const storeLidPnMappings = repository.lidMapping.storeLIDPNMappings.bind(
@@ -236,7 +253,7 @@ async function createWaSocketInternal(
     version,
     logger,
     printQRInTerminal: false,
-    browser: ["openclaw", "cli", VERSION],
+    browser: opts.browser ?? WHATSAPP_BROWSER,
     syncFullHistory: false,
     fireInitQueries: receiveMode !== "directory",
     markOnlineOnConnect: false,
@@ -245,6 +262,7 @@ async function createWaSocketInternal(
     fetchAgent,
     ...(makeSignalRepository ? { makeSignalRepository } : {}),
     ...(waWebSocketUrl ? { waWebSocketUrl } : {}),
+    ...(opts.qrTimeoutMs === undefined ? {} : { qrTimeout: opts.qrTimeoutMs }),
     ...(opts.getMessage ? { getMessage: opts.getMessage } : {}),
     ...(opts.cachedGroupMetadata ? { cachedGroupMetadata: opts.cachedGroupMetadata } : {}),
   });
@@ -306,14 +324,7 @@ async function createWaSocketInternal(
         }
 
         await beforeCredentialPersistence?.();
-        try {
-          await Promise.resolve(saveCreds());
-        } catch (err) {
-          sessionLogger.warn({ error: String(err) }, "failed saving WhatsApp creds");
-          if (beforeCredentialPersistence) {
-            throw err;
-          }
-        }
+        await Promise.resolve(saveCreds());
       },
       (err) => {
         sessionLogger.warn({ error: String(err) }, "WhatsApp creds save queue error");
