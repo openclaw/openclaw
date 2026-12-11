@@ -357,9 +357,10 @@ it("keeps Dreams empty when no configured agent is available", async () => {
 });
 
 it("waits for saved Dreaming settings or live status before showing it as on", async () => {
-  const { element, context } = createPage({ routeData: memoryTabRoute("dreams") }, false);
-  context.runtimeConfig.state.bootstrapConfig = { plugins: { slots: { memory: "memory-core" } } };
-  mountMemoryPage(element);
+  const { element } = createPage({
+    routeData: memoryTabRoute("dreams"),
+    bootstrapConfig: { plugins: { slots: { memory: "memory-core" } } },
+  });
   await waitForSolid(() =>
     expect(element.querySelector<HTMLInputElement>("[role='switch']")?.checked).toBe(false),
   );
