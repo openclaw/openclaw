@@ -23,6 +23,7 @@ import {
   finalizeOpenAICompletionsToolCalls,
   hasOpenAICompletionsDeltaContent,
 } from "../providers/openai-completions-tool-calls.js";
+import type { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import {
   appendAssistantMessageDiagnostic,
@@ -36,10 +37,7 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import {
-  detectOpenAICompletionsCompat,
-  isNativeOpenAIEndpoint,
-} from "./openai-completions-compat.js";
+import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
 import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
@@ -150,7 +148,7 @@ export async function processCompletionsStream(
   options?: {
     signal?: AbortSignal;
     emitReasoning?: boolean;
-    requestBaseUrl?: string;
+    applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
   } & (
@@ -502,12 +500,10 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
-        serviceTier:
-          serviceTier &&
-          isNativeOpenAIEndpoint({ baseUrl: options?.requestBaseUrl ?? model.baseUrl })
-            ? serviceTier
-            : undefined,
       });
+      if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
+        options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
+      }
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,
       );

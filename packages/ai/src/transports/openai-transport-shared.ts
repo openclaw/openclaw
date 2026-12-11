@@ -10,7 +10,6 @@ import type {
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
-import type { ServiceTier } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
@@ -350,34 +349,6 @@ export function detachPartialSnapshot<TEvent>(event: TEvent): TEvent {
   } as TEvent; // SAFETY: TEvent survives the spread; only `partial` is rebuilt.
 }
 
-export function applyOpenAIServiceTierPricing(
-  usage: Usage,
-  serviceTier: ServiceTier | undefined,
-  model: Pick<Model, "id">,
-): void {
-  let multiplier = 1;
-  if (serviceTier === "flex") {
-    multiplier = 0.5;
-  } else if (serviceTier === "priority" || serviceTier === "fast") {
-    multiplier = model.id === "gpt-5.5" ? 2.5 : 2;
-  } else if (
-    serviceTier === "ultrafast" &&
-    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
-  ) {
-    multiplier = Date.now() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
-  }
-  if (multiplier === 1) {
-    return;
-  }
-
-  usage.cost.input *= multiplier;
-  usage.cost.output *= multiplier;
-  usage.cost.cacheRead *= multiplier;
-  usage.cost.cacheWrite *= multiplier;
-  usage.cost.total =
-    usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
-}
-
 export function parseOpenAICompletionsUsage(
   rawUsage: NonNullable<ChatCompletionChunk["usage"]> & {
     cost?: unknown;
@@ -389,7 +360,7 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean; serviceTier?: ChatCompletionChunk["service_tier"] },
+  options?: { includeReasoningTokens?: boolean },
 ): MutableAssistantOutput["usage"] {
   const reportedCacheRead =
     rawUsage.prompt_tokens_details?.cached_tokens ??
@@ -440,9 +411,6 @@ export function parseOpenAICompletionsUsage(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   calculateCost(model, usage);
-  if (options?.serviceTier) {
-    applyOpenAIServiceTierPricing(usage, options.serviceTier, model);
-  }
   applyProviderReportedUsageCost(usage, resolveBilledUsageCost(rawUsage));
   return usage;
 }
