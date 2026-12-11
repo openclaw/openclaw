@@ -97,9 +97,11 @@ describeControlUiE2e("plugin install button progress", () => {
       await page.screenshot({ path: `${evidence}/featured-view-all.png` });
     }
     // The fresh page has no remembered install. Its local inventory still takes precedence.
+    await expect.poll(() => new URL(page.url()).searchParams.get("intent")).toBe("featured");
     await page.reload();
-    await featured.getByText("Installed", { exact: true }).waitFor();
-    expect(await featured.getByRole("button", { name: /Install/iu }).count()).toBe(0);
+    expect(new URL(page.url()).searchParams.get("intent")).toBe("featured");
+    await results.getByText("Installed", { exact: true }).waitFor();
+    expect(await results.getByRole("button", { name: /Install/iu }).count()).toBe(0);
   });
 
   it.each([
