@@ -57,6 +57,9 @@ describe("Control UI lazy LaTeX rendering", () => {
     await ready.promise;
     stop();
     expect(search.matches!(message)).toBe(true);
+    const hidden = { role: "assistant", content: String.raw`\(\phantom{25\text{ ms}}\)` };
+    expect(search.matches!(hidden)).toBe(false);
+    expect(compileTranscriptSearch(String.raw`\phantom`).matches!(hidden)).toBe(true);
     const linked = {
       role: "assistant",
       content: String.raw`agent:main:design-notes took \(25\text{ ms}\).`,
@@ -67,12 +70,14 @@ describe("Control UI lazy LaTeX rendering", () => {
     title = "Updated notes";
     expect(compileTranscriptSearch("Updated notes took", () => title).matches!(linked)).toBe(true);
     expect(combined.matches!(linked)).toBe(false);
-    expect(
-      compileTranscriptSearch("12").matches!({
-        role: "assistant",
-        content: String.raw`\(\frac{1}{2}\)`,
-      }),
-    ).toBe(false);
+    for (const [query, content] of [
+      ["12", String.raw`\(\frac{1}{2}\)`],
+      ["31", String.raw`\(3\frac{1}{2}\)`],
+      ["23", String.raw`\(\frac{1}{2}3\)`],
+    ] as const) {
+      expect(compileTranscriptSearch(query).matches!({ role: "assistant", content })).toBe(false);
+      expect(compileTranscriptSearch("1 2").matches!({ role: "assistant", content })).toBe(true);
+    }
   });
 
   it("automatically typesets completed cached snapshots on every Markdown surface", async () => {
@@ -242,12 +247,15 @@ describe("Control UI lazy LaTeX rendering", () => {
     ["≠", String.raw`a \ne b`],
     ["x ≤ y", String.raw`x \leq y`],
     ["x ≤ y", String.raw`x\leq y`],
+    ["A ∣ B", String.raw`P(A\mid B)`],
+    ["A ∥ B", String.raw`A\parallel B`],
   ])("finds %s rendered by %s", async (symbol, equation) => {
     const markdown = `\\(${equation}\\)`;
+    const search = compileTranscriptSearch(symbol);
+    expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
     const host = mount(markdown);
     await typeset(host);
     expect(host.querySelector("math")!.textContent).toContain(symbol.replaceAll(" ", ""));
-    const search = compileTranscriptSearch(symbol);
     expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
     const match = search.highlightMatcher!.firstMatch(host)!;
     expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
@@ -260,6 +268,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     for (const [source, command] of [
       [String.raw`\(25\text{ ms}\)`, String.raw`\text{ ms}`],
       [String.raw`\(25\quad\text{ms}\)`, String.raw`\quad`],
+      [String.raw`\(\frac{\text{ms}}{25\quad}+25\text{ ms}\)`, String.raw`\quad`],
     ] as const) {
       const message = { role: "assistant", content: source };
       expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(true);
@@ -275,7 +284,10 @@ describe("Control UI lazy LaTeX rendering", () => {
         expect(range?.getBoundingClientRect().height).toBeGreaterThan(0);
       }
       const phrase = compileTranscriptSearch("25 ms").highlightMatcher!;
-      expect(phrase.firstMatch(host)!.range.toString().replace(/\s/gu, "")).toBe("25ms");
+      const range = phrase.firstMatch(host)!.range;
+      expect(range.toString().replace(/\s/gu, "")).toBe("25ms");
+      expect(range.startContainer.parentElement?.closest(".mfrac")).toBeNull();
+      expect(range.endContainer.parentElement?.closest(".mfrac")).toBeNull();
       expect(phrase.matchBlock(host).nodes).not.toHaveLength(0);
       host.remove();
     }

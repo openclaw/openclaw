@@ -185,9 +185,12 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
         ? " "
         : "";
     const text = Array.from(node.childNodes, read).join(separator);
+    if (separator) {
+      return ` ${text} `;
+    }
     return node.localName === "mo" &&
       node.getAttribute("fence") !== "true" &&
-      !/^[\p{Ps}\p{Pe}|‖∣∥]+$/u.test(text)
+      !/^[\p{Ps}\p{Pe}|‖]+$/u.test(text)
       ? ` ${text} `
       : text;
   };
