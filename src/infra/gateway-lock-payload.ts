@@ -59,9 +59,14 @@ export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
   }
 }
 
-type GatewayLockHolder = Partial<Pick<LockPayload, "pid" | "processNamespace">> & {
+export type GatewayLockKind = "primary" | "compatibility" | "config";
+
+type GatewayLockHolder = Partial<
+  Pick<LockPayload, "pid" | "processNamespace" | "role" | "stateOwnerKind">
+> & {
   host?: string;
   heartbeatAt?: number;
+  lockKind?: GatewayLockKind;
 };
 
 export function readLockHeartbeat(lockPath: string): number | undefined {
@@ -93,13 +98,21 @@ export function describeGatewayLockHolder(
   const heartbeatAt = (lockPath ? readLockHeartbeat(lockPath) : undefined) ?? holder.heartbeatAt;
   const ageMs = heartbeatAt === undefined ? undefined : Date.now() - heartbeatAt;
   const location = `${namespace?.host ?? holder.host ?? "unknown host"}${namespace?.platform === "linux" ? `/pid-ns ${namespace.pidNsInode}` : ""}`;
+  const baseRole =
+    holder.role ?? (holder.stateOwnerKind || holder.lockKind ? "unknown" : undefined);
+  const metadata = [
+    baseRole && `role ${baseRole}${holder.stateOwnerKind ? `/${holder.stateOwnerKind}` : ""}`,
+    holder.lockKind && `${holder.lockKind} lock`,
+  ]
+    .filter(Boolean)
+    .join(", ");
   const action =
     localState === "live"
       ? `The holder ${holder.pid} is alive on this host, stop it first`
       : localState === "unknown"
         ? "Stop the holder before retrying"
         : "Run this command inside the Gateway container or with a shared PID namespace";
-  return `holder ${holder.pid ?? "unknown"} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
+  return `holder ${holder.pid ?? "unknown"}${metadata ? ` (${metadata})` : ""} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
 }
 
 export class GatewayLockNamespaceError extends Error {

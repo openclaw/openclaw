@@ -265,9 +265,8 @@ export function acquireGatewayStateOwnerFile(
   createdDirectories?: StateOwnerDirectoryIdentity[],
 ) {
   const deadline = performance.now() + busyTimeoutMs;
-  const restorationPath = gatewayStateRestorationPath(
-    resolveStateOwnerIdentity(databasePath).ownerPath,
-  );
+  const ownerPath = resolveStateOwnerIdentity(databasePath).ownerPath;
+  const restorationPath = gatewayStateRestorationPath(ownerPath);
   assertGatewayRestorationPriority(databasePath, restorationPath, payload);
   ensureOwnerDirectory(path.dirname(pathname), createdDirectories);
   const observed: { holder: LockPayload | null } = { holder: null };
@@ -328,8 +327,9 @@ export function acquireGatewayStateOwnerFile(
       }
       if (code === "file_lock_timeout" || code === "file_lock_stale") {
         const { holder } = observed;
+        const lockKind = pathname === ownerPath ? "primary" : "compatibility";
         const holderDetail = describeGatewayLockHolder(
-          holder ?? {},
+          { ...holder, lockKind },
           pathname,
           holder && isPidAlive(holder.pid) ? "live" : "unknown",
         );
@@ -338,7 +338,12 @@ export function acquireGatewayStateOwnerFile(
           error,
           holderDetail,
           holder
-            ? { pid: holder.pid, role: holder.role, stateOwnerKind: holder.stateOwnerKind }
+            ? {
+                pid: holder.pid,
+                role: holder.role,
+                stateOwnerKind: holder.stateOwnerKind,
+                lockKind,
+              }
             : undefined,
         );
       }

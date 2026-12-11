@@ -179,6 +179,9 @@ function resolveGatewayOwnerStatusSync(
   const args = readGatewayLockProcessCmdline(pid, platform, remainingTimeoutMs(), opts.deadlineMs);
   remainingTimeoutMs();
   if (!args) {
+    if (isPidDefinitelyDead(pid)) {
+      return "dead";
+    }
     // An unavailable command observation cannot prove that the owner stopped.
     return embedded || platform === "linux" || opts.trustUnknownCmdlineOwner === false
       ? "unknown"
@@ -194,7 +197,7 @@ function resolveGatewayOwnerStatusSync(
         : "gateway";
   const identity = classifyOpenClawArgv(args, command ? { command, pid } : { pid });
   remainingTimeoutMs();
-  return identity.kind === "openclaw" ? "alive" : "unknown";
+  return identity.kind === "openclaw" ? "alive" : isPidDefinitelyDead(pid) ? "dead" : "unknown";
 }
 
 export async function resolveGatewayOwnerStatus(
@@ -394,8 +397,9 @@ async function assertHistoricalLockOwnerStopped(
     return;
   }
   const databasePath = path.join(paths.stateDir, "state", "openclaw.sqlite");
+  const lockKind = lockPath === paths.stateLockPath ? "compatibility" : "config";
   if (classifyGatewayLockProcessNamespace(payload, lockPath) === "unknown") {
-    throw new GatewayLockNamespaceError(payload, lockPath);
+    throw new GatewayLockNamespaceError({ ...payload, lockKind }, lockPath);
   }
   const owner = await resolveGatewayOwnerStatus(
     payload.pid,
@@ -407,11 +411,18 @@ async function assertHistoricalLockOwnerStopped(
     },
   );
   if (owner !== "dead") {
+    const verified = owner === "alive";
     throw new GatewayStateOwnerContentionError(
       databasePath,
       undefined,
-      describeGatewayLockHolder(payload, lockPath, owner === "alive" ? "live" : "unknown"),
-      { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
+      describeGatewayLockHolder({ ...payload, lockKind }, lockPath, verified ? "live" : "unknown"),
+      {
+        pid: payload.pid,
+        role: payload.role,
+        stateOwnerKind: payload.stateOwnerKind,
+        lockKind,
+        verified,
+      },
     );
   }
 }
@@ -579,10 +590,13 @@ export async function acquireGatewayLock(
             return false;
           }
           if (role === "sqlite-maintenance") {
-            return (
+            const retry =
               opts.waitForTransientSchemaOwner === true &&
-              error.transientSchemaRetry(schemaDeadline - now(), pollIntervalMs)
-            );
+              error.transientSchemaRetry(schemaDeadline - now(), pollIntervalMs);
+            if (retry) {
+              waited = true;
+            }
+            return retry;
           }
           if (!waited && deadlineMs > startedAt && role === "gateway") {
             onWait(

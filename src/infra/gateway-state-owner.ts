@@ -200,11 +200,12 @@ export function acquireGatewayStateOwner(params: {
     throw new GatewayStateOwnerContentionError(
       params.databasePath,
       undefined,
-      describeGatewayLockHolder(held.payload, pathname, "live"),
+      describeGatewayLockHolder({ ...held.payload, lockKind: "primary" }, pathname, "live"),
       {
         pid: held.payload.pid,
         role: held.payload.role,
         stateOwnerKind: held.payload.stateOwnerKind,
+        lockKind: "primary",
       },
     );
   }

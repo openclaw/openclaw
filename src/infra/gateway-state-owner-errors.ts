@@ -1,10 +1,31 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { LockPayload } from "./gateway-lock-payload.js";
+import type { GatewayLockKind, LockPayload } from "./gateway-lock-payload.js";
+
+type GatewayStateOwnerContentionHolder = Pick<LockPayload, "pid" | "role" | "stateOwnerKind"> & {
+  lockKind?: GatewayLockKind;
+  verified?: boolean;
+};
 
 export function isTransientStateSchemaOwner(
   holder: Pick<LockPayload, "role" | "stateOwnerKind"> | undefined,
 ): boolean {
   return holder?.role === "sqlite-maintenance" && holder.stateOwnerKind === "schema";
+}
+
+function isTransientStartupSchemaHolder(
+  holder: GatewayStateOwnerContentionHolder | undefined,
+): boolean {
+  if (holder?.stateOwnerKind !== "schema") {
+    return false;
+  }
+  if (holder.lockKind === "compatibility") {
+    // Standalone schema leases project sqlite-maintenance as agent-embedded in gateway.state.lock.
+    return holder.verified === true && holder.role === "agent-embedded";
+  }
+  return (
+    (holder.lockKind === undefined || holder.lockKind === "primary") &&
+    isTransientStateSchemaOwner(holder)
+  );
 }
 
 const GATEWAY_STATE_PROCESS_OWNER_RETIRED_MESSAGE =
@@ -37,7 +58,7 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         public override readonly cause?: unknown,
         public readonly holderDetail?: string,
         /** Recorded holder identity: diagnostic evidence for waiting, never ownership authority. */
-        public readonly holder?: Pick<LockPayload, "pid" | "role" | "stateOwnerKind">,
+        public readonly holder?: GatewayStateOwnerContentionHolder,
       ) {
         super(
           `OpenClaw state database is busy at ${databasePath}. ${holderDetail ? `${holderDetail} ` : ""}Wait for the other OpenClaw process to finish, then retry. If it persists, run \`openclaw gateway status\` and check for other OpenClaw processes using the same state directory. A running Gateway can hold this ownership until it stops; stop it through its service manager or original terminal before retrying.`,
@@ -49,7 +70,7 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         remainingMs: number,
         pollIntervalMs: number,
       ): false | { delayMs: number } {
-        return remainingMs > 0 && isTransientStateSchemaOwner(this.holder)
+        return remainingMs > 0 && isTransientStartupSchemaHolder(this.holder)
           ? { delayMs: Math.min(pollIntervalMs, remainingMs) }
           : false;
       }
