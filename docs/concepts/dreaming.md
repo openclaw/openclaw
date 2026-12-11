@@ -40,8 +40,9 @@ the generated output and offers one choice:
 No choice is made during an unattended update. Output remains untouched until
 you choose. Unaffected workspaces create no export. A completed choice is recorded
 in existing plugin state; later Doctor runs and upgrades do not create another
-archive or ask again for that output. Older choices that covered only root files
-and daily notes do not suppress a first choice for newly recognized phase reports;
+archive or ask again for that output. Older choices that covered only `DREAMS.md`,
+`dreams.md`, and daily notes do not suppress a first choice for newly recognized
+phase reports or distinct mixed-case root files;
 previously settled or kept files are not offered again.
 
 Cleanup preserves text outside phase markers, entire diary sections, original
@@ -57,6 +58,8 @@ Doctor also removes empty retired Dreaming directories, including `memory/.dream
 and `.openclaw-repair/dreaming/`. Nonempty repair artifacts remain untouched because
 they may contain original user notes. Interrupted exports reuse the same
 destination; a conflicting existing export is reported rather than overwritten.
+If a source changes during export, Doctor preserves that file and asks you to
+rerun after finishing your edits.
 
 ## What remains
 

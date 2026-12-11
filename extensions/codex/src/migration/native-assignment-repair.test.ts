@@ -90,6 +90,7 @@ function fixture(tasks: unknown[] = [assignment], extra: Fields = {}, state: Evi
     readSessionIdentityEvidenceBatch: async () => [{ ...identity, state }],
     async repairPluginStateEntries(_namespace, replacements) {
       for (const replacement of replacements) {
+        assert("value" in replacement, "Assignment repair must preserve its state row");
         row.value = replacement.value;
         row.valueJson = JSON.stringify(replacement.value);
       }

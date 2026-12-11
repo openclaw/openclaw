@@ -1,5 +1,7 @@
+import { lstatSync, realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import type {
   OpenKeyedStoreOptions,
@@ -9,7 +11,9 @@ import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import {
   assertNoSymlinkParentsSync,
   readRegularFile,
+  readRegularFileSync,
   replaceFileAtomic,
+  root,
 } from "openclaw/plugin-sdk/security-runtime";
 import { memoryCoreWorkspaceStateKey } from "../memory-state.js";
 
@@ -42,6 +46,10 @@ const retiredDirectories = [
   path.join("memory", "dreaming"),
   path.join(".openclaw-repair", "dreaming"),
 ];
+
+function fileIdentity(filePath: string, identity: { dev: bigint; ino: bigint }) {
+  return identity.ino === 0n ? realpathSync(filePath) : `${identity.dev}:${identity.ino}`;
+}
 
 async function directoryEntries(workspaceDir: string, relativePath = "") {
   assertNoSymlinkParentsSync({
@@ -108,16 +116,28 @@ export async function emptyRetiredDreamingDirectories(workspaceDir: string) {
 
 export async function removeEmptyRetiredDreamingDirectories(workspaceDir: string) {
   const removed: string[] = [];
+  let workspace: Awaited<ReturnType<typeof root>> | undefined;
   for (const relativePath of await retiredDirectoryPaths(workspaceDir)) {
     if ((await directoryEntries(workspaceDir, relativePath))?.length !== 0) {
       continue;
     }
     const directory = path.join(workspaceDir, relativePath);
     try {
-      await fs.rmdir(directory);
+      workspace ??= await root(workspaceDir, { mutationSymlinks: "reject", mkdir: false });
+      await workspace.remove(relativePath, {
+        assertBeforeMutation: () => {
+          if (!lstatSync(directory).isDirectory()) {
+            throw new Error(`Retired directory changed during cleanup: ${directory}`);
+          }
+        },
+      });
       removed.push(directory);
     } catch (error) {
-      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(extractErrorCode(error) ?? "")) {
+      if (
+        !["ENOENT", "ENOTEMPTY", "EEXIST", "not-found", "not-empty"].includes(
+          extractErrorCode(error) ?? "",
+        )
+      ) {
         throw error;
       }
     }
@@ -178,7 +198,7 @@ export async function inspectRetiredDreamingOutput(
   const files = ((await directoryEntries(workspaceDir)) ?? [])
     .filter((entry) => entry.isFile() && /^dreams\.md$/i.test(entry.name))
     .map((entry) => entry.name);
-  const seen = new Map<string, Output | null>();
+  const seen = new Map<string, Output>();
   for (const entry of (await directoryEntries(workspaceDir, "memory")) ?? []) {
     if (entry.isFile() && /^\d{4}-\d{2}-\d{2}(?:-[^/]+)?\.md$/i.test(entry.name)) {
       files.push(path.join("memory", entry.name));
@@ -191,25 +211,53 @@ export async function inspectRetiredDreamingOutput(
       }
     }
   }
+  const covered = new Set<string>();
+  if (previous && (!previous.pendingExports || previous.legacyFilesCovered)) {
+    const legacyPaths = [
+      "DREAMS.md",
+      "dreams.md",
+      ...files.filter((file) => path.dirname(file) === "memory"),
+    ];
+    for (const relativePath of legacyPaths) {
+      const filePath = path.join(workspaceDir, relativePath);
+      try {
+        const stat = await fs.lstat(filePath, { bigint: true });
+        if (stat.isFile()) {
+          covered.add(fileIdentity(filePath, stat));
+        }
+      } catch (error) {
+        if (extractErrorCode(error) !== "ENOENT") {
+          throw error;
+        }
+      }
+    }
+  }
   for (const relativePath of files) {
     const filePath = path.join(workspaceDir, relativePath);
+    if (covered.size) {
+      try {
+        const stat = await fs.lstat(filePath, { bigint: true });
+        if (stat.isFile() && covered.has(fileIdentity(filePath, stat))) {
+          continue;
+        }
+      } catch (error) {
+        if (extractErrorCode(error) === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
+    }
     const file = await textFile(filePath);
     if (!file) {
       continue;
     }
-    const { dev, ino } = file.identity;
-    const identity = ino === 0n ? await fs.realpath(filePath) : `${dev}:${ino}`;
-    const existing = seen.get(identity);
-    if (existing !== undefined) {
-      existing?.aliases.push(relativePath);
+    const identity = fileIdentity(filePath, file.identity);
+    if (covered.has(identity)) {
       continue;
     }
-    if (
-      previous &&
-      (!previous.pendingExports || previous.legacyFilesCovered) &&
-      !reportDirectories.includes(path.dirname(relativePath))
-    ) {
-      seen.set(identity, null);
+    const existing = seen.get(identity);
+    if (existing !== undefined) {
+      existing.aliases.push(relativePath);
       continue;
     }
     const extracted = extractOutput(file.text);
@@ -265,6 +313,11 @@ export async function settleRetiredDreamingOutput(
     );
   }
   if (choice !== "keep") {
+    const workspace = await root(workspaceDir, {
+      symlinks: "reject",
+      mutationSymlinks: "reject",
+      mkdir: false,
+    });
     for (const output of outputs) {
       const paths = [output.path, ...output.aliases];
       for (const relativePath of paths) {
@@ -292,20 +345,51 @@ export async function settleRetiredDreamingOutput(
           );
         }
         if (exported === undefined) {
-          await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-          await replaceFileAtomic({ filePath: destination, content: output.output, mode: 0o600 });
+          const relativeDestination = path.relative(path.resolve(workspaceDir), destination);
+          const directory = await ensureDirectoryWithinRoot({
+            rootDir: workspace.rootReal,
+            requestedPath: path.dirname(relativeDestination),
+            scopeLabel: "Dreaming export",
+            mode: 0o700,
+          });
+          if (!directory.ok) {
+            throw new Error(directory.error);
+          }
+          await workspace.create(relativeDestination, output.output, { mode: 0o600 });
         }
       }
       for (const relativePath of paths) {
         const source = path.join(workspaceDir, relativePath);
+        const assertUnchanged = () => {
+          assertNoSymlinkParentsSync({
+            rootDir: path.parse(path.resolve(source)).root,
+            targetPath: path.dirname(source),
+            allowRootChildSymlink: true,
+            requireDirectories: true,
+            messagePrefix: "Refusing to clean retired output under",
+          });
+          const current = readRegularFileSync({ filePath: source });
+          const identity = fileIdentity(source, current.exactIdentity);
+          if (
+            identity !== output.identity ||
+            decodeUtf8Input(current.buffer, source) !== output.original
+          ) {
+            throw new Error(
+              `File changed during cleanup: ${source}. Rerun Doctor after finishing your edits.`,
+            );
+          }
+        };
         if (output.remaining === "" && reportDirectories.includes(path.dirname(relativePath))) {
-          await fs.unlink(source);
+          await workspace.remove(relativePath, { assertBeforeMutation: assertUnchanged });
         } else {
           await replaceFileAtomic({
             filePath: source,
             content: output.remaining,
             mode: 0o600,
             preserveExistingMode: true,
+            beforeRename: async () => {
+              assertUnchanged();
+            },
           });
         }
       }

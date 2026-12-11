@@ -93,6 +93,12 @@ export type PluginDoctorStateMigrationContext = {
       | { entry: PluginDoctorRawStateEntry; value: unknown; remove?: false }
       | { entry: PluginDoctorRawStateEntry; remove: true }
     )[],
+    options?: {
+      backupEntries?: readonly {
+        namespace: string;
+        entries: readonly PluginDoctorRawStateEntry[];
+      }[];
+    },
   ) => Promise<{ changes: string[]; warnings: string[] }>;
   /** Owner-bound ingress queue access, one entry per manifest-declared channel;
    *  the host fixes the channel identity and doctor state directory. Older test

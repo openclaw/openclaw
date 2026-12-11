@@ -150,7 +150,7 @@ describe("Memory Core cold startup migrations", () => {
           );
           expect(stateMigrations.length).toBeGreaterThan(0);
           const warnings: string[] = [];
-          for (const migration of stateMigrations) {
+          for (const migration of stateMigrations.filter((entry) => !entry.doctorOnly)) {
             if (await migration.detectLegacyState(params)) {
               warnings.push(...(await migration.migrateLegacyState(params)).warnings);
             }

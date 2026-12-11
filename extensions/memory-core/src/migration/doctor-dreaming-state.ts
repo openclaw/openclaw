@@ -34,26 +34,48 @@ export const dreamingStateMigration: PluginDoctorStateMigration = {
   async migrateLegacyState({ config, env, context }) {
     const read = context.readPluginStateEntriesInKeyRange;
     const repair = context.repairPluginStateEntries;
-    if (!read || !repair) {
+    const remove = context.deletePluginStateEntriesIfUnchanged;
+    if (!read || !repair || !remove) {
       throw new Error("Dreaming state cleanup requires backed-up Doctor repair.");
     }
     const changes: string[] = [];
     const warnings: string[] = [];
+    const batches: Array<{ namespace: string; entries: ReturnType<typeof read> }> = [];
     for (const namespace of retiredNamespaces) {
-      let removed = 0;
+      let after: string | undefined;
       while (true) {
-        const rows = read(namespace, { prefix: "", limit: 512 });
-        if (!rows.length) {
+        const entries = read(namespace, { prefix: "", after, limit: 512 });
+        if (!entries.length) {
           break;
         }
-        const result = await repair(
-          namespace,
-          rows.map((entry) => ({ entry, remove: true })),
-        );
-        changes.push(...result.changes);
-        warnings.push(...result.warnings);
-        removed += rows.length;
+        batches.push({ namespace, entries });
+        after = entries.at(-1)!.key;
       }
+    }
+    const [first, ...remaining] = batches;
+    const counts = new Map<string, number>();
+    if (first) {
+      const result = await repair(
+        first.namespace,
+        first.entries.map((entry) => ({ entry, remove: true })),
+        {
+          backupEntries: remaining,
+        },
+      );
+      changes.push(...result.changes);
+      warnings.push(...result.warnings);
+      counts.set(first.namespace, first.entries.length);
+      for (const batch of remaining) {
+        const deletion = remove(batch.namespace, batch.entries);
+        counts.set(batch.namespace, (counts.get(batch.namespace) ?? 0) + deletion.deleted);
+        if (deletion.changed) {
+          warnings.push(
+            `Preserved ${deletion.changed} changed ${batch.namespace} row(s); rerun Doctor.`,
+          );
+        }
+      }
+    }
+    for (const [namespace, removed] of counts) {
       if (removed) {
         changes.push(`Removed ${removed} retired ${namespace} row(s).`);
       }

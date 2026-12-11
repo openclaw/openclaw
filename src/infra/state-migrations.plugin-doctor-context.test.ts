@@ -646,7 +646,7 @@ it(
   "backs up retired Dreaming rows once and preserves retained memory state",
   inDoctorState(async ({ env, workspaceDir }) => {
     const { db } = openOpenClawStateDatabase({ env });
-    const retired = ["dreaming-daily-ingestion", "dreaming-daily-provenance"];
+    const retired = ["dreaming-daily-ingestion", "dreaming-daily-provenance"] as const;
     const retained = [
       "dreaming-session-ingestion-files",
       "dreaming-session-ingestion-seen",
@@ -690,9 +690,11 @@ it(
     failedBackup.mockRestore();
     const result = await repair();
     expect(result.warnings).toEqual([]);
-    const backupPath = result.changes
-      .find((line) => line.startsWith("Saved pre-migration SQLite backup: "))
-      ?.split(": ")[1];
+    const backups = result.changes.filter((line) =>
+      line.startsWith("Saved pre-migration SQLite backup: "),
+    );
+    expect(backups).toHaveLength(1);
+    const backupPath = backups[0]?.split(": ")[1];
     if (!backupPath) {
       throw new Error("Missing Dreaming retirement backup");
     }
@@ -704,7 +706,9 @@ it(
     }
     expect(rows(db)).toEqual(
       before.filter(
-        (row) => row.plugin_id !== "memory-core" || !retired.includes(String(row.namespace)),
+        (row) =>
+          row.plugin_id !== "memory-core" ||
+          !retired.some((namespace) => row.namespace === namespace),
       ),
     );
     expect(fs.existsSync(empty)).toBe(false);

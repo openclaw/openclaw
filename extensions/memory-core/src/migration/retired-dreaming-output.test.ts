@@ -169,6 +169,12 @@ it.each(["keep", "export", "discard"] as const)(
         );
       }
       if (choice === "export") {
+        if (process.platform !== "win32") {
+          expect((await fs.stat(inspection.exportPath)).mode & 0o777).toBe(0o700);
+          expect((await fs.stat(path.join(inspection.exportPath, selected))).mode & 0o777).toBe(
+            0o600,
+          );
+        }
         expect(await fs.readdir(inspection.exportPath)).toEqual([selected]);
         expect(await fs.readFile(path.join(inspection.exportPath, selected), "utf8")).toBe(
           generated,
@@ -178,6 +184,8 @@ it.each(["keep", "export", "discard"] as const)(
       for (const key of receipts.keys()) {
         receipts.set(key, { choice });
       }
+      const coveredBytes = Buffer.from([0xff, 0xfe, 0x41, 0x00]);
+      await fs.writeFile(path.join(workspace, selected), coveredBytes);
       const report = path.join(workspace, "memory", "dreaming", "rem", "legacy.md");
       await fs.mkdir(path.dirname(report), { recursive: true });
       await fs.writeFile(report, generated);
@@ -185,10 +193,22 @@ it.each(["keep", "export", "discard"] as const)(
         path.join(workspace, selected),
         path.join(path.dirname(report), "kept-alias.md"),
       );
+      const expected = [path.join("memory", "dreaming", "rem", "legacy.md")];
+      try {
+        await fs.writeFile(path.join(workspace, "dReAmS.md"), generated, { flag: "wx" });
+        expected.push("dReAmS.md");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw error;
+        }
+      }
       expect(
-        (await inspectRetiredDreamingOutput(workspace, store)).outputs.map((output) => output.path),
-      ).toEqual([path.join("memory", "dreaming", "rem", "legacy.md")]);
+        (await inspectRetiredDreamingOutput(workspace, store)).outputs
+          .map((output) => output.path)
+          .toSorted(),
+      ).toEqual(expected.toSorted());
       await settleRetiredDreamingOutput(workspace, store, choice);
+      expect(await fs.readFile(path.join(workspace, selected))).toEqual(coveredBytes);
       expect((await inspectRetiredDreamingOutput(workspace, store)).outputs).toEqual([]);
     } finally {
       await fs.rm(workspace, { recursive: true, force: true });
@@ -246,15 +266,16 @@ it.each([false, true])(
         await fs.writeFile(kept, generated);
         receipts.set(memoryCoreWorkspaceStateKey(workspace), { choice: "keep" });
       }
+      const canonicalReport = await fs.realpath(report);
       const failure = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
-        if (file === report) {
+        if (file === canonicalReport) {
           throw new Error("synthetic-cleanup-refusal");
         }
         return unlink(file);
       });
-      await expect(settleRetiredDreamingOutput(workspace, store, "export")).rejects.toThrow(
-        "synthetic-cleanup-refusal",
-      );
+      await expect(settleRetiredDreamingOutput(workspace, store, "export")).rejects.toMatchObject({
+        cause: { message: "synthetic-cleanup-refusal" },
+      });
       failure.mockRestore();
       await settleRetiredDreamingOutput(workspace, store, "export");
       const exported = path.join(workspace, "retired-dreaming-output");
@@ -275,6 +296,50 @@ it.each([false, true])(
     } finally {
       vi.restoreAllMocks();
       await fs.rm(workspace, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["annotation", "parent-symlink"] as const)(
+  "preserves a report changed during export: %s",
+  async (change) => {
+    const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "retired-memory-edit-"));
+    const workspace = path.join(fixture, "workspace");
+    const phase = path.join(workspace, "memory", "dreaming", "rem");
+    const report = path.join(phase, "report.md");
+    const outside = path.join(fixture, "outside");
+    const generated =
+      "<!-- openclaw:dreaming:rem:start -->Generated<!-- openclaw:dreaming:rem:end -->";
+    const { receipts, store } = createReceiptStore();
+    try {
+      await fs.mkdir(phase, { recursive: true });
+      await fs.mkdir(outside);
+      await fs.writeFile(report, generated);
+      await fs.link(report, path.join(outside, "report.md"));
+      const mkdir = fs.mkdir;
+      vi.spyOn(fs, "mkdir").mockImplementationOnce(async (...args) => {
+        const result = await mkdir(...args);
+        if (change === "annotation") {
+          await fs.appendFile(report, "\nMy new annotation\n");
+        } else {
+          await fs.rename(phase, `${phase}-original`);
+          await fs.symlink(outside, phase, "junction");
+        }
+        return result;
+      });
+      await expect(settleRetiredDreamingOutput(workspace, store, "export")).rejects.toThrow();
+      expect(receipts.size).toBe(0);
+      if (change === "annotation") {
+        expect(await fs.readFile(report, "utf8")).toBe(`${generated}\nMy new annotation\n`);
+      } else {
+        expect(await fs.readFile(path.join(outside, "report.md"), "utf8")).toBe(generated);
+        expect(await fs.readFile(path.join(`${phase}-original`, "report.md"), "utf8")).toBe(
+          generated,
+        );
+      }
+    } finally {
+      vi.restoreAllMocks();
+      await fs.rm(fixture, { recursive: true, force: true });
     }
   },
 );
