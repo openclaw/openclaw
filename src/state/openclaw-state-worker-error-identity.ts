@@ -103,9 +103,8 @@ type ErrorVariant =
   | { type: "auth-profile-store-unreadable"; databasePath: string }
   | { type: "state-owner-contention"; databasePath: string }
   | { type: "ownership-metadata"; databasePath: string }
-  | { type: "state-admission-pending"; databasePath: string; holderPid: number | undefined }
   | {
-      type: "state-offline-maintenance";
+      type: "state-admission-pending" | "state-offline-maintenance";
       databasePath: string;
       holderPid: number | undefined;
       localHolder?: boolean;
@@ -303,16 +302,15 @@ export function identifyError(error: Error): ErrorIdentity {
   if (error instanceof GatewayStateOwnerContentionError) {
     return { type: "state-owner-contention", databasePath: error.databasePath };
   }
-  if (error instanceof StateDatabaseAdmissionPendingError) {
+  if (
+    error instanceof StateDatabaseAdmissionPendingError ||
+    error instanceof StateDatabaseOfflineMaintenanceError
+  ) {
     return {
-      type: "state-admission-pending",
-      databasePath: error.databasePath,
-      holderPid: error.holderPid,
-    };
-  }
-  if (error instanceof StateDatabaseOfflineMaintenanceError) {
-    return {
-      type: "state-offline-maintenance",
+      type:
+        error instanceof StateDatabaseAdmissionPendingError
+          ? "state-admission-pending"
+          : "state-offline-maintenance",
       databasePath: error.databasePath,
       holderPid: error.holderPid,
       localHolder: error.localHolder,
@@ -412,18 +410,13 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
     case "state-owner-contention":
       return new GatewayStateOwnerContentionError(node.databasePath);
     case "state-admission-pending":
-      return new StateDatabaseAdmissionPendingError(
-        node.databasePath,
-        node.message,
-        node.holderPid,
-      );
-    case "state-offline-maintenance":
-      return new StateDatabaseOfflineMaintenanceError(
-        node.databasePath,
-        node.message,
-        node.holderPid,
-        node.localHolder,
-      );
+    case "state-offline-maintenance": {
+      const Refusal =
+        node.type === "state-admission-pending"
+          ? StateDatabaseAdmissionPendingError
+          : StateDatabaseOfflineMaintenanceError;
+      return new Refusal(node.databasePath, node.message, node.holderPid, node.localHolder);
+    }
     case "state-maintenance-scope":
       return new StateDatabaseMaintenanceScopeError("");
     case "ownership-metadata":

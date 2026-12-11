@@ -29,6 +29,7 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
+import { resolveGatewayServiceStartDeadlineAt } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
 import {
   isGatewayExternallySupervised,
@@ -299,10 +300,10 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
     postStartCheck: async ({ fail, warnings, runningPid }) => {
       const { deadlineMs } = resolveGatewayStartupTiming();
       const { port } = context;
-      const deadlineAt = performance.now() + deadlineMs;
+      const deadlineAt = resolveGatewayServiceStartDeadlineAt(deadlineMs);
       const attempts = Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
       const healthDeadline = createGatewayRestartDeadline({
-        timeoutMs: deadlineMs,
+        timeoutMs: Math.max(0, deadlineAt - performance.now()),
         signal: getAsyncWorkSignal(),
       });
       const healthCheck = withCommandProcessScope(

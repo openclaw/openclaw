@@ -6,7 +6,10 @@ import { note } from "../../../packages/terminal-core/src/note.js";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.js";
-import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../../infra/gateway-state-owner-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
   adoptProcessPluginCache,
@@ -279,6 +282,36 @@ describe("ensureConfigReady", () => {
     }
   });
 
+  it("retries a schema read held by a child of the starting service", async () => {
+    const services = await import("../../daemon/service.js");
+    const service = services.resolveGatewayService();
+    let servicePid = process.pid;
+    using resolve = vi.spyOn(services, "resolveGatewayService");
+    resolve.mockReturnValue({
+      ...service,
+      readRuntime: async () => ({ status: "running", pid: servicePid }),
+    });
+    const foreign = new StateDatabaseAdmissionPendingError(
+      statePath,
+      "other schema lock",
+      process.ppid,
+      true,
+    );
+    preflightMock.mockRejectedValueOnce(foreign);
+    await expect(guard("gateway start")).rejects.toBe(foreign);
+    resetConfigGuardStateForTests();
+    servicePid = process.ppid;
+    const held = new StateDatabaseAdmissionPendingError(
+      statePath,
+      "schema lock",
+      process.pid,
+      true,
+    );
+    preflightMock.mockRejectedValueOnce(held);
+    await guard("gateway start");
+    expect(publishConfigMock).toHaveBeenCalled();
+  });
+
   it("reports still-starting when the running service keeps its maintenance lock until the deadline", async () => {
     const { resolveGatewayStartupTiming } =
       await import("../../commands/gateway-startup-timing.js");
@@ -316,6 +349,8 @@ describe("ensureConfigReady", () => {
         action: "start",
         ok: false,
         result: "still-starting",
+        error: "The Gateway is still starting.",
+        hints: [formatCliCommand("openclaw gateway status --deep")],
       });
     } finally {
       vi.useRealTimers();

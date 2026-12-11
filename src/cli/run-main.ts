@@ -608,7 +608,11 @@ export async function runCli(
       originalArgv,
       () => {
         const run = async (harnessCleanup?: CliHarnessCleanup) => {
-          const serviceInstallation: GatewayServiceInstallationContext = {};
+          const [command, action] = originalInvocation.commandPath;
+          const serviceInstallation: GatewayServiceInstallationContext =
+            (command === "gateway" || command === "daemon") && action === "start"
+              ? { start: {} }
+              : {};
           let gatewayCleanup: "drained" | "retained" | undefined;
           try {
             const invokeCommand = () =>
