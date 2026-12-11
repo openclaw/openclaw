@@ -121,6 +121,21 @@ export function createAgentRunToolAbortError(reason: unknown): Error {
   return createAbortError(`Aborted${why}`, { cause: reason });
 }
 
+export function describeStoppedRunToolResult(reason: unknown): string | undefined {
+  const cause = readAgentRunAbortCause(reason);
+  const stopped =
+    cause === "subagent-kill"
+      ? "The requester session stopped this run on purpose."
+      : cause === "user-stop"
+        ? "The user stopped this run on purpose."
+        : cause === "stop" || cause === "rpc"
+          ? "This run was stopped on request."
+          : undefined;
+  return stopped
+    ? `Tool call interrupted. ${stopped} Commands it was still waiting on were ended, and no result was recorded for this call, so whether it took effect is unknown. Check current state before relying on it. Do not resume the stopped work unless a newer message asks for it.`
+    : undefined;
+}
+
 export function isAgentRunDirectAbortReason(value: unknown): boolean {
   return hasAgentRunAbortCode(value, AGENT_RUN_DIRECT_ABORT_ERROR_CODE);
 }
