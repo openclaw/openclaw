@@ -39,20 +39,21 @@ function isStartupMaintenance(
 }
 
 function inspectStartupHolder(
-  held: StartupMaintenance,
+  refusal: StartupMaintenance,
   servicePid: number,
   attributed: boolean,
 ): "managed" | "retry" | undefined {
+  let held = refusal;
   if (
-    held instanceof StateDatabaseAdmissionPendingError &&
-    held.holderPid !== undefined &&
-    held.localHolder === undefined
+    refusal instanceof StateDatabaseAdmissionPendingError &&
+    refusal.holderPid !== undefined &&
+    refusal.localHolder === undefined
   ) {
     try {
-      assertStateDatabaseAccessAllowed(held.databasePath);
+      assertStateDatabaseAccessAllowed(refusal.databasePath);
       return "retry";
     } catch (error) {
-      if (!isStartupMaintenance(error, "start") || error.databasePath !== held.databasePath) {
+      if (!isStartupMaintenance(error, "start") || error.databasePath !== refusal.databasePath) {
         throw error;
       }
       held = error;
