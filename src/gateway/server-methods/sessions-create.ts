@@ -490,6 +490,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           hasInitialTurn,
           label: explicitSessionLabel ?? preparedDisplayName,
           titleSource: initialTitleSource,
+          incognito: p.incognito === true,
           currentUserMessage: message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
           runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),

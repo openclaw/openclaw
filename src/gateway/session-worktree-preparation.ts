@@ -142,7 +142,7 @@ export async function prepareSessionWorktree(params: {
   baseRef?: string;
   checkoutCommit?: string;
   label?: string;
-  /** First user message; names the branch only when no label is known yet. */
+  /** First user message; names the branch only when no label is known yet. Omit for incognito. */
   titleSource?: string;
   runSetupScript: boolean;
   signal?: AbortSignal;
@@ -323,12 +323,10 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      // Branches are named once, at creation: label or title, else the first message's goal
-      // (never for incognito), else the generator. A title that arrives later never renames it.
+      // Branches are named once, at creation: label or title, else the first message's goal,
+      // else the generator. A title that arrives later never renames it.
       suggestedName: slugifyWorktreeTitle(
-        params.label ??
-          (target.entry?.incognito ? undefined : deriveGoalSessionTitle(params.titleSource)) ??
-          "",
+        params.label ?? deriveGoalSessionTitle(params.titleSource) ?? "",
         SESSION_BRANCH_SLUG_MAX_LENGTH,
       ),
       signal: params.signal,
@@ -492,6 +490,8 @@ export async function prepareSessionWorktreeCreation(params: {
   hasInitialTurn?: boolean;
   label?: string;
   titleSource: string;
+  /** The request's incognito flag; the new entry does not record it until after preparation. */
+  incognito?: boolean;
   currentUserMessage?: string;
   useRequestedTitleSelection: boolean;
   runSetupScript: boolean;
@@ -713,7 +713,9 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
-    titleSource: params.titleSource,
+    // Incognito message text never names a branch.
+    titleSource:
+      params.incognito || lifecycleTarget.entry?.incognito ? undefined : params.titleSource,
     runSetupScript: params.runSetupScript,
     signal,
     commitGuard,

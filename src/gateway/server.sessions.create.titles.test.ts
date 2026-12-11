@@ -393,29 +393,39 @@ test("creates a two-word worktree name before an initial turn can generate its t
   }
 });
 
-test("an incognito first message never names the worktree branch", async () => {
-  const { storePath } = await workspaceFixture("openclaw-session-worktree-incognito-");
-  const context = { dedupe: new Map() };
-  dispatchInboundMessageMock.mockResolvedValue({
-    queuedFinal: false,
-    counts: { block: 0, final: 0, tool: 0 },
-  });
-  let key: string | undefined;
-  try {
-    const created = await request<{ key: string }>(
-      "sessions.create",
-      { agentId: "main", incognito: true, worktree: true, message: "Fix the private billing bug" },
-      { ...adminClient, context },
-    );
-    key = created.key;
-    await settleWorkspaceRuns(context, storePath, key);
-    const branch = (await managedWorktrees.findLiveByOwner("session", key))?.branch;
-    expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+-[0-9a-f]{6}$/);
-    expect(branch).not.toContain("billing");
-  } finally {
-    await cleanupWorktree(context, storePath, key);
-  }
-});
+// Git-backed creation defers to the first turn; an empty source prepares before the entry exists.
+test.each(["git", "empty"] as const)(
+  "an incognito first message never names a %s worktree",
+  async (source) => {
+    const { storePath } = await workspaceFixture("openclaw-session-worktree-incognito-");
+    const context = { dedupe: new Map() };
+    dispatchInboundMessageMock.mockResolvedValue({
+      queuedFinal: false,
+      counts: { block: 0, final: 0, tool: 0 },
+    });
+    let key: string | undefined;
+    try {
+      const created = await request<{ key: string }>(
+        "sessions.create",
+        {
+          agentId: "main",
+          incognito: true,
+          worktree: true,
+          ...(source === "empty" ? { worktreeSource: "empty" } : {}),
+          message: "Fix the private billing bug",
+        },
+        { ...adminClient, context },
+      );
+      key = created.key;
+      await settleWorkspaceRuns(context, storePath, key);
+      const worktree = await managedWorktrees.findLiveByOwner("session", key);
+      expect(worktree?.name).toMatch(/^[a-z]+-[a-z]+-[0-9a-f]{6}$/);
+      expect(worktree?.branch).not.toContain("billing");
+    } finally {
+      await cleanupWorktree(context, storePath, key);
+    }
+  },
+);
 
 test("sessions.create rejects another plugin's session before naming or worktree preparation", async () => {
   const { storePath } = await workspaceFixture("openclaw-session-protected-title-");
