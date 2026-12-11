@@ -612,6 +612,38 @@ describe("dynamic tool execution helpers", () => {
     });
   });
 
+  it("preserves process exit diagnostics from dynamic tool transcript details", async () => {
+    const details = {
+      status: "failed",
+      sessionId: "quiet-canyon",
+      exitReason: "exit",
+      exitCode: 17,
+      aggregated: "child stderr",
+    };
+    const response = await executeTool({
+      call: toolCall("process", { action: "poll", sessionId: "quiet-canyon" }),
+      toolBridge: {
+        handleToolCall: vi.fn(async () => ({
+          success: false,
+          contentItems: [
+            {
+              type: "inputText" as const,
+              text: "child stderr\n\nProcess exited with code 17.",
+            },
+          ],
+          transcriptDetails: details,
+        })),
+      },
+      observeToolTerminal: createContractToolTerminalObserver("run-process-exit"),
+    });
+
+    expect(response.terminalResolution?.lastToolError?.terminalDiagnostic).toEqual({
+      kind: "process",
+      sessionId: "quiet-canyon",
+      reason: { kind: "exit", exitCode: 17 },
+    });
+  });
+
   it("logs process poll timeout context separately from session idle", async () => {
     const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
     const response = expireTool({

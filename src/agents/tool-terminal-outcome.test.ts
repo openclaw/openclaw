@@ -61,6 +61,35 @@ function failed(
 describe("tool terminal outcome observer", () => {
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
 
+  it("derives typed process exit diagnostics for every harness terminal observer", () => {
+    const observe = createToolTerminalObserver("process-terminal");
+    const terminal = observe({
+      toolName: "process",
+      arguments: { action: "poll", sessionId: "quiet-canyon" },
+      outcome: "failure",
+      result: {
+        content: [{ type: "text", text: "child stderr\n\nProcess exited with code 17." }],
+        details: {
+          status: "failed",
+          sessionId: "quiet-canyon",
+          exitReason: "exit",
+          exitCode: 17,
+          aggregated: "child stderr",
+        },
+      },
+      failure: { error: "child stderr\n\nProcess exited with code 17." },
+    });
+
+    expect(terminal.lastToolError).toMatchObject({
+      toolName: "process",
+      terminalDiagnostic: {
+        kind: "process",
+        sessionId: "quiet-canyon",
+        reason: { kind: "exit", exitCode: 17 },
+      },
+    });
+  });
+
   it.each([
     {
       rejection: "invalid arguments",
