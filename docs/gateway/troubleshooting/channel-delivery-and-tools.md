@@ -108,6 +108,13 @@ Common signatures:
 - `SYSTEM_RUN_DENIED: approval required` → exec approval pending.
 - `SYSTEM_RUN_DENIED: allowlist miss` → command blocked by allowlist.
 
+If you see `Computer close still pending`, the embedded chat turn stopped
+waiting for its retired computer execution to acknowledge close. The next chat
+message can run once normal turn settlement finishes. This does not mean the
+desktop is ready for new computer actions: its provider still owns the close.
+Debug logs in `agents/computer/cleanup` show the disposer start, each binding's
+close start, and any late close completion. Match records by execution ID.
+
 Related:
 
 - [Exec approvals](/tools/exec-approvals)
