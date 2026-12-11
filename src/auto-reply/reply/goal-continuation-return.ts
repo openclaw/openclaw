@@ -62,21 +62,28 @@ type GoalSettlement = {
 };
 
 // Weak projection only. The existing Goal queue owner supplies context and decides every enqueue.
-const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarters } =
-  resolveGlobalSingleton(Symbol.for("openclaw.goalContinuationReturns"), () => ({
-    goalReturns: new AsyncLocalStorage<GoalReturn>(),
-    goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
-    cohortReturns: new WeakMap<object, GoalReturn>(),
-    retainedReturns: new Set<GoalReturn>(),
-    // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
-    // turn that started it, kept whole because the stop check asserts a host-issued authority
-    // (chat-abort-authorization.ts canRequesterAbortChatRun). A successor created in the same
-    // turn leaves the running Goal's starter.
-    // Entries live until the Gateway restarts. That is safe: there is one per Goal started in this
-    // Gateway's lifetime, and Goal ids are fresh UUIDs, so an entry can never match a later Goal.
-    // On a miss only an administrator or the session creator can stop that Goal's turns.
-    goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
-  }));
+const {
+  goalReturns,
+  goalSettlements,
+  cohortReturns,
+  retainedReturns,
+  goalStarters,
+  goalToolBindings,
+} = resolveGlobalSingleton(Symbol.for("openclaw.goalContinuationReturns"), () => ({
+  goalReturns: new AsyncLocalStorage<GoalReturn>(),
+  goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
+  cohortReturns: new WeakMap<object, GoalReturn>(),
+  retainedReturns: new Set<GoalReturn>(),
+  // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
+  // turn that started it, kept whole because the stop check asserts a host-issued authority
+  // (chat-abort-authorization.ts canRequesterAbortChatRun). A successor created in the same
+  // turn leaves the running Goal's starter.
+  // Entries live until the Gateway restarts. That is safe: there is one per Goal started in this
+  // Gateway's lifetime, and Goal ids are fresh UUIDs, so an entry can never match a later Goal.
+  // On a miss only an administrator or the session creator can stop that Goal's turns.
+  goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
+  goalToolBindings: new Map<string, { id: string; objective: string }>(),
+}));
 
 type GoalIdentity = { sessionKey: string; goalId: string };
 const goalStarterKey = (goal: GoalIdentity) => JSON.stringify([goal.sessionKey, goal.goalId]);
