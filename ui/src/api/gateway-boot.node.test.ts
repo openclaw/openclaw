@@ -501,3 +501,39 @@ it("keeps the offered catalog receipt through the adopted transport's reconnect 
   next.emitMessage({ type: "event", event: "models.snapshot", payload });
   expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payload }));
 });
+
+it.each([false, true])(
+  "adopts only the catalog target actually negotiated before hello: %s",
+  async (supported) => {
+    boot.client.stop();
+    const target = { sessionKey: key };
+    boot = new EarlyGateway({ ...options, modelCatalog: target }, key, undefined, href);
+    const socket = wsInstances.at(-1)!;
+    socket.emitOpen();
+    socket.emitConnectChallenge({
+      nonce: "early-catalog",
+      ts: 1_800_000_000_000,
+      capabilities: supported ? ["model-catalog-snapshot"] : [],
+    });
+    await boot.client.connectSent;
+    const frame = JSON.parse(socket.sent.at(-1)!);
+    expect(frame.params.modelCatalog).toEqual(supported ? target : undefined);
+    const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+    socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: hello });
+    await vi.dynamicImportSettled();
+    const select = vi.fn(() => ({ sessionKey: "agent:main:different" }));
+    const onHello = vi.fn();
+    expect(
+      boot.adopt({
+        ...options,
+        get modelCatalog() {
+          return select();
+        },
+        onHello,
+      }),
+    ).toBe(boot.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(select).not.toHaveBeenCalled();
+    expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, frame.params.modelCatalog);
+  },
+);

@@ -76,10 +76,12 @@ export type ModelCatalogRead = {
   cache: ModelCatalogCache;
   scope?: ModelsListParams;
   signal?: AbortSignal;
+  matches: (params: ModelsListParams, key: string) => boolean;
+  release?: () => void;
 };
 export type ModelCatalogEntry = {
   scope: ModelCatalogReadScope;
-  result?: ModelCatalogResult;
+  result: ModelCatalogResult;
   invalidated?: boolean;
   expiresAt?: number;
 };
@@ -103,18 +105,18 @@ export function getModelCatalogCache(client: ModelCatalogClient): ModelCatalogCa
 
 function notifyModelCatalogCache(
   client: ModelCatalogClient,
-  update: ModelCatalogCacheUpdate,
+  matches: ModelCatalogCacheUpdate["matches"],
+  type: ModelCatalogCacheUpdate["type"] = "invalidated",
 ): void {
-  const cache = modelCatalogCache.get(client);
-  if (cache && update.type === "invalidated") {
-    const snapshot = cache.snapshot;
-    if (
-      snapshot &&
-      (!snapshot.scope || update.matches(snapshot.scope, modelCatalogKey(snapshot.scope)))
-    ) {
-      snapshot.release();
-    }
+  const snapshot = modelCatalogCache.get(client)?.snapshot;
+  if (
+    type === "invalidated" &&
+    snapshot &&
+    (!snapshot.scope || matches(snapshot.scope, modelCatalogKey(snapshot.scope)))
+  ) {
+    snapshot.release();
   }
+  const update = { type, matches };
   for (const listener of Array.from(modelCatalogObservers.get(client) ?? [])) {
     listener(update);
   }
@@ -122,50 +124,54 @@ function notifyModelCatalogCache(
 
 export function beginModelCatalogRead(
   client: ModelCatalogClient,
-  scope?: ModelsListParams,
+  options?: ModelsListParams,
   signal?: AbortSignal,
 ): ModelCatalogRead {
-  return { client, cache: getModelCatalogCache(client), scope, signal };
+  const scope = options && modelCatalogParams(options);
+  return {
+    client,
+    cache: getModelCatalogCache(client),
+    scope,
+    signal,
+    matches: (params, key) =>
+      !scope || modelCatalogKey({ ...scope, agentId: scope.agentId ?? params.agentId }) === key,
+  };
 }
 
 /** Bootstrap owns one read before connected views can request the same projection. */
-export function beginModelCatalogSnapshot(
-  client: ModelCatalogClient,
-  scope?: ModelsListParams,
-): ModelCatalogRead {
-  const controller = new AbortController();
-  const read = beginModelCatalogRead(client, scope && modelCatalogParams(scope), controller.signal);
+export function beginModelCatalogSnapshot(client: ModelCatalogClient, scope?: ModelsListParams) {
   const { promise, resolve } = Promise.withResolvers<void>();
-  const release = () => {
-    clearTimeout(timer);
-    controller.abort();
-    if (read.cache.snapshot === snapshot) {
-      read.cache.snapshot = undefined;
-    }
-    resolve();
-  };
-  // Failed bootstrap replies are unsolicited responses. A missing snapshot must
-  // fall back to the ordinary read, without waiting its full RPC timeout.
-  const timer = setTimeout(resolve, 1_000);
-  const snapshot = { ...read, promise, release };
-  read.cache.snapshot?.release();
-  read.cache.snapshot = snapshot;
-  return read;
+  const timer = setTimeout(resolve, 1000);
+  const snapshot = Object.assign(beginModelCatalogRead(client, scope), {
+    promise,
+    release() {
+      clearTimeout(timer);
+      if (snapshot.cache.snapshot === snapshot) {
+        snapshot.cache.snapshot = undefined;
+      }
+      resolve();
+    },
+  });
+  snapshot.cache.snapshot?.release();
+  snapshot.cache.snapshot = snapshot;
+  return snapshot;
 }
 
 const MAX_CACHED_MODEL_CATALOGS = 64;
 
 export function modelCatalogParams(options: ModelsListParams): ModelsListParams {
-  const { agentId, view = "configured", ...params } = options;
-  return { view, ...params, ...(agentId === undefined ? {} : { agentId: agentId.trim() }) };
+  const { agentId, ...projection } = options;
+  const params: ModelsListParams = projection;
+  params.view ??= "configured";
+  if (agentId !== undefined) {
+    params.agentId = agentId.trim();
+  }
+  return params;
 }
 
 export function modelCatalogKey(params: ModelsListParams): string {
-  return JSON.stringify(
-    Object.entries(params)
-      .filter(([key, value]) => key !== "refresh" && value !== undefined)
-      .toSorted(([a], [b]) => a.localeCompare(b)),
-  );
+  const { refresh: _refresh, ...projection } = params;
+  return JSON.stringify(projection, Object.keys(projection).toSorted());
 }
 
 export function publishModelCatalogResult(
@@ -179,22 +185,21 @@ export function publishModelCatalogResult(
     return false;
   }
   const key = modelCatalogKey(modelCatalogParams(params));
-  if (read.scope) {
-    const expected = modelCatalogParams(read.scope);
-    if (expected.agentId === undefined) {
-      expected.agentId = params.agentId;
+  if (!read.matches(params, key)) {
+    return false;
+  }
+  if (read.release) {
+    if (cache.snapshot !== read) {
+      return false;
     }
-    if (modelCatalogKey(expected) !== key) {
+    read.release();
+    if (cache.entries.has(key)) {
       return false;
     }
   }
-  const snapshot = cache.snapshot;
-  // A completed fallback owns this projection, but an unsettled read can still use bootstrap.
-  if (snapshot && snapshot.signal === read.signal && cache.entries.has(key)) {
-    snapshot.release();
-    return false;
-  }
-  const entry: ModelCatalogEntry = cache.entries.get(key) ?? { scope: params };
+  const entry: ModelCatalogEntry = Object.assign(cache.entries.get(key) ?? { scope: params }, {
+    result,
+  });
   const discoverySucceeded = !result.refreshFailed;
   if (params.refresh && discoverySucceeded) {
     for (const other of cache.entries.values()) {
@@ -203,7 +208,6 @@ export function publishModelCatalogResult(
       }
     }
   }
-  entry.result = result;
   entry.invalidated =
     !discoverySucceeded || (statusChanged && Boolean(result.pendingProviders?.length));
   // Cooldown expiry changes readiness without publishing a new Gateway generation.
@@ -218,9 +222,6 @@ export function publishModelCatalogResult(
   const requiredSnapshot = cache.requiresSnapshot;
   cache.requiresSnapshot = result.modelSelectionPolicy?.restricted === true;
   const admissionChanged = requiredSnapshot !== cache.requiresSnapshot;
-  if (snapshot && snapshot.signal === read.signal) {
-    snapshot.release();
-  }
   for (const pending of cache.requests.get(key)?.values() ?? []) {
     if (discoverySucceeded && (!pending.scope.refresh || (params.refresh && !pending.retired))) {
       // The partial is already usable. A reader rechecking after a status notice
@@ -240,24 +241,17 @@ export function publishModelCatalogResult(
     retired.add(candidateKey);
   }
   if (retired.size && modelCatalogCache.get(client) === cache) {
-    notifyModelCatalogCache(client, {
-      type: "invalidated",
-      matches: (_scope, candidateKey) => retired.has(candidateKey),
-    });
+    notifyModelCatalogCache(client, (_scope, candidateKey) => retired.has(candidateKey));
   }
   if (params.refresh && discoverySucceeded) {
-    notifyModelCatalogCache(client, {
-      type: "invalidated",
-      matches: (_scope, candidateKey) => candidateKey !== key,
-    });
+    notifyModelCatalogCache(client, (_scope, candidateKey) => candidateKey !== key);
   }
-  notifyModelCatalogCache(client, {
-    type: "published",
-    // Global admission changes matter to cold scopes. Held projections keep their
-    // own receipt; successful refresh/eviction invalidations are published above.
-    matches: (_scope, candidateKey) =>
-      candidateKey === key || (admissionChanged && !cache.entries.get(candidateKey)?.result),
-  });
+  notifyModelCatalogCache(
+    client,
+    (_scope, candidateKey) =>
+      candidateKey === key || (admissionChanged && !cache.entries.has(candidateKey)),
+    "published",
+  );
   return true;
 }
 
@@ -266,16 +260,26 @@ function markModelCatalogInvalid(entry: ModelCatalogEntry): void {
   entry.expiresAt = undefined;
 }
 
-export function invalidateModelCatalogEntry(
+export function peekModelCatalogByKey(
   client: ModelCatalogClient,
-  entry: ModelCatalogEntry,
-): void {
-  markModelCatalogInvalid(entry);
-  const key = modelCatalogKey(modelCatalogParams(entry.scope));
-  notifyModelCatalogCache(client, {
-    type: "invalidated",
-    matches: (_scope, candidateKey) => candidateKey === key,
-  });
+  key: string,
+  allowStale = false,
+): ModelCatalogResult | undefined {
+  const cache = modelCatalogCache.get(client)?.entries;
+  const entry = cache?.get(key);
+  if (!cache || !entry) {
+    return undefined;
+  }
+  if (entry.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
+    markModelCatalogInvalid(entry);
+    notifyModelCatalogCache(client, (_scope, candidateKey) => candidateKey === key);
+  }
+  if (entry.invalidated && !allowStale) {
+    return undefined;
+  }
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.result;
 }
 
 /** A connection boundary retires even the last accepted display snapshot. */
@@ -297,7 +301,7 @@ export function clearModelCatalogCache(
       pending.reject(error);
     }
   }
-  notifyModelCatalogCache(client, { type: "invalidated", matches: () => true });
+  notifyModelCatalogCache(client, () => true);
 }
 
 /** Configuration and identity changes retire display facts until this scope is published again. */
@@ -308,7 +312,7 @@ export function isModelCatalogRetired(
   const cache = modelCatalogCache.get(client);
   return (
     cache?.requiresSnapshot === true &&
-    !cache.entries.get(modelCatalogKey(modelCatalogParams(scope)))?.result
+    !cache.entries.has(modelCatalogKey(modelCatalogParams(scope)))
   );
 }
 
@@ -330,17 +334,6 @@ export function invalidateModelCatalogCache(
   if (!cache) {
     return () => true;
   }
-  const unchanged = new Set(
-    scope?.sessionModelRevision || scope?.pendingOnly
-      ? Array.from(cache.entries)
-          .filter(([, entry]) =>
-            scope.pendingOnly
-              ? entry.result !== undefined && !entry.result.pendingProviders?.length
-              : entry.result?.sessionModelRevision === scope.sessionModelRevision,
-          )
-          .map(([key]) => key)
-      : [],
-  );
   const matchesScope = (readScope: ModelsListParams | undefined) => {
     if (!scope || !readScope) {
       return true;
@@ -391,18 +384,25 @@ export function invalidateModelCatalogCache(
       }
     }
   }
-  const matches = (readScope: ModelsListParams | undefined) =>
-    matchesScope(readScope) &&
-    (!readScope || !unchanged.has(modelCatalogKey(modelCatalogParams(readScope))));
-  for (const entry of cache.entries.values()) {
-    if (matches(entry.scope)) {
+  const unchanged = new Set<string>();
+  for (const [key, entry] of cache.entries) {
+    if (
+      scope?.pendingOnly
+        ? !entry.result.pendingProviders?.length
+        : scope?.sessionModelRevision &&
+          entry.result.sessionModelRevision === scope.sessionModelRevision
+    ) {
+      unchanged.add(key);
+    } else if (matchesScope(entry.scope)) {
       markModelCatalogInvalid(entry);
     }
   }
-  notifyModelCatalogCache(client, {
-    type: "invalidated",
-    matches,
-  });
+  const matches = (readScope: ModelsListParams | undefined) =>
+    matchesScope(readScope) &&
+    (!unchanged.size ||
+      !readScope ||
+      !unchanged.has(modelCatalogKey(modelCatalogParams(readScope))));
+  notifyModelCatalogCache(client, matches);
   return matches;
 }
 

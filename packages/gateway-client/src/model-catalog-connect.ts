@@ -4,28 +4,33 @@ import type { GATEWAY_SERVER_CAPS, ConnectParams } from "@openclaw/gateway-proto
 const MODEL_CATALOG_SNAPSHOT: typeof GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT =
   "model-catalog-snapshot" satisfies typeof GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT;
 
-const MODEL_CATALOG_REVISION: typeof GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION =
-  "model-catalog-revision";
+type ModelCatalogConnect = Pick<
+  ConnectParams,
+  "modelCatalog" | "caps" | "knownModelCatalogRevision"
+>;
 
-/** A requested snapshot opts in only after the server advertises its connect field. */
 export function resolveModelCatalogConnect(params: {
   modelCatalog?: ConnectParams["modelCatalog"];
   knownModelCatalogRevision?: string;
   caps?: readonly string[];
   serverCapabilities: readonly string[];
-}): Pick<ConnectParams, "modelCatalog" | "caps" | "knownModelCatalogRevision"> {
-  const modelCatalog = params.serverCapabilities.includes(MODEL_CATALOG_SNAPSHOT)
-    ? params.modelCatalog
-    : undefined;
-  const caps = params.caps?.filter((cap) => cap !== MODEL_CATALOG_SNAPSHOT);
-  if (modelCatalog === undefined) {
-    return { caps };
-  }
-  return {
-    modelCatalog,
-    caps: [...(caps ?? []), MODEL_CATALOG_SNAPSHOT],
-    ...(params.serverCapabilities.includes(MODEL_CATALOG_REVISION)
-      ? { knownModelCatalogRevision: params.knownModelCatalogRevision }
-      : {}),
+}): ModelCatalogConnect {
+  const result: ModelCatalogConnect = {
+    caps: params.caps?.filter((cap) => cap !== MODEL_CATALOG_SNAPSHOT),
   };
+  if (params.serverCapabilities.includes(MODEL_CATALOG_SNAPSHOT)) {
+    const modelCatalog = params.modelCatalog;
+    if (modelCatalog !== undefined) {
+      result.modelCatalog = modelCatalog;
+      (result.caps ??= []).push(MODEL_CATALOG_SNAPSHOT);
+      if (
+        params.serverCapabilities.includes(
+          "model-catalog-revision" satisfies typeof GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+        )
+      ) {
+        result.knownModelCatalogRevision = params.knownModelCatalogRevision;
+      }
+    }
+  }
+  return result;
 }

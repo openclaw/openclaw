@@ -450,9 +450,12 @@ export function createApplicationGateway(
             )
           : undefined;
       },
-      onHello: (hello: GatewayHelloOk) => {
+      onHello: (hello, earlyCatalog) => {
         if (client !== nextClient) {
           return;
+        }
+        if (earlyCatalog) {
+          metadataObserver.captureTarget(earlyCatalog);
         }
         credentials.acceptHello(hello.auth, nextConnection.token);
         // The submitted secret is unclassified until this Gateway reports its mode.

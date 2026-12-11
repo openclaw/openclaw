@@ -45,6 +45,32 @@ describe("model catalog display cache", () => {
     }
   });
 
+  it("keeps the invalidation exemption from the captured cache revision", () => {
+    const client = createTestGatewayClient(createGatewayRequestMock());
+    const scope = { agentId: "writer" };
+    const publish = (sessionModelRevision: string) =>
+      publishModelCatalogResult(beginModelCatalogRead(client, scope), scope, {
+        models: [prepared],
+        sessionModelRevision,
+      });
+    publish("old");
+    const stop = subscribeModelCatalogCache(client, (update) => {
+      if (update.type === "invalidated") {
+        publish("new");
+      }
+    });
+    try {
+      const matches = invalidateModelCatalogCache(client, {
+        ...scope,
+        sessionModelRevision: "old",
+      });
+      expect(peekModelCatalog(client, scope)?.sessionModelRevision).toBe("new");
+      expect(matches(scope)).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
   it("settles display readers from a published snapshot before their wire responds", async () => {
     const wire = createDeferred<ModelCatalogResult>();
     const request = createGatewayRequestMock().mockReturnValueOnce(wire.promise);

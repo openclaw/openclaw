@@ -11,7 +11,11 @@ import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import { resolveAvatar } from "../lib/identity-avatar.ts";
 import { invalidateModelCatalogCache } from "../lib/model-catalog-cache.ts";
-import { loadModelCatalog } from "../lib/model-catalog-store.ts";
+import {
+  loadModelCatalog,
+  peekModelCatalog,
+  subscribeModelCatalogCache,
+} from "../lib/model-catalog-store.ts";
 import { requestSessionList } from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
@@ -149,7 +153,7 @@ describe("createApplicationGateway connection ownership", () => {
     },
   );
 
-  it.each(["good", "revision", "malformed", "scope"])(
+  it.each(["good", "revision", "malformed", "scope", "non-boolean"])(
     "handles a reconnect snapshot acknowledgment (%s)",
     async (kind) => {
       const bad = kind !== "good";
@@ -173,13 +177,27 @@ describe("createApplicationGateway connection ownership", () => {
         GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
         GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
       ];
+      const receiptCatalog = structuredClone(catalog);
+      const client = gateway.snapshot.client!;
+      const stop = subscribeModelCatalogCache(client, (update) => {
+        if (!bad && update.type === "published") {
+          const model = peekModelCatalog(client, scope)?.models[0];
+          if (model) {
+            model.name = "Listener edit";
+          }
+        }
+      });
       const revision = "a".repeat(43);
       expect((await plan(caps)).params.knownModelCatalogRevision).toBe("");
       current().testOptions.onHello?.(HELLO);
       current().testOptions.onEvent?.(
         createGatewayEvent("models.snapshot", { target: scope, scope, catalog, revision }),
       );
+      stop();
       expect(await loadModelCatalog(gateway.snapshot.client!, scope)).toEqual(catalog);
+      if (!bad) {
+        expect(catalog.models[0].name).toBe("Listener edit");
+      }
 
       current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
       expect((await plan(caps)).params.knownModelCatalogRevision).toBe(revision);
@@ -187,6 +205,15 @@ describe("createApplicationGateway connection ownership", () => {
       const fresh = { models: [{ id: "fresh", provider: "fixture", name: "Fresh" }] };
       current().request.mockResolvedValue(fresh);
       const read = loadModelCatalog(gateway.snapshot.client!, scope);
+      for (const target of [42, { ...scope, sessionKey: "agent:main:other" }]) {
+        current().testOptions.onEvent?.(
+          createGatewayEvent("models.snapshot", { target, scope, revision, unchanged: true }),
+        );
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        current().request.mock.calls.filter(([method]) => method === "models.list"),
+      ).toHaveLength(0);
       current().testOptions.onEvent?.(
         createGatewayEvent("models.snapshot", {
           target: scope,
@@ -197,14 +224,14 @@ describe("createApplicationGateway connection ownership", () => {
                 ? { ...scope, sessionKey: "agent:main:other" }
                 : scope,
           revision: kind === "revision" ? "b".repeat(43) : revision,
-          unchanged: true,
+          unchanged: kind === "non-boolean" ? "true" : true,
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
       expect(
         current().request.mock.calls.filter(([method]) => method === "models.list"),
       ).toHaveLength(bad ? 1 : 0);
-      expect(await read).toEqual(bad ? fresh : catalog);
+      expect(await read).toEqual(bad ? fresh : receiptCatalog);
       expect(
         current().request.mock.calls.filter(([method]) => method === "models.list"),
       ).toHaveLength(bad ? 1 : 0);

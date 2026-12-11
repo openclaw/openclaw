@@ -53,7 +53,7 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
   /** Local identity admitted by boot-record; never sent to the server. */
   offlineRecoveryScope?: string;
-  onHello?: (hello: GatewayHelloOk) => void;
+  onHello?: (hello: GatewayHelloOk, earlyCatalog?: ConnectParams["modelCatalog"]) => void;
   onEvent?: (evt: EventFrame) => void;
   onClose?: (info: GatewayBrowserCloseInfo) => void;
   onConnecting?: () => void;

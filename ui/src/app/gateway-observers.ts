@@ -17,7 +17,6 @@ import {
   modelCatalogKey,
   modelCatalogParams,
   publishModelCatalogResult,
-  type ModelCatalogRead,
   type ModelCatalogReadScope,
 } from "../lib/model-catalog-cache.ts";
 import {
@@ -115,10 +114,10 @@ export function createGatewayMetadataObserver(
   isCurrent: (snapshot: ApplicationGatewaySnapshot) => boolean,
 ) {
   let target: ModelCatalogTarget | undefined;
-  let read: ModelCatalogRead | undefined;
+  let read: ReturnType<typeof beginModelCatalogSnapshot> | undefined;
   let held:
     | {
-        client: NonNullable<ApplicationGatewaySnapshot["client"]>;
+        client: ReturnType<typeof beginModelCatalogSnapshot>["client"];
         target: string;
         scope: string;
         revision: string;
@@ -126,12 +125,11 @@ export function createGatewayMetadataObserver(
       }
     | undefined;
   let offered: typeof held;
-  const targetKey = (value: ModelCatalogTarget) =>
-    JSON.stringify(
-      "shortId" in value
-        ? ["short", value.agentId, value.shortId, value.slugHint]
-        : ["scope", value.agentId, value.sessionKey],
-    );
+  const catalogFields = (value: object | undefined) =>
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every((field) => field === undefined || typeof field === "string");
   return {
     captureTarget(value: ModelCatalogTarget | undefined) {
       target = value;
@@ -142,7 +140,8 @@ export function createGatewayMetadataObserver(
       if (!target) {
         return undefined;
       }
-      offered = held?.client === client && held.target === targetKey(target) ? held : undefined;
+      offered =
+        held?.client === client && held.target === modelCatalogKey(target) ? held : undefined;
       return offered?.revision ?? "";
     },
     close(retain: boolean) {
@@ -171,25 +170,19 @@ export function createGatewayMetadataObserver(
           return false;
         }
       }
-      if (next.client && next.hello && next.phase === "connected") {
-        bindCronInventory(next.client, next.hello);
-      }
-      if (
-        !next.client ||
-        !next.hello ||
-        next.phase !== "connected" ||
-        (!connectionChanged && previous.phase === "connected")
-      ) {
-        return true;
-      }
       const { client, hello } = next;
-      const scope: ModelCatalogReadScope | undefined =
-        target && !("shortId" in target)
-          ? target.sessionKey
-            ? resolveUiConversationIdentity({ hello }, target.sessionKey, target.agentId)
-            : {}
-          : undefined;
-      read = target ? beginModelCatalogSnapshot(client, scope) : undefined;
+      if (client && hello && next.phase === "connected") {
+        bindCronInventory(client, hello);
+        if (connectionChanged || previous.phase !== "connected") {
+          const scope: ModelCatalogReadScope | undefined =
+            target && !("shortId" in target)
+              ? target.sessionKey
+                ? resolveUiConversationIdentity({ hello }, target.sessionKey, target.agentId)
+                : {}
+              : undefined;
+          read = target ? beginModelCatalogSnapshot(client, scope) : undefined;
+        }
+      }
       return true;
     },
     receive(
@@ -202,73 +195,59 @@ export function createGatewayMetadataObserver(
       if (event.event !== "models.snapshot") {
         return event;
       }
-      const currentRead = read;
-      if (!currentRead) {
-        return undefined;
-      }
-      const reject = () => {
-        held = offered = undefined;
-        const snapshot = currentRead.cache.snapshot;
-        if (snapshot && snapshot.signal === currentRead.signal) {
-          snapshot.release();
-        }
-        return undefined;
+      const publication = event.payload as Pick<ModelsSnapshotEvent, "target" | "scope"> & {
+        catalog?: Extract<ModelsSnapshotEvent, { catalog: unknown }>["catalog"];
+        revision?: unknown;
+        unchanged?: unknown;
       };
-      // SAFETY: The negotiated authenticated snapshot carries ModelsSnapshotEvent.
-      const publication = event.payload as ModelsSnapshotEvent;
-      if (!target || !publication?.target || targetKey(target) !== targetKey(publication.target)) {
+      const targetKey = target && modelCatalogKey(target);
+      if (
+        !read ||
+        !targetKey ||
+        !catalogFields(publication?.target) ||
+        targetKey !== modelCatalogKey(publication.target)
+      ) {
         return undefined;
       }
-      read = undefined;
-      if (
-        !publication.scope ||
-        typeof publication.scope !== "object" ||
-        (publication.scope.sessionKey !== undefined &&
-          typeof publication.scope.sessionKey !== "string") ||
-        (publication.scope.agentId !== undefined && typeof publication.scope.agentId !== "string")
-      ) {
-        return reject();
-      }
-      const scope = publication.scope.sessionKey
-        ? resolveUiConversationIdentity(
-            host,
-            publication.scope.sessionKey,
-            publication.scope.agentId,
-          )
-        : publication.scope;
-      const scopeKey = modelCatalogKey(modelCatalogParams(scope));
+      const currentRead = read;
       const receipt = offered;
-      offered = undefined;
-      const catalog =
-        "unchanged" in publication
-          ? publication.unchanged === true &&
-            !("catalog" in publication) &&
-            receipt &&
-            receipt.client === host.client &&
-            receipt.revision === publication.revision &&
-            receipt.scope === scopeKey
-            ? structuredClone(receipt.catalog)
-            : undefined
-          : publication.catalog;
-      held = undefined;
-      if (!catalog || !Array.isArray(catalog.models)) {
-        return reject();
+      read = offered = held = undefined;
+      const { scope: incoming, revision } = publication;
+      if (catalogFields(incoming)) {
+        const scope = incoming.sessionKey
+          ? resolveUiConversationIdentity(host, incoming.sessionKey, incoming.agentId)
+          : incoming;
+        const scopeKey = modelCatalogKey(modelCatalogParams(scope));
+        const catalog =
+          "unchanged" in publication
+            ? publication.unchanged === true &&
+              !("catalog" in publication) &&
+              receipt &&
+              receipt.revision === revision &&
+              receipt.scope === scopeKey &&
+              structuredClone(receipt.catalog)
+            : publication.catalog;
+        if (catalog && Array.isArray(catalog.models)) {
+          const nextReceipt =
+            "unchanged" in publication
+              ? receipt
+              : typeof revision === "string" && /^[A-Za-z0-9_-]{43}$/.test(revision)
+                ? {
+                    client: currentRead.client,
+                    target: targetKey,
+                    scope: scopeKey,
+                    revision,
+                    catalog: structuredClone(catalog),
+                  }
+                : undefined;
+          if (publishModelCatalogResult(currentRead, scope, catalog)) {
+            held = nextReceipt;
+            return { ...event, payload: { target: publication.target, scope, catalog } };
+          }
+        }
       }
-      const accepted = publishModelCatalogResult(currentRead, scope, catalog);
-      if (!accepted) {
-        return reject();
-      }
-      if (host.client && publication.revision && /^[A-Za-z0-9_-]{43}$/.test(publication.revision)) {
-        held = {
-          client: host.client,
-          target: targetKey(target),
-          scope: scopeKey,
-          revision: publication.revision,
-          catalog:
-            "unchanged" in publication && receipt ? receipt.catalog : structuredClone(catalog),
-        };
-      }
-      return { ...event, payload: { target: publication.target, scope, catalog } };
+      currentRead.release();
+      return undefined;
     },
   };
 }
