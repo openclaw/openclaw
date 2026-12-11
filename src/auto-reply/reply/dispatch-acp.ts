@@ -581,13 +581,17 @@ export async function tryDispatchAcpReplyCore(
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
     const onElicitation = createLazyAcpElicitationHandler({
-      channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
       sourceSessionKey: sessionKey,
       targetSessionKey: canonicalSessionKey,
       outerRequestId: requestId,
       agentId: acpAgentId,
       runId: auditRunId,
-      delivery,
+      delivery: {
+        channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
+        onBlockReply: async (payload) => {
+          await delivery.deliver("block", payload);
+        },
+      },
       isActive: () =>
         params.abortSignal?.aborted !== true &&
         admittedRunContext === turnAdmission &&
