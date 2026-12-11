@@ -486,13 +486,12 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("accepted", "boundary_maintenance");
     return retry();
   }
-  // The failed call never ran. Resume from the settled batch, not the original
-  // prompt, so a new model response can finish the task without repeating tools.
   const stoppedOutputCode =
     recoveryAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE &&
     !input.contextRecoveryState.degenerateOutputRetryAttempted
       ? DEGENERATE_OUTPUT_ERROR_CODE
       : recoveryAssistant?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
+          preparedRuntime.continueAfterRepetition &&
           !input.contextRecoveryState.repetitiveOutputContinueAttempted
         ? REPETITIVE_OUTPUT_ERROR_CODE
         : undefined;

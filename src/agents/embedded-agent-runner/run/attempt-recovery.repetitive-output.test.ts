@@ -21,7 +21,31 @@ const stopped = {
   fallbackConfigured: true,
 } satisfies TransportDropScenario;
 
+function forModel(repetitionRecovery: unknown) {
+  return {
+    agents: { defaults: { models: { "openai/mock-1": { params: { repetitionRecovery } } } } },
+  };
+}
+
+it.each([undefined, "stop", "invalid", true])(
+  "reports a repetition stop without an exact opt-in: %s",
+  async (value) => {
+    const fixture = await recoverAfterTransportDrop({
+      ...stopped,
+      config: value === undefined ? undefined : forModel(value),
+      replaySafe: false,
+    });
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+    expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
+    expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+  },
+);
+
 it.each<[string, TransportDropScenario]>([
+  ["ordinary retries disabled", { retryTransientErrors: false }],
+  ["zero provider retry budget", { retryAvailable: false }],
+  ["an external cancellation", { terminal: { kind: "aborted", source: "external" } }],
   ["no prior completed tools", { noTools: true }],
   ["admitted tools still active", { activeCount: 1 }],
   [
@@ -35,14 +59,22 @@ it.each<[string, TransportDropScenario]>([
     },
   ],
 ])("does not continue a repetition stop with %s", async (_name, scenario) => {
-  const fixture = await recoverAfterTransportDrop({ ...stopped, ...scenario });
+  const fixture = await recoverAfterTransportDrop({
+    ...stopped,
+    config: forModel("continue-once"),
+    ...scenario,
+  });
   expect(fixture.recovery).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
 });
 
 it("continues settled tool results once per run after a repetition stop", async () => {
-  const fixture = await recoverAfterTransportDrop({ ...stopped, replaySafe: false });
+  const fixture = await recoverAfterTransportDrop({
+    ...stopped,
+    config: forModel("continue-once"),
+    replaySafe: false,
+  });
   expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
