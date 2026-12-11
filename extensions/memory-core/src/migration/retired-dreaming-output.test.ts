@@ -185,14 +185,12 @@ it.each(["keep", "export", "discard"] as const)(
         receipts.set(key, { choice });
       }
       const coveredBytes = Buffer.from([0xff, 0xfe, 0x41, 0x00]);
-      await fs.writeFile(path.join(workspace, selected), coveredBytes);
+      const coveredPath = path.join(workspace, "DREAMS.md");
+      await fs.writeFile(coveredPath, coveredBytes);
       const report = path.join(workspace, "memory", "dreaming", "rem", "legacy.md");
       await fs.mkdir(path.dirname(report), { recursive: true });
       await fs.writeFile(report, generated);
-      await fs.link(
-        path.join(workspace, selected),
-        path.join(path.dirname(report), "kept-alias.md"),
-      );
+      await fs.link(coveredPath, path.join(path.dirname(report), "kept-alias.md"));
       const expected = [path.join("memory", "dreaming", "rem", "legacy.md")];
       try {
         await fs.writeFile(path.join(workspace, "dReAmS.md"), generated, { flag: "wx" });
@@ -208,7 +206,7 @@ it.each(["keep", "export", "discard"] as const)(
           .toSorted(),
       ).toEqual(expected.toSorted());
       await settleRetiredDreamingOutput(workspace, store, choice);
-      expect(await fs.readFile(path.join(workspace, selected))).toEqual(coveredBytes);
+      expect(await fs.readFile(coveredPath)).toEqual(coveredBytes);
       expect((await inspectRetiredDreamingOutput(workspace, store)).outputs).toEqual([]);
     } finally {
       await fs.rm(workspace, { recursive: true, force: true });
