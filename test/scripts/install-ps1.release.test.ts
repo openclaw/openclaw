@@ -311,7 +311,8 @@ try {
             if (-not $script:GitOwner -and $output -notmatch 'Keeping the previous npm install') { throw 'Installer hid npm retention' }
         }
         if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
-        if ($script:InstallExitCode -ne 0) { throw 'Best-effort service refresh failed the installation' }
+        $expectedExit = if ($script:NpmOwner -and -not $script:GitOwner) { 1 } else { 0 }
+        if ($script:InstallExitCode -ne $expectedExit) { throw 'Incorrect cutover status after service refresh' }
         if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
@@ -323,6 +324,131 @@ try {
     $env:Path = $previousPath
 }
 
+`,
+    ),
+    "retained-npm-same-terminal-retry": installerFixture(
+      String.raw`
+$InstallMethod = 'git'
+$NoGitUpdate = $NoOnboard = $true
+$root = Join-Path $script:InstallerTempDirectory ('npm-retry-' + [guid]::NewGuid().ToString('N'))
+$oldProfile = $env:USERPROFILE
+$oldPath = $env:Path
+function git { $global:LASTEXITCODE = 0 }
+function Ensure-Node { return $true }
+function Ensure-Pnpm {
+    param([string]$RepoDir, [string]$InstallDirectory)
+    if ($script:PublicationFails -and -not (Test-NpmOpenClawCmdShim -Path $npmShim -ExpectedLauncher $npmEntry)) { throw 'Build preparation hid the previous npm command' }
+    $command = Join-Path $InstallDirectory 'pnpm.ps1'
+    Set-Content -LiteralPath $command -Value '$global:LASTEXITCODE = 0'
+    return $command
+}
+function Test-ShouldPreferOfflinePnpmInstall { return $false }
+function Add-ToUserPath { param([string]$PathEntry); Add-ToProcessPath $PathEntry; return $false }
+function Get-Command {
+    param([string]$Name)
+    $nativePath = $env:PATH
+    try {
+        if ($env:OS -ne 'Windows_NT') {
+            $env:PATH = $env:Path.Replace(';', ':')
+            foreach ($bin in ($env:Path -split ';')) {
+                $candidate = Join-Path $bin 'openclaw.cmd'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { [IO.File]::SetUnixFileMode($candidate, [IO.UnixFileMode]493) }
+            }
+        }
+        Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction SilentlyContinue
+    } finally { $env:PATH = $nativePath }
+}
+function Invoke-OpenClawCommand {
+    $selected = Get-OpenClawCommandPath
+    if (-not $selected -or [IO.File]::ReadAllText($selected) -notmatch [regex]::Escape($script:GitEntry)) { throw 'Git CLI was not selected for migration' }
+    switch ($args -join ' ') {
+        'daemon status --json' { return '{"service":{"loaded":false}}' }
+        'doctor --fix --non-interactive' {
+            $script:DoctorRan = $true
+            if ($script:PublicationFails -and $layout -eq 'shared') { throw 'saved task still needs npm' }
+        }
+        '--version' { return 'fixture-version' }
+        default { throw "unexpected CLI command: $args" }
+    }
+}
+function node {
+    $input | Out-Null
+    $global:LASTEXITCODE = 0
+    if ($args[0] -eq '-') {
+        $script:RefreshReached = $true
+        if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
+        if ($script:PublicationFails) { $global:LASTEXITCODE = 1; return }
+        [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
+    } elseif ($args[0] -ne $script:GitEntry -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
+}
+function Get-NpmCommandPath { return 'npm' }
+function Invoke-NpmCommand {
+    param([string]$CommandPath, [string[]]$Arguments)
+    $global:LASTEXITCODE = 0
+    switch ($Arguments -join ' ') {
+        'config get prefix' { return $script:NpmPrefix }
+        'uninstall -g openclaw' {
+            Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
+            Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), (Join-Path $script:NpmPrefix 'openclaw.ps1') -Force -ErrorAction SilentlyContinue
+        }
+        default { throw "unexpected npm command: $Arguments" }
+    }
+}
+try {
+    foreach ($layout in @('shared', 'separate', 'shared-alias', 'coexisting')) {
+        $env:USERPROFILE = Join-Path $root $layout
+        $gitBin = Join-Path $env:USERPROFILE '.local/bin'
+        $gitWrapper = Join-Path $gitBin 'openclaw.cmd'
+        $GitDir = Join-Path $env:USERPROFILE 'checkout'
+        $script:GitEntry = Join-Path $GitDir 'dist/entry.js'
+        $script:NpmPrefix = if ($layout -eq 'shared') { $gitBin } else { Join-Path $env:USERPROFILE 'npm' }
+        if ($layout -eq 'shared-alias') {
+            New-Item -ItemType Directory -Force -Path $gitBin | Out-Null
+            $linkType = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType $linkType -Path $script:NpmPrefix -Target $gitBin | Out-Null
+        }
+        $packagePrefix = if ($layout -eq 'shared-alias') { $gitBin } else { $script:NpmPrefix }
+        $script:PackageRoot = Join-Path $packagePrefix 'node_modules/openclaw'
+        New-Item -ItemType Directory -Force -Path $script:PackageRoot, (Join-Path $GitDir '.git'), (Split-Path $script:GitEntry), $gitBin | Out-Null
+        [IO.File]::WriteAllText((Join-Path $script:PackageRoot 'package.json'), '{"name":"openclaw"}')
+        $npmEntry = Join-Path $script:NpmPrefix 'node_modules/openclaw/openclaw.mjs'
+        [IO.File]::WriteAllText($npmEntry, 'previous CLI')
+        [IO.File]::WriteAllText($script:GitEntry, 'candidate CLI')
+        [IO.File]::WriteAllText((Join-Path $GitDir 'package.json'), '{"engines":{"node":">=24.16.0"}}')
+        $npmShim = Join-Path $script:NpmPrefix 'openclaw.cmd'
+        $crlf = [string][char]13 + [char]10
+        $npmBytes = @('@ECHO off', 'GOTO start', ':start', 'node "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
+        [IO.File]::WriteAllText($npmShim, $npmBytes)
+        $npmPowerShellShim = Join-Path $script:NpmPrefix 'openclaw.ps1'
+        [IO.File]::WriteAllText($npmPowerShellShim, '& node "$PSScriptRoot/node_modules/openclaw/openclaw.mjs" @args')
+        $script:SavedCommand = Join-Path $env:USERPROFILE 'saved-task-command'
+        [IO.File]::WriteAllText($script:SavedCommand, $npmEntry)
+        $env:Path = $script:NpmPrefix
+        $script:RefreshReached = $script:DoctorRan = $false
+        if ($layout -eq 'coexisting') {
+            [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
+            $env:Path = "$gitBin;$env:Path"
+            $script:PublicationFails = $false
+            $null = Main
+            if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
+            continue
+        }
+        $script:PublicationFails = $true
+        $null = Main
+        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw 'First fault did not retain a failed cutover after mandatory Doctor' }
+        if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
+        $script:PublicationFails = $false
+        $script:InstallExitCode = 0
+        $null = Main
+        if ([IO.File]::ReadAllText($script:SavedCommand) -ne $script:GitEntry -or (Test-Path -LiteralPath $script:PackageRoot)) { throw "Same-terminal retry skipped saved-task repair or npm retirement ($layout)" }
+        if (Test-Path -LiteralPath $npmPowerShellShim) { throw 'Successful retry left a stale npm PowerShell shim' }
+        if ($script:InstallExitCode -ne 0 -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Successful retry did not leave Git selected' }
+    }
+} finally {
+    $env:USERPROFILE = $oldProfile
+    $env:Path = $oldPath
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
 `,
     ),
     "private-node-update": installerFixture(
