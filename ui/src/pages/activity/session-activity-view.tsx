@@ -22,6 +22,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import { PeriodMenu, PersonProfileHeader, PersonUsageBlock, personHue } from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
@@ -271,17 +272,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     const person = identity();
     return person ? personHue(person) : undefined;
   });
-  const searchInput = (placeholder: string) => (
-    <label class="data-table-search activity-feed__search">
-      <Icon name="search" />
-      <input
-        type="search"
-        aria-label={placeholder}
-        value={props.searchInputValue}
-        placeholder={placeholder}
-        onInput={(event) => changeFilters({ query: event.currentTarget.value })}
-      />
-    </label>
+  const searchInput = (label: string) => (
+    <SessionsSearch
+      class="activity-feed__search"
+      label={label}
+      value={props.searchInputValue}
+      onInput={(query) => changeFilters({ query })}
+    />
   );
   const feedbackRegion = () => (
     <Loading on={request()} fallback={feedback(undefined, true)}>

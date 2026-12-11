@@ -69,30 +69,6 @@ openclaw-activity-page {
   white-space: nowrap;
 }
 
-.activity-feed__search {
-  position: relative;
-  flex: 1 1 240px;
-  min-width: 180px;
-}
-
-.activity-feed__search svg {
-  position: absolute;
-  top: 50%;
-  left: 9px;
-  width: 14px;
-  height: 14px;
-  translate: 0 -50%;
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.8px;
-  pointer-events: none;
-}
-
-.activity-feed__search input {
-  height: var(--settings-control-height);
-  padding-left: 30px;
-}
-
 .activity-feed__people-control {
   position: relative;
   display: flex;
@@ -622,10 +598,6 @@ openclaw-activity-page {
   .activity-feed__search {
     flex: 1 1 0;
     min-width: 0;
-  }
-
-  .activity-feed__search input {
-    text-overflow: ellipsis;
   }
 
   .activity-feed__people-control {
@@ -1183,11 +1155,6 @@ openclaw-activity-page {
   margin: 22px 0 26px;
 }
 
-.activity-profile__toolbar .activity-feed__search {
-  flex: 0 1 288px;
-  min-width: 0;
-}
-
 .activity-profile__feedback {
   display: flex;
   flex: 1;
@@ -1550,22 +1517,6 @@ openclaw-activity-page {
   height: 14px;
 }
 
-.activity-feed__toolbar .activity-feed__search {
-  flex: 0 1 300px;
-}
-
-:is(.activity-feed__toolbar, .activity-profile__toolbar) .activity-feed__search input {
-  height: 36px;
-  border-radius: 10px;
-  font-size: 14px;
-}
-
-:is(.activity-feed__toolbar, .activity-profile__toolbar)
-  .activity-feed__search
-  input:not(:hover, :focus-visible) {
-  border-color: transparent;
-}
-
 .activity-feed__toolbar .activity-feed__feedback {
   flex: 1;
   min-height: 0;
@@ -1760,17 +1711,8 @@ openclaw-activity-page {
     margin-left: 0;
   }
 
-  :is(.activity-feed__toolbar, .activity-profile__toolbar) .activity-feed__search input {
-    height: 44px;
-    padding-left: 40px;
-    border-radius: 12px;
-    font-size: 16px;
-  }
-
-  :is(.activity-feed__toolbar, .activity-profile__toolbar) .activity-feed__search svg {
-    left: 13px;
-    width: 18px;
-    height: 18px;
+  .activity-feed__search .sessions-search__input {
+    padding-inline-end: 12px;
   }
 
   .activity-feed__toolbar .activity-feed__select {

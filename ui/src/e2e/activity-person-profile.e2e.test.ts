@@ -459,6 +459,24 @@ suite.define(() => {
         const titleBottom = (await activity.locator(".page-title").boundingBox())!;
         const searchTop = (await activity.locator(".activity-feed__search").boundingBox())!;
         expect(Math.round(searchTop.y - (titleBottom.y + titleBottom.height))).toBe(24);
+        const searchStyle = (input: ReturnType<Page["locator"]>) =>
+          input.evaluate((element) => {
+            const style = getComputedStyle(element);
+            const icon = element.parentElement!.querySelector(".sessions-search__icon")!;
+            return [
+              style.height,
+              style.backgroundColor,
+              style.borderTopColor,
+              style.borderRadius,
+              style.paddingInlineStart,
+              style.fontSize,
+              getComputedStyle(icon).width,
+              element.getBoundingClientRect().width,
+            ];
+          });
+        const activitySearch = await searchStyle(
+          activity.locator(".activity-feed__search .sessions-search__input"),
+        );
 
         await settleRows(page);
         const runningMeta = running.locator(".activity-feed__session-meta");
@@ -531,6 +549,11 @@ suite.define(() => {
           routeId: "activity",
           search: "?time=30d",
         });
+        await page.goto(`${suite.server.baseUrl}sessions`);
+        expect(
+          await searchStyle(page.locator(".sessions-controls .sessions-search__input")),
+        ).toEqual(activitySearch);
+        await page.goBack();
         await activity.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${priya.id}"]`).click();
         await waitForControlUiRoute(page, {
