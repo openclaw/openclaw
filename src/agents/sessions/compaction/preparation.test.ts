@@ -367,5 +367,67 @@ describe("prepareAgentCompactionWork", () => {
     expect(
       withTools.projectReplacement(withTools.preparation, "Summary").map((msg) => msg.role),
     ).toEqual(["compactionSummary", "user", "assistant", "toolResult", "assistant"]);
+
+    // Gateway turns record openclaw.system-update between the user photo message and assistant reply.
+    const systemUpdate: SessionEntry = {
+      type: "custom_message",
+      customType: "openclaw.system-update",
+      content: "System prompt update.",
+      display: false,
+      id: "newest-system-update",
+      parentId: newestUser.id,
+      timestamp: "2026-01-01T00:00:02.500Z",
+    };
+    const withSystemUpdate = prepareAgentCompactionWork(
+      [
+        olderUser,
+        olderReply,
+        newestUser,
+        systemUpdate,
+        { ...newestReply, parentId: systemUpdate.id },
+      ],
+      { itemId: "manual-system-update", mode: "manual", settings: manualSettings },
+    );
+    if (withSystemUpdate.status !== "prepared") {
+      throw new Error("Expected newest user photo turn to stay intact past openclaw.system-update");
+    }
+    expect(withSystemUpdate.preparation.firstKeptEntryId).toBe(newestUser.id);
+    const rebuiltWithUpdate = withSystemUpdate.projectReplacement(
+      withSystemUpdate.preparation,
+      "Billing note summarized.",
+    );
+    expect(JSON.stringify(convertToLlm(rebuiltWithUpdate))).toContain(imageBlock.data);
+
+    // Large single-turn session still performs normal budgeted split-turn compaction.
+    const largeToolResult: SessionMessageEntry = {
+      type: "message",
+      id: "large-tool-result",
+      parentId: toolCall.id,
+      timestamp: "2026-01-01T00:00:03.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "call_1",
+        toolName: "lookup",
+        content: [{ type: "text", text: "x".repeat(120_000) }],
+        isError: false,
+        timestamp: 3_000,
+      },
+    };
+    const largeSingleTurn = prepareAgentCompactionWork(
+      [
+        { ...newestUser, parentId: null },
+        toolCall,
+        largeToolResult,
+        { ...finalReply, parentId: largeToolResult.id },
+      ],
+      { itemId: "manual-large-single-turn", mode: "manual", settings: manualSettings },
+    );
+    expect(largeSingleTurn).toMatchObject({
+      status: "prepared",
+      preparation: {
+        firstKeptEntryId: finalReply.id,
+        isSplitTurn: true,
+      },
+    });
   });
 });

@@ -251,6 +251,29 @@ describe("findCutPoint", () => {
       turnStartIndex: -1,
       isSplitTurn: false,
     });
+
+    const withSystemUpdate: SessionTreeEntry[] = [
+      ...entries.slice(0, 3),
+      {
+        type: "custom_message",
+        customType: "openclaw.system-update",
+        content: "System prompt update.",
+        display: false,
+        id: "entry-sys-update",
+        parentId: "entry-2",
+        timestamp: new Date(4).toISOString(),
+      },
+      messageEntry(assistantText("newest answer", 5), 4),
+    ];
+    expect(
+      findCutPoint(withSystemUpdate, 0, withSystemUpdate.length, 0, {
+        preserveLatestTurn: true,
+      }),
+    ).toEqual({
+      firstKeptEntryIndex: 2,
+      turnStartIndex: -1,
+      isSplitTurn: false,
+    });
   });
 
   it("trims the prefix instead of keeping the whole transcript", () => {

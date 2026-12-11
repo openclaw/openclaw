@@ -157,6 +157,8 @@ export type CompactionCutEntryFact = {
   hasMessage: boolean;
   isCutPoint: boolean;
   isTurnStart: boolean;
+  /** Runtime custom entries (system prompt updates, notes) also start turns; only this is the user's input. */
+  isUserMessage?: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -170,6 +172,7 @@ export function collectCompactionCutEntryFact(
     hasMessage: message !== undefined,
     isCutPoint: message ? isCutPointMessage(message) : false,
     isTurnStart: message ? isTurnStartMessage(message) : false,
+    isUserMessage: message?.role === "user",
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -288,7 +291,7 @@ export function findCutPointFromFacts(
     ) {
       lastAllowedCut = i;
     }
-    if (entry?.isTurnStart) {
+    if (entry?.isUserMessage) {
       latestTurnStart = i;
     }
     if (entry?.isCutPoint) {
