@@ -140,7 +140,10 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   const defaultAgentId = context.cron.getDefaultAgentId();
   if (!cronCreateMatchesCallerScope({ job: jobCreate, callerScope, defaultAgentId })) {
     if (resolveCronJobEffectiveAgentId(jobCreate, defaultAgentId) !== callerScope?.agentId) {
-      const refusal = operatorRefusalText("automation-agent-admin-only", "create this automation");
+      const refusal = operatorRefusalText(
+        "automation-create-agent-scope",
+        "create this automation",
+      );
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
     } else {
       respondInvalidCronParams(respond, "cron.add", "session target outside caller scope");
