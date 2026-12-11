@@ -11,11 +11,11 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
-  normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 /**
@@ -50,14 +50,11 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (params.cliToolAvailability !== undefined) {
       throw new Error(`CLI backend ${input.backendId} received conflicting runtime tool policies`);
     }
-    const restrictions = readToolAllowlistIntersection(params.toolsAllow);
-    if (
-      !restrictions &&
-      params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
-    ) {
+    if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
       runtimeToolsAllowPolicy = [...params.toolsAllow];
+      const restrictions = readToolAllowlistIntersection(params.toolsAllow);
       if (restrictions) {
         attachToolAllowlistIntersection(
           runtimeToolsAllowPolicy,
