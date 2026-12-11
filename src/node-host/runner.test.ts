@@ -537,7 +537,9 @@ describe("runNodeHost", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     await withReadyNodeHost(
       async ({ options }) => {
+        const writesBeforeHello = mocks.configureNodeHost.mock.calls.length;
         receiveHello(options);
+        expect(mocks.configureNodeHost).toHaveBeenCalledTimes(writesBeforeHello);
         options.onConnectError?.(new Error(`socket failed ${url}`));
         expect(stderr).toHaveBeenCalledWith(`node host gateway connected: ${label}\n`);
         expect(stderr).toHaveBeenCalledWith(
@@ -550,6 +552,7 @@ describe("runNodeHost", () => {
           openclawId: {
             hostname: world.binding.body.hostname,
             relayUrl: "https://relay.example/",
+            discoveryUrl: "https://discovery.example",
             pin: {
               claw_id: world.binding.body.claw_id,
               root_fp: await fingerprint(world.rootPub),
@@ -625,7 +628,7 @@ describe("runNodeHost", () => {
       const permanentRejection = upgradeError({
         httpStatus: 403,
         gatewayErrorType: "proxy_attribution_required",
-        gatewayErrorMessage: "Configure gateway.trustedProxies narrowly",
+        gatewayErrorMessage: "untrusted peer message",
       });
       const rejectTwice = () => {
         options?.onConnectError?.(permanentRejection);
@@ -655,7 +658,7 @@ describe("runNodeHost", () => {
       expect(client.stopAndWait).toHaveBeenCalledOnce();
       expect(mocks.closeMcpManager).toHaveBeenCalledOnce();
       expect(stderr).toHaveBeenCalledWith(
-        "node host gateway permanently rejected connection (proxy_attribution_required): Configure gateway.trustedProxies narrowly; exiting\n",
+        "node host gateway permanently rejected connection (proxy_attribution_required): check gateway.trustedProxies and forwarded client headers; exiting\n",
       );
     });
   });

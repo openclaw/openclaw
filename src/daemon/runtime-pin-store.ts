@@ -4,8 +4,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { resolveStateDir } from "../config/paths.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import type { DatabaseEngineId } from "../infra/database-engine/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
 import { preparePrivateStoreFileSync } from "../infra/private-store-file.js";
 import {
@@ -14,16 +19,19 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import {
   runUpdateSqliteMigration,
   runUpdateSqliteMigrationAsync,
-} from "../infra/update-doctor-migration-attribution.js";
+} from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { DAEMON_RUNTIME_PIN_SCHEMA_SQL } from "./runtime-pin-schema.js";
+import {
+  DAEMON_RUNTIME_PIN_SCHEMA_SQL,
+  LAUNCHD_OPERATOR_DISABLE_SCHEMA_SQL,
+} from "./runtime-pin-schema.js";
 
 export const DAEMON_RUNTIME_PIN_SCHEMA_VERSION = 1;
 export type DaemonRuntimePinDatabase = {
@@ -45,8 +53,7 @@ export function resolveDaemonRuntimePinStorePath(env: NodeJS.ProcessEnv): string
   return path.join(resolveStateDir(env), "control", "services.sqlite");
 }
 
-function openDaemonRuntimePinDatabase(env: NodeJS.ProcessEnv, writable: boolean) {
-  const pathname = resolveDaemonRuntimePinStorePath(env);
+function openDaemonRuntimePinDatabase(pathname: string, writable: boolean) {
   const directory = path.dirname(pathname);
   const parent = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (parent && (!parent.isDirectory() || (process.getuid && parent.uid !== process.getuid()))) {
@@ -105,11 +112,11 @@ function openDaemonRuntimePinDatabase(env: NodeJS.ProcessEnv, writable: boolean)
 }
 
 function withDaemonRuntimePinDatabase<T>(
-  env: NodeJS.ProcessEnv,
+  pathname: string,
   writable: boolean,
   operation: (db: DatabaseSync) => T,
 ): T | undefined {
-  using owner = openDaemonRuntimePinDatabase(env, writable);
+  using owner = openDaemonRuntimePinDatabase(pathname, writable);
   return owner
     ? writable
       ? runUpdateSqliteMigration(owner.database, owner.path, () => operation(owner.database), {
@@ -124,9 +131,77 @@ export function withDaemonRuntimePinStore<T>(
   writable: boolean,
   operation: (db: DatabaseSync) => T,
 ): T | undefined {
-  return withDaemonRuntimePinDatabase(env, writable, (db) =>
+  return withDaemonServiceStore(resolveDaemonRuntimePinStorePath(env), writable, operation);
+}
+
+function withDaemonServiceStore<T>(
+  pathname: string,
+  writable: boolean,
+  operation: (db: DatabaseSync) => T,
+): T | undefined {
+  return withDaemonRuntimePinDatabase(pathname, writable, (db) =>
     admitDaemonRuntimePinStore(db, writable, operation),
   );
+}
+
+export type LaunchAgentOperatorDisableCommand = {
+  pathname: string;
+  serviceTarget: string;
+  action: "read" | "record" | "clear";
+};
+
+/** Shares the service store's private open, schema admission and update migration custody. */
+export function applyLaunchAgentOperatorDisable({
+  pathname,
+  serviceTarget,
+  action,
+}: LaunchAgentOperatorDisableCommand): boolean {
+  type OperatorDisableDatabase = { launchd_operator_disables: { service_target: string } };
+  if (action !== "record") {
+    const held = withDaemonServiceStore(pathname, false, (db) => {
+      // Existing v1 stores acquire this table on the first explicit disable.
+      if (
+        !db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'launchd_operator_disables'",
+          )
+          .get()
+      ) {
+        return false;
+      }
+      return Boolean(
+        executeSqliteQueryTakeFirstSync(
+          db,
+          getNodeSqliteKysely<OperatorDisableDatabase>(db)
+            .selectFrom("launchd_operator_disables")
+            .select("service_target")
+            .where("service_target", "=", serviceTarget),
+        ),
+      );
+    });
+    if (action === "read" || !held) {
+      return held ?? false;
+    }
+  }
+  withDaemonServiceStore(pathname, true, (db) => {
+    const store = getNodeSqliteKysely<OperatorDisableDatabase>(db);
+    if (action === "record") {
+      db.exec(LAUNCHD_OPERATOR_DISABLE_SCHEMA_SQL);
+      executeSqliteQuerySync(
+        db,
+        store
+          .insertInto("launchd_operator_disables")
+          .values({ service_target: serviceTarget })
+          .onConflict((conflict) => conflict.column("service_target").doNothing()),
+      );
+    } else {
+      executeSqliteQuerySync(
+        db,
+        store.deleteFrom("launchd_operator_disables").where("service_target", "=", serviceTarget),
+      );
+    }
+  });
+  return action === "record";
 }
 
 /** Doctor prepares the target before its shared-source transaction and retains the same handle. */
@@ -135,7 +210,7 @@ export async function withPreparedDaemonRuntimePinStore<T>(
   operation: (owner: { database: DatabaseSync; path: string; created: boolean }) => Promise<T>,
 ): Promise<T> {
   resolveSqliteInspectionSignal(getAsyncWorkSignal())?.throwIfAborted();
-  using owner = openDaemonRuntimePinDatabase(env, true);
+  using owner = openDaemonRuntimePinDatabase(resolveDaemonRuntimePinStorePath(env), true);
   if (!owner) {
     throw new Error("Runtime pin store cannot be prepared.");
   }
@@ -181,9 +256,21 @@ function admitDaemonRuntimePinStore<T>(
   return writable ? runSqliteImmediateTransactionSync(db, () => operation(db)) : operation(db);
 }
 
+/** A different spelling can reuse a completed receipt only for the same existing source. */
+export function daemonRuntimePinMigrationSourcesMatch(recorded: string, current: string): boolean {
+  if (recorded === current) {
+    return true;
+  }
+  try {
+    return fs.realpathSync.native(recorded) === fs.realpathSync.native(current);
+  } catch {
+    return false;
+  }
+}
+
 /** The versioned receipt is independent of pin-data admission until a pin is used. */
 export function readDaemonRuntimePinMigrationReceipt(env: NodeJS.ProcessEnv) {
-  return withDaemonRuntimePinDatabase(env, false, (db) => {
+  return withDaemonRuntimePinDatabase(resolveDaemonRuntimePinStorePath(env), false, (db) => {
     try {
       return executeSqliteQueryTakeFirstSync(
         db,
@@ -218,8 +305,11 @@ export function readDaemonRuntimePinValue(db: DatabaseSync, key: string): unknow
 
 const unshippedMigrations = new Set<string>();
 
-function pendingUnshippedRuntimePinMigration(env: NodeJS.ProcessEnv): false | string | undefined {
-  if (!getDatabaseEngineInput("state")) {
+function pendingUnshippedRuntimePinMigration(
+  env: NodeJS.ProcessEnv,
+  stateEngine: DatabaseEngineId = getDatabaseEngineInput("state") ? "postgres" : "sqlite",
+): false | string | undefined {
+  if (stateEngine !== "postgres") {
     return false;
   }
   const pathname = resolveDaemonRuntimePinStorePath(env);
@@ -241,8 +331,11 @@ function completeUnshippedReceipt(db: DatabaseSync): void {
   );
 }
 
-export function completeUnshippedDaemonRuntimePinMigration(env: NodeJS.ProcessEnv): boolean {
-  const pending = pendingUnshippedRuntimePinMigration(env);
+export function completeUnshippedDaemonRuntimePinMigration(
+  env: NodeJS.ProcessEnv,
+  stateEngine?: DatabaseEngineId,
+): boolean {
+  const pending = pendingUnshippedRuntimePinMigration(env, stateEngine);
   if (pending === false) {
     return false;
   }

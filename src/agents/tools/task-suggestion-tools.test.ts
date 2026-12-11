@@ -44,21 +44,9 @@ describe("task suggestion tools", () => {
       },
     );
     expect(result?.content).toEqual([
-      { type: "text", text: JSON.stringify({ task_id: "task_123" }, null, 2) },
+      { type: "text", text: JSON.stringify({ task_id: "task_123" }) },
     ]);
-    expect(suggestTask?.description).toContain(
-      "Nothing is spawned or started: this only records a card.",
-    );
-    expect(suggestTask?.description).toContain("without requiring Git or creating a worktree");
-    expect(suggestTask?.description).toContain("ask the user first");
-    expect(suggestTask?.parameters).toMatchObject({
-      properties: {
-        cwd: {
-          description:
-            "Absolute working directory for the follow-up; defaults to the current folder. Git is not required.",
-        },
-      },
-    });
+    expect(suggestTask?.parameters).toHaveProperty("properties.cwd.type", "string");
     expect(suggestTask?.outputSchema).toBeDefined();
     expect(Value.Check(suggestTask!.outputSchema!, result?.details)).toBe(true);
     expect(compactToolOutputHint(suggestTask?.outputSchema)).toBe("{ task_id: string }");

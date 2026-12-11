@@ -4,14 +4,16 @@ import {
   type EmbeddedMessageDeliveryFact,
 } from "../../agents/embedded-agent-message-delivery.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import { stampAgentControls } from "../../interactive/agent-control.js";
 import {
+  normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
   renderMessagePresentationFallbackText,
 } from "../../interactive/payload.js";
@@ -19,7 +21,11 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
-import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
+import {
+  commitConfirmedVisibleMessage,
+  pluginActionSendRecorded,
+  runPluginActionHistoryScope,
+} from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import type { NormalizedOutboundPayload } from "./deliver.js";
@@ -86,6 +92,18 @@ type SendActionParams = {
   threadId?: string | number;
 };
 
+function markAgentControls(payload: ReplyPayload): ReplyPayload {
+  if (!payload.presentation && !payload.interactive) {
+    return payload;
+  }
+  const marked = stampAgentControls(payload);
+  return copyReplyPayloadMetadata(payload, {
+    ...payload,
+    presentation: normalizeMessagePresentation(marked.presentation),
+    interactive: normalizeLegacyInteractiveReply(marked.interactive),
+  });
+}
+
 async function tryHandleWithPluginAction(params: {
   ctx: OutboundSendContext;
   action: "send" | "poll";
@@ -142,6 +160,8 @@ export async function executeSendAction(params: SendActionParams): Promise<{
   payload: unknown;
   /** Exact text handed to the direct transport after core normalization and hooks. */
   deliveredText?: string;
+  /** Confirmed visible content after adapter preparation and delivery hooks. */
+  deliveredPayloads?: ReplyPayload[];
   toolResult?: AgentToolResult<unknown>;
   sendResult?: MessageSendResult;
 }> {
@@ -178,12 +198,27 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     : undefined;
   const presentation = normalizeMessagePresentation(defaultPayload.presentation);
   // A hook that declines owns the plugin action path, including presentations.
-  const corePayload = requiresCoreDelivery
+  const unmarkedCorePayload = requiresCoreDelivery
     ? defaultPayload
     : preparedPayload ||
       (!prepareSendPayload && presentation && hasCorePresentationDelivery(channelPlugin.outbound)
         ? defaultPayload
         : null);
+  // Message-action controls leave core for the outbound queue here, before persistence.
+  const corePayload = unmarkedCorePayload && markAgentControls(unmarkedCorePayload);
+  // The run session produced this send; the policy key keeps scoping media and silent-reply policy.
+  const producerSession = buildOutboundSessionContext({
+    cfg: params.ctx.cfg,
+    agentId: params.ctx.agentId,
+    sessionKey: params.ctx.input.sourceReplySessionKey,
+    policySessionKey: params.ctx.input.sessionKey,
+    conversationType: params.ctx.conversationType,
+    requesterAccountId: params.ctx.input.requesterAccountId ?? params.ctx.accountId,
+    requesterSenderId: params.ctx.input.requesterSenderId,
+    requesterSenderName: params.ctx.input.requesterSenderName,
+    requesterSenderUsername: params.ctx.input.requesterSenderUsername,
+    requesterSenderE164: params.ctx.input.requesterSenderE164,
+  });
   if (!corePayload) {
     const pluginMessage = presentation
       ? materializeMessagePresentationFallback({ payload: defaultPayload, text: params.message })
@@ -197,58 +232,54 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           };
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await tryHandleWithPluginAction({
-        ctx: pluginCtx,
-        action: "send",
-        reply: params.reply,
-        onHandled: async (deliveryFact) => {
-          try {
-            await params.ctx.onSendAccepted?.();
-            if (
-              !deliveryFact ||
-              deliveryFact.partialDelivery ||
-              params.ctx.input.callerRecordsDestinationHistory
-            ) {
-              return;
+      pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
+        tryHandleWithPluginAction({
+          ctx: pluginCtx,
+          action: "send",
+          reply: params.reply,
+          onHandled: async (deliveryFact) => {
+            try {
+              await params.ctx.onSendAccepted?.();
+              // A handler that sent through core delivery already recorded the send.
+              if (!deliveryFact || deliveryFact.partialDelivery || pluginActionSendRecorded()) {
+                return;
+              }
+              if (deliveryFact.createdThreadIds.length > 1) {
+                log.warn("Confirmed plugin outbound transcript skipped: multiple delivery threads");
+                return;
+              }
+              const threadId = deliveryFact.createdThreadIds[0] ?? params.threadId;
+              const threadChanged =
+                threadId != null &&
+                String(threadId) !==
+                  String(params.ctx.transcriptRoute?.threadId ?? params.threadId);
+              const result = await commitConfirmedVisibleMessage({
+                config: params.ctx.cfg,
+                channel: params.ctx.channel,
+                to: params.to,
+                accountId: params.ctx.accountId ?? undefined,
+                threadId,
+                route: threadChanged ? undefined : params.ctx.transcriptRoute,
+                producer: producerSession,
+                payload: { ...defaultPayload, text: pluginMessage },
+                deliveryId:
+                  params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
+                payloadIndex: 0,
+                signal: params.ctx.abortSignal,
+                assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
+              });
+              const diagnostic = result.ok ? result.diagnostics : result.reason;
+              if (diagnostic) {
+                log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
+              }
+            } catch (error) {
+              log.warn(
+                `Confirmed plugin outbound transcript commit failed: ${formatErrorMessage(error)}`,
+              );
             }
-            if (deliveryFact.createdThreadIds.length > 1) {
-              log.warn("Confirmed plugin outbound transcript skipped: multiple delivery threads");
-              return;
-            }
-            const threadId = deliveryFact.createdThreadIds[0] ?? params.threadId;
-            const threadChanged =
-              threadId != null &&
-              String(threadId) !== String(params.ctx.transcriptRoute?.threadId ?? params.threadId);
-            const result = await commitConfirmedVisibleMessage({
-              config: params.ctx.cfg,
-              channel: params.ctx.channel,
-              to: params.to,
-              accountId: params.ctx.accountId ?? undefined,
-              threadId,
-              route: threadChanged ? undefined : params.ctx.transcriptRoute,
-              producer: buildOutboundSessionContext({
-                cfg: params.ctx.cfg,
-                sessionKey: params.ctx.input.sessionKey,
-                agentId: params.ctx.agentId,
-              }),
-              payload: { ...defaultPayload, text: pluginMessage },
-              deliveryId:
-                params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
-              payloadIndex: 0,
-              signal: params.ctx.abortSignal,
-              assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
-            });
-            const diagnostic = result.ok ? result.diagnostics : result.reason;
-            if (diagnostic) {
-              log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
-            }
-          } catch (error) {
-            log.warn(
-              `Confirmed plugin outbound transcript commit failed: ${formatErrorMessage(error)}`,
-            );
-          }
-        },
-      });
+          },
+        }),
+      );
     } catch (error) {
       if (isChannelPartialDeliveryError(error)) {
         // A partial receipt proves the first-contact route even though it does
@@ -258,7 +289,10 @@ export async function executeSendAction(params: SendActionParams): Promise<{
       throw error;
     }
     if (pluginHandled) {
-      return pluginHandled;
+      return {
+        ...pluginHandled,
+        deliveredPayloads: [{ ...defaultPayload, text: pluginMessage }],
+      };
     }
   }
 
@@ -279,11 +313,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
-    requesterAccountId: params.ctx.input.requesterAccountId ?? params.ctx.accountId ?? undefined,
-    requesterSenderId: params.ctx.input.requesterSenderId ?? undefined,
-    requesterSenderName: params.ctx.input.requesterSenderName ?? undefined,
-    requesterSenderUsername: params.ctx.input.requesterSenderUsername ?? undefined,
-    requesterSenderE164: params.ctx.input.requesterSenderE164 ?? undefined,
+    session: producerSession,
     mediaUrl: params.mediaUrl || undefined,
     mediaUrls: params.mediaUrls,
     buffer: params.buffer,
@@ -292,7 +322,6 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     asVoice: params.asVoice,
     channel: params.ctx.channel || undefined,
     accountId: params.ctx.accountId ?? undefined,
-    conversationType: params.ctx.conversationType,
     conversationReadOrigin: normalizeConversationReadInvocationOrigin(
       params.ctx.input.conversationReadOrigin,
     ),
@@ -305,6 +334,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     queuePolicy,
     deps: params.ctx.input.deps,
     gateway: params.ctx.gateway,
+    gatewayClientScopes: params.ctx.input.gatewayClientScopes,
     idempotencyKey: params.ctx.idempotencyKey,
     runId: params.ctx.input.runId,
     executionIdentityToken: params.ctx.input.executionIdentityToken,
@@ -317,7 +347,6 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     deliveryIntentId: params.ctx.input.deliveryIntentId,
     deliveryCompletion: params.ctx.input.deliveryCompletion,
     transcriptRoute: params.ctx.transcriptRoute,
-    skipDestinationHistory: params.ctx.input.callerRecordsDestinationHistory,
     conversationDeliveryTarget: params.ctx.input.conversationDeliveryTarget,
     deliveryRetryOwner: params.ctx.deliveryRetryOwner,
     requireUnknownSendReconciliation: params.ctx.input.requireQueuePersistence ? false : undefined,
@@ -348,6 +377,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     handledBy: "core",
     payload: result,
     ...(deliveredText ? { deliveredText } : {}),
+    deliveredPayloads,
     sendResult: result,
   };
 }
@@ -391,7 +421,7 @@ export async function executePollAction(params: {
     idempotencyKey: params.ctx.idempotencyKey,
     preparedPlugin: params.ctx.channelPlugin,
     gatewayOwnedDelivery: params.ctx.input.gatewayOwnedDelivery,
-    sessionKey: params.ctx.input.sessionKey,
+    sessionKey: params.ctx.input.sourceReplySessionKey,
     inboundEventKind: params.ctx.input.inboundEventKind,
     onPlatformSendDispatch: params.ctx.input.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,

@@ -1,6 +1,8 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
+  getSqliteDatabaseAdmissionSourceForPath,
+  prepareSqliteDatabaseAdmissionAsync,
   readSqliteDatabaseScopedWriteTokenForPath,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
@@ -10,6 +12,7 @@ import {
   revalidateAgentDatabaseTerminalOpenAsync,
 } from "../../state/openclaw-agent-db-terminal.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { observeSessionTranscriptDatabase } from "./prepared-session-store.js";
 import {
   prepareSqliteTranscriptReadScope,
   toDatabaseOptions,
@@ -42,7 +45,7 @@ import {
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import {
   historyLane,
-  targetDiscoveryLane,
+  sessionStoreLane,
   type SessionHistoryWorkerLane,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -208,6 +211,7 @@ export function prepareSessionTranscriptHydration(
     };
   }
   const target = captureSessionTranscriptTargetBinding(source);
+  const selectedTarget = { ...target };
   const contextLimits = limits ? { ...limits } : undefined;
   const receipt = resolveSessionTranscriptReadFence(target);
   const admission = receipt ? { ...receipt } : undefined;
@@ -286,16 +290,21 @@ export function prepareSessionTranscriptHydration(
     if (!prepared) {
       return undefined;
     }
+    // The target may name a session-store locator (sessions.json); the resident state names
+    // the physical database the admission was committed to.
+    const databasePath =
+      hot.target.database.kind === "file" ? hot.target.database.nativeLocation : target.storePath;
+    observeSessionTranscriptDatabase(selectedTarget, databasePath);
     runWithSessionTranscriptReadFence(admission, () =>
       resolveSqliteSessionTranscriptReadFence({
-        database: { path: target.storePath },
+        database: { path: databasePath },
         ...target,
       }),
     );
     if (selection) {
       const transcript = readSessionActorTranscriptAnchors(
         hot,
-        { agentId: target.agentId, path: target.storePath, sessionId: target.sessionId },
+        { agentId: target.agentId, path: databasePath, sessionId: target.sessionId },
         selection,
         retained?.tail,
         retained?.anchors,
@@ -335,12 +344,17 @@ export function prepareSessionTranscriptHydration(
     readerLane = lane ?? historyLane,
   ): Promise<PreparedSessionTranscriptHydration> => {
     const resolved = input.resolvedScope;
+    const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
+    observeSessionTranscriptDatabase(selectedTarget, databasePath);
     const retained = input.compaction ? undefined : retainedRead(input.transcript, resolved);
     if (retained) {
       return retained;
     }
-    // Full exports stream into caller-owned channels; compaction also carries live entry facts.
-    if (!contextLimits || "compaction" in contextLimits || input.compaction) {
+    // A full export is a fresh decode delivered to one reader.
+    if (!contextLimits) {
+      return owner.readTranscript(input, signal);
+    }
+    if ("compaction" in contextLimits || input.compaction) {
       return owner.readTranscript(input, signal).then(ownHydration);
     }
     const load = () =>
@@ -349,12 +363,29 @@ export function prepareSessionTranscriptHydration(
         retainRead(prepared, resolved);
         return prepared;
       });
+    const admittedSource = getSqliteDatabaseAdmissionSourceForPath(databasePath);
+    const preparedSource = await prepareSqliteDatabaseAdmissionAsync({
+      location: databasePath,
+      identity: admittedSource && {
+        ...admittedSource.identity,
+        canonicalPath: admittedSource.canonicalPath,
+      },
+      expectedIdentity: input.expectedIdentity,
+      assertCurrent: () => {
+        signal?.throwIfAborted();
+        owner.assertCurrent();
+      },
+    });
+    if (!preparedSource?.key.startsWith("file:")) {
+      return load();
+    }
     const revision = readSqliteDatabaseScopedWriteTokenForPath(
-      resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
+      databasePath,
       [
         ...(resolved.sessionKey ? collectSessionEntryLookupKeys(resolved.sessionKey) : []),
         sqliteSessionIdWriteScope(resolved.sessionId),
       ],
+      preparedSource,
     );
     if (!revision) {
       return load();
@@ -413,6 +444,7 @@ export function prepareSessionTranscriptHydration(
               agentId: resolved.databaseAgentId ?? resolved.agentId,
               path: scope.storePath,
               env: scope.env,
+              expectedIdentity,
             };
             // Restoration needs the writer too; leave FIFO before handling a cold miss.
             await readRestoredSessionTranscriptInWorker(
@@ -420,6 +452,7 @@ export function prepareSessionTranscriptHydration(
               () =>
                 readSessionTranscriptCohort(
                   database,
+                  resolved,
                   () =>
                     readPrepared(
                       owner,
@@ -433,9 +466,10 @@ export function prepareSessionTranscriptHydration(
                         preparedEntry: readOwnedSessionTranscriptEntry(target),
                         caller,
                       },
-                      targetDiscoveryLane,
+                      sessionStoreLane,
                     ),
                   (prepared) => {
+                    observeSessionTranscriptDatabase(selectedTarget, database.path);
                     const consumed = consume(prepared);
                     if (isPromiseLike(consumed)) {
                       void Promise.resolve(consumed).catch(() => {});
@@ -450,7 +484,7 @@ export function prepareSessionTranscriptHydration(
           },
           signal,
           // Keep discovery separate from the bounded history worker.
-          targetDiscoveryLane,
+          sessionStoreLane,
         );
       }
     : undefined;
@@ -479,7 +513,7 @@ export function prepareSessionTranscriptHydration(
       owner.readLatestActiveMessage({ target, resolvedScope, admission }, signal),
     );
   return {
-    target,
+    target: selectedTarget,
     read,
     readCohort,
     readCurrentTurnEntry,

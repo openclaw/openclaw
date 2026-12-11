@@ -6,6 +6,7 @@ import type {
 import { defaultTreeAdapter, html, parse, type DefaultTreeAdapterTypes } from "parse5";
 import { Errored, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
+import { derivedRemoteSandboxOrigin } from "../../../components/board/board-widget-error.tsx";
 import { resolveSandboxHostUrl } from "../../../components/sandbox-host.ts";
 import { registerBoardEnglish } from "../../../i18n/locales/en-board.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -169,8 +170,8 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
       { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
     );
 
-    const ErrorNotice = (notice: { message: string }) => (
-      <div class="chat-html-preview__error" role="alert">
+    const ErrorNotice = (notice: { message: string; hint?: boolean }) => (
+      <div class="chat-html-preview__error" role="alert" style={{ "flex-wrap": "wrap" }}>
         {notice.message}
         <button
           class="btn btn--sm"
@@ -182,12 +183,19 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         >
           {t("common.retry")}
         </button>
+        <Show when={notice.hint}>
+          <details style={{ "flex-basis": "100%" }}>
+            <summary>{t("board.widget.moreInfo")}</summary>
+            <p>{t("board.widget.sandboxUnreachableHint")}</p>
+          </details>
+        </Show>
       </div>
     );
 
     // The keyed branches pass plain identity values and own all transport presentation state.
     const renderFrame = (preview: PreviewView, mode: EmbedSandboxMode) => {
       const [frameError, setFrameError] = createSignal("");
+      const [unreachable, setUnreachable] = createSignal(false);
       const [rendered, setRendered] = createSignal(false);
       const [omittedAssets, setOmittedAssets] = createSignal(preview.preparedCsp?.omitted ?? 0);
       const generation = ++frameGeneration;
@@ -215,6 +223,9 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           frame,
           sandboxUrl: preview.url,
           sandboxOrigin: preview.origin,
+          sandboxShellHtml: preview.preparedCsp?.sandboxPath
+            ? undefined
+            : preview.document.sandboxShellHtml,
           documentKey: String(generation),
           allowScripts,
           loadDocument: async (signal) => {
@@ -252,7 +263,15 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           },
           onError: fail,
           // A failed frame stays terminal until Retry or a mode change.
-          onReadyTimeout: () => fail(new Error(t("board.widget.sandboxUnavailable"))),
+          onReadyTimeout: () => {
+            fail(new Error(t("board.widget.sandboxUnavailable")));
+            setUnreachable(
+              derivedRemoteSandboxOrigin(
+                preview.preparedCsp?.sandboxPath ? preview.preparedCsp : preview.document,
+                preview.origin,
+              ),
+            );
+          },
         });
         sandboxHost = transport;
         const stopMessages = listen(window, "message", (event) => {
@@ -273,7 +292,10 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         };
       });
       return (
-        <Show when={!frameError()} fallback={<ErrorNotice message={frameError()} />}>
+        <Show
+          when={!frameError()}
+          fallback={<ErrorNotice message={frameError()} hint={unreachable()} />}
+        >
           <Show when={preview.preparedCsp?.status === "unsupported"}>
             <div class="file-view__save-notice" role="status">
               {t("chat.detailPanel.cspPreviewUnsupported")}
@@ -284,18 +306,21 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
               {t("chat.detailPanel.assetsUnavailable", { count: String(omittedAssets()) })}
             </div>
           </Show>
-          <Show when={!rendered()}>
-            <HtmlPreviewLoading />
-          </Show>
-          <iframe
-            ref={(element) => (frame = element)}
-            class="chat-html-preview__frame"
-            title={props.title}
-            src={preview.url}
-            sandbox="allow-scripts allow-same-origin allow-forms"
-            referrerpolicy="origin"
-            onError={() => fail(new Error(t("board.widget.sandboxUnavailable")))}
-          />
+          <div class="chat-html-preview__viewport">
+            <Show when={!rendered()}>
+              <HtmlPreviewLoading overlay />
+            </Show>
+            <iframe
+              ref={(element) => (frame = element)}
+              class="chat-html-preview__frame"
+              style={{ visibility: rendered() ? undefined : "hidden" }}
+              title={props.title}
+              src={preview.url}
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              referrerpolicy="origin"
+              onError={() => fail(new Error(t("board.widget.sandboxUnavailable")))}
+            />
+          </div>
         </Show>
       );
     };
@@ -371,7 +396,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             const url = resolveSandboxHostUrl(
               preparedCsp?.sandboxPath ?? document.sandboxUrl,
               document.sandboxPort,
-              document.sandboxOrigin,
+              preparedCsp?.sandboxPath ? preparedCsp.sandboxOrigin : document.sandboxOrigin,
               context.gateway.connection.gatewayUrl,
               window.location.origin,
               undefined,

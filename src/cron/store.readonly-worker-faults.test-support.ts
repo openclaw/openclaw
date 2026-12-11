@@ -75,19 +75,19 @@ DatabaseSync.prototype.prepare = function (sql, ...args) {
 };
 `
         : `
-import { __setFsSafeTestHooksForTest } from ${JSON.stringify(import.meta.resolve("@openclaw/fs-safe/test-hooks"))};
+import promises from "node:fs/promises";
 for (const [name, option] of Object.entries(${JSON.stringify(withRuntimePreload({}, preloadPath))})) {
   process.env[name] = [process.env[name], option].filter(Boolean).join(" ");
 }
 if (isMainThread) {
-  __setFsSafeTestHooksForTest({
-    beforeOpen(target) {
-      if (denied() && target === ${JSON.stringify(fs.realpathSync(resolveOpenClawStateSqlitePath(state.env)))}) {
-        record("copy-open", "EACCES");
-        throw Object.assign(new Error("controlled worker snapshot copy failure"), { code: "EACCES" });
-      }
-    },
-  });
+  const open = promises.open.bind(promises);
+  promises.open = async (target, ...args) => {
+    if (denied() && target === ${JSON.stringify(fs.realpathSync(resolveOpenClawStateSqlitePath(state.env)))}) {
+      record("copy-open", "EACCES");
+      throw Object.assign(new Error("controlled worker snapshot copy failure"), { code: "EACCES" });
+    }
+    return await open(target, ...args);
+  };
 }
 `;
     cronPreload = await preload("cron-worker-failure.mjs", failure);

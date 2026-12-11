@@ -22,8 +22,10 @@ Output and exit codes match the offline command. With `gateway.reload.mode: "off
 a routed write is saved without a Gateway restart and prints
 `Restart the gateway to apply.`, as an offline write does. Older Gateways, such as
 2026.10.7, still restart to apply such a write. If the config changed in between,
-the Gateway rejects the write; rerun the command. A failure after the request was
-sent is reported as an uncertain outcome and is never retried locally; check the
+the Gateway rejects the write; rerun the command. If the Gateway saved the edit
+but failed to apply it, the CLI briefly checks whether that exact revision
+became active. The CLI reports success if the Gateway confirms it. If the
+outcome is still uncertain, the CLI reports the original error. Check the
 path with `openclaw config get` before retrying.
 
 Some changes still need the Gateway stopped: `database.*` settings, which
@@ -69,6 +71,8 @@ install/update/uninstall/enable/disable, and mutating `openclaw update` flows.
 Startup-derived defaults stay runtime-only. Change the config through your
 external deployment system, then let the Gateway reload it or restart the Gateway
 as needed. Runtime state still needs a writable `OPENCLAW_STATE_DIR`.
+If `config get` reports a valid but unset setting in this mode, it points you
+to the deployment source instead of suggesting a CLI write.
 
 Doctor's `--fix --non-interactive` pass, including the official Docker image's
 startup pass, still repairs writable SQLite, session, and plugin state in this
@@ -175,8 +179,9 @@ A schema-valid but unset authorable path explains that the runtime default appli
 `meta.migrations.skillWorkshopPlugin`, and `meta.migrations.skillLibraryToolSplit`, the message
 instead explains that OpenClaw manages the values on config writes. Reading their unset parent
 paths (`meta` or `meta.migrations`) gives the same explanation, not a refused set command.
-An unknown path suggests `openclaw config schema`. With `--json`, unset and unknown paths use
-the standard [CLI JSON failure envelope](/cli#json-failures) on stdout and exit with status 1.
+An unknown path suggests `openclaw config schema`. An out-of-range index in an existing array
+reports the valid index range or says the array is empty. With `--json`, these errors use the
+standard [CLI JSON failure envelope](/cli#json-failures) on stdout and exit with status 1.
 Without `--json`, diagnostics remain on stderr.
 
 Nested paths inside open-ended parameter bags, such as `agents.defaults.params.custom.nested`,
@@ -207,7 +212,7 @@ Prints the generated JSON schema for `openclaw.json` to stdout.
     - Nested object, wildcard (`*`), and array-item (`[]`) nodes inherit the same `title` / `description` metadata when matching field docs exist.
     - `anyOf` / `oneOf` / `allOf` branches inherit the same docs metadata too.
     - Best-effort live plugin + channel schema metadata when runtime manifests can be loaded.
-    - A clean fallback schema even when the current config is invalid.
+    - A clean fallback schema even when the current config is invalid. If the config cannot be parsed, the fallback uses the core schema and bundled channel metadata without reading installed plugin state.
 
   </Accordion>
   <Accordion title="Related runtime RPC">
@@ -235,6 +240,8 @@ Config read failures name the file being read and preserve the underlying error.
 Human validation diagnostics quote literal record keys, such as `agents.defaults.models["provider/model.v1"].alias`, instead of displaying the dot inside a key as nested traversal. Numeric array positions use brackets, such as `agents.entries.main.skills[0]`. The `issues[].path` field in `config validate --json` keeps its existing dot-joined representation.
 
 Validates the current config against the active schema without starting the gateway. It also checks provider/source compatibility for every registry-declared SecretRef, including disabled plugin or channel configuration. This strict command can report an inactive mismatch that does not block normal Gateway startup, where SecretRef resolution remains limited to effectively active surfaces.
+
+Generated bundled channel schemas are normally checked without loading the channel's plugin runtime, because validation seeds them from generated channel metadata. Schema contributed by plugins for other settings is checked only where it is available to the validating process, and incomplete discovery can defer even the bundled channel schema for a channel whose configured plugin path is missing or unreadable; those configurations are preserved with warnings, and the running Gateway can still reject the keys on hot reload. Validate in an environment with the same plugins available, or re-check the warnings after loading them.
 
 After schema validation, it checks every configured manual exec provider's command path using the same non-executing trust checks as startup: file presence, symlinks, trusted directories, permissions, ownership, and Windows ACL availability. `config set`, `config patch`, and `config unset` apply these checks only to providers changed or referenced by the operation, including during dry runs. Replacing the `secrets` or `secrets.providers` collection checks every remaining provider. An unrelated inactive provider does not block targeted repairs or removal of that provider.
 
@@ -661,6 +668,8 @@ instance automatically. A plugin's narrower restart policy or
 describes expected application; it is not a receipt from a running Gateway.
 See [Config hot reload](/gateway/configuration/hot-reload).
 
+When a running Gateway commits the write and it moves a configured model consumer to another billing route (metered API key, subscription/OAuth or token profile, or a CLI runtime's own credentials), the CLI prints the Gateway's warning on stderr. Each warning names the consumer path, the model, and the old and new route. The `config.set`, `config.patch`, and `config.apply` Gateway methods return the same lines as `billingRouteWarnings` on success and write them to the Gateway log. Offline writes (no running Gateway) write the same lines to the OpenClaw log.
+
 Successful `config set` or `config unset` operations that produce no effective config diff print `No change` and leave the JSON5 file byte-for-byte untouched. A `config unset` target that is absent from the authored config exits with status 1 and also leaves the file untouched. Setting an absent key to a value equal to its runtime default is still an authored change and persists the explicit value.
 
 Model references are normalized before a mutation is saved. Core agent model references do not require plugin discovery; provider catalog model IDs reuse compatible prepared plugin metadata or load their manifest normalization policies on demand.
@@ -707,6 +716,23 @@ openclaw config validate
 ```
 
 Direct editor writes are still allowed, but the running Gateway treats them as untrusted until they validate. Startup validates config without rewriting legacy keys. Invalid direct edits stop startup; hot reload skips invalid edits without rewriting `openclaw.json`. Run `openclaw doctor --fix` for legacy-key repair, prefixed/clobbered config, or last-known-good recovery. See [Gateway troubleshooting](/gateway/troubleshooting#gateway-rejected-invalid-config).
+
+### Agent-assisted recovery
+
+The agent's `openclaw` tool accepts exact config commands in its `message`, including
+`config set <path> <value>`, `config unset <path>`, `config get <path>`,
+`config schema <path>`, and `config validate`. These commands use the existing config
+executor and approval checks without requiring a working setup-helper model.
+Natural-language setup requests still require working inference. A permission-policy
+change still requires its exact human approval; a helper outage does not grant it.
+
+If broken config or an unavailable setup tool prevents an explicitly requested local
+repair, an agent may use its available file or exec tools under their existing
+permissions. Prefer validated CLI edits. If the CLI cannot load the config, inspect
+the actual file, preserve a rollback copy, make the narrow repair, then validate and
+read back. This is not a way to override an approval decision, readonly config,
+containment, or disabled tools, or to change access, approval, or ownership policies.
+Gateway updates, restarts, and service control still use supervised maintenance.
 
 Ordinary recovery can restore an eligible, valid current backup verbatim. Backups that need legacy transformations must be recovered through Doctor. Plugin schema changes or `minHostVersion` skew stay loud instead of rolling back unrelated user settings such as models, providers, auth profiles, channels, gateway exposure, tools, memory, browser, or cron config.
 

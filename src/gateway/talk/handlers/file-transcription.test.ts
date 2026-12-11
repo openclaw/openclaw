@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type {
   MediaUnderstandingCapabilityConfig,
@@ -12,6 +14,7 @@ import type {
   MediaUnderstandingProvider,
 } from "../../../media-understanding/provider-types.js";
 import type { AudioTranscriptionRequest } from "../../../media-understanding/types.js";
+import * as capabilityProviders from "../../../plugins/capability-provider-runtime.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../../../plugins/capability-provider.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
@@ -66,13 +69,13 @@ function fileRpc(
     logGateway: { warn: vi.fn() },
   };
   const invoke = createTalkHandlerCaller(handlers);
-  const start = (method: string, params: Record<string, unknown> = {}) => {
+  const start = (method: string, params: Record<string, unknown> = {}, requester = client) => {
     const respond = vi.fn();
-    const completed = invoke(method, { params, respond, context, client });
+    const completed = invoke(method, { params, respond, context, client: requester });
     return { respond, completed };
   };
-  const call = async (method: string, params: Record<string, unknown> = {}) => {
-    const { respond, completed } = start(method, params);
+  const call = async (method: string, params: Record<string, unknown> = {}, requester = client) => {
+    const { respond, completed } = start(method, params, requester);
     await completed;
     return respond;
   };
@@ -308,6 +311,85 @@ describe("configured file transcription through Talk RPCs", () => {
     );
   });
 
+  it("returns only the scoped file result when the socket drops during close", async () => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const sessionKey = "agent:main:recover-dictation";
+    const client = {
+      connId: "dictation-file-owner",
+      recoveryScope: "authenticated-dictation-owner",
+      connect: {
+        role: "operator",
+        scopes: ["operator.admin"],
+        client: { id: "openclaw-control-ui", mode: "webchat" },
+      },
+    };
+    const replacement = { ...client, connId: "dictation-file-replacement" };
+    await withOpenClawTestState({ label: "talk-file-dictation-recovery" }, async (state) => {
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      await replaceSessionEntry(
+        { sessionKey, agentId: "main" },
+        { sessionId: "original-session", updatedAt: 1 },
+      );
+      await withFileProvider(
+        async (requests) => {
+          const { open, append, call, context, events, start } = fileRpc(
+            cfg,
+            talkSessionHandlers,
+            client,
+          );
+          const recordingId = await open(
+            { sessionKey, recoverDraft: true },
+            { recoverDraft: true },
+          );
+          const lookup = { sessionKey, recordingId };
+          expectRespondOk(await append(recordingId));
+          const closing = start("talk.session.close", { sessionId: recordingId });
+          try {
+            await awaitGateBeforeSettlement(
+              entered.promise,
+              closing.completed,
+              "STT did not start",
+            );
+            cleanupTalkConnection(client.connId, context.logGateway);
+            expect(requests[0]?.signal?.aborted).toBe(false);
+            expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+              status: "pending",
+            });
+          } finally {
+            release.resolve();
+            await closing.completed;
+          }
+          expect(events.filter((event) => event.text)).toEqual([]);
+          expect(requests).toHaveLength(1);
+          expectRespondOk(
+            await call("talk.dictation.recovery", lookup, {
+              ...replacement,
+              recoveryScope: "different-authenticated-owner",
+            }),
+            { status: "unavailable" },
+          );
+          expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+            status: "ready",
+            text: "Turn the lights on",
+          });
+          await replaceSessionEntry(
+            { sessionKey, agentId: "main" },
+            { sessionId: "replacement-session", updatedAt: 2 },
+          );
+          expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+            status: "unavailable",
+          });
+        },
+        async () => {
+          entered.resolve();
+          await release.promise;
+        },
+      );
+    });
+  });
+
   it.each(["buffered", "finalizing"])(
     "discards %s audio through talk.session.close without publishing its transcript",
     async (phase) => {
@@ -383,7 +465,12 @@ describe("configured file transcription through Talk RPCs", () => {
         };
         const { call } = fileRpc(config, talkHandlers);
         expect(expectRespondOk(await call("talk.catalog"))).toMatchObject({
-          transcription: { ready: true, activeProvider: "streaming-stt" },
+          transcription: {
+            source: "voice-model",
+            ready: true,
+            activeProvider: "streaming-stt",
+            mediaProviders: [expect.objectContaining({ id: "local-stt", configured: true })],
+          },
         });
         expectRespondOk(await call("talk.session.create", { mode: "transcription" }), {
           provider: "streaming-stt",
@@ -400,6 +487,94 @@ describe("configured file transcription through Talk RPCs", () => {
         models: ["saved-model"],
         isConfigured: () => true,
         createSession,
+      },
+    );
+  });
+
+  it("keeps an automatic streaming provider when the voice-note model has no credentials", async () => {
+    const readiness = vi.spyOn(providerExecution, "isMediaModelEntryAvailable");
+    onTestFinished(() => readiness.mockRestore());
+    const createSession = vi.fn(() => ({
+      connect: async () => {},
+      sendAudio: vi.fn(),
+      close: vi.fn(),
+      isConnected: () => true,
+    }));
+    await withFileProvider(
+      async (requests) => {
+        const config: OpenClawConfig = {
+          ...cfg,
+          models: { providers: { "local-stt": localProvider } },
+        };
+        const { call } = fileRpc(config, talkHandlers);
+        expect(expectRespondOk(await call("talk.catalog"))).toMatchObject({
+          transcription: { ready: true, activeProvider: "streaming-stt" },
+        });
+        expect(readiness).toHaveBeenCalledTimes(1);
+        expectRespondOk(await call("talk.session.create", { mode: "transcription" }), {
+          provider: "streaming-stt",
+        });
+        expect(createSession).toHaveBeenCalledTimes(1);
+        expect(requests).toHaveLength(0);
+      },
+      undefined,
+      {
+        id: "streaming-stt",
+        label: "Streaming STT",
+        isConfigured: () => true,
+        createSession,
+      },
+    );
+  });
+
+  it("refreshes voice-note readiness without rediscovering the media catalog", async () => {
+    const discovery = vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders");
+    onTestFinished(() => discovery.mockRestore());
+    const readiness = vi.spyOn(providerExecution, "isMediaModelEntryAvailable");
+    onTestFinished(() => readiness.mockRestore());
+    const now = vi.spyOn(Date, "now");
+    onTestFinished(() => now.mockRestore());
+    const started = Date.now();
+    await withFileProvider(
+      async () => {
+        let config: OpenClawConfig = {
+          ...cfg,
+          agents: { defaults: { voiceModel: { primary: "streaming-stt/saved-model" } } },
+        };
+        const { call, context } = fileRpc(config, talkHandlers);
+        context.getRuntimeConfig = () => config;
+        for (const elapsed of [0, 1, 30_001, 60_002]) {
+          now.mockReturnValue(started + elapsed);
+          expect(expectRespondOk(await call("talk.catalog"))).toMatchObject({
+            transcription: {
+              source: "voice-model",
+              ready: true,
+              mediaProviders: [expect.objectContaining({ id: "local-stt", configured: true })],
+            },
+          });
+        }
+        expect(readiness).toHaveBeenCalledTimes(3);
+        expect(
+          discovery.mock.calls.filter(([params]) => params.key === "mediaUnderstandingProviders"),
+        ).toHaveLength(0);
+        config = { ...config, tools: { media: { models: [audioModel("replacement")] } } };
+        await call("talk.catalog");
+        expect(expectRespondOk(await call("talk.catalog"))).toMatchObject({
+          transcription: {
+            mediaProviders: [expect.objectContaining({ models: ["replacement"] })],
+          },
+        });
+        expect(readiness).toHaveBeenCalledTimes(4);
+      },
+      undefined,
+      {
+        id: "streaming-stt",
+        label: "Streaming STT",
+        models: ["saved-model"],
+        isConfigured: () => true,
+        createSession: () => {
+          throw new Error("catalog must not create a session");
+        },
       },
     );
   });
@@ -426,11 +601,11 @@ describe("configured file transcription through Talk RPCs", () => {
         const entered = createDeferred();
         const release = createDeferred();
         let catalogReleased: Promise<"settled" | "reset"> | undefined;
-        const available = providerExecution.isAudioModelEntryAvailable;
+        const available = providerExecution.isMediaModelEntryAvailable;
         const readiness =
           reason === "missing credentials"
             ? vi
-                .spyOn(providerExecution, "isAudioModelEntryAvailable")
+                .spyOn(providerExecution, "isMediaModelEntryAvailable")
                 .mockImplementationOnce(async (params) => {
                   const observeRelease = expectDefined(
                     captureGatewayRootWorkReleaseObserver(),
@@ -461,7 +636,9 @@ describe("configured file transcription through Talk RPCs", () => {
           release.resolve();
           await catalog.completed;
           const result = expectRespondOk(catalog.respond);
-          expect(result).toMatchObject({ transcription: { ready: false } });
+          expect(result).toMatchObject({
+            transcription: { source: "media-understanding", ready: false },
+          });
           expect(result).not.toHaveProperty("transcription.activeProvider");
           if (reason === "unknown provider" || reason === "missing credentials") {
             expect(result).toMatchObject({
@@ -510,7 +687,12 @@ describe("configured file transcription through Talk RPCs", () => {
       });
       const sessionId = await open({}, { sessionId: expect.any(String) });
       await append(sessionId);
+      const discovery = vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders");
+      onTestFinished(() => discovery.mockRestore());
       expectRespondOk(await call("talk.session.close", { sessionId }));
+      expect(discovery).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: "mediaUnderstandingProviders" }),
+      );
       expect(requests).toHaveLength(1);
       expect(requests[0]?.model).toBe("whisper");
     });
@@ -551,6 +733,31 @@ describe("configured file transcription through Talk RPCs", () => {
       });
     },
   );
+
+  it("refuses a third recording with a typed capacity code while two still transcribe", async () => {
+    const release = createDeferred();
+    onTestFinished(() => release.resolve());
+    await withFileProvider(
+      async () => {
+        const { open, append, start, call } = fileRpc();
+        const closing = [];
+        for (let index = 0; index < 2; index += 1) {
+          const sessionId = await open();
+          await append(sessionId);
+          closing.push(start("talk.session.close", { sessionId }).completed);
+        }
+        expectRespondError(await call("talk.session.create", { mode: "transcription" }), {
+          code: "UNAVAILABLE",
+          retryable: true,
+          details: { code: "TALK_SESSION_CAPACITY" },
+        });
+        release.resolve();
+        await Promise.all(closing);
+        await open();
+      },
+      () => release.promise,
+    );
+  });
 
   it("discards buffered audio when its connection closes before transcription starts", async () => {
     await withFileProvider(async (requests) => {

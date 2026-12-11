@@ -3,6 +3,7 @@ import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as nodeFilesystemPolicy from "./node-filesystem-policy.js";
 import {
   DEFAULT_POSIX_TMP_ROOT,
   resolvePreferredOpenClawTmpDir,
@@ -105,7 +106,29 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     });
   });
 
-  it.each(["private-state", "unsafe-state", "coordination"] as const)(
+  it("refuses a group-writable state fallback without creating its temp directory", () => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-temp-state-"));
+    const stateDir = path.join(root, "state");
+    const previousUmask = process.umask(0o002);
+    try {
+      fs.mkdirSync(stateDir, { mode: 0o775 });
+    } finally {
+      process.umask(previousUmask);
+    }
+    expect(fs.statSync(stateDir).mode & 0o777).toBe(0o775);
+    const resolve = () =>
+      resolvePreferredOpenClawTmpDir({
+        preferredDir: path.join(stateDir, "logs"),
+        tmpdir: () => stateDir,
+        stateDir,
+        warn: vi.fn(),
+      });
+
+    expect(resolve).toThrow(/writable by group or others/);
+    expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
+  });
+
+  it.each(["private-state", "captured-state", "unsafe-state", "coordination", "worker"] as const)(
     "handles a real writable temp ancestor with %s policy",
     async (fallback) => {
       const root = fs.realpathSync(tempDirs.make("openclaw-temp-ancestor-"));
@@ -113,13 +136,20 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       fs.mkdirSync(unsafe);
       fs.chmodSync(unsafe, 0o775);
       const state = path.join(fallback === "unsafe-state" ? unsafe : root, "state");
-      vi.stubEnv("OPENCLAW_STATE_DIR", state);
+      vi.stubEnv(
+        "OPENCLAW_STATE_DIR",
+        fallback === "captured-state" ? path.join(unsafe, "other-state") : state,
+      );
+      if (fallback === "worker") {
+        vi.spyOn(nodeFilesystemPolicy, "getNodeTrustedWritableAncestors").mockReturnValue([unsafe]);
+      }
       const warn = vi.fn();
       const resolve = () =>
         resolvePreferredOpenClawTmpDir({
           preferredDir: path.join(unsafe, "openclaw"),
           tmpdir: () => unsafe,
-          purpose: fallback === "coordination" ? "coordination" : "workspace",
+          ...(fallback === "captured-state" ? { stateDir: state } : {}),
+          purpose: fallback === "worker" || fallback === "coordination" ? fallback : "workspace",
           warn,
         });
       if (fallback === "coordination") {

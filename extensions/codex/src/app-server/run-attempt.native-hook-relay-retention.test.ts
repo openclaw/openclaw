@@ -16,7 +16,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
-import { resolveCodexNativeModelInputTools } from "./native-model-input-tools.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
   createClient,
@@ -63,6 +66,13 @@ function childTool(agentId: string, command?: string): JsonObject {
 }
 
 const relaySuccess = { stdout: "", stderr: "", exitCode: 0 };
+// Delivery removes the stable credential name before it writes, so only removals
+// after the last write clear a delivered credential.
+function credentialRemovalsAfterDelivery(requests: ReadonlyArray<{ method: string }>) {
+  const methods = requests.map(({ method }) => method);
+  return methods.slice(methods.lastIndexOf("fs/writeFile") + 1).filter((m) => m === "fs/remove")
+    .length;
+}
 const registration = (relayId: string) =>
   nativeHookRelayTesting.getNativeHookRelayRegistrationForTests(relayId);
 
@@ -125,10 +135,10 @@ function createRelay(
     attemptTimeoutMs: 30_000,
     startupTimeoutMs: 1_000,
     turnStartTimeoutMs: 1_000,
-    loopDetectionPreToolUseRelay: false,
     signal,
     hostCapabilities,
     onPreToolUseFailure: () => {},
+    nativeToolNames: buildCodexNativeToolNames(),
     ...admission,
   });
   if (!relay) {
@@ -258,7 +268,7 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
                   ...admission,
                   admit: async (invocation, assertSource, preparation) => {
                     try {
-                      await admission.admit(invocation, assertSource, preparation);
+                      return await admission.admit(invocation, assertSource, preparation);
                     } finally {
                       if (invocation.toolUseId === "abandoned-input") {
                         lateAdmissionSettled.resolve();
@@ -313,6 +323,24 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
       throw new Error("Expected child execution custody");
     }
     try {
+      const saved = "00000000-0000-4000-8000-000000000042";
+      const metadata = threadRead({
+        childThreadId: saved,
+        parentThreadId: "old-parent",
+        threadStatus: "notLoaded",
+      });
+      metadata.thread.modelProvider = "test-provider";
+      client.setThreadRead(saved, metadata);
+      await client.item(collabItem("resumeAgent", [saved]), "parent-b");
+      const refusal = await invoke("parent-b", "resumed-worker", saved);
+      expect(refusal.exitCode).toBe(0);
+      expect(JSON.parse(refusal.stdout).hookSpecificOutput).toEqual({
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "Cannot verify this worker belongs to the current parent. Check the original task before assigning new work.",
+      });
+
       await expect(invoke("parent-b", "denied-steer")).rejects.toThrow(
         "same admitted model source",
       );
@@ -654,6 +682,22 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         ]);
         expect(beforeToolCall).toHaveBeenCalledTimes(2);
 
+        await harness.notify({
+          method: "rawResponse/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            responseId: "response-before-yield",
+            usage: {
+              inputTokens: 150,
+              cachedInputTokens: 100,
+              cacheWriteInputTokens: 0,
+              outputTokens: 7,
+              reasoningOutputTokens: 0,
+              totalTokens: 157,
+            },
+          },
+        });
         const yieldResponse = await yieldRequest(harness, `yield-${childThreadId}`);
         expect(yieldResponse).toMatchObject({ success: true, contentItems: expect.any(Array) });
         if (terminal === "failed") {
@@ -683,6 +727,22 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
         expect(result.runtimeContinuationStarted).toBe(hasDeliveryScope ? true : undefined);
         const continuationHistory = await readCodexMirroredSessionHistoryMessages(params);
+        expect(
+          continuationHistory?.filter(
+            (message) => message.role === "assistant" && message.usage.totalTokens > 0,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            usage: expect.objectContaining({
+              input: 50,
+              output: 7,
+              cacheRead: 100,
+              totalTokens: 157,
+            }),
+            __openclaw: expect.objectContaining({ mirrorIdentity: "turn-1:assistant" }),
+          }),
+        ]);
+        expect(result.assistantTexts).toEqual([]);
         expect(continuationHistory?.filter((message) => message.role === "custom")).toEqual([
           expect.objectContaining({
             customType: "openclaw.sessions_yield",
@@ -708,7 +768,7 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         });
         expect(registration(relayId)).toBeDefined();
         if (remote) {
-          expect(harness.requests.some(({ method }) => method === "fs/remove")).toBe(false);
+          expect(credentialRemovalsAfterDelivery(harness.requests)).toBe(0);
         }
         fixture.closeHost();
         fixture.closeAdmission();
@@ -738,7 +798,7 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         await harness.notify(childTerminal);
         await nativeHookRelayUnregisterQueue.flush();
         if (remote) {
-          expect(harness.requests.filter(({ method }) => method === "fs/remove")).toHaveLength(1);
+          expect(credentialRemovalsAfterDelivery(harness.requests)).toBe(1);
         }
         expect(registration(relayId)).toBeUndefined();
         await expect(invokeRelay(relayId, childTool(childThreadId, "allow-child"))).rejects.toThrow(

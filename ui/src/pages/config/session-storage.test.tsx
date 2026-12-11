@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
+import * as toast from "../../lib/toast.ts";
 import { mockDocumentVisibility } from "../../test-helpers/mock-cleanup.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { sessionStorageStatus } from "./session-storage.test-support.ts";
@@ -37,11 +38,13 @@ async function mount(initialInventory = inventory(7)) {
   const respond = async (method: string): Promise<unknown> =>
     method === "sessions.storage.status"
       ? initialInventory
-      : {
-          ...configSnapshot(config, "raw-one"),
-          configRevisionHash: "revision-one",
-          appliedConfigHash: "revision-one",
-        };
+      : method === "backup.status"
+        ? { targets: [], schedules: [], locations: [] }
+        : {
+            ...configSnapshot(config, "raw-one"),
+            configRevisionHash: "revision-one",
+            appliedConfigHash: "revision-one",
+          };
   const request = vi.fn(respond);
   const reply =
     (method: string, read: () => Promise<unknown>) =>
@@ -93,8 +96,9 @@ it("retains expanded agent inventory rows across refreshes and updates reordered
   expect(rows[0]?.textContent).toContain("11 uncompressed");
   expect(disclosure.open).toBe(true);
 });
-it("shows submission progress and clears a rejected run before retrying", async () => {
-  const { page, request, reply } = await mount();
+it("shows submission progress and checks status after losing the reply before another manual run", async () => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const { page, request, reply, respond } = await mount();
   const runControl = button(page, "Run now");
   const ageControl = page.querySelector<HTMLInputElement>('input[type="number"]')!;
   const failed = createDeferred<SessionsStorageStatusResult>();
@@ -103,16 +107,32 @@ it("shows submission progress and clears a rejected run before retrying", async 
   await waitForSolid(() => expect(button(page, "Running").disabled).toBe(true));
   expect(page.querySelector<HTMLInputElement>('input[type="number"]')!.disabled).toBe(true);
 
-  failed.reject(new Error("Maintenance unavailable"));
-  await waitText(page, "Maintenance unavailable", '[role="alert"]');
+  const status = createDeferred<SessionsStorageStatusResult>();
+  request.mockImplementation((method) =>
+    method === "sessions.storage.status" ? status.promise : respond(method),
+  );
+  failed.reject(new Error("No reply received"));
+  await waitForSolid(() => {
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "No reply received",
+      description: "Refresh to check the current maintenance state.",
+    });
+    expect(button(page, "Run now").disabled).toBe(true);
+  });
+  expect(page.querySelector('[role="alert"]')).toBeNull();
+  expect(request.mock.calls.filter(([method]) => method === "sessions.storage.run")).toHaveLength(
+    1,
+  );
+  status.resolve(inventory(7));
+  await waitForSolid(() => expect(runControl.disabled).toBe(false));
 
   const retry = createDeferred<SessionsStorageStatusResult>();
   request.mockImplementation(reply("sessions.storage.run", () => retry.promise));
   click(page, "Run now");
   await waitForSolid(() => expect(button(page, "Running").disabled).toBe(true));
-  expect(page.textContent).not.toContain("Maintenance unavailable");
   retry.resolve(inventory(7));
-  await waitText(page, "Maintenance batch completed. 0 transcripts archived.");
+  await waitText(page, "Maintenance batch completed. 0 chats archived.");
   expect(button(page, "Run now")).toBe(runControl);
   expect(page.querySelector('input[type="number"]')).toBe(ageControl);
   expect(runControl.disabled).toBe(false);
@@ -130,7 +150,7 @@ it("does not hold a replacement submission behind a retired request", async () =
   click(page, "Run now");
   await waitForSolid(() => expect(button(page, "Running").disabled).toBe(true));
   current.resolve(inventory(7));
-  await waitText(page, "Maintenance batch completed. 0 transcripts archived.");
+  await waitText(page, "Maintenance batch completed. 0 chats archived.");
 
   retired.resolve(inventory(700, { archivedTranscripts: 693 }));
   await retired.promise;
@@ -250,7 +270,7 @@ it.each(["visible", "hidden"] as const)(
     nextStatus.mockResolvedValue(inventory(5, { lastCompletedAt: 200, archivedTranscripts: 2 }));
     const reads = nextStatus.mock.calls.length;
     show("visible");
-    await waitText(page, "Maintenance batch completed. 2 transcripts archived.");
+    await waitText(page, "Maintenance batch completed. 2 chats archived.");
     expect(nextStatus).toHaveBeenCalledTimes(reads + 1);
     await expectIdle(request);
   },
@@ -267,7 +287,7 @@ it("follows run completion after reconnect", async () => {
     }),
   );
   publish(true, client);
-  await waitText(page, "Maintenance batch completed. 2 transcripts archived.");
+  await waitText(page, "Maintenance batch completed. 2 chats archived.");
   expect(page.textContent).toContain("3 compressed archives moved from the database to files.");
   await expectIdle(request);
 });
@@ -290,6 +310,7 @@ it("stops polling after a status failure and resumes only after an explicit refr
   );
   await vi.advanceTimersByTimeAsync(2_000);
   await waitText(page, "Archive publication failed");
+  expect(page.querySelector(".settings-status")?.textContent).toBe("Maintenance failed");
   expect(page.textContent).not.toContain("Maintenance batch completed");
   await expectIdle(request);
 });

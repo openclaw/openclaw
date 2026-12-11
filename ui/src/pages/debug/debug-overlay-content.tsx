@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { projectGatewayEventLog } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
@@ -31,6 +32,14 @@ import {
 type SectionRead = Promise<unknown> | null | undefined;
 
 const pollingSynchronizers = new WeakMap<HTMLElement, () => void>();
+
+/** Status and lanes read operator.read methods; a connection without the scope never sends them. */
+function sectionAllowed(id: string, snapshot: ApplicationGateway["snapshot"]): boolean {
+  if (id === "status") {
+    return canReadSystemInfo(snapshot);
+  }
+  return id !== "lanes" || hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+}
 
 function SectionFrame(props: {
   section: DebugOverlaySectionDescriptor;
@@ -122,7 +131,7 @@ function Content(
       if (
         requests.has(section.id) ||
         (section.id !== "status" && minimized) ||
-        (section.id === "status" && !canReadSystemInfo(source.snapshot))
+        !sectionAllowed(section.id, source.snapshot)
       ) {
         continue;
       }
@@ -171,14 +180,18 @@ function Content(
     if (initial || changed) {
       reset();
     }
+    for (const section of DEBUG_OVERLAY_SECTIONS) {
+      if (!sectionAllowed(section.id, snapshot)) {
+        requests.get(section.id)?.abort();
+        requests.delete(section.id);
+        updateSection(section.id, null);
+      }
+    }
     const statusAllowed = canReadSystemInfo(snapshot);
     if (!statusAllowed) {
-      requests.get("status")?.abort();
-      requests.delete("status");
       setHistory((draft) => {
         draft.length = 0;
       });
-      updateSection("status", null);
     }
     if (
       document.visibilityState === "hidden" ||

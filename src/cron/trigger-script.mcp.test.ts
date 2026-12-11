@@ -96,7 +96,8 @@ it.each([
   });
   const state = "state" in result ? (result.state as { pid: number }) : undefined;
   expect(() => process.kill(state?.pid ?? 0, 0)).toThrow();
-  expect(fixture.starts()).toBe(1);
+  // A cold catalog is listed by a short-lived server; the call starts the session's own.
+  expect(fixture.starts()).toBe(2);
   if (server === "sources") {
     await expect(
       fixture.evaluate({

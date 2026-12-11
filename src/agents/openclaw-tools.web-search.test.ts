@@ -29,7 +29,6 @@ const { resolveProviders } = vi.hoisted(() => ({
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: resolveProviders,
-  resolveRuntimeWebSearchProviders: resolveProviders,
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -171,12 +170,20 @@ it.each([
   },
 );
 
+it("constructs tools when excluded search providers cannot initialize", async () => {
+  resolveProviders.mockImplementation(() => {
+    throw new Error("Search provider failed to initialize");
+  });
+  await expectSearch(false, undefined, { config: { tools: { allow: ["automations"] } } });
+});
+
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",
   async (prepared) => {
     const agentDir = tempDirs.make("openclaw-search-source-");
     const reader: SessionEntryCohortReader = {
       database: { agentId: "main", path: agentDir, env: {} },
+      identity: { key: "file:1:1", canonicalPath: agentDir },
       sessionKey: "agent:main:test",
       logicalAgentId: "main",
       storePaths: [agentDir],
@@ -205,12 +212,7 @@ it.each([true, false])(
     using sourceProbe = vi
       .spyOn(authSource, "hasAnyAuthProfileStoreSourceAsync")
       .mockResolvedValue(false);
-    await expectSearch(
-      prepared,
-      prepared,
-      { config: {}, agentDir, authProfileStoreSource: false },
-      { reader },
-    );
+    await expectSearch(prepared, prepared, { config: {}, agentDir }, { reader });
     expect(
       authStore.ensureAuthProfileStoreWithoutExternalProfilesAsync,
     ).toHaveBeenCalledExactlyOnceWith(agentDir, { allowKeychainPrompt: false });

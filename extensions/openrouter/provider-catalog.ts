@@ -108,7 +108,7 @@ export function buildOpenrouterProvider(): ModelProviderConfig {
       {
         id: OPENROUTER_DEFAULT_MODEL_ID,
         name: "OpenRouter Auto",
-        reasoning: false,
+        reasoning: true,
         input: ["text", "image"],
         cost: OPENROUTER_DEFAULT_COST,
         contextWindow: OPENROUTER_DEFAULT_CONTEXT_WINDOW,
@@ -246,19 +246,13 @@ export async function buildOpenrouterLiveProvider(params: {
     ],
     buildRequestHeaders: ({ apiKey, discoveryApiKey }) =>
       resolveRequest(discoveryApiKey ?? apiKey).headers,
-    projectRows: (rows, fallbackProvider) => {
-      const liveModels = rows.flatMap((row) => {
-        const model = buildOpenRouterLiveModel(row);
-        return model ? [model] : [];
-      });
-      if (liveModels.length === 0) {
-        return [];
-      }
-      return [
-        ...new Map(
-          [...fallbackProvider.models, ...liveModels].map((model) => [model.id, model]),
-        ).values(),
-      ].toSorted((a, b) => a.id.localeCompare(b.id));
-    },
+    // A successful live list is the catalog; static rows are only the fallback.
+    projectRows: (rows) =>
+      rows
+        .flatMap((row) => {
+          const model = buildOpenRouterLiveModel(row);
+          return model ? [model] : [];
+        })
+        .toSorted((a, b) => a.id.localeCompare(b.id)),
   });
 }

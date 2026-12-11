@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { createMemo, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { SessionsListResult } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -36,10 +36,45 @@ function routeData(sessions: SessionsListResult["sessions"], basePath = ""): Das
     error: null,
     basePath,
     fallbackAgentId: "main",
+    agents: [{ id: "main", name: "Molty" }],
     mainKey: "main",
     globalScope: false,
   };
 }
+
+it.each([
+  ["grid", "none", []],
+  ["list", "author", ["Author 0", "Author 1", "Author 2"]],
+] as const)("bounds the initial %s/%s gallery by cards", (view, group, headings) => {
+  const rows = Array.from({ length: 200 }, (_, index) => ({
+    ...dashboard,
+    key: `agent:main:dashboard:volume-${index}`,
+    displayName: `Volume ${index}`,
+    updatedAt: 200 - index,
+    createdActor: {
+      type: "human" as const,
+      id: `author-${Math.min(2, Math.floor(index / 5))}`,
+      label: `Author ${Math.min(2, Math.floor(index / 5))}`,
+    },
+  }));
+  const { container } = mountSolid(() => (
+    <DashboardsView
+      data={routeData(rows)}
+      filters={{ ...filters, view, group }}
+      handlers={handlers}
+    />
+  ));
+
+  // Inspect the first render, before browser geometry admits virtual tracks.
+  const cards = container.querySelectorAll("[data-dashboard-session]");
+  expect(cards).toHaveLength(12);
+  expect(cards[11]?.getAttribute("data-dashboard-session")).toBe("agent:main:dashboard:volume-11");
+  expect(
+    [...container.querySelectorAll(".dashboards-group__heading > span")].map((heading) =>
+      heading.textContent?.trim(),
+    ),
+  ).toEqual(headings);
+});
 
 it.each([
   ["gallery", "[data-dashboard-session]", "Release health"],
@@ -47,13 +82,9 @@ it.each([
   ["error", '[role="alert"]', "Dashboard service unavailable"],
 ])("resolves the accessible dashboard skeleton to %s", async (outcome, selector, message) => {
   const [value, setValue] = createSignal<DashboardsRouteData>();
-  const pending = Promise.withResolvers<void>();
-  const { container } = mountSolid(() => {
-    const ready = createMemo(() => pending.promise);
-    return (
-      <DashboardsView data={value()} readReady={ready} filters={filters} handlers={handlers} />
-    );
-  });
+  const { container } = mountSolid(() => (
+    <DashboardsView data={value()} filters={filters} handlers={handlers} />
+  ));
 
   const busy = container.querySelector('[aria-busy="true"]');
   expect(busy).not.toBeNull();
@@ -76,11 +107,6 @@ it.each([
     data.error = "Dashboard service unavailable";
   }
   setValue(data);
-  if (outcome === "error") {
-    pending.reject(new Error(data.error!));
-  } else {
-    pending.resolve();
-  }
 
   await waitForSolid(() => {
     expect(busy?.isConnected).toBe(false);
@@ -88,7 +114,7 @@ it.each([
   });
   if (outcome === "empty") {
     expect(container.querySelector(selector)?.textContent).toContain(
-      "Dashboards created in your sessions appear here.",
+      "Ask your agent to make a dashboard in any conversation.",
     );
   }
   if (outcome === "error") {
@@ -104,7 +130,6 @@ it.each([
   const { container } = mountSolid(() => (
     <DashboardsView
       data={routeData([dashboard])}
-      readReady={() => undefined}
       filters={{ ...filters, sort: selected.sort, ownerIds: [...selected.ownerIds] }}
       handlers={handlers}
     />
@@ -114,12 +139,19 @@ it.each([
   expect(trigger?.classList.contains("active")).toBe(active);
 });
 
+it("names an agent-authored dashboard by its agent", () => {
+  const { container } = mountSolid(() => (
+    <DashboardsView data={routeData([dashboard])} filters={filters} handlers={handlers} />
+  ));
+
+  expect(container.querySelector(".dashboard-card__author-name")?.textContent).toBe("Molty");
+});
+
 it.each(["", "/openclaw"])("navigates dashboard links with base path %s", (basePath) => {
   const onNavigate = vi.fn();
   const { container } = mountSolid(() => (
     <DashboardsView
       data={routeData([dashboard], basePath)}
-      readReady={() => undefined}
       filters={filters}
       handlers={{ ...handlers, onNavigate }}
     />

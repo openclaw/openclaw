@@ -170,11 +170,11 @@ function collectTouchedTextModelRefs(params: {
     defaultPrimaryTouched &&
     (!previousRefs ||
       previousDefaultAgentId === undefined ||
-      resolveDefaultModelForAgent({ cfg: params.config }).provider !==
+      resolveDefaultModelForAgent({ cfg: params.config })?.provider !==
         resolveDefaultModelForAgent({
           cfg: params.previousConfig!,
           agentId: previousDefaultAgentId,
-        }).provider);
+        })?.provider);
   const touchedRefs = refs.filter((ref) => {
     if (ref.fallback && defaultPrimaryProviderChanged) {
       const previousRef = previousRefsByIdentity?.get(modelRefComparisonKey(ref));
@@ -248,11 +248,9 @@ function resolveFallbackRef(
   manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
   agentId?: string,
 ) {
-  const defaultProvider = resolveDefaultModelForAgent({
-    cfg: config,
-    agentId,
-    manifestPlugins,
-  }).provider;
+  const defaultProvider =
+    resolveDefaultModelForAgent({ cfg: config, agentId, manifestPlugins })?.provider ??
+    DEFAULT_PROVIDER;
   return resolveModelRefFromString({
     cfg: config,
     agentId,
@@ -293,11 +291,10 @@ function resolveCanonicalModelRef(
     cfg: validationConfig,
     agentId,
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: "",
     allowPluginNormalization: true,
     manifestPlugins,
   });
-  return resolved.model ? resolved : undefined;
+  return resolved?.model ? resolved : undefined;
 }
 
 function scopedModelRefComparisonKey(config: OpenClawConfig, ref: TouchedModelRef): string {
@@ -359,7 +356,10 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return `Unknown model: ${ref.value}`;
     }
     // CLI backends validate their own ids and do not require a roster-owned catalog.
-    if (modelSelection.isCliProvider(resolvedRef.provider, config)) {
+    if (
+      modelSelection.isCliProvider(resolvedRef.provider, config) ||
+      modelSelection.isAgentHarnessProvider(resolvedRef.provider, config)
+    ) {
       return undefined;
     }
     const targetAgentId =

@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isPathInside } from "@openclaw/fs-safe/path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Logger as TsLogger } from "tslog";
@@ -17,6 +17,7 @@ import {
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { expandHomePrefix } from "../infra/home-dir.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -26,11 +27,11 @@ import { type LogLevel, isLogLevelEnabled, levelToMinLevel, normalizeLogLevel } 
 import {
   isLegacyRollingLogFilePath,
   resolveRollingLogFilePathForDate,
-  resolveDefaultRollingLogFile,
+  resolveDefaultRollingLogFileName,
 } from "./log-file-path.js";
 import { canUseNodeFs, formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
 import { serializeFileLogRecord, type FileLogMessagePart } from "./logger-file-message.js";
-import { ensureLogDirectorySync, fileLogTransport } from "./logger-file-transport.js";
+import { fileLogTransport } from "./logger-file-transport.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
 import { APPLIED_LOGGING_CONFIG_UNOWNED, loggingState } from "./state.js";
 import { formatTimestamp } from "./timestamps.js";
@@ -40,7 +41,6 @@ export type { LoggerSettings } from "./types.js";
 const DEFAULT_LOG_DIR = DEFAULT_POSIX_TMP_ROOT;
 const DEFAULT_LOG_FILE = `${DEFAULT_LOG_DIR}/openclaw.log`; // legacy single-file path
 
-const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000; // 24h
 const DEFAULT_MAX_LOG_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
 let cachedHostname: string | null = null;
 
@@ -51,8 +51,14 @@ type ResolvedSettings = {
   file: string;
   maxFileBytes: number;
 };
-type ResolvedRuntimeSettings = ResolvedSettings & { rolling: boolean };
-export type LoggerResolvedSettings = ResolvedSettings;
+type ResolvedRuntimeSettings = ResolvedSettings & {
+  rolling: boolean;
+  fileRetired?: boolean;
+  defaultRoot?: boolean;
+  target?: ReturnType<typeof fileLogTransport.prepareTarget>;
+};
+/** `file` is absent when the default log directory cannot be resolved. */
+export type LoggerResolvedSettings = Omit<ResolvedSettings, "file"> & { file?: string };
 type TsLogRecord = Record<string, unknown>;
 
 const MAX_DIAGNOSTIC_LOG_BINDINGS_JSON_CHARS = 8 * 1024;
@@ -66,6 +72,7 @@ function invalidateLoggerSettings(): void {
 
 /** Publishes authoritative config-derived logging state for the active runtime. */
 export function applyLoggingConfig(config: OpenClawConfig["logging"] | undefined): void {
+  initializeLoggerSourceMapPolicy();
   loggingState.appliedConfig = config;
   invalidateLoggingConfigCache();
   invalidateLoggerSettings();
@@ -407,7 +414,7 @@ function resolveDefaultActiveLogFile(): string {
       `${LOG_PREFIX}-vitest-${process.pid}-${formatLocalDate(new Date())}${LOG_SUFFIX}`,
     );
   }
-  return resolveDefaultRollingLogFile();
+  return resolveDefaultRollingLogFileName();
 }
 
 function resolveSettings(): ResolvedRuntimeSettings {
@@ -426,9 +433,10 @@ function resolveSettings(): ResolvedRuntimeSettings {
   if (canUseSilentVitestFileLogFastPath(envLevel)) {
     return {
       level: "silent",
-      file: resolveDefaultRollingLogFile(),
+      file: resolveDefaultRollingLogFileName(),
       maxFileBytes: DEFAULT_MAX_LOG_FILE_BYTES,
       rolling: true,
+      defaultRoot: true,
     };
   }
 
@@ -441,12 +449,26 @@ function resolveSettings(): ResolvedRuntimeSettings {
   const rolling = cfg?.file ? isLegacyRollingLogFilePath(cfg.file) : true;
   const file = resolveActiveLogFileWithMode(cfg?.file ?? resolveDefaultActiveLogFile(), rolling);
   const maxFileBytes = resolveMaxLogFileBytes(cfg?.maxFileBytes);
-  return { level, file, maxFileBytes, rolling };
+  const defaultRoot =
+    !cfg?.file && !(process.env.VITEST === "true" && process.env.OPENCLAW_TEST_FILE_LOG === "1");
+  return { level, file, maxFileBytes, rolling, defaultRoot };
 }
 
-export function getResolvedLoggerFileTarget(): { file: string; rolling: boolean } {
-  const { file, rolling } = resolveSettings();
-  return { file, rolling };
+function getRuntimeFileTarget(settings: ResolvedRuntimeSettings) {
+  const file = resolveActiveLogFileWithMode(settings.file, settings.rolling);
+  if (settings.target?.file !== file) {
+    settings.target = fileLogTransport.prepareTarget(
+      file,
+      settings.rolling,
+      settings.target?.defaultRoot ?? settings.defaultRoot,
+    );
+  }
+  return settings.target;
+}
+
+export async function getResolvedLoggerFileTarget(): Promise<{ file: string; rolling: boolean }> {
+  const target = getRuntimeFileTarget(getRuntimeSettings());
+  return { file: await fileLogTransport.resolveTarget(target), rolling: target.rolling };
 }
 
 function getRuntimeSettings(): ResolvedRuntimeSettings {
@@ -458,6 +480,10 @@ function getRuntimeSettings(): ResolvedRuntimeSettings {
 
 export function isFileLogLevelEnabled(level: LogLevel): boolean {
   return isLogLevelEnabled(level, getRuntimeSettings().level);
+}
+
+export function getFileLogLevel(): LogLevel {
+  return getRuntimeSettings().level;
 }
 
 type SubLoggerSettings = NonNullable<Parameters<TsLogger<LogObj>["getSubLogger"]>[0]>;
@@ -493,7 +519,15 @@ class RuntimeLogger extends TsLogger<LogObj> {
   }
 }
 
+function initializeLoggerSourceMapPolicy(): void {
+  // Publish the default with logging config before runtime workers capture the environment.
+  if (typeof process !== "undefined" && process.env) {
+    process.env.TSLOG_SOURCE_MAPS ??= "off";
+  }
+}
+
 function buildLogger(): TsLogger<LogObj> {
+  initializeLoggerSourceMapPolicy();
   const logger = new RuntimeLogger({
     name: "openclaw",
     mask: { keys: [] },
@@ -502,28 +536,16 @@ function buildLogger(): TsLogger<LogObj> {
     type: "hidden", // no ansi formatting
   });
   inheritLogLevel(logger, () => levelToMinLevel(getRuntimeSettings().level));
-  let activeFile: string | undefined;
   logger.attachTransport({
     // OpenClaw owns JSON serialization; tslog's formatted line is unused.
     format: () => "",
     write: (logObj: LogObj) => {
       try {
         const settings = getRuntimeSettings();
-        if (settings.level === "silent") {
+        if (settings.level === "silent" || settings.fileRetired) {
           return;
         }
-        const nextActiveFile = resolveActiveLogFileWithMode(settings.file, settings.rolling);
-        if (nextActiveFile !== activeFile) {
-          activeFile = nextActiveFile;
-          try {
-            ensureLogDirectorySync(path.dirname(activeFile));
-            if (settings.rolling) {
-              pruneOldRollingLogs(path.dirname(activeFile));
-            }
-          } catch {
-            // Still enqueue: the failed append reports this record through the transport warning.
-          }
-        }
+        const targetPreparation = getRuntimeFileTarget(settings);
         const time = formatTimestamp(logObj.date ?? new Date(), { style: "long" });
         const { fields, messageParts } = prepareFileLogRecord(logObj as TsLogRecord);
         const line = serializeFileLogRecord(
@@ -536,7 +558,8 @@ function buildLogger(): TsLogger<LogObj> {
           messageParts,
         );
         fileLogTransport.enqueue({
-          file: activeFile,
+          file: targetPreparation.file,
+          targetPreparation,
           hostname: fields.hostname,
           maxFileBytes: settings.maxFileBytes,
           payload: `${line}\n`,
@@ -615,14 +638,41 @@ export type PinoLikeLogger = {
   fatal: (...args: unknown[]) => void;
 };
 
-export function getResolvedLoggerSettings(): LoggerResolvedSettings {
-  const { rolling: _rolling, ...settings } = resolveSettings();
-  return settings;
+/**
+ * `file` is absent when the default log directory cannot be resolved. The file
+ * transport then drops records with a warning that names the cause; readers
+ * report the path as unavailable instead of failing.
+ */
+export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSettings> {
+  const settings = getRuntimeSettings();
+  const target = getRuntimeFileTarget(settings);
+  return {
+    level: settings.level,
+    file: await fileLogTransport.resolveTarget(target).catch(() => undefined),
+    maxFileBytes: settings.maxFileBytes,
+  };
 }
 
 /** Flushes queued file logs before a graceful owner exits the process. */
 export async function flushLogger(): Promise<void> {
   await fileLogTransport.flush();
+}
+
+/** A one-shot cleanup must not log back into state it is about to remove. */
+export async function retireFileLogForStateRemoval(
+  requestedStateDir: string,
+  stateDir: string,
+): Promise<void> {
+  const settings = getRuntimeSettings();
+  if (
+    settings.defaultRoot ||
+    isPathInside(requestedStateDir, settings.file) ||
+    isPathInside(stateDir, settings.file) ||
+    isPathInside(stateDir, resolveIdentityPathViaExistingAncestorSync(path.dirname(settings.file)))
+  ) {
+    settings.fileRetired = true;
+  }
+  await flushLogger();
 }
 
 // Test helpers
@@ -642,30 +692,4 @@ export function resetLogger() {
 function resolveActiveLogFileWithMode(file: string, rolling: boolean): string {
   const expandedFile = expandHomePrefix(file);
   return rolling ? resolveRollingLogFilePathForDate(expandedFile, new Date()) : expandedFile;
-}
-
-function pruneOldRollingLogs(dir: string): void {
-  try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    const cutoff = Date.now() - MAX_LOG_AGE_MS;
-    for (const entry of entries) {
-      if (!entry.isFile()) {
-        continue;
-      }
-      if (!entry.name.startsWith(`${LOG_PREFIX}-`) || !entry.name.endsWith(LOG_SUFFIX)) {
-        continue;
-      }
-      const fullPath = path.join(dir, entry.name);
-      try {
-        const stat = fs.statSync(fullPath);
-        if (stat.mtimeMs < cutoff) {
-          fs.rmSync(fullPath, { force: true });
-        }
-      } catch {
-        // ignore errors during pruning
-      }
-    }
-  } catch {
-    // ignore missing dir or read errors
-  }
 }

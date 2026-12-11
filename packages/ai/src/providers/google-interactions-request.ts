@@ -28,6 +28,7 @@ let packageVersionMemo: string | undefined;
 export function resolveGoogleApiClientHeaders(params: {
   baseUrl: string;
   model: Model;
+  perUserQuota?: boolean;
 }): ModelRequestHeaders {
   const hostHeaders = getAiTransportHost().resolveProviderRequestHeaders({
     provider: "google",
@@ -35,14 +36,12 @@ export function resolveGoogleApiClientHeaders(params: {
     baseUrl: params.baseUrl,
     model: params.model,
   });
-  if (hostHeaders?.["x-goog-api-client"]) {
-    return hostHeaders;
-  }
+  const version = (packageVersionMemo ||=
+    (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) || packageManifest.version);
   return {
     ...hostHeaders,
-    "x-goog-api-client": `openclaw/${(packageVersionMemo ||=
-      (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) ||
-      packageManifest.version)}`,
+    "x-goog-api-client": hostHeaders?.["x-goog-api-client"] ?? `openclaw/${version}`,
+    ...(params.perUserQuota ? { "User-Agent": `openclaw/${version}` } : {}),
   };
 }
 
@@ -92,6 +91,7 @@ export type GoogleInteractionsRequestBody = {
     temperature?: number;
     top_p?: number;
     top_k?: number;
+    seed?: number;
     max_output_tokens?: number;
     stop_sequences?: string[];
     thinking_level?: string;
@@ -150,7 +150,7 @@ function convertMessages<T extends GoogleApiType>(
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
-            : { type: "text", text: sanitizeSurrogates(item.text) },
+            : { type: "text", text: sanitizeSurrogates(item.text) || " " },
         ),
         is_error: message.isError,
       });
@@ -247,6 +247,7 @@ export function normalizeGoogleInteractionsToolChoice(
 
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
+    perUserQuota?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -262,6 +263,9 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
   }
   if (options.topP !== undefined) {
     generationConfig.top_p = options.topP;
+  }
+  if (options.seed !== undefined) {
+    generationConfig.seed = options.seed;
   }
   if (options.maxTokens !== undefined) {
     generationConfig.max_output_tokens = options.maxTokens;
