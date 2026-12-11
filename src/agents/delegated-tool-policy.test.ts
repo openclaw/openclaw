@@ -132,13 +132,16 @@ it("admits a source-bound reply from a captured requester while keeping explicit
 
 it("keeps legacy completion allowlists under the original deny-only grant", () => {
   const cfg = config();
-  const helper = "agent:worker:subagent:legacy";
-  const rows = descendantStore(helper, entry().delegatedToolPolicy, {
+  const legacyHelper = "agent:worker:subagent:legacy";
+  const rows = descendantStore(legacyHelper, entry().delegatedToolPolicy, {
     spawnDepth: 2,
     inheritedToolAllow: ["read", "sessions_spawn"],
   });
   const target = { ...rows[child]!, inheritedToolAllow: ["sessions_spawn"] };
-  const resumed = completionProfile(cfg, helper, child, "child-id", { ...rows, [child]: target });
+  const resumed = completionProfile(cfg, legacyHelper, child, "child-id", {
+    ...rows,
+    [child]: target,
+  });
   expect(resumed.policy.inheritedToolPolicy?.allow).toEqual(["read", "sessions_spawn"]);
 });
 
