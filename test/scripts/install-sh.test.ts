@@ -2102,6 +2102,30 @@ EOF
     expect(result.stderr).toBe("");
   });
 
+  it("terminates the direct probe when its deadline expires", () => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      mkfifo deadline
+      sleep() {
+        if [[ "$1" == "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS" ]]; then
+          read -r _ < deadline
+        else
+          command sleep "$@"
+        fi
+      }
+      rc=0
+      bounded_probe_output "direct probe" /bin/sh -c 'echo $$ > pid; echo ready > deadline; exec sleep 60' || rc=$?
+      pid=$(cat pid)
+      if kill -0 "$pid" 2>/dev/null; then kill "$pid"; echo "probe survived its deadline"; exit 1; fi
+      test "$rc" = 124
+    `,
+      { OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: "9" },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
   it.each([
     {
       name: "npm prefix -g",

@@ -183,6 +183,23 @@ export function createAcpAgentHarness(params: {
           : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
     };
   };
+  const inspectModels = async <T>(
+    options: ReturnType<typeof modelInspectionOptions>,
+    run: (options: ReturnType<typeof modelInspectionOptions>) => Promise<T>,
+  ): Promise<T> => {
+    if (!contained) {
+      return await run(options);
+    }
+    const { withAgyThrowawayGeminiDir } = await import("./agy-contained.js");
+    return await withAgyThrowawayGeminiDir(
+      {
+        command: options.agentCommand,
+        agentProcessEnvAllow: options.agentProcessEnvAllow,
+        agentProcessEnvBlock: options.agentProcessEnvBlock,
+      },
+      async (agentCommand) => await run({ ...options, agentCommand }),
+    );
+  };
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
   const findOwnedSessions = async (
@@ -321,10 +338,12 @@ export function createAcpAgentHarness(params: {
       }
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
-        const entries = await inspectNativeModelCatalog(
-          params.agent,
+        const entries = await inspectModels(
           modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
-          (value) => params.api.runtime.agent.normalizeThinkingLevel(value),
+          async (options) =>
+            await inspectNativeModelCatalog(params.agent, options, (value) =>
+              params.api.runtime.agent.normalizeThinkingLevel(value),
+            ),
         );
         generation.signal.throwIfAborted();
         // A settings change takes effect on the next catalog request.
@@ -361,7 +380,10 @@ export function createAcpAgentHarness(params: {
       const signedIn = async () => {
         try {
           const { inspectAgentModels } = await import("acpx/runtime");
-          await inspectAgentModels(modelInspectionOptions(cli.argv, signal));
+          await inspectModels(
+            modelInspectionOptions(cli.argv, signal),
+            async (options) => await inspectAgentModels(options),
+          );
           return true;
         } catch (error) {
           signal.throwIfAborted();
@@ -427,6 +449,7 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
+        logger: params.api.logger,
       });
     },
     async compact(input: AgentHarnessCompactParams<2>) {

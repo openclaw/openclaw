@@ -2,11 +2,8 @@ import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
-import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
-import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -15,13 +12,11 @@ import {
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
-import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
-import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
@@ -41,10 +36,10 @@ import type {
 import { buildRunEntrySelection } from "./agent-runner-run-params.js";
 import {
   buildModelResolveContext,
+  buildRunEntryThinking,
   mintReplyMessageActionTurnCapability,
   resolveModelFallbackOptions,
   resolveRunFastModeForFallbackCandidate,
-  resolveRunThinkingForFallbackCandidate,
 } from "./agent-runner-utils.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
@@ -59,7 +54,6 @@ import {
 /** Runs the provider/model fallback candidates while preserving cross-candidate delivery state. */
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
-  let previousModelProfile = turn.followupRun.run.preparedModelProfile;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
     | undefined;
@@ -125,7 +119,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const sessionThinkLevel = speedEntry?.thinkingLevel;
+  const queuedRun = turn.followupRun.run;
+  const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
@@ -151,6 +146,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         pinnedHarnessId: resolveSessionPinnedHarnessId(
           params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
         ),
+      },
+      thinking: {
+        ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),
+        runtimeSessionEntry,
       },
       identity: {
         runId: params.runId,
@@ -240,15 +239,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         if (candidateSourceReplyDeliveryMode && applySourceReplyDeliveryModeBeforeInvocation) {
           sourceReplyDeliveryRuntime.applyMode(candidateRun, candidateSourceReplyDeliveryMode);
         }
-        const candidateAgentRuntime = resolveCandidateAgentRuntime({
-          cfg: params.runtimeConfig,
-          provider,
-          modelId: model,
-          agentId: turn.followupRun.run.agentId,
-          sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-          agentRuntime: runOptions.agentHarnessRuntimeOverride,
-        });
+        const { plan } = runOptions;
+        const candidateAgentRuntime = plan.runtime;
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,
@@ -267,36 +259,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               runOptions.route.kind === "cli" ? runOptions.route.backend : provider,
           });
         }
-        const thinkingModel = findModelInCatalog(
-          turn.followupRun.run.thinkingCatalog ?? [],
-          provider,
-          model,
-        );
-        const preparedModelProfile = prepareCandidateModelProfile({
-          provider,
-          modelId: model,
-          wireModelId: thinkingModel?.id,
-          modelParams: thinkingModel?.params,
-          runtime: candidateAgentRuntime,
-          policy: resolveProviderModelProfilePolicy({ provider }),
-          previous: previousModelProfile,
-        });
-        previousModelProfile = preparedModelProfile;
-        const queuedRun = turn.followupRun.run;
-        const candidateThinking = resolveRunThinkingForFallbackCandidate({
-          cfg: params.runtimeConfig,
-          provider,
-          modelId: model,
-          catalog: queuedRun.thinkingCatalog,
-          agentId: queuedRun.agentId,
-          agentRuntime: candidateAgentRuntime,
-          run: queuedRun,
-          sessionThinkLevel,
-          preparedModelProfile,
-          sessionKey: queuedRun.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-        });
-        const candidateThinkLevel = candidateThinking.level;
+        const candidateThinkLevel = plan.thinkLevel;
         const candidateFastMode = resolveRunFastModeForFallbackCandidate({
           run: candidateRun,
           config: params.runtimeConfig,
@@ -371,7 +334,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             turn,
             messageActionTurnCapability,
             candidateRun,
-            preparedModelProfile,
+            preparedModelProfile: plan.preparedModelProfile,
             provider,
             model,
             candidateThinkLevel,
@@ -444,7 +407,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             const candidate = await runEmbeddedFallbackCandidate({
               ...common,
               candidateAgentRuntime,
-              candidateThinkingExplicit: candidateThinking.thinkingExplicit,
+              candidateThinkingExplicit: plan.thinkingExplicit,
               getLifecycleGeneration: () => params.state.lifecycleGeneration,
               onLifecycleGeneration: (generation) => {
                 params.state.lifecycleGeneration = generation;
@@ -470,22 +433,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             candidateFastMode.fastMode !== undefined
           ) {
             result.meta.agentMeta.requestedFastMode = candidateFastMode.fastMode;
-          }
-          const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;
-          const thinkingClamp = formatThinkingLevelClampNotice({
-            requested: candidateThinking.requestedLevel,
-            effective: thinking,
-            provider: result.meta.agentMeta?.provider ?? provider,
-            model: result.meta.agentMeta?.model ?? model,
-          });
-          if (thinkingClamp) {
-            result = {
-              ...result,
-              meta: {
-                ...result.meta,
-                requestShaping: { ...result.meta.requestShaping, thinking, thinkingClamp },
-              },
-            };
           }
           params.state.bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
             result.meta?.systemPromptReport,
