@@ -28,6 +28,7 @@ import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-act
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
@@ -72,6 +73,10 @@ import {
   normalizeMessageToolIdempotencyKeyPart,
 } from "./message-tool-idempotency.js";
 import {
+  NO_REPLY_SEND_SUPPRESSION_REASON,
+  isNoReplyOnlyTextSendPayload,
+} from "./message-tool-no-reply-guard.js";
+import {
   prepareMessageActionAccount,
   projectScheduledMessageActionPartialResult,
   shouldRevalidateCompletedMessageAction,
@@ -96,6 +101,8 @@ import {
   resolvePollVoteEchoRoute,
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
+
+const log = createSubsystemLogger("agents/tools/message-tool");
 
 export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
   const steps = createMessageToolSteps(options, readMessageToolSessionEntry(options));
@@ -364,6 +371,18 @@ function* createMessageToolSteps(
             suppressedVisiblePayloadReason === "inbound_metadata_echo"
               ? "Suppressed outbound message text because it matched inbound runtime metadata."
               : "Suppressed outbound message text because it matched internal runtime context.",
+        });
+      }
+      if (action === "send" && isNoReplyOnlyTextSendPayload(params)) {
+        // NO_REPLY is a private final-answer token; a send whose payload is
+        // exactly that token would leak it to the channel as a visible message.
+        log.warn("refused send of the NO_REPLY control token");
+        decisions.recordNoReplyControlTokenSuppressed();
+        return jsonResult({
+          status: "suppressed",
+          reason: NO_REPLY_SEND_SUPPRESSION_REASON,
+          message:
+            "Refused to send NO_REPLY: it is a private silent-reply control token, not channel content. End the turn with NO_REPLY as the entire final answer instead of sending it.",
         });
       }
       if (explicitTargetGuard) {
