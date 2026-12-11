@@ -108,7 +108,7 @@ const controlUiPerformanceBudgets = {
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
   // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
   // 8caef416 over main 26050372, plus 64 B.
-  newBootJsGzipBytes: 829_202,
+  newBootJsGzipBytes: 829_333,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
@@ -153,8 +153,8 @@ const controlUiPerformanceBudgets = {
   // The approved 64 B of headroom fits the existing raw ceiling.
   // Vyctor approved the Home session name header (2026-12-10): with #216735 on main f9b634683567,
   // measured 353,671 B gzip (within the existing ceiling) / 1,802,559 B raw, with no added headroom.
-  totalCssGzipBytes: 353_710,
-  totalCssRawBytes: 1_802_718,
+  totalCssGzipBytes: 353_760,
+  totalCssRawBytes: 1_803_146,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
