@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
@@ -133,7 +133,7 @@ it.each([
   const entry = `*December 2, 2026*\n${observation}`;
   const other = "Amber labels were readable.";
   writeFileSync(diaryPath, `*December 1, 2026*\n${observation}\n---\n${entry}\n${other}`);
-  const { sha256 } = (await progress({ operation: "check" })).files[0];
+  let { sha256 } = (await progress({ operation: "check" })).files[0];
   const save = { operation: "record_observation", about: "west sensor", observation };
   const submitted = caseName === "absent" ? observation.replace("’", "'") : observation;
   const attempt =
@@ -146,6 +146,10 @@ it.each([
   );
   expect(failure).toMatch(reason);
   const retryOf = /retryOf "([^"]+)"/.exec(failure)?.[1];
+  if (caseName === "repeated") {
+    appendFileSync(diaryPath, "\n---\n*December 3, 2026*\nThe loading bay was clear.");
+    ({ sha256 } = (await progress({ operation: "check" })).files[0]);
+  }
   await expect(
     progress({
       operation: "no_grounded_observations",
@@ -238,6 +242,38 @@ it("completes a legacy fact and preference citation after the preference was wit
   expect(ids).toHaveLength(2);
   expect(ids).toContain(fact.id);
   expect(ids).not.toContain(preference.id);
+});
+
+it("preserves a withdrawn whole-diary citation after an append and keeps a later dated finding separate", async () => {
+  const fixture = await registered();
+  const { attach, write, ui } = fixture;
+  const observation = "The west gate stuck during rehearsal.";
+  const original = `*December 1, 2026*\n${observation}`;
+  const claim = await write("knowledge_create_claim", {
+    expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
+    title: observation,
+    body: observation,
+    claim_kind: "fact",
+    assertion_origin: "user_belief",
+    attribution: "Dream diary",
+    evidence: [await attach(original, "Dream diary", "DREAMS.md")],
+  });
+  await write("knowledge_withdraw", { ...fence(claim), reason: "Retire the observation." });
+  const { progress, diaryPath, tool } = selectDiary(fixture);
+  const later = "The loading bay was clear.";
+  writeFileSync(diaryPath, `${original}\n---\n*December 2, 2026*\n${later}`);
+  const save = { operation: "record_observation", about: "west gate", observation };
+  expect(await progress(save)).toMatchObject({ saved: 0, alreadyKnown: 1 });
+  expect(
+    (await tool("knowledge_grep", { query: observation, mode: "phrase", kind: "claim" })).hits,
+  ).toHaveLength(0);
+  const extended = observation + " This time the backup opened.";
+  appendFileSync(diaryPath, `\n---\n*December 3, 2026*\n${extended}`);
+  const { sha256 } = (await progress({ operation: "check" })).files[0];
+  expect(await progress({ ...save, observation: extended, sha256 })).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
 });
 
 it("lists a selected diary while an unrelated note publication awaits recovery", async () => {

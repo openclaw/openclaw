@@ -660,7 +660,6 @@ export class StorageIngestion extends StorageLifecycle {
             withdrawn,
             {
               item: input.items[0]!,
-              excerpt: input.excerpt,
               source: diaryEntry,
               attribution: input.attribution,
             },

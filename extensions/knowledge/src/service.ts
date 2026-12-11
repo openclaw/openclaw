@@ -574,20 +574,18 @@ export function createKnowledgeService(
                 if (!checkpointHash) {
                   return { completed: [], ...counts };
                 }
-                if (
-                  !verified &&
-                  partial &&
-                  (!partial.sha256 || partial.sha256 === checkpointHash)
-                ) {
+                if (!verified && partial) {
                   const retry = diaryRetryNotice(pending);
                   if (retry) {
                     throw new Error(retry);
                   }
-                  return {
-                    completed: [],
-                    nextAction:
-                      "DREAMS.md already has a saved observation for this hash. Complete it with its final record_observation call.",
-                  };
+                  if (!partial.sha256 || partial.sha256 === checkpointHash) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        "DREAMS.md already has a saved observation for this hash. Complete it with its final record_observation call.",
+                    };
+                  }
                 }
                 await progress.register(sourceKey, checkpointHash);
                 return {

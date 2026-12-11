@@ -131,66 +131,98 @@ export class DiaryQuoteMismatch extends Error {
 
 type DiaryChunks = AsyncIterable<Buffer> | readonly Buffer[];
 
-async function* diaryLineBytes(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
-  let tail: Buffer = Buffer.alloc(0);
-  for await (const chunk of chunks) {
-    hash.update(chunk);
-    const bytes = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+export class DiaryLines {
+  private tail: Buffer = Buffer.alloc(0);
+  private anchor = "";
+  private entry = 0;
+  private number = 1;
+  private lineStart = true;
+  private first = true;
+  private afterDivider = false;
+
+  *read(chunk?: Uint8Array) {
+    const input = chunk && Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    const bytes = input
+      ? this.tail.length
+        ? Buffer.concat([this.tail, input])
+        : input
+      : this.tail;
     let from = 0;
     while (from < bytes.length) {
       const newline = bytes.indexOf(10, from);
-      if (newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) {
+      if (chunk && newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) {
         break;
       }
       const end = newline < 0 ? bytes.length : newline + 1;
-      yield bytes.subarray(from, end);
+      const part = bytes.subarray(from, end);
+      const line =
+        this.lineStart && part.length <= REMEMBER_EXCERPT_MAX_BYTES
+          ? part.toString("utf8")
+          : undefined;
+      const marker =
+        line === undefined
+          ? undefined
+          : diaryMarker(this.first ? line.replace(/^\uFEFF/u, "") : line, this.anchor);
+      if (marker !== undefined) {
+        if (!(this.afterDivider && marker)) {
+          this.entry++;
+        }
+        this.anchor = marker;
+        this.afterDivider = marker === "";
+      } else if (line === undefined || line.trim()) {
+        this.afterDivider = false;
+      }
+      yield {
+        bytes: part,
+        anchor: this.anchor,
+        entry: this.entry,
+        number: this.number,
+        prose: marker === undefined && (line === undefined || Boolean(line.trim())),
+      };
+      this.first = false;
+      this.lineStart = newline >= 0;
+      this.number += Number(this.lineStart);
       from = end;
     }
-    tail = Buffer.from(bytes.subarray(from));
+    this.tail = Buffer.from(bytes.subarray(from));
   }
-  if (tail.length) {
-    yield tail;
+}
+
+export function diaryHeading(anchor: string) {
+  return (
+    (anchor.length > 1000 ? createHash("sha256").update(anchor).digest("hex") : anchor) ||
+    "DREAMS.md"
+  );
+}
+
+async function* diarySourceLines(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
+  const lines = new DiaryLines();
+  for await (const chunk of chunks) {
+    hash.update(chunk);
+    yield* lines.read(chunk);
   }
+  yield* lines.read();
 }
 
 async function* diarySections(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
   let anchor = "",
     entry = 0,
     size = 0,
-    number = 1,
     firstLine = 1;
   let parts: Buffer[] = [];
-  let lineStart = true,
-    first = true,
-    afterDivider = false;
-  for await (const bytes of diaryLineBytes(chunks, hash)) {
-    const line =
-      lineStart && bytes.length <= REMEMBER_EXCERPT_MAX_BYTES ? bytes.toString("utf8") : undefined;
-    const marker =
-      line === undefined
-        ? undefined
-        : diaryMarker(first ? line.replace(/^\uFEFF/u, "") : line, anchor);
-    const newEntry = marker !== undefined && !(afterDivider && marker);
-    if (size && (newEntry || size >= sourcePageBytes)) {
+  for await (const line of diarySourceLines(chunks, hash)) {
+    if (size && (entry !== line.entry || size >= sourcePageBytes)) {
       yield { anchor, entry, firstLine, bytes: Buffer.concat(parts, size) };
       parts = [];
       size = 0;
     }
     if (!size) {
-      firstLine = number;
+      firstLine = line.number;
     }
-    if (marker !== undefined) {
-      entry += Number(newEntry);
-      anchor = marker;
-      afterDivider = marker === "";
-    } else if (line === undefined || line.trim()) {
-      afterDivider = false;
-    }
-    parts.push(bytes);
-    size += bytes.length;
-    first = false;
-    lineStart = bytes.at(-1) === 10;
-    number += Number(lineStart);
+    anchor = line.anchor;
+    entry = line.entry;
+    parts.push(line.bytes);
+    size += line.bytes.length;
   }
   if (size) {
     yield { anchor, entry, firstLine, bytes: Buffer.concat(parts, size) };
@@ -305,10 +337,6 @@ async function inspectDiary(
     throw new DiaryQuoteMismatch(sha256, problem);
   }
   const nearbyHits = occurrences(selected.context, quote);
-  const heading =
-    selected.anchor.length > 1000
-      ? createHash("sha256").update(selected.anchor).digest("hex")
-      : selected.anchor;
   const entry: DiaryPosition = {
     sha256,
     start: selected.start,
@@ -316,7 +344,7 @@ async function inspectDiary(
     startLine: selected.startLine,
     endLine: selected.startLine + occurrences(quote, newlineByte),
     uniqueQuote: total === 1,
-    heading: heading || "DREAMS.md",
+    heading: diaryHeading(selected.anchor),
     context: selected.context.toString("utf8").replaceAll("\r\n", "\n"),
     offset: selected.context.subarray(0, selected.offset).toString("utf8").replaceAll("\r\n", "\n")
       .length,
