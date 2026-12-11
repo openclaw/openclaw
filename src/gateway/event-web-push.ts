@@ -4,6 +4,7 @@ import {
   formatErrorMessage,
   readErrorName,
 } from "@openclaw/normalization-core/error-coercion";
+import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isWebPushQuietHours,
@@ -29,8 +30,10 @@ import {
 import type { NotificationDestination } from "./notification-delivery.js";
 import { renderNotificationCopy, type NotificationIntent } from "./notification-intent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { hasSessionReadAccessChanged } from "./session-sharing-policy.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 import {
+  canLocalOwnerReceiveOfflineSessionTarget,
   listCurrentWebPushTargets,
   withCurrentWebPushAuthority,
   webPushTargetClient,
@@ -40,7 +43,6 @@ import { currentWebPushAgentIcon, prepareWebPushAgentIcon } from "./web-push-ava
 const EVENT_PUSH_TTL_SECONDS = 5 * 60;
 const log = createSubsystemLogger("gateway/web-push");
 
-/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
 /** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
 export function readNotificationSessionLabel(
   intent: NotificationIntent,
@@ -70,6 +72,7 @@ export function createWebPushNotificationDestination(
   getRuntimeConfig: () => OpenClawConfig,
   viewers?: Pick<SessionViewerPresenceDeclarations, "isViewedOnDevice">,
   getSessionRowProjection?: () => Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
+  resolveSharedOwnerGeneration?: (cfg: OpenClawConfig) => string | null,
 ): NotificationDestination {
   return {
     deliver(intent: NotificationIntent): void {
@@ -87,9 +90,44 @@ export function createWebPushNotificationDestination(
           intent.category === "human-mentioned"
             ? undefined
             : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
-        const groupedResults = await withCurrentWebPushAuthority(
-          { getRuntimeConfig, sessionKeys, agentId, preparePublication: recipient?.prepare },
-          (authority) => {
+        type Binding = Pick<BoundWebPushSubscription, "deviceId" | "userProfileId">;
+        type SessionSnapshot = {
+          key: string;
+          previous: { canonicalKey: string; storePath: string; entry: SessionEntry } | undefined;
+        };
+        type PendingSummary = {
+          readSummary: NonNullable<NotificationIntent["readSummary"]>;
+          allowedBindings: ReadonlyMap<string, Binding>;
+          sessions: SessionSnapshot[];
+        };
+        type Delivery = Awaited<ReturnType<typeof sender>>[];
+        const preparation = {
+          getRuntimeConfig,
+          resolveSharedOwnerGeneration,
+          sessionKeys,
+          agentId,
+          preparePublication: recipient?.prepare,
+        };
+        const runPass = (recheck?: {
+          allowedBindings: ReadonlyMap<string, Binding>;
+          sessions: SessionSnapshot[];
+          summary: string | undefined;
+        }) =>
+          withCurrentWebPushAuthority<Delivery | PendingSummary>(preparation, (authority) => {
+            if (recheck) {
+              for (const { key, previous } of recheck.sessions) {
+                const current = authority.sessions.get(key)?.target;
+                const unchanged = previous
+                  ? current &&
+                    current.canonicalKey === previous.canonicalKey &&
+                    current.storePath === previous.storePath &&
+                    !hasSessionReadAccessChanged(previous.entry, current.entry)
+                  : !current;
+                if (!unchanged) {
+                  return undefined;
+                }
+              }
+            }
             const { cfg } = authority;
             const recipientProfileId = currentNotificationRecipientProfileId(
               intent,
@@ -104,6 +142,14 @@ export function createWebPushNotificationDestination(
             }
             const targets = listCurrentWebPushTargets({
               ...authority,
+              subscriptions: recheck
+                ? authority.subscriptions.filter(({ subscriptionId, deviceId, userProfileId }) => {
+                    const binding = recheck.allowedBindings.get(subscriptionId);
+                    return (
+                      binding?.deviceId === deviceId && binding.userProfileId === userProfileId
+                    );
+                  })
+                : authority.subscriptions,
               requiredScopes: intent.requiredScopes,
               ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
             });
@@ -130,8 +176,17 @@ export function createWebPushNotificationDestination(
               ) {
                 continue;
               }
+              const client = webPushTargetClient(target);
+              if (!canNotificationRecipientReceive(intent, authority, client)) {
+                continue;
+              }
               if (
-                !canNotificationRecipientReceive(intent, authority, webPushTargetClient(target))
+                target.localOwner &&
+                !canLocalOwnerReceiveOfflineSessionTarget({
+                  sessionKeys,
+                  sessions: authority.sessions,
+                  client,
+                })
               ) {
                 continue;
               }
@@ -171,21 +226,43 @@ export function createWebPushNotificationDestination(
                 viaOpenClawId: Boolean(target.principal),
               });
             }
+            const readSummary = intent.readSummary;
+            if (
+              !recheck &&
+              readSummary &&
+              recipients.some(({ preferences }) => preferences.detailLevel === "detailed")
+            ) {
+              const allowedBindings = new Map<string, Binding>();
+              for (const { subscription } of recipients) {
+                allowedBindings.set(subscription.subscriptionId, {
+                  deviceId: subscription.deviceId,
+                  userProfileId: subscription.userProfileId,
+                });
+              }
+              const sessions = sessionKeys.map((key) => {
+                const target = authority.sessions.get(key)?.target;
+                return {
+                  key,
+                  previous: target
+                    ? {
+                        canonicalKey: target.canonicalKey,
+                        storePath: target.storePath,
+                        entry: { ...target.entry },
+                      }
+                    : undefined,
+                };
+              });
+              return { start: () => ({ readSummary, allowedBindings, sessions }) };
+            }
             const topic = createHash("sha256").update(intent.tag).digest("base64url").slice(0, 32);
             return {
-              // Starts inside the authority leases and releases them at its first await.
-              start: async () => {
-                // The one bounded summary, only when a detailed recipient passed the recheck.
-                const summary = recipients.some(
-                  ({ preferences }) => preferences.detailLevel === "detailed",
-                )
-                  ? await intent.readSummary?.()
-                  : undefined;
+              start: () => {
                 // The recipient owner fences dismissal, expiry, session replacement and Gateway
                 // teardown after preparation. No awaited work may separate it from the send.
                 if (recipient && !recipient.isCurrent()) {
                   return [];
                 }
+                const summary = recheck?.summary;
                 const groups = new Map<
                   string,
                   {
@@ -219,7 +296,7 @@ export function createWebPushNotificationDestination(
                   groups.set(key, group);
                 }
                 stage = "delivery";
-                return await Promise.all(
+                return Promise.all(
                   [...groups.values()].map((group) =>
                     sender({
                       subscriptions: group.subscriptions,
@@ -241,9 +318,17 @@ export function createWebPushNotificationDestination(
                 );
               },
             };
-          },
-        );
-        if (!groupedResults) {
+          });
+        let groupedResults = await runPass();
+        if (groupedResults && "readSummary" in groupedResults) {
+          const { readSummary, allowedBindings, sessions } = groupedResults;
+          const summary = await readSummary.call(intent);
+          if (recipient && !recipient.isCurrent()) {
+            return;
+          }
+          groupedResults = await runPass({ allowedBindings, sessions, summary });
+        }
+        if (!Array.isArray(groupedResults)) {
           return;
         }
         const results = groupedResults.flat();

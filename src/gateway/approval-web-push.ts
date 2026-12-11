@@ -39,6 +39,7 @@ import {
   readOperatorApprovalRequestSource,
 } from "./server-methods/approval-record-lookup.js";
 import {
+  canLocalOwnerReceiveOfflineSessionTarget,
   listCurrentWebPushTargets,
   webPushTargetClient,
   withCurrentWebPushAuthority,
@@ -80,6 +81,23 @@ function approvalNotificationCopy(params: {
       Boolean(params.target.principal),
     ),
   };
+}
+
+function canReceiveApprovalWebPush(
+  intent: NotificationIntent,
+  authority: WebPushAuthority,
+  target: CurrentWebPushTarget,
+): boolean {
+  const client = webPushTargetClient(target);
+  return (
+    canNotificationRecipientReceive(intent, authority, client) &&
+    (!target.localOwner ||
+      canLocalOwnerReceiveOfflineSessionTarget({
+        sessionKeys: intent.sessionKeys,
+        sessions: authority.sessions,
+        client,
+      }))
+  );
 }
 
 function approvalWebPushTopic(approvalId: string): string {
@@ -125,6 +143,7 @@ function sendApprovalNotificationGroups(params: {
 async function deliverBoundApprovalWebPush<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   getRuntimeConfig: () => OpenClawConfig;
+  resolveSharedOwnerGeneration?: (cfg: OpenClawConfig) => string | null;
 }): Promise<ApprovalRequestWebPushDelivery | null> {
   if (params.record.resolvedAtMs !== undefined || params.record.expiresAtMs <= Date.now()) {
     return null;
@@ -158,12 +177,11 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       requiredScopes: intent.requiredScopes,
     }).filter((target) => {
       const { preferences } = target;
-      const client = webPushTargetClient(target);
       return (
         webPushCategoryEnabled(preferences, intent.category) &&
         !isWebPushQuietHours(preferences) &&
         webPushAgentAllowed(preferences, agentId) &&
-        canNotificationRecipientReceive(intent, authority, client)
+        canReceiveApprovalWebPush(intent, authority, target)
       );
     });
   const subscriptions = await withCurrentWebPushAuthority(preparation, (authority) => ({
@@ -189,6 +207,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       .map((subscription) => [subscription.subscriptionId, subscription]),
   );
   const preparedIcon = await prepareWebPushAgentIcon(params.getRuntimeConfig(), agentId);
+  const attemptedSubscriptionIds = new Set<string>();
   const groupedResults = await withCurrentWebPushAuthority(preparation, (authority) => {
     const { cfg } = authority;
     const currentEligibleTargets = eligibleTargets({
@@ -227,28 +246,34 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       requestGroups.set(key, group);
     }
     return {
-      start: () =>
-        sendApprovalNotificationGroups({
+      start: () => {
+        for (const { subscription } of currentEligibleTargets) {
+          attemptedSubscriptionIds.add(subscription.subscriptionId);
+        }
+        return sendApprovalNotificationGroups({
           sender: sendWebPushNotifications,
           cfg,
           approvalId: params.record.id,
           intent,
           ttlSeconds,
           groups: requestGroups.values(),
-        }),
+        });
+      },
     };
   });
-  if (!groupedResults) {
-    return null;
-  }
-  const results = groupedResults.flat();
+  const results = groupedResults?.flat() ?? [];
+  const suppressedSubscriptionIds = [...preparedIds].filter(
+    (id) => !attemptedSubscriptionIds.has(id),
+  );
   const definitelyRejectedSubscriptionIds = results
     .filter((result) => !result.ok && result.statusCode !== undefined)
     .map((result) => result.subscriptionId);
-  await deleteWebPushApprovalDeliveryTargets({
-    approvalId: params.record.id,
-    subscriptionIds: definitelyRejectedSubscriptionIds,
-  });
+  if (suppressedSubscriptionIds.length > 0 || definitelyRejectedSubscriptionIds.length > 0) {
+    await deleteWebPushApprovalDeliveryTargets({
+      approvalId: params.record.id,
+      subscriptionIds: [...suppressedSubscriptionIds, ...definitelyRejectedSubscriptionIds],
+    });
+  }
   return results.some((result) => result.ok || result.statusCode === undefined)
     ? { record: params.record, sender: sendWebPushNotifications }
     : null;
@@ -257,6 +282,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
 /** Retains successful request targets so terminal state replaces their tagged alert. */
 export function createApprovalWebPushDelivery(params: {
   getRuntimeConfig: () => OpenClawConfig;
+  resolveSharedOwnerGeneration?: (cfg: OpenClawConfig) => string | null;
   log?: { warn?: (message: string) => void };
 }) {
   const deliveriesByApprovalId = new Map<string, Promise<ApprovalRequestWebPushDelivery | null>>();
@@ -341,10 +367,7 @@ export function createApprovalWebPushDelivery(params: {
                 current.subscription.userProfileId === subscription.userProfileId
                   ? current
                   : undefined;
-              if (
-                !target ||
-                !canNotificationRecipientReceive(intent, authority, webPushTargetClient(target))
-              ) {
+              if (!target || !canReceiveApprovalWebPush(intent, authority, target)) {
                 suppressedSubscriptionIds.push(subscription.subscriptionId);
                 continue;
               }
@@ -400,6 +423,7 @@ export function createApprovalWebPushDelivery(params: {
       const requestPush = deliverBoundApprovalWebPush({
         record,
         getRuntimeConfig: params.getRuntimeConfig,
+        resolveSharedOwnerGeneration: params.resolveSharedOwnerGeneration,
       });
       deliveriesByApprovalId.set(record.id, requestPush);
       return requestPush.then(

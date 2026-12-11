@@ -94,6 +94,7 @@ export async function startGatewayCoreRuntime(input: {
     workerDispatchAuthority,
     clients,
     sharedGatewaySessionGenerationState,
+    resolveSharedOwnerGeneration,
     resolveSharedGatewaySessionGenerationForConfig,
     sessionMessageSubscribers,
     sessionEventSubscribers,
@@ -278,6 +279,7 @@ export async function startGatewayCoreRuntime(input: {
       await Promise.all([import("./server-aux-handlers.js"), import("./server-methods.js")]);
     const auxHandlers = createGatewayAuxHandlers({
       scheduler: runtime.scheduler,
+      resolveSharedOwnerGeneration,
       log,
       hasRunAbortMarker: (runId) => chatRunState.hasAbortMarker(runId),
       getNativeApprovalRouteCoordinator: () =>

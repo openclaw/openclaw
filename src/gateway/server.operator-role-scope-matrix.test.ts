@@ -26,6 +26,7 @@ import {
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { resolveGatewayAuth } from "./auth-resolve.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import { checkAuthenticatedHttpUserProfile } from "./http-auth-user-profile.js";
@@ -34,6 +35,7 @@ import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -482,7 +484,7 @@ it.for(ROWS.flatMap((row) => COLUMNS.map((column) => ({ row, column }))))(
   },
 );
 
-it.for(COLUMNS)("owner HTTP and Web Push base contract / %s", async (column) => {
+it.for(COLUMNS)("owner HTTP/Push: legacy vs current issuer / %s", async (column) => {
   const state = await createOpenClawTestState({ scenario: "minimal" });
   try {
     await ensureCanonicalGatewayOwnerProfile("Scope owner");
@@ -503,7 +505,18 @@ it.for(COLUMNS)("owner HTTP and Web Push base contract / %s", async (column) => 
           .soft(profile, `${column}/${method}`)
           .toBe(column === "default" && method === "none" ? null : "gateway-owner");
       }
-      const push = listCurrentWebPushTargets({
+      const operator = { token: "fixture", role: "operator", scopes: RW, createdAtMs: 1 };
+      const pairedDevice = {
+        deviceId: "scope-device",
+        publicKey: "fixture",
+        roles: ["operator"],
+        approvedScopes: RW,
+        scopes: RW,
+        createdAtMs: 1,
+        approvedAtMs: 1,
+        tokens: { operator },
+      };
+      const facts: Parameters<typeof listCurrentWebPushTargets>[0] = {
         cfg,
         profile: catalog,
         sessions: new Map(),
@@ -522,24 +535,33 @@ it.for(COLUMNS)("owner HTTP and Web Push base contract / %s", async (column) => 
             updatedAtMs: 1,
           },
         ],
+        pairedDevices: [pairedDevice],
+        requiredScopes: ["operator.read"],
+      };
+      const legacy = listCurrentWebPushTargets(facts);
+      console.log("SCOPE_PUSH", JSON.stringify({ column, eligible: legacy.length }));
+      expect(legacy, "unissued legacy device").toHaveLength(column === "default" ? 0 : 1);
+
+      const auth = { mode: "token", token: "scope-matrix-web-push" } as const;
+      const generation = resolveSharedGatewaySessionGeneration(
+        resolveGatewayAuth({ authConfig: auth }),
+      );
+      if (!generation) {
+        throw new Error("Expected a shared gateway generation");
+      }
+      const current = listCurrentWebPushTargets({
+        ...facts,
+        cfg: { gateway: { ...cfg.gateway, auth } },
         pairedDevices: [
           {
-            deviceId: "scope-device",
-            publicKey: "fixture",
-            roles: ["operator"],
-            approvedScopes: RW,
-            scopes: RW,
-            createdAtMs: 1,
-            approvedAtMs: 1,
+            ...pairedDevice,
             tokens: {
-              operator: { token: "fixture", role: "operator", scopes: RW, createdAtMs: 1 },
+              operator: { ...operator, issuer: { kind: "shared-gateway-auth", generation } },
             },
           },
         ],
-        requiredScopes: ["operator.read"],
       });
-      console.log("SCOPE_PUSH", JSON.stringify({ column, eligible: push.length }));
-      expect(push).toHaveLength(column === "default" ? 0 : 1);
+      expect(current, "device with current shared-gateway-auth issuer").toHaveLength(1);
     } finally {
       catalog.release();
     }

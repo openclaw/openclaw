@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../agents/mcp-codex-tool-approval.js";
 import { getRuntimeConfig } from "../config/io.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentRunApprovalClosureReason } from "../infra/agent-run-approval-leases.js";
 import {
   type AgentRunDelegatedAuthority,
@@ -69,6 +70,7 @@ type ApprovalPayload =
 export function createGatewayAuxHandlers(
   params: GatewaySecretsReloaderParams & {
     scheduler: GatewayScheduler;
+    resolveSharedOwnerGeneration?: (cfg: OpenClawConfig) => string | null;
     log: {
       warn?: (message: string) => void;
       error?: (message: string) => void;
@@ -164,6 +166,7 @@ export function createGatewayAuxHandlers(
   });
   const approvalWebPushDelivery = createApprovalWebPushDelivery({
     getRuntimeConfig,
+    resolveSharedOwnerGeneration: params.resolveSharedOwnerGeneration,
     log: params.log,
   });
   const approvalChannelDelivery = createChannelNotificationDestination({

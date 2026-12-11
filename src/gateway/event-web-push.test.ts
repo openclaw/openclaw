@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { SessionEntry } from "../config/sessions.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { retainPreparedSessionSharingFacts } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { retainSessionEntryWorkerPublication } from "../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
@@ -15,11 +17,16 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cach
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import type { HumanMentionNotification } from "./notification-intent.js";
+import { resolveGatewayAuth } from "./auth-resolve.js";
+import {
+  humanMentionNotificationIntent,
+  type HumanMentionNotification,
+} from "./notification-intent.js";
 import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import {
   createTestProjection,
@@ -1055,6 +1062,332 @@ describe("event Web Push classification", () => {
       createDelivery().deliverMention(humanMention());
       await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
       expect(order).toEqual(["current", "send", "next-microtask"]);
+    });
+  });
+
+  describe("shared-auth local owner", () => {
+    const owner = GATEWAY_OWNER_PROFILE_ID;
+    const auth = { mode: "token", token: "event-push-owner-test" } as const;
+    const cfg: OpenClawConfig = {
+      gateway: {
+        auth,
+        roles: {
+          default: "guest",
+          definitions: {
+            guest: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+          },
+        },
+      },
+    };
+    const sessionKey = researchContext.sessionKeys[0]!;
+    const ownerCreator = { type: "human", source: "profile", id: owner } as const;
+    const foreignCreator = { ...ownerCreator, id: "other-owner" };
+
+    function pairedOwner(
+      deviceId = "owner-browser",
+      scopes = ["operator.read"],
+      revokedAtMs?: number,
+    ) {
+      const generation = resolveSharedGatewaySessionGeneration(
+        resolveGatewayAuth({ authConfig: auth }),
+      );
+      if (!generation) {
+        throw new Error("Expected shared gateway credentials");
+      }
+      const device = pairedOperator(deviceId, scopes, revokedAtMs);
+      return {
+        ...device,
+        tokens: {
+          operator: {
+            ...device.tokens.operator,
+            issuer: { kind: "shared-gateway-auth" as const, generation },
+          },
+        },
+      };
+    }
+
+    function sessionTarget(entry: Partial<SessionEntry> = {}) {
+      return {
+        agentId: "research",
+        canonicalKey: sessionKey,
+        storeKey: sessionKey,
+        storeKeys: [sessionKey],
+        storePath: "/sessions/research.sqlite",
+        entry: { sessionId: "owner-session", updatedAt: 1, ...entry },
+      };
+    }
+
+    function useSession(target: () => ReturnType<typeof sessionTarget> | null) {
+      const leases: Array<{ released: boolean }> = [];
+      mocks.sessions.mockImplementation(async () => {
+        const lease = { released: false };
+        leases.push(lease);
+        return {
+          prepareRead: () => undefined,
+          readCurrent: () => ({ target: target(), membership: new Set<string>() }),
+          release: () => {
+            lease.released = true;
+          },
+        };
+      });
+      return leases;
+    }
+
+    beforeEach(async () => {
+      const [roles, sharing] = await Promise.all([
+        vi.importActual<typeof import("./operator-role-policy.js")>("./operator-role-policy.js"),
+        vi.importActual<typeof import("./session-sharing.js")>("./session-sharing.js"),
+      ]);
+      mocks.rolePolicy.mockImplementation(roles.resolveOperatorRolePolicyForAssignment);
+      mocks.canReceive.mockImplementation(sharing.canReceiveSessionEvent);
+      setSubscriptions(makeSubscription("owner-browser", owner));
+      setPaired(pairedOwner());
+    });
+
+    it.each([
+      { name: "shared", entry: {}, sent: true },
+      {
+        name: "owner draft",
+        entry: { visibility: "draft", createdActor: ownerCreator },
+        sent: true,
+      },
+      { name: "missing", entry: null, sent: false },
+      { name: "incognito", entry: { incognito: true }, sent: false },
+      {
+        name: "foreign draft",
+        entry: { visibility: "draft", createdActor: foreignCreator },
+        sent: false,
+      },
+      { name: "unattributed draft", entry: { visibility: "draft" }, sent: false },
+    ] satisfies Array<{ name: string; entry: Partial<SessionEntry> | null; sent: boolean }>)(
+      "checks $name before delivering a completion",
+      async ({ entry, sent }) => {
+        useSession(() => (entry ? sessionTarget(entry) : null));
+        finishAgent(
+          createDelivery(() => cfg),
+          {},
+          researchContext,
+        );
+        await authorityCompleted.promise;
+        expect(mocks.canReceive).toHaveReturnedWith(true);
+        expect(mocks.send).toHaveBeenCalledTimes(Number(sent));
+      },
+    );
+
+    it("delivers a targeted admin mention of a foreign draft", async () => {
+      useSession(() => sessionTarget({ visibility: "draft", createdActor: foreignCreator }));
+      setPaired(pairedOwner("owner-browser", ["operator.admin"]));
+      createDelivery(() => cfg).deliverMention(humanMention({ recipientProfileId: owner }));
+      await authorityCompleted.promise;
+      expect(mocks.send).toHaveBeenCalledOnce();
+    });
+
+    it("keeps role-free completion and suppresses role-enforced sessionless delivery", async () => {
+      useSession(() => null);
+      finishAgent(
+        createDelivery(() => ({ gateway: { auth } })),
+        {},
+        researchContext,
+      );
+      await authorityCompleted.promise;
+      expect(mocks.send).toHaveBeenCalledOnce();
+      expect(mocks.canReceive.mock.calls[0]?.[0]?.client.internal).toBeUndefined();
+
+      authorityCompleted = createDeferred();
+      createDelivery(() => cfg).handleEvent("cron", {
+        action: "finished",
+        jobId: "job",
+        status: "error",
+      });
+      await authorityCompleted.promise;
+      expect(mocks.send).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { name: "both scopes", scopes: ["operator.read", "operator.questions"], sent: true },
+      { name: "missing questions", scopes: ["operator.read"], sent: false },
+      { name: "missing read", scopes: ["operator.questions"], sent: false },
+    ])("requires both question scopes ($name)", async ({ scopes, sent }) => {
+      setPaired(pairedOwner("owner-browser", scopes));
+      useSession(() => sessionTarget());
+      createDelivery(() => cfg).handleEvent(
+        "question.requested",
+        { id: "question:owner", sessionKey },
+        researchContext,
+      );
+      await authorityCompleted.promise;
+      expect(mocks.send).toHaveBeenCalledTimes(Number(sent));
+      if (sent) {
+        expectSend({
+          payload: expect.objectContaining({ tag: "openclaw-question-question:owner" }),
+        });
+      }
+    });
+
+    function startDetailed(leases: ReturnType<typeof useSession>) {
+      const original = makeSubscription("owner-browser", owner, { detailLevel: "detailed" });
+      const summaryStarted = createDeferred();
+      const summary = createDeferred<string | undefined>();
+      const readSummary = async () => {
+        expect.soft(leases[0]?.released).toBe(true);
+        summaryStarted.resolve();
+        return await summary.promise;
+      };
+      const intent = humanMentionNotificationIntent(humanMention({ recipientProfileId: owner }));
+      setSubscriptions(original);
+      createDelivery(() => cfg).deliver({ ...intent, readSummary });
+      return { original, summaryStarted, summary };
+    }
+
+    it("drops a dismissed recipient after the summary without reacquiring authority", async () => {
+      const leases = useSession(() => sessionTarget());
+      const { summaryStarted, summary } = startDetailed(leases);
+      const checked = createDeferred();
+      try {
+        await authorityCompleted.promise;
+        await summaryStarted.promise;
+        expect(mocks.send).not.toHaveBeenCalled();
+        mocks.mentionCurrent.mockImplementation(() => {
+          checked.resolve();
+          return false;
+        });
+        summary.resolve("Summary for a dismissed mention");
+        await checked.promise;
+        expect(mocks.subscriptions).toHaveBeenCalledOnce();
+        expect(mocks.send).not.toHaveBeenCalled();
+      } finally {
+        summary.resolve("Summary for a dismissed mention");
+      }
+    });
+
+    it("rechecks an admin mention's draft creator when the summary is undefined", async () => {
+      const target = sessionTarget({ visibility: "draft", createdActor: ownerCreator });
+      const leases = useSession(() => target);
+      setPaired(pairedOwner("owner-browser", ["operator.admin"]));
+      const { summaryStarted, summary } = startDetailed(leases);
+      try {
+        await authorityCompleted.promise;
+        await summaryStarted.promise;
+        expect(mocks.canReceive).toHaveReturnedWith(true);
+        expect(mocks.send).not.toHaveBeenCalled();
+
+        authorityCompleted = createDeferred();
+        target.entry.createdActor = foreignCreator;
+        summary.resolve(undefined);
+        await authorityCompleted.promise;
+        expect(mocks.subscriptions).toHaveBeenCalledTimes(2);
+        expect(mocks.send).not.toHaveBeenCalled();
+      } finally {
+        summary.resolve(undefined);
+      }
+    });
+
+    it.each([
+      "revocation",
+      "scope downgrade",
+      "device rebind",
+      "profile rebind",
+      "canonical key",
+      "store path",
+      "session id",
+      "lifecycle revision",
+      "foreign draft",
+      "unattributed draft",
+      "incognito",
+      "session removed",
+      "recipient expired at send",
+      "unchanged",
+    ] as const)("rechecks detailed delivery after the summary (%s)", async (change) => {
+      let current: ReturnType<typeof sessionTarget> | null = sessionTarget();
+      const entry = current.entry;
+      const leases = useSession(() => current);
+      const { original, summaryStarted, summary } = startDetailed(leases);
+      const order: string[] = [];
+      try {
+        await authorityCompleted.promise;
+        await summaryStarted.promise;
+        expect(mocks.send).not.toHaveBeenCalled();
+        authorityCompleted = createDeferred();
+        switch (change) {
+          case "revocation":
+            setPaired(pairedOwner("owner-browser", ["operator.read"], 1));
+            break;
+          case "scope downgrade":
+            setPaired({ ...pairedOwner(), approvedScopes: [] });
+            break;
+          case "device rebind":
+            setSubscriptions({ ...original, deviceId: "replacement-browser" });
+            setPaired(pairedOwner("replacement-browser"));
+            break;
+          case "profile rebind":
+            mocks.identity.mockImplementation((id: string) =>
+              profileIdentity(id === "owner-alias" ? owner : id, [id]),
+            );
+            setSubscriptions({ ...original, userProfileId: "owner-alias" });
+            break;
+          case "canonical key":
+            current.canonicalKey += "-replacement";
+            break;
+          case "store path":
+            current.storePath = "/sessions/replacement.sqlite";
+            break;
+          case "session id":
+            entry.sessionId = "replacement";
+            break;
+          case "lifecycle revision":
+            entry.lifecycleRevision = "replacement";
+            break;
+          case "foreign draft":
+            entry.visibility = "draft";
+            entry.createdActor = foreignCreator;
+            break;
+          case "unattributed draft":
+            entry.visibility = "draft";
+            break;
+          case "incognito":
+            entry.incognito = true;
+            break;
+          case "session removed":
+            current = null;
+            break;
+          case "recipient expired at send":
+            mocks.mentionCurrent.mockReturnValueOnce(true).mockReturnValue(false);
+            break;
+          case "unchanged": {
+            mocks.mentionCurrent.mockReturnValueOnce(true).mockImplementation(() => {
+              order.push("current");
+              queueMicrotask(() => order.push("next-microtask"));
+              return true;
+            });
+            mocks.send.mockImplementation(async () => {
+              order.push("send");
+              return [];
+            });
+            const late = makeSubscription("late-browser", owner, { detailLevel: "detailed" });
+            setSubscriptions(original, late);
+            setPaired(pairedOwner(), pairedOwner("late-browser"));
+            break;
+          }
+        }
+        summary.resolve("A checked summary");
+        await authorityCompleted.promise;
+        expect(mocks.subscriptions).toHaveBeenCalledTimes(2);
+        if (change === "unchanged") {
+          expect(mocks.send).toHaveBeenCalledOnce();
+          expectSend({
+            subscriptions: [original],
+            payload: expect.objectContaining({ body: "A checked summary" }),
+          });
+          expect(order).toEqual(["current", "send", "next-microtask"]);
+        } else {
+          expect(mocks.send).not.toHaveBeenCalled();
+          if (change === "recipient expired at send") {
+            expect(mocks.mentionCurrent).toHaveBeenCalledTimes(2);
+          }
+        }
+      } finally {
+        summary.resolve("A checked summary");
+      }
     });
   });
 });
