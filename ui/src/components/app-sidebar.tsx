@@ -342,6 +342,55 @@ function AppSidebarContent(
     return proxy;
   };
   const hostView = observe(owner);
+  createEffect(
+    () => hostView.selectedSessionKeys.size > 0,
+    (selected) => {
+      if (!selected) {
+        return undefined;
+      }
+      const dismissOutside = (event: MouseEvent) => {
+        const path = event.composedPath();
+        if (
+          path.some(
+            (node) => node instanceof Element && node.matches(':popover-open, [role="menu"]'),
+          )
+        ) {
+          return;
+        }
+        const modifiedClick = event.type === "click" && (event.altKey || event.shiftKey);
+        if (
+          path.includes(host) &&
+          path.some(
+            (node) =>
+              node instanceof HTMLElement &&
+              ((node.classList.contains("sidebar-recent-session") &&
+                owner.selectedSessionKeys.has(node.dataset.sessionKey ?? "")) ||
+                (modifiedClick &&
+                  node.matches(
+                    ".sidebar-recent-session:not(.sidebar-recent-session--child) > a.sidebar-recent-session__link",
+                  ))),
+          )
+        ) {
+          return;
+        }
+        owner.clearSessionSelection();
+      };
+      const listeners = new AbortController();
+      const options = { capture: true, signal: listeners.signal };
+      host.ownerDocument.addEventListener("click", dismissOutside, options);
+      host.ownerDocument.addEventListener("contextmenu", dismissOutside, options);
+      host.ownerDocument.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
+            owner.clearSessionSelection();
+          }
+        },
+        { signal: listeners.signal },
+      );
+      return () => listeners.abort();
+    },
+  );
   onCleanup(
     owner.sidebarMenus.bindCatalogMenuView(owner.sidebarMenus.catalogMenu.createView(hostView)),
   );
