@@ -73,7 +73,7 @@ it.runIf(process.env.OPENCLAW_ENTRY_RELOAD_BENCH === "1")(
   "profiles admission and active-child context across a 5,000-session write workload",
   async () => {
     await withOpenClawTestState(
-      { scenario: "minimal" },
+      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
       async () => {
         const rows = 5_000;
         const turns = 10;

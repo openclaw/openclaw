@@ -20,7 +20,7 @@ const sessionKey = "agent:main:cron:worker-read:run:current";
 function withPersistedCronRuns<Args extends unknown[]>(run: (...args: Args) => Promise<void>) {
   return (...args: Args) =>
     withOpenClawTestState(
-      { scenario: "minimal" },
+      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
       async () => {
         openOpenClawStateDatabase();
         subagentRuns.clear();

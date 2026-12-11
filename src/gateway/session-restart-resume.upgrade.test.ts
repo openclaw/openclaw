@@ -19,7 +19,7 @@ it.for(["message", "interrupted", "shared-message"] as const)(
   "refuses source-less v2026.11.2 yields while retaining saved results (%s)",
   (source) =>
     withOpenClawTestState(
-      { scenario: "minimal" },
+      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
       async (state) => {
         const storePath =
           source === "shared-message" ? state.statePath("shared.sqlite") : undefined;

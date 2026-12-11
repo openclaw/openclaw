@@ -340,6 +340,7 @@ it("does not transfer completed child control to a different session at the same
 });
 
 it("hydrates a cold durable source before advancing its replacement generation", async () => {
+  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });

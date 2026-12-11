@@ -163,6 +163,6 @@ it("resolves only the owned task's exact incarnation, including retained finishe
       expect(() => read()).toThrow("runtime is no longer active");
     },
     false,
-    { scenario: "minimal" },
+    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
   );
 });

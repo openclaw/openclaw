@@ -44,7 +44,7 @@ function fixture() {
 
 it("counts resident and durable descendants without restoring settled text", async () => {
   await withOpenClawTestState(
-    { scenario: "minimal" },
+    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
     async () => {
       const { entry, read, child } = fixture();
       subagentRuns.set(

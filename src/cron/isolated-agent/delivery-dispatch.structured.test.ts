@@ -92,7 +92,7 @@ it.each(["cli", "descendant"] as const)(
   "normalizes reply and media controls from the %s producer before physical delivery",
   async (producer) => {
     await withOpenClawTestState(
-      { scenario: "minimal" },
+      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
       async () => {
         const { common, send } = fixture();
         const params = notificationParams(common.deps);

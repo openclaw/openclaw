@@ -24,7 +24,7 @@ const owner = {
   expectedRequester: { sessionId: "parent", lifecycleRevision: "revision-2" },
 };
 const withRegistry = (run: () => Promise<void>) =>
-  withOpenClawTestState({}, run);
+  withOpenClawTestState({ env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } }, run);
 
 async function collect({
   signal,
@@ -118,6 +118,7 @@ describe("collector receipts", () => {
     await withOpenClawTestState(
       {
         label: "native-collector-receipts",
+        env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
       },
       async () => {
         const done = (id: string) => ({

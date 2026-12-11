@@ -139,7 +139,7 @@ async function withPersistedState(exercise: (state: RegistryState) => Promise<vo
     "../subagents/registry/subagent-registry-state.js",
   );
   await withOpenClawTestState(
-    { scenario: "minimal" },
+    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
     async () => {
       state.clearSubagentRunsReadCacheForTest();
       try {

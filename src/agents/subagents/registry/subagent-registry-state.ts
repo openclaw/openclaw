@@ -24,7 +24,11 @@ import {
 import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { assertSubagentReadContext, readFullSubagentRuns } from "./subagent-registry.store.read.js";
+import {
+  assertSubagentReadContext,
+  readFullSubagentRuns,
+  shouldReadPersistedSubagentRuns,
+} from "./subagent-registry.store.read.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
 import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
@@ -143,7 +147,12 @@ export function bindSubagentRegistryRestore(owner: NonNullable<typeof registry>)
 
 /** Every committed row is resident once the registry has restored. */
 export async function prepareSubagentSessionListReadCache(): Promise<void> {
-  await registry?.restore();
+  if (shouldReadPersistedSubagentRuns()) {
+    if (!registry) {
+      await import("./subagent-registry.js");
+    }
+    await registry?.restore();
+  }
   getAsyncWorkSignal()?.throwIfAborted();
 }
 
@@ -172,7 +181,7 @@ export async function prepareSubagentRegistrationRows(
 }
 
 export function getSubagentSessionListReadSnapshotIdentity(): object | undefined {
-  return registry?.restored() ? subagentRuns : undefined;
+  return !shouldReadPersistedSubagentRuns() || registry?.restored() ? subagentRuns : undefined;
 }
 
 export type SubagentSessionListReadView = {
@@ -199,12 +208,16 @@ export async function prepareSubagentMaintenanceRunsSnapshotForRead(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   options?: { live?: true },
 ) {
-  const context = captureOpenClawStateWorkerContext();
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    { type: "subagents.runs", scope: { kind: "maintenance" } },
-    { context, current: true, live: options?.live },
-  );
+  const context = shouldReadPersistedSubagentRuns()
+    ? captureOpenClawStateWorkerContext()
+    : undefined;
+  const reply =
+    context &&
+    (await executeExistingOpenClawStateRead(
+      { path: context.admission.databasePath, env: context.environment },
+      { type: "subagents.runs", scope: { kind: "maintenance" } },
+      { context, current: true, live: options?.live },
+    ));
   if (reply && reply.projection !== "maintenance") {
     throw new Error("Unexpected subagent maintenance read result");
   }
@@ -419,7 +432,7 @@ async function withDurableSessionRows(
   context = captureOpenClawStateWorkerContext(),
 ): Promise<Map<string, SubagentRunRecord>> {
   const keys = [...new Set(sessionKeys.map((key) => key.trim()).filter(Boolean))];
-  if (!keys.length) {
+  if (!keys.length || !shouldReadPersistedSubagentRuns()) {
     return new Map(inMemoryRuns);
   }
   const before = new Map(inMemoryRuns);

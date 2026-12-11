@@ -57,6 +57,7 @@ it.each([
     withOpenClawTestState(
       {
         scenario: "minimal",
+        env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
       },
       async ({ stateDir }) => {
         setRuntimeConfigSnapshot({});

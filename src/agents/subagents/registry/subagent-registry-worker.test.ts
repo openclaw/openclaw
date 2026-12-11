@@ -593,6 +593,7 @@ it("settles a plugin-origin requester cohort and killed-child cleanup during shu
 });
 
 it("installs captured raw postimages and runtime custody before notifying every projection", async () => {
+  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   await register(entry("changed"), entry("removed"));
   await restore();
   const { reached, release } = holdFirstAck();
@@ -677,6 +678,7 @@ it.each(["transaction", "commit"] as const)(
 );
 
 it("keeps an acknowledged row and notifies readers when its custody callback fails", async () => {
+  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   await register({ ...entry("callback"), execution: { status: "queued" } });
   await restore();
   const readStates = () =>

@@ -111,6 +111,7 @@ describe("sweepCronRunSessions", () => {
   beforeEach(async () => {
     state = await createOpenClawTestState({
       scenario: "minimal",
+      env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
     });
     tmpDir = state.root;
     storePath = path.join(tmpDir, "sessions.json");

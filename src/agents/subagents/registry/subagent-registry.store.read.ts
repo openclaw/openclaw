@@ -1,5 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isVitestRuntimeEnv } from "../../../infra/env.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
 import { executeExistingOpenClawStateRead } from "../../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateReadCommand } from "../../../state/openclaw-state-read.types.js";
@@ -76,4 +77,8 @@ export async function readFullSubagentRuns(
     throw new Error("Unexpected subagent registry read result");
   }
   return reply.runs;
+}
+
+export function shouldReadPersistedSubagentRuns(): boolean {
+  return !isVitestRuntimeEnv() || process.env.OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE === "1";
 }

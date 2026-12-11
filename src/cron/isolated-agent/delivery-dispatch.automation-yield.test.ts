@@ -34,7 +34,7 @@ it.each(["none", "announce"] as const)(
   "settles child output after automation yield under delivery %s",
   async (mode) => {
     await withOpenClawTestState(
-      { scenario: "minimal" },
+      { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
       async () => {
         installQueueTestPlugin();
         const send = vi.fn(async (_to: string, text: string) => ({ messageId: text }));

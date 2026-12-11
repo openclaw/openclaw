@@ -73,6 +73,7 @@ const factsText = (facts: Awaited<ReturnType<typeof buildRuntimeFactsContext>>) 
 
 const fixture = useSubagentRegistryFixture();
 beforeEach(() => {
+  vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
 });
 afterEach(() => vi.unstubAllEnvs());

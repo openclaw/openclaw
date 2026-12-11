@@ -25,6 +25,7 @@ it("reads configured-store ancestors and gives committed registry parents preced
     {
       scenario: "minimal",
       prepareProfileCatalog: false,
+      env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
     },
     async (state) => {
       const storePath = state.statePath("approval-audience", "sessions.json");
