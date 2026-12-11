@@ -4,7 +4,10 @@ import type {
   AcpRuntimeEvent as AcpxRuntimeEvent,
   AcpRuntimeTurnInput as AcpxRuntimeTurnInput,
 } from "acpx/runtime";
-import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
+import {
+  consumeAcpTurnStream,
+  createLazyAcpElicitationHandler,
+} from "openclaw/plugin-sdk/acp-runtime";
 import {
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
@@ -383,6 +386,15 @@ export async function runAcpHarnessAttempt(params: {
       signal,
       assertActive,
       onPermissionRequest,
+      onElicitation: createLazyAcpElicitationHandler({
+        sourceSessionKey: sessionKey,
+        targetSessionKey: sessionKey,
+        outerRequestId: requestId,
+        agentId,
+        runId: input.runId,
+        delivery: input,
+        isActive: () => !signal.aborted,
+      }),
       ...(input.images?.length
         ? {
             attachments: input.images.map((image) => ({
