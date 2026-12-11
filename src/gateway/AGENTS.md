@@ -38,6 +38,7 @@ Detail for the root rule [decide authority once](../../AGENTS.md#decide-authorit
 - Resolve command-owner selectors against the verified sender, channel, and account at ingress or admission. Let `resolveTurnToolSurface` enforce owner-only execution. Tools use `grant.owner` for owner-dependent behavior. Keep turn kind and provenance out of grant derivation.
 - Build operator admission refusals with `operatorRefusalText` or `OperatorRefusalError` from `operator-refusal.ts`. Give each new cause one next step.
 - Add new permission facts to admission and grant fields to `decideTurnGrant`. Verify that equivalent requests with the same authenticated source and target agree across entry points in `operator-admission.table.test.ts`. Cover recovered exec in `owed-exec-requester.test.ts`.
+- Read request authority handles (`hasCurrentClientAuthority`, `sessionMutationAuthorization`, `sessionAccessAuthority`, `readGatewayRequestMutationAuthority`) once, synchronously, at the handler start or at the start of the queued work it defers. Never pass them into later phases, awaits, commit guards, continuations or delivery. Running work that must end on access loss registers with Stop on access loss instead.
 - Keep the lists for `no-operator-permission-read` and `no-turn-authority-derivation` (`scripts/lib/`) shrink-only. Resolve findings through the admitted grant or the existing owner of the new operation.
 
 ## Stop on access loss

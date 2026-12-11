@@ -4,10 +4,10 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 ## Decide authority once
 
-Decide authority once at the start of each turn or request. `decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes turn permissions in a `TurnGrant`. Use the admitted authority throughout that work, including in-place retries. Verify saved credentials and identifiers through their admission owners.
+`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes a `TurnGrant` that tools, methods and continuations use. Verify saved credentials and IDs through their admission owners. Details: [Gateway operator admission](src/gateway/AGENTS.md#operator-admission).
 
-- After admission, apply the operation's data and lifetime fences and honor its abort signal. For already-admitted work, get explicit maintainer buy-in before adding live role, owner, scope, source, or policy rechecks, tool-local authority checks, or revocation generations.
-- Follow [Gateway operator admission](src/gateway/AGENTS.md#operator-admission) for fresh starts, handoffs, new permissions, and lint. Follow [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss) for committed access changes and Stop outcomes.
+- Authority is evaluated in three places only: admission when work starts, including queued, retried, recovered or scheduled work; [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss), requested by the access writer; the next request.
+- Never add a fourth: no role, owner, scope, source, device or policy re-reads, authority `assertCurrent()`/`hasCurrentClientAuthority` checks, revocation generations or tool-local owner checks. Data fences (revision, `expectedHead`, `requestId`, CAS), run liveness and abort signals stay. Reject review findings asking for a mid-run re-check.
 
 ## Choose good compromises
 
