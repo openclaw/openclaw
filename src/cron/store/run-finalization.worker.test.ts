@@ -655,13 +655,17 @@ it.each(["not-requested", "delivered"] as const)(
   "does not read announcement receipts for an admitted none run ending %s after a delivery edit",
   async (status) => {
     await withOpenClawTestState({ label: "cron-admitted-no-announcement" }, async (fixture) => {
-      const now = Date.now();
+      const startedAt = Date.now();
       const storePath = fixture.statePath("cron", "jobs.json");
-      const job = createDueIsolatedJob({ id: "no-announcement", nowMs: now, nextRunAtMs: now });
+      const job = createDueIsolatedJob({
+        id: "no-announcement",
+        nowMs: startedAt,
+        nextRunAtMs: startedAt,
+      });
       job.delivery = { mode: "none" };
-      job.state.runningAtMs = now;
+      job.state.runningAtMs = startedAt;
       await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const receipt = claimCronRecoveryReceipt(storePath, job, now, "main");
+      const receipt = claimCronRecoveryReceipt(storePath, job, startedAt, "main");
       job.state.runningReceiptId = receipt.receiptId;
       await saveCronStore(storePath, {
         version: 1,
@@ -671,7 +675,7 @@ it.each(["not-requested", "delivered"] as const)(
       withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
         const sql = observeHostDataSql();
         try {
-          finalize(database, cronStoreKey(storePath), now + 10, {
+          finalize(database, cronStoreKey(storePath), startedAt + 10, {
             job,
             runReceipt: receipt,
             status: "ok",
