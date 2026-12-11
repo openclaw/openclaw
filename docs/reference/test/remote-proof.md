@@ -492,6 +492,24 @@ problem is repaired. Artifact or claim failures remain held until resolved.
 Missing or changed saved outputs prevent removal; recovery never recreates a
 vanished original repository to invent a preservation destination.
 
+An interrupted non-idle recovery can resume on the same host, boot, and PID
+namespace after its recorded recovery PID has exited and no live staging users
+remain. Inspect the exact ID, retain its `receiptSha256`, and read the generation
+from that copy's `recovery.lock/owner.json`, then run:
+
+```bash
+node scripts/crabbox-wrapper.mjs staging recover <id> \
+  --resume-recovery <generation> --receipt-sha256 <digest-from-inspection>
+```
+
+This transfers the unchanged recovery owner under the existing allocation lock;
+it does not delete the lock or treat PID absence as writer settlement. Live or
+unverifiable recovery owners, changed receipts, replaced lock metadata, unknown
+siblings, and other boot or host domains remain protected. Every normal source,
+diagnostic, native-claim, and live-user check runs again before payload removal.
+A source-verification refusal leaves staging intact. Do not manually remove an
+interrupted recovery lock.
+
 Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
 
@@ -522,10 +540,13 @@ scales its work budget with witness object storage: 120 seconds plus 30 seconds 
 GiB, at most 30 minutes.
 Failure reasons distinguish an exhausted budget, reference-database errors, and
 missing or unconnected objects.
+On a supported POSIX interrupt, recovery aborts verification and joins its active
+children before releasing its own recovery lock. Allow the command to finish;
+SIGKILL and unconfirmed child settlement still leave recovery ownership protected.
 
 Recovery does not create backup repositories, archives, or permanent refs. A stage's
 own Git objects or bundle do not count as another copy. Live or uncertain owners,
-unrecorded writer settlement, interrupted recovery ownership, substituted metadata,
+unrecorded writer settlement, unselected interrupted recovery ownership, substituted metadata,
 other hosts or PID namespaces, and historical unmarked directories remain protected.
 New receipts record platform, stable host identity, boot ID, and PID namespace.
 A different boot on the same host and PID namespace proves the old producer is

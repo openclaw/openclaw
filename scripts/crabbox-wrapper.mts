@@ -101,10 +101,36 @@ const args = process.argv.slice(2);
 if (args[0] === "--") {
   args.shift();
 }
+const preparationAbort = new AbortController();
+let runningChild: ChildProcess | undefined;
+let cancellationSignal: Signal | undefined;
+const signalExitCodes = new Map<Signal, number>([
+  ["SIGHUP", 129],
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+]);
+function installCancellationHandlers() {
+  for (const signal of signalExitCodes.keys()) {
+    process.on(signal, () => {
+      cancellationSignal ??= signal;
+      if (runningChild) {
+        void exitAfterChildTreeTermination(
+          runningChild,
+          signal,
+          signalExitCodes.get(cancellationSignal) ?? 1,
+        );
+      } else {
+        preparationAbort.abort();
+      }
+    });
+  }
+}
 if (args[0] === "staging") {
+  installCancellationHandlers();
   const { runStagingCommand } = await import("./crabbox-staging.mts");
   const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
     cwd: repoRoot,
+    signal: preparationAbort.signal,
     binary:
       findCrabboxBinary({
         openclawRoot:
@@ -112,11 +138,13 @@ if (args[0] === "staging") {
         pathEnv: process.env[resolvePathEnvKey(process.env)],
       }) ?? "crabbox",
   });
+  await yieldToSignals();
+  await yieldToSignals();
   // The explicit exit must not discard JSON still queued for a pipe reader.
   await new Promise<void>((done, reject) => {
     process.stdout.write("", (error) => (error ? reject(error) : done()));
   });
-  process.exit(status);
+  process.exit(cancellationSignal ? (signalExitCodes.get(cancellationSignal) ?? 1) : status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
@@ -4077,32 +4105,11 @@ let remoteChangedGateAlias = "";
 let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 let wsl2ScriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
-const preparationAbort = new AbortController();
 const childKillGraceMs = resolveChildKillGraceMs(process.env);
-let runningChild: ChildProcess | undefined;
 let childTreeSettled = true;
 let childTreeShutdownStarted = false;
 let childSettlement: Promise<boolean> | undefined;
-let cancellationSignal: Signal | undefined;
-const signalExitCodes = new Map<Signal, number>([
-  ["SIGHUP", 129],
-  ["SIGINT", 130],
-  ["SIGTERM", 143],
-]);
-for (const signal of signalExitCodes.keys()) {
-  process.on(signal, () => {
-    cancellationSignal ??= signal;
-    if (runningChild) {
-      void exitAfterChildTreeTermination(
-        runningChild,
-        signal,
-        signalExitCodes.get(cancellationSignal) ?? 1,
-      );
-    } else {
-      preparationAbort.abort();
-    }
-  });
-}
+installCancellationHandlers();
 process.once("exit", cleanupOnce);
 
 async function readScriptStdin() {

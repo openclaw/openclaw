@@ -1613,6 +1613,7 @@ function metadataStatus(
   receipt: Receipt,
   explicit = false,
   confirmation?: OperatorConfirmation,
+  resumingRecovery = false,
 ): StagingStatus {
   const base = {
     id: receipt.id,
@@ -1624,7 +1625,7 @@ function metadataStatus(
     hold: receipt.hold,
     leases: receipt.leases,
   };
-  if (lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })) {
+  if (!resumingRecovery && lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })) {
     return {
       ...base,
       status: "protected",
@@ -1944,6 +1945,7 @@ type RecoveryOptions = {
   dryRun?: boolean;
   confirmSameHostPriorBoot?: boolean;
   receiptSha256?: string;
+  resumeRecovery?: string;
 };
 
 async function recoverStaging(syncRoot: string, id: string, options: RecoveryOptions) {
@@ -1961,6 +1963,32 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
   const lock = join(root, "recovery.lock");
   let confirmation: OperatorConfirmation | undefined;
   let originalDigest: string | undefined;
+  let interrupted:
+    | { bytes: string; signature: string; directory: Identity; pid: number }
+    | undefined;
+  const readRecoveryOwner = () => {
+    let signature = "";
+    const bytes = readBounded(join(lock, "owner.json"), headerLimit, (stat) => {
+      signature = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    }).toString("utf8");
+    return { bytes, signature };
+  };
+  const assertInterruptedOwner = () => {
+    assertIdentity(root, lockedRoot!);
+    assertIdentity(lock, interrupted!.directory);
+    const current = readRecoveryOwner();
+    if (current.bytes !== interrupted!.bytes || current.signature !== interrupted!.signature) {
+      throw new Error("Interrupted recovery ownership changed; inspect the current operation.");
+    }
+    if (!ownerAbsent(interrupted!.pid)) {
+      throw new Error(
+        "Interrupted recovery PID is live or cannot be checked; wait for its cleanup.",
+      );
+    }
+    if (readdirSync(lock).join(",") !== "owner.json") {
+      throw new Error("Interrupted recovery has unknown metadata; retain it for inspection.");
+    }
+  };
   const checkUsers = async (receipt: Receipt, heldMirror = false) => {
     const slot = receipt.mirror ? join(syncRoot, "mirrors", receipt.mirror.key) : undefined;
     const result = await verifyNoStagingUsers({
@@ -1989,6 +2017,29 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     const { receipt: before, disposal: recordedDisposal } = readMirrorState(syncRoot, id);
     originalDigest = before ? receiptDigest(before) : undefined;
     const originalSignature = before ? receiptSignature(before) : undefined;
+    if (options.resumeRecovery) {
+      if (!before || recordedDisposal || idleMirror(before) || options.dryRun) {
+        throw new Error("Resume requires one interrupted non-idle capsule recovery.");
+      }
+      if (options.receiptSha256 !== originalDigest) {
+        throw new Error("Receipt digest changed; inspect this ID before resuming recovery.");
+      }
+      if (!before.ownerProvenance || processDomain(before.ownerProvenance) !== processDomain()) {
+        throw new Error(
+          "Interrupted recovery requires the original host, boot, and PID namespace.",
+        );
+      }
+      const current = readRecoveryOwner();
+      const owner = z
+        .strictObject({ pid: z.number().int().min(2), generation: z.uuid() })
+        .parse(JSON.parse(current.bytes));
+      if (owner.generation !== options.resumeRecovery) {
+        throw new Error("Interrupted recovery generation changed; inspect the current operation.");
+      }
+      lockedRoot = identity(root);
+      interrupted = { ...current, directory: identity(lock), pid: owner.pid };
+      assertInterruptedOwner();
+    }
     if (options.confirmSameHostPriorBoot && (!before || recordedDisposal || idleMirror(before))) {
       throw new Error("Prior-boot confirmation is per-ID and only for non-idle legacy capsules.");
     }
@@ -2074,6 +2125,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       { ...before, witness: selectedWitness },
       true,
       confirmation,
+      Boolean(interrupted),
     );
     if (status.status !== "candidate") {
       return {
@@ -2125,11 +2177,33 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       }
     }
     if (!options.dryRun) {
-      mkdirSync(lock, { mode: 0o700 });
+      if (interrupted) {
+        mkdirSync(join(syncRoot, "mirrors"), { recursive: true, mode: 0o700 });
+        const allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"), true);
+        if (!allocation) {
+          throw new Error(
+            "Source mirror allocation is busy; interrupted recovery remains protected.",
+          );
+        }
+        try {
+          assertInterruptedOwner();
+          if (receiptSignature(readReceipt(root)) !== originalSignature) {
+            throw new Error("Staging receipt changed before resuming recovery.");
+          }
+          assertProducerAbsent(before);
+          if (!writeAtomic(lock, "owner.json", lockOwner)) {
+            throw new Error("Resumed recovery ownership could not be durably recorded.");
+          }
+        } finally {
+          allocation();
+        }
+      } else {
+        mkdirSync(lock, { mode: 0o700 });
+        writeFileSync(join(lock, "owner.json"), lockOwner, { mode: 0o600, flag: "wx" });
+      }
       locked = true;
       lockedRoot = identity(root);
       lockedDirectory = identity(lock);
-      writeFileSync(join(lock, "owner.json"), lockOwner, { mode: 0o600, flag: "wx" });
     }
     let receipt = readReceipt(root);
     if (receiptSignature(receipt) !== originalSignature) {
@@ -2435,6 +2509,7 @@ export async function runStagingCommand(
           "same-host-prior-boot": { type: "boolean" },
           "confirm-same-host-prior-boot": { type: "boolean" },
           "receipt-sha256": { type: "string" },
+          "resume-recovery": { type: "string" },
           "witness-repo": { type: "string" },
           "witness-ref": { type: "string" },
         },
@@ -2447,7 +2522,10 @@ export async function runStagingCommand(
       if (
         parsed.positionals.length !== 1 ||
         new Set(flags).size !== flags.length ||
-        (dryRun && (values["confirm-same-host-prior-boot"] || values["receipt-sha256"])) ||
+        (dryRun &&
+          (values["confirm-same-host-prior-boot"] ||
+            values["receipt-sha256"] ||
+            values["resume-recovery"])) ||
         (!dryRun && values["same-host-prior-boot"])
       ) {
         throw new Error(
@@ -2459,11 +2537,13 @@ export async function runStagingCommand(
         : values["confirm-same-host-prior-boot"];
       const digest = values["receipt-sha256"];
       if (
-        (!dryRun && Boolean(confirm) !== Boolean(digest)) ||
+        (!dryRun && Boolean(confirm || values["resume-recovery"]) !== Boolean(digest)) ||
+        (values["resume-recovery"] &&
+          (!z.uuid().safeParse(values["resume-recovery"]).success || confirm)) ||
         (digest && !/^[a-f0-9]{64}$/u.test(digest))
       ) {
         throw new Error(
-          "Legacy recovery requires --confirm-same-host-prior-boot and the exact --receipt-sha256 from inspection.",
+          "Use either --confirm-same-host-prior-boot or --resume-recovery <generation> with the exact --receipt-sha256 from inspection.",
         );
       }
       let witness: SourceWitness | undefined;
@@ -2479,6 +2559,7 @@ export async function runStagingCommand(
         dryRun,
         confirmSameHostPriorBoot: confirm,
         receiptSha256: digest,
+        resumeRecovery: values["resume-recovery"],
       });
       console.log(
         JSON.stringify({ ...result, ...(dryRun ? { inspectionOnly: true } : {}) }, null, 2),
@@ -2502,7 +2583,7 @@ export async function runStagingCommand(
     }
   }
   console.log(
-    "Usage: node scripts/crabbox-wrapper.mjs staging inspect [--after <nextCursor>]\n       node scripts/crabbox-wrapper.mjs staging inspect <id> [--same-host-prior-boot]\n       node scripts/crabbox-wrapper.mjs staging recover <id> [--confirm-same-host-prior-boot --receipt-sha256 <digest>] [--witness-repo <path> --witness-ref <full-ref>]\n\nOnly positively settled, unchanged staging with independently retained source and preserved diagnostics can be removed. Existing native claims are inspected without provider calls or claim mutation.",
+    "Usage: node scripts/crabbox-wrapper.mjs staging inspect [--after <nextCursor>]\n       node scripts/crabbox-wrapper.mjs staging inspect <id> [--same-host-prior-boot]\n       node scripts/crabbox-wrapper.mjs staging recover <id> [--confirm-same-host-prior-boot --receipt-sha256 <digest>] [--resume-recovery <generation> --receipt-sha256 <digest>] [--witness-repo <path> --witness-ref <full-ref>]\n\nOnly positively settled, unchanged staging with independently retained source and preserved diagnostics can be removed. Existing native claims are inspected without provider calls or claim mutation.",
   );
   return args.length === 0 || args[0] === "--help" ? 0 : 2;
 }

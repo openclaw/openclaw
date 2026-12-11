@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -35,6 +36,7 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../helpers/fixture-receipts.js";
+import { waitForDead } from "../helpers/process-wait.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
@@ -162,7 +164,7 @@ function createFixture(diagnostics?: FixtureDiagnostics) {
   commit();
   const inventory = (
     claims: { leaseId: string; repoRoot: string }[] = [],
-    gate?: { ready: string; release: string },
+    gate?: { ready: string; release: string; stopping?: string },
   ) => writeFileSync(plan, JSON.stringify({ claims, gate }));
   inventory();
   writeFileSync(calls, "");
@@ -179,7 +181,11 @@ if (JSON.stringify(args) !== JSON.stringify(['claims','list','--json'])) process
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(plan)}, 'utf8'));
 const finish = () => process.stdout.write(JSON.stringify({version:1,source:'local-claims',claims:plan.claims,problems:[]}));
 if (plan.gate) {
-  fs.writeFileSync(plan.gate.ready, 'ready');
+  if (plan.gate.stopping) process.on('SIGTERM', () => {
+    fs.writeFileSync(plan.gate.stopping, 'ready');
+    sendReceipt(plan.gate.stopping, 'ready');
+  });
+  fs.writeFileSync(plan.gate.ready, String(process.pid));
   sendReceipt(plan.gate.ready, 'ready');
   const timer = setInterval(() => { if (fs.existsSync(plan.gate.release)) { clearInterval(timer); finish(); } }, 10);
 } else finish();
@@ -204,6 +210,7 @@ if (plan.gate) {
     override: NodeJS.ProcessEnv = {},
     timeoutMs = 30_000,
     role = "command",
+    onReady?: (child: ChildProcess) => void,
   ) => {
     const observation = diagnostics?.command(role);
     const controller = new AbortController();
@@ -256,6 +263,7 @@ if (plan.gate) {
               signal = received;
             });
             observation?.ready(child);
+            onReady?.(child);
           },
         });
         expect(tooLarge).toBe(false);
@@ -342,13 +350,18 @@ process.kill(process.pid,'SIGKILL');`,
     );
     return stage;
   };
-  const wrapper = (args: string[], override: NodeJS.ProcessEnv = {}) =>
+  const wrapper = (
+    args: string[],
+    override: NodeJS.ProcessEnv = {},
+    onReady?: (child: ChildProcess) => void,
+  ) =>
     command(
       nodeExecutable,
       [...nodeArgs, resolve(repository, "scripts/crabbox-wrapper.mjs"), "staging", ...args],
       preparedScriptWrapperEnv([[wrapperSource, wrapperUrl]], { ...env, ...override }),
       undefined,
       "wrapper",
+      onReady,
     );
   const recover = async (stage: Stage, args: string[] = [], override: NodeJS.ProcessEnv = {}) => {
     const result = await wrapper(["recover", stage.receipt.id, ...args], override);
@@ -1707,6 +1720,130 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
           expect(readFileSync(join(saved, "payload/source/source.txt"), "utf8")).toBe(
             "retained source\n",
           );
+        }),
+      120_000,
+    );
+
+    it.for(["claims", "witness"])(
+      "joins %s verification on SIGTERM before releasing its recovery lock",
+      { timeout: 60_000 },
+      async (verification, { signal }) =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const gate = {
+            ready: join(f.root, "claims-ready"),
+            release: join(f.root, "claims-release"),
+            stopping: join(f.root, "claims-stopping"),
+          };
+          if (verification === "claims") {
+            f.inventory([], gate);
+          } else {
+            const actualGit = spawnSync("sh", ["-c", "command -v git"], {
+              encoding: "utf8",
+            }).stdout.trim();
+            expect(actualGit.startsWith("/")).toBe(true);
+            const git = join(f.root, "bin", "git");
+            writeFileSync(
+              git,
+              `#!/usr/bin/env -S ${JSON.stringify(resolveTestNodeExecPath())}
+import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
+${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+const args = process.argv.slice(2);
+const finish = () => process.exit(spawnSync(${JSON.stringify(actualGit)}, args, {stdio:'inherit'}).status ?? 1);
+if (!args.includes('fsck')) finish();
+const gate = ${JSON.stringify(gate)};
+process.on('SIGTERM', () => {
+  fs.writeFileSync(gate.stopping, 'ready');
+  sendReceipt(gate.stopping, 'ready');
+});
+fs.writeFileSync(gate.ready, String(process.pid));
+sendReceipt(gate.ready, 'ready');
+const timer = setInterval(() => { if (fs.existsSync(gate.release)) { clearInterval(timer); finish(); } }, 10);
+`,
+              { mode: 0o700 },
+            );
+          }
+          let runner: ChildProcess | undefined;
+          const recovering = f.wrapper(["recover", stage.receipt.id], {}, (child) => {
+            runner = child;
+          });
+          await f.waitForPhase(gate.ready, recovering, signal, true);
+          const verifierPid = Number(readFileSync(gate.ready, "utf8"));
+          const lock = join(stage.root, "recovery.lock");
+          const owner = readFileSync(join(lock, "owner.json"));
+          try {
+            runner!.kill("SIGTERM");
+            const outcome = await withinTest(
+              Promise.race([
+                fixtureReceipts.waitFor(gate.stopping, "ready").then(() => "stopping"),
+                recovering.then(() => "exited"),
+              ]),
+              signal,
+            );
+            expect(outcome).toBe("stopping");
+            expect(readFileSync(join(lock, "owner.json"))).toEqual(owner);
+            expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe(
+              "retained source\n",
+            );
+          } finally {
+            writeFileSync(gate.release, "release");
+            await recovering;
+            await waitForDead(verifierPid, signal);
+          }
+          const result = await recovering;
+          expect(existsSync(lock), result.stdout + result.stderr).toBe(false);
+          expect(result.status, result.stdout + result.stderr).toBe(143);
+          expect(JSON.parse(result.stdout).recovered).toBe(false);
+          expect(existsSync(stage.root)).toBe(true);
+          f.inventory();
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+    );
+
+    it(
+      "resumes an interrupted verifier only for the unchanged absent recovery owner",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const interrupted = await f.program(
+            `await runStagingCommand(['recover',${JSON.stringify(stage.receipt.id)}],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+            `const originalSpawn=cp.spawnSync;cp.spawnSync=(file,args,options)=>{if(file==='git'&&args.includes('fsck'))process.kill(process.pid,'SIGKILL');return originalSpawn(file,args,options);};`,
+          );
+          expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
+          const lock = join(stage.root, "recovery.lock", "owner.json");
+          const original = readFileSync(lock, "utf8");
+          const owner = JSON.parse(original) as { pid: number; generation: string };
+          const digest = createHash("sha256")
+            .update(readFileSync(join(stage.root, "staging.json")))
+            .digest("hex");
+          const args = ["--resume-recovery", owner.generation, "--receipt-sha256", digest];
+          expect((await f.recover(stage)).report.reason).toContain("interrupted recovery");
+          expect(
+            (await f.recover(stage, [...args.slice(0, 3), "0".repeat(64)])).report.reason,
+          ).toContain("Receipt digest changed");
+          expect(
+            (await f.recover(stage, ["--resume-recovery", randomUUID(), ...args.slice(2)])).report
+              .reason,
+          ).toContain("generation changed");
+          writeFileSync(lock, JSON.stringify({ ...owner, pid: process.pid }));
+          expect((await f.recover(stage, args)).report.reason).toContain(
+            "PID is live or cannot be checked",
+          );
+          writeFileSync(lock, original);
+          const replaced = await f.program(
+            `await runStagingCommand(${JSON.stringify(["recover", stage.receipt.id, ...args])},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+            `const originalSpawn=cp.spawn;let replaced=false;cp.spawn=(file,args,options)=>{const child=originalSpawn(file,args,options);if(file==='/usr/bin/lsof'||file==='/usr/sbin/lsof')child.once('close',()=>{if(!replaced){replaced=true;const path=${JSON.stringify(lock)};fs.renameSync(path,path+'.saved');fs.writeFileSync(path,${JSON.stringify(original)});fs.rmSync(path+'.saved');}});return child;};`,
+          );
+          expect(JSON.parse(replaced.stdout)).toMatchObject({
+            recovered: false,
+            reason: "Interrupted recovery ownership changed; inspect the current operation.",
+          });
+          expect(readFileSync(lock, "utf8")).toBe(original);
+          expect(existsSync(stage.source)).toBe(true);
+          expect((await f.recover(stage, args)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
         }),
       120_000,
     );
