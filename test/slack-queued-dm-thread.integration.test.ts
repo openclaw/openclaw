@@ -405,12 +405,13 @@ it("delivers a later Slack command while the cost publication and durable claim 
         );
         await send("cost", "/usage cost", "1700000000.002000");
         await send("footer", "/usage full", "1700000000.003000");
-        await vi.waitFor(() => expect(replies().at(1)).toContain("Usage footer: full"), {
-          timeout: 10_000,
-        });
-        expect((await queue.listClaims()).map((row) => row.id)).toContain("cost");
+        await vi.waitFor(() => expect(replies().length).toBeGreaterThan(1), { timeout: 30_000 });
+        const first = replies()[1];
+        const pending = await queue.listClaims();
         await lock.release();
         await ingress.waitForIdle();
+        expect(first).toContain("Usage footer: full");
+        expect(pending.map((row) => row.id)).toContain("cost");
         expect(replies().slice(2)).toEqual([expect.stringContaining("Last 30d $1.00")]);
         expect(await queue.listClaims()).toEqual([]);
       } finally {

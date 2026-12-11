@@ -28,10 +28,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { evaluateTurnAdmission, isMutationOwnedTurn } from "./session-controller.admission-rule.js";
-import type {
-  SessionControllerInput,
-  SessionControllerMailboxClaim,
-  SessionControllerMailbox,
+import {
+  holdsSessionControllerTurnOrder,
+  type SessionControllerInput,
+  type SessionControllerMailboxClaim,
+  type SessionControllerMailbox,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
 import { captureSessionControllerMailboxSummarySources as summaryCandidates } from "./session-controller.mailbox-cleanup.js";
@@ -55,7 +56,7 @@ function selectSessionControllerMailbox(
   const { owner, priority } = mailbox;
   const summaries = summaryCandidates(mailbox);
   const eligible = mailbox.entries.filter(
-    (input) => input.phase !== "consumed" && !input.claim?.operation?.admissionRetired,
+    (input) => input.phase !== "consumed" && holdsSessionControllerTurnOrder(input),
   );
   // A mutation awaits its own turn, so that turn precedes inputs its fence keeps waiting.
   const first =

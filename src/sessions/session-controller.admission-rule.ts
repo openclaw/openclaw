@@ -1,4 +1,5 @@
 import {
+  holdsSessionControllerTurnOrder,
   ReplyRunAlreadyActiveError,
   ReplyRunLifecycleAdmissionBlockedError,
   ReplyRunFollowupAdmissionBlockedError,
@@ -125,9 +126,7 @@ export function evaluateTurnAdmission(
   if (
     !options.claim &&
     options.selectedInput === undefined &&
-    // Consumed inputs remain here until source cleanup settles. Fenced operations
-    // are the only exception: their admission was explicitly retired by the owner.
-    mailbox?.entries.some((input) => !input.claim?.operation?.admissionRetired)
+    mailbox?.entries.some(holdsSessionControllerTurnOrder)
   ) {
     return { admitted: false, reason: "waiting-inputs" };
   }

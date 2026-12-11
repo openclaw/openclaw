@@ -224,7 +224,7 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
             sessionEntry,
             storePath: params.storePath,
           },
-          params.opts?.turnAdoptionLifecycle?.releaseInputLane,
+          params.opts,
         ),
       );
     }

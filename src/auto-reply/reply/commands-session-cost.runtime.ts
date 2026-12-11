@@ -14,6 +14,8 @@ import {
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { releaseReplyInputLane } from "./reply-source-binding.js";
 
 type SessionCostTarget = {
   cfg: OpenClawConfig;
@@ -68,7 +70,7 @@ export async function loadCurrentSessionCostSummary(
 
 export async function formatSessionUsageCostSummary(
   params: SessionCostTarget,
-  releaseInputLane?: () => void,
+  options?: InternalGetReplyOptions,
 ): Promise<string> {
   const agentId = resolveSessionCostAgentId(params);
   const publicationDeadline = createUsageCostPublicationDeadline();
@@ -78,7 +80,7 @@ export async function formatSessionUsageCostSummary(
     loadCurrentSessionCostSummary(params, {
       publicationDeadline,
       endMs,
-      onSourceCaptured: releaseInputLane,
+      onSourceCaptured: () => releaseReplyInputLane(options),
     }),
     loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, publicationDeadline }),
   ]);
