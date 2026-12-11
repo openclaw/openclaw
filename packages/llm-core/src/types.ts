@@ -582,6 +582,8 @@ export interface AssistantMessage {
   errorBody?: string;
   /** Provider retry floor before diagnostic clipping; null means too large to represent. */
   retryAfterMs?: number | null;
+  /** An authoritative transport header takes precedence over its serialized display text. */
+  retryAfterPolicy?: "header-only";
   timestamp: number; // Unix timestamp in milliseconds
 }
 

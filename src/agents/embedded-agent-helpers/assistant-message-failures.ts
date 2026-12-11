@@ -18,7 +18,7 @@ function resolveAssistantRetryFloor(msg: AssistantHistoryMessage): number | unde
   if (structured === null) {
     return Infinity;
   }
-  if (msg.api === "openai-chatgpt-responses" && structured !== undefined) {
+  if (msg.retryAfterPolicy === "header-only" && structured !== undefined) {
     return structured;
   }
   const fromText = resolveRetryAfterMs(msg.errorMessage, Date.now(), msg.errorBody);

@@ -34,7 +34,8 @@ describe("buildAssistantFailoverSignal provider timing", () => {
     expect(resolveRetryAfterMs("Overloaded; Retry-After: 60 seconds", Date.now(), error)).toBe(
       59_250,
     );
-    const assistant = message({ api: "openai-chatgpt-responses", ...projectProviderError(error) });
+    // Crossing a bridge can discard the API identity while preserving the projected error.
+    const assistant = message(projectProviderError(error));
     expect(assistant.errorMessage).toBe("503: Overloaded; Retry-After: 59.25 seconds");
     expect(signal({ ...assistant, retryAfterMs: undefined }).retryAfterMs).toBe(59_250);
     // A lossy text bridge must not overrule surviving structured provider timing.
@@ -42,6 +43,15 @@ describe("buildAssistantFailoverSignal provider timing", () => {
       signal({ ...assistant, errorMessage: "503: Overloaded; Retry-After: 60 seconds" })
         .retryAfterMs,
     ).toBe(59_250);
+  });
+
+  it("retains a longer independent instruction when no header was declared authoritative", () => {
+    const assistant = message({
+      api: "openai-chatgpt-responses",
+      retryAfterMs: 59_250,
+      errorMessage: "503: overloaded; Retry-After: 60 seconds",
+    });
+    expect(signal(assistant).retryAfterMs).toBe(60_000);
   });
 
   it("keeps Gemini RetryInfo that body truncation would cut off, in any key order", () => {

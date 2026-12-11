@@ -12,6 +12,7 @@ export class CodexApiError extends Error {
   readonly code?: string;
   readonly status?: number;
   readonly headers?: Headers;
+  readonly retryAfterPolicy?: "header-only";
   readonly payload?: Record<string, unknown>;
 
   constructor(
@@ -30,6 +31,9 @@ export class CodexApiError extends Error {
     this.code = options?.code;
     this.status = options?.status;
     this.headers = options?.headers;
+    if (seconds !== undefined) {
+      this.retryAfterPolicy = "header-only";
+    }
     this.payload = options?.payload;
     this.cause = options?.cause;
   }
