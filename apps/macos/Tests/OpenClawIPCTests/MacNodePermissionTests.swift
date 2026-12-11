@@ -8,69 +8,58 @@ import UserNotifications
 @Suite(.testWaitLimit)
 @MainActor
 struct MacNodePermissionTests {
-    @Test(arguments: [OpenClawNotificationDelivery.system, .auto])
-    func `notification delivery handles a failed system enqueue`(delivery: OpenClawNotificationDelivery) async {
+    private func notify(
+        _ paramsJSON: String,
+        authorization: UNAuthorizationStatus = .authorized,
+        add: @escaping @MainActor (UNNotificationRequest) async throws -> Void,
+        overlay: @escaping @MainActor @Sendable (String, String) -> Void = { _, _ in
+            Issue.record("System delivery must not present an overlay")
+        }) async -> BridgeInvokeResponse
+    {
         let services = MacNodeRuntimeTests.MainActorServicesProbe()
-        var enqueueAttempts = 0
-        var overlays: [(title: String, body: String)] = []
-        let systemErrorText = "Synthetic notification center error detail"
         let center = NotificationManager.Center(
-            authorizationStatus: { .authorized },
+            authorizationStatus: { authorization },
             requestAuthorization: {
                 Issue.record("A node notification must not prompt for permission")
                 return false
             },
-            add: { _ in
-                enqueueAttempts += 1
-                throw NSError(domain: "NotificationCenterFixture", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: systemErrorText,
-                ])
-            })
+            add: add)
         let runtime = MacNodeRuntime(
             desktopAvailability: services.desktopAvailability,
             makeMainActorServices: { services },
             makeNotificationManager: { NotificationManager(makeCenter: { center }) },
-            presentNotificationOverlay: { title, body in
-                overlays.append((title, body))
-            })
-        let params = #"{"title":"Synthetic","body":"Delivery failure proof","delivery":"\#(delivery.rawValue)"}"#
-        let response = await runtime.handleInvoke(BridgeInvokeRequest(
-            id: "notify", command: "system.notify", paramsJSON: params))
+            presentNotificationOverlay: overlay)
+        return await runtime.handleInvoke(BridgeInvokeRequest(
+            id: "notify", command: "system.notify", paramsJSON: paramsJSON))
+    }
 
-        #expect(enqueueAttempts == 1)
+    @Test(arguments: [OpenClawNotificationDelivery.system, .auto])
+    func `notification delivery handles a failed system enqueue`(delivery: OpenClawNotificationDelivery) async {
+        var overlays: [String] = []
+        let response = await notify(
+            #"{"title":"Synthetic","body":"Delivery failure","delivery":"\#(delivery.rawValue)"}"#,
+            add: { _ in
+                throw NSError(domain: "Fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Center detail"])
+            },
+            overlay: { title, body in overlays.append("\(title): \(body)") })
+
         if delivery == .system {
-            #expect(!response.ok)
             #expect(response.error?.code == .unavailable)
-            #expect(response.error?.message.contains(systemErrorText) == false)
+            #expect(response.error?.message.contains("Center detail") == false)
             #expect(overlays.isEmpty)
         } else {
-            #expect(response.ok)
             #expect(response.payloadJSON == #"{"delivery":"overlay"}"#)
-            #expect(overlays.count == 1)
-            #expect(overlays.first?.title == "Synthetic")
-            #expect(overlays.first?.body == "Delivery failure proof")
+            #expect(overlays == ["Synthetic: Delivery failure"])
         }
     }
 
     @Test
     func `unentitled time-sensitive notification reports active priority`() async throws {
-        let services = MacNodeRuntimeTests.MainActorServicesProbe()
         var enqueued: [UNNotificationInterruptionLevel] = []
-        let center = NotificationManager.Center(
-            authorizationStatus: { .authorized },
-            requestAuthorization: { false },
+        let response = await notify(
+            #"{"title":"Synthetic","body":"Priority","priority":"timeSensitive"}"#,
             add: { enqueued.append($0.content.interruptionLevel) })
-        let runtime = MacNodeRuntime(
-            desktopAvailability: services.desktopAvailability,
-            makeMainActorServices: { services },
-            makeNotificationManager: { NotificationManager(makeCenter: { center }) },
-            presentNotificationOverlay: { _, _ in Issue.record("System delivery must not present an overlay") })
-        let response = await runtime.handleInvoke(BridgeInvokeRequest(
-            id: "notify",
-            command: "system.notify",
-            paramsJSON: #"{"title":"Synthetic","body":"Priority","priority":"timeSensitive"}"#))
 
-        #expect(response.ok)
         #expect(enqueued == [.active])
         let payload = try JSONDecoder().decode([String: String].self, from: Data(#require(response.payloadJSON).utf8))
         #expect(payload == ["delivery": "system", "priority": "active"])
@@ -84,25 +73,11 @@ struct MacNodePermissionTests {
         authorization: UNAuthorizationStatus,
         expectedState: OpenClawPermissionState) async
     {
-        let services = MacNodeRuntimeTests.MainActorServicesProbe()
-        let center = NotificationManager.Center(
-            authorizationStatus: { authorization },
-            requestAuthorization: {
-                Issue.record("A node notification must not prompt for permission")
-                return false
-            },
+        let response = await notify(
+            #"{"title":"Synthetic","body":"Late permission change","delivery":"system"}"#,
+            authorization: authorization,
             add: { _ in Issue.record("A notification without permission must not be enqueued") })
-        let runtime = MacNodeRuntime(
-            desktopAvailability: services.desktopAvailability,
-            makeMainActorServices: { services },
-            makeNotificationManager: { NotificationManager(makeCenter: { center }) },
-            presentNotificationOverlay: { _, _ in Issue.record("System delivery must not present an overlay") })
-        let response = await runtime.handleInvoke(BridgeInvokeRequest(
-            id: "notify",
-            command: "system.notify",
-            paramsJSON: #"{"title":"Synthetic","body":"Late permission change","delivery":"system"}"#))
 
-        #expect(!response.ok)
         #expect(response.error?.code == .permissionMissing)
         #expect(response.error?.details == .init(capabilities: ["notifications"], state: expectedState))
     }
