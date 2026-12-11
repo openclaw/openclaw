@@ -102,6 +102,18 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
       "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Operator (Dallin Romney) waived infra flakes for 2026.12.9: the Android qualify runner fails its emulator acceleration check before any test runs (FRV3 48661669490, FRV4 48696214994); not a product signal."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate of the operator-waived Android emulator-infrastructure failure for 2026.12.9; the release owner verifies each FRV that no other stable-client job failed."
     }
   ]
 }
