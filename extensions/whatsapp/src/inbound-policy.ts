@@ -23,7 +23,7 @@ type ResolvedWhatsAppInboundPolicy = ReturnType<typeof resolveWhatsAppInboundPol
 // the change and landlines never do, so dropping that 9 cannot match a different line.
 const BRAZIL_NINTH_DIGIT_MOBILE_RE = /^\+55(\d{2})9([6-9]\d{7})$/;
 
-function normalizeWhatsAppIngressPhone(value: string): string | null {
+export function normalizeWhatsAppIngressPhone(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed || resolveComparableIdentity({ jid: trimmed }, undefined, false).lid) {
     return null;
