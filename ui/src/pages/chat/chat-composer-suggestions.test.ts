@@ -400,9 +400,10 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
   );
   keydownComposer(container, "Enter");
 
-  await waitForSolid(() =>
-    expect(container.querySelector(".agent-chat__goal-mode")).not.toBeNull(),
-  );
+  // Enter opens the lazy Goal mode view; wait for its import before checking the DOM.
+  await vi.dynamicImportSettled();
+  flush();
+  expect(container.querySelector(".agent-chat__goal-mode")).not.toBeNull();
   expect(getComposerTextarea(container).value).toBe(objective);
   expect(readDraft()).toBe(objective);
   expect(onSlashCommand).not.toHaveBeenCalled();
