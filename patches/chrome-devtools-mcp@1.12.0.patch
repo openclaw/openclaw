@@ -124,7 +124,7 @@ index 326ce51019807f60a9c5a7c6c348c2b9d994a0f5..4ada9990f6135e48fa0abd541b279040
          try {
 diff --git a/build/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c71ddc54ab99b782895055717f5c1bfe0b97c29
+index 0000000000000000000000000000000000000000..18b68ffd69a7c8c14e217af911078900fb3cda40
 --- /dev/null
 +++ b/build/src/OPENCLAW_PATCH_NOTICE.md
 @@ -0,0 +1,42 @@
@@ -169,7 +169,7 @@ index 0000000000000000000000000000000000000000..8c71ddc54ab99b782895055717f5c1bf
 +contains both repairs and passes the snapshot/stdio and byte-upload regression
 +proof, including direct inputs and arbitrary chooser triggers.
 +
-+MCP-local upload opens descriptors with O_NONBLOCK and O_NOFOLLOW, rejects nonregular opened descriptors, and shares one absolute deadline across descriptor acquisition, reads, browser transfer and cleanup. Late descriptors are closed; ordinary browser-local filePaths retain their existing semantics.
++MCP-local upload opens descriptors with O_NONBLOCK and O_NOFOLLOW and rejects nonregular opened descriptors. One monotonic host deadline bounds acquisition and reads. A browser clock sample establishes a single nonextending transaction deadline; delayed creation, writes and final evaluation cannot renew it. Remote transaction work and cancellation settle before the owning queue releases. A confirmed file-input commit is reported as success even if its reply arrives after the host deadline. Owned descriptor acquisition and disposal settle before queue release; ordinary browser-local filePaths retain their existing semantics.
 diff --git a/build/src/TextSnapshot.js b/build/src/TextSnapshot.js
 index 26e64388bf5eb44d6a6699ace98c9bbe7aa25c67..2d505bbff196141bf042679087d16a184be83052 100644
 --- a/build/src/TextSnapshot.js
@@ -605,10 +605,10 @@ index cdb6730f38d6d089230ef87d5500c05916c77333..48ecd5d692ee480cf8bf11263638c4ec
      async cancel() {
          assert(!this.#handled, 'Cannot cancel FileChooser which is already handled!');
 diff --git a/build/src/tools/input.js b/build/src/tools/input.js
-index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f1210d393 100644
+index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5d678c89f 100644
 --- a/build/src/tools/input.js
 +++ b/build/src/tools/input.js
-@@ -55,7 +55,11 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
+@@ -55,7 +55,11 @@
      var e = new Error(message);
      return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
  });
@@ -621,7 +621,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
  import { invalidKeyMessage, isValidKey, parseKey } from '../utils/keyboard.js';
  import { logger } from '../utils/logger.js';
  import { ToolCategory } from './categories.js';
-@@ -555,6 +559,59 @@ export const fillForm = definePageTool(() => ({
+@@ -555,6 +559,63 @@
          }
      },
  }));
@@ -629,7 +629,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
 +    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
 +        throw new Error('Streamed files require a positive request timeout.');
 +    }
-+    const deadline = Date.now() + timeoutMs;
++    const deadline = performance.now() + timeoutMs;
 +    const controller = new AbortController();
 +    const error = new TimeoutError('File upload timed out.');
 +    let rejectTimeout;
@@ -639,49 +639,53 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
 +    const expire = () => { controller.abort(error); rejectTimeout(error); };
 +    let timer;
 +    const schedule = () => {
-+        const remaining = deadline - Date.now();
++        const remaining = deadline - performance.now();
 +        if (remaining <= 0) expire();
 +        else timer = setTimeout(schedule, Math.min(remaining, 2147483647));
 +    };
 +    schedule();
 +    const check = () => {
-+        if (finished || Date.now() >= deadline || controller.signal.aborted) {
++        if (finished || performance.now() >= deadline || controller.signal.aborted) {
 +            expire();
 +            throw error;
 +        }
 +    };
-+    const run = async (operation, disposeLate) => {
++    const run = async (operation, disposeLate, settle = false) => {
 +        check();
-+        const pending = Promise.resolve().then(() => { check(); return operation(); });
-+        return await Promise.race([pending.then(value => {
++        const pending = Promise.resolve().then(() => { check(); return operation(); }).then(async value => {
 +            try { check(); } catch (err) {
-+                if (disposeLate) void Promise.resolve().then(() => disposeLate(value)).catch(() => { });
++                if (disposeLate) await disposeLate(value);
 +                throw err;
 +            }
 +            return value;
-+        }), timeout]);
-+    };
-+    const cleanup = async operation => {
-+        // Initiate every disposer even after expiry; never extend the request deadline.
-+        const pending = Promise.resolve().then(operation);
++        });
 +        void pending.catch(() => { });
-+        try { await Promise.race([pending, timeout]); }
-+        catch (err) { if (err !== error) throw err; }
++        try { return await Promise.race([pending, timeout]); }
++        catch (err) {
++            // Remote evaluation cannot be cancelled by racing a host promise.
++            // Keep the owning queue until every possible transaction effect settles.
++            if (settle) await pending.catch(() => { });
++            throw err;
++        }
 +    };
-+    return { deadline, signal: controller.signal, run, cleanup,
-+        remaining: () => { check(); return Math.max(1, deadline - Date.now()); },
++    return { deadline, signal: controller.signal, run,
++        remaining: () => { check(); return Math.max(0, deadline - performance.now()); },
++        runSettled: operation => run(operation, undefined, true),
 +        own: async (resources, operation, dispose) => {
-+            const value = await run(operation, dispose);
-+            resources.defer(() => cleanup(() => dispose(value)));
++            const value = await run(operation, dispose, true);
++            resources.defer(() => dispose(value));
 +            return value;
 +        },
++        // The browser enforces its fixed deadline. Await its actual answer: a
++        // confirmed commit remains success even when the reply crosses our deadline.
++        commit: async operation => { check(); return await operation(); },
 +        close: () => { finished = true; clearTimeout(timer); controller.abort(error); },
 +    };
 +}
  export const uploadFile = definePageTool(() => ({
      name: 'upload_file',
      description: 'Upload a file through a provided element.',
-@@ -569,7 +626,15 @@ export const uploadFile = definePageTool(() => ({
+@@ -569,7 +630,15 @@
          filePaths: zod
              .array(zod.string())
              .min(1)
@@ -698,7 +702,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
          includeSnapshot: includeSnapshotSchema,
      },
      blockedByDialog: true,
-@@ -581,12 +646,99 @@ export const uploadFile = definePageTool(() => ({
+@@ -581,12 +650,106 @@
              local: true,
              remote: false,
          },
@@ -734,53 +738,60 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
 +                    const upload = async input => {
 +                        const scoped = new AsyncDisposableStack();
 +                        try {
-+                            const transfer = await limit.own(scoped, () => input.evaluateHandle((element, count, timeout) => {
++                            // Sampling before the reply and adding only the host's remaining
++                            // time makes dispatch and reply delays shorten this one lifetime.
++                            const browserNow = await limit.run(() => input.evaluate(() => performance.now()));
++                            const browserDeadline = browserNow + limit.remaining();
++                            const transfer = await limit.own(scoped, () => input.evaluateHandle((element, count, deadline) => {
++                                if (performance.now() >= deadline) throw new Error('File upload timed out.');
 +                                if (!element.multiple && count > 1) throw new Error('Multiple file uploads only work with <input type=file multiple>');
-+                                return { files: new DataTransfer(), deadline: Date.now() + timeout };
-+                            }, sources.length, limit.remaining()), value => value.dispose());
++                                return { files: new DataTransfer(), deadline, cancelled: false };
++                            }, sources.length, browserDeadline), value => value.dispose());
++                            scoped.defer(() => transfer.evaluate(state => { state.cancelled = true; }).catch(() => { }));
 +                            for (const source of sources) {
 +                                const perFile = new AsyncDisposableStack();
 +                                try {
-+                                    const receiver = await limit.own(perFile, () => input.evaluateHandle((_element, timeout) => {
++                                    const receiver = await limit.own(perFile, () => input.evaluateHandle((_element, deadline) => {
++                                        if (performance.now() >= deadline) throw new Error('File upload timed out.');
 +                                        const stream = new TransformStream();
 +                                        const writer = stream.writable.getWriter();
-+                                        const timer = setTimeout(() => { void writer.abort().catch(() => { }); }, timeout);
++                                        const timer = setTimeout(() => { void writer.abort().catch(() => { }); }, Math.max(0, deadline - performance.now()));
 +                                        const blob = new Response(stream.readable).blob().finally(() => clearTimeout(timer));
 +                                        void blob.catch(() => { });
-+                                        return { writer, blob, deadline: Date.now() + timeout };
-+                                    }, limit.remaining()), value => value.dispose());
-+                                    perFile.defer(() => limit.cleanup(() => receiver.evaluate(state => state.writer.abort()).catch(() => { })));
++                                        return { writer, blob, deadline, cancelled: false };
++                                    }, browserDeadline), value => value.dispose());
++                                    perFile.defer(() => receiver.evaluate(state => { state.cancelled = true; return state.writer.abort(); }).catch(() => { }));
 +                                    const stream = source.file.createReadStream({ highWaterMark: 1024 * 1024, autoClose: false, signal: limit.signal });
 +                                    perFile.defer(() => { stream.destroy(); });
 +                                    const iterator = stream[Symbol.asyncIterator]();
 +                                    while (true) {
 +                                        const chunk = await limit.run(() => iterator.next());
 +                                        if (chunk.done) break;
-+                                        await limit.run(() => receiver.evaluate((state, encoded) => {
-+                                            if (Date.now() >= state.deadline) throw new Error('File upload timed out.');
++                                        await limit.runSettled(() => receiver.evaluate((state, encoded) => {
++                                            if (state.cancelled || performance.now() >= state.deadline) throw new Error('File upload timed out.');
 +                                            return state.writer.write(Uint8Array.fromBase64(encoded));
 +                                        }, chunk.value.toString('base64')));
 +                                    }
-+                                    await limit.run(() => receiver.evaluate(async (state, transfer, name, type, lastModified) => {
++                                    await limit.runSettled(() => receiver.evaluate(async (state, transfer, name, type, lastModified) => {
 +                                        await state.writer.close();
 +                                        const blob = await state.blob;
-+                                        if (Date.now() >= transfer.deadline) throw new Error('File upload timed out.');
++                                        if (state.cancelled || transfer.cancelled || performance.now() >= transfer.deadline) throw new Error('File upload timed out.');
 +                                        transfer.files.items.add(new File([blob], name, { type, lastModified }));
 +                                    }, transfer, source.name, source.type, source.lastModified));
-+                                } finally { await limit.cleanup(() => perFile.disposeAsync()); }
++                                } finally { await perFile.disposeAsync(); }
 +                            }
-+                            await limit.run(() => input.evaluate((element, transfer) => {
-+                                if (Date.now() >= transfer.deadline) throw new Error('File upload timed out.');
++                            await limit.commit(() => input.evaluate((element, transfer) => {
++                                if (transfer.cancelled || performance.now() >= transfer.deadline) throw new Error('File upload timed out.');
 +                                element.files = transfer.files.files;
 +                                element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
 +                                element.dispatchEvent(new Event('change', { bubbles: true }));
 +                            }, transfer));
-+                        } finally { await limit.cleanup(() => scoped.disposeAsync()); }
++                        } finally { await scoped.disposeAsync(); }
 +                    };
 +                    if (await limit.run(() => handle.evaluate(element => element instanceof HTMLInputElement && element.type === 'file'))) {
 +                        await upload(handle);
 +                    } else {
-+                        const [chooser] = await limit.run(() => Promise.all([
++                        const [chooser] = await limit.runSettled(() => Promise.all([
 +                            request.page.pptrPage.waitForFileChooser({ timeout: limit.remaining() }),
 +                            handle.asLocator().click(),
 +                        ]));
@@ -790,7 +801,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
 +                    response.appendResponseLine(`File uploaded: ${sources.map(source => source.name).join(', ')}.`);
 +                    return;
 +                } finally {
-+                    try { await limit.cleanup(() => resources.disposeAsync()); }
++                    try { await resources.disposeAsync(); }
 +                    finally { limit.close(); }
 +                }
 +            }
@@ -800,7 +811,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..e7a014e2fe8af625320f6242a41c1b9f
              try {
                  await handle.uploadFile(...filePaths);
              }
-@@ -615,8 +767,8 @@ export const uploadFile = definePageTool(() => ({
+@@ -615,8 +778,8 @@
              }
              response.appendResponseLine(`File uploaded from ${filePaths.join(', ')}.`);
          }

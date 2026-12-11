@@ -30,6 +30,8 @@ const handles = [];
 const nativeOpen = fs.open.bind(fs);
 fs.open = async (...args) => { const file = await nativeOpen(...args); handles.push(file); if (delayOpen) await new Promise(r => setTimeout(r,150)); return file; };
 let released = 0, ordinary = [], validations = [], blockBrowser = false, blockReceiver = false, delayOpen = false, remoteLive = 0;
+let delayTransfer = 0, delayFinal = 0, delayFinalReply = 0, timeline = {};
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const never = () => new Promise(() => {});
 class InputElement { constructor() { this.type = 'file'; this.multiple = true; this.files = []; this.events = []; } dispatchEvent(event) { this.events.push(event.type); } }
 class DataTransferValue { constructor() { this.files = []; this.items = { add: file => this.files.push(file) }; } }
@@ -39,8 +41,8 @@ globalThis.HTMLInputElement = InputElement;
 globalThis.DataTransfer = DataTransferValue;
 const element = new InputElement();
 const unwrap = x => x instanceof Remote ? x.value : x;
-class Remote { constructor(value) { this.value = value; this.closed = false; remoteLive++; } async evaluate(fn, ...args) { if (blockReceiver && this.value?.writer && fn.toString().includes("writer.write")) return await never(); return await fn(this.value, ...args.map(unwrap)); } async dispose() { if (!this.closed) { this.closed = true; remoteLive--; } } [Symbol.dispose]() { void this.dispose(); } [Symbol.asyncDispose]() { return this.dispose(); } }
-function elementHandle() { const h = new Remote(element); h.evaluate = async (fn, ...args) => { if (blockBrowser) return await never(); return await fn(element, ...args.map(unwrap)); }; h.evaluateHandle = async (fn, ...args) => new Remote(await fn(element, ...args.map(unwrap))); h.uploadFile = async (...files) => { ordinary.push(files); }; h.asLocator = () => ({ click: async () => {} }); return h; }
+class Remote { constructor(value) { this.value = value; this.closed = false; remoteLive++; } async evaluate(fn, ...args) { if (blockReceiver && this.value?.writer && fn.toString().includes("writer.write")) await sleep(150); return await fn(this.value, ...args.map(unwrap)); } async dispose() { if (!this.closed) { this.closed = true; remoteLive--; } } [Symbol.dispose]() { void this.dispose(); } [Symbol.asyncDispose]() { return this.dispose(); } }
+function elementHandle() { const h = new Remote(element); h.evaluate = async (fn, ...args) => { if (blockBrowser) return await never(); const final = fn.toString().includes('element.files ='); if (final) { timeline.finalDispatched = performance.now(); await sleep(delayFinal); } try { const value = await fn(element, ...args.map(unwrap)); if (final) { timeline.finalExecuted = performance.now(); await sleep(delayFinalReply); } return value; } finally { if (final) timeline.finalSettled = performance.now(); } }; h.evaluateHandle = async (fn, ...args) => { const transfer = fn.toString().includes('new DataTransfer()'); if (transfer) { timeline.creationDispatched = performance.now(); await sleep(delayTransfer); } try { return new Remote(await fn(element, ...args.map(unwrap))); } finally { if (transfer) timeline.creationSettled = performance.now(); } }; h.uploadFile = async (...files) => { ordinary.push(files); }; h.asLocator = () => ({ click: async () => {} }); return h; }
 const runner = new TaskRunner();
 const queue = runner.createQueue();
 const page = { id: 1, init: async () => {}, throwIfDialogOpen() {}, getElementByUid: async () => elementHandle(), pptrPage: { waitForFileChooser: async () => { throw Error('unexpected chooser'); } }, isClosed: () => false, getDialog: () => undefined };
@@ -52,6 +54,32 @@ const args = p => ({ uid: 'file', pageId: 1, localFilePaths: [p], mimeTypes: ['t
 const text = result => result.content.map(x => x.text || '').join('\n');
 const assertClosed = () => { assert.ok(handles.every(h => h.fd === -1), 'all acquired real descriptors closed'); assert.equal(remoteLive, 0, 'all returned remote handles disposed'); };
 const bounded = (promise, ms = 1500) => Promise.race([promise, new Promise((_, reject) => { const t=setTimeout(() => reject(Error('external proof deadline')),ms); t.unref(); })]);
+
+async function lifetimeCase(name, creationMs, finalMs, replyMs, before = false) {
+  element.files = []; element.events = []; timeline = {};
+  delayTransfer = creationMs; delayFinal = finalMs; delayFinalReply = replyMs;
+  const began = performance.now(); let settled = false, queued = false;
+  const active = owner.handle({ ...args(regular), transferTimeoutMs: 200 }).then(value => { settled = true; timeline.hostSettled = performance.now(); return value; });
+  await sleep(220);
+  const next = queue.scheduleTask().then(guard => { queued = true; timeline.queueAcquired = performance.now(); guard[Symbol.dispose](); });
+  await sleep(5);
+  const atDeadline = { handlerSettled: settled, queueAcquired: queued, events: [...element.events] };
+  const result = await bounded(active); await bounded(next); released++;
+  await sleep(Math.max(0, began + Math.max(creationMs + finalMs + replyMs, 300) + 60 - performance.now()));
+  delayTransfer = 0; delayFinal = 0; delayFinalReply = 0;
+  if (before) {
+    assert.equal(result.isError, true); assert.match(text(result), /timed out/);
+    assert.equal(atDeadline.handlerSettled, true); assert.equal(atDeadline.queueAcquired, true);
+    if (finalMs) assert.deepEqual(element.events, ['input', 'change'], 'baseline mutates after its queue release');
+  } else {
+    assert.equal(atDeadline.handlerSettled, false, 'uncertain browser operation must still own the queue');
+    assert.equal(atDeadline.queueAcquired, false, 'another operation cannot overlap an unsettled transaction');
+    if (replyMs) { assert.ok(!result.isError, text(result)); assert.deepEqual(element.events, ['input', 'change']); }
+    else { assert.equal(result.isError, true); assert.match(text(result), /timed out/); assert.deepEqual(element.events, []); assert.deepEqual(element.files, []); }
+  }
+  assertClosed();
+  return { name, declaredMs: 200, creationMs, finalMs, replyMs, atDeadline, resultError: !!result.isError, events: [...element.events], elapsedMs: performance.now()-began, timeline: Object.fromEntries(Object.entries(timeline).map(([k,v]) => [k,v-began])), queueReleased: true, descriptorsClosed: true };
+}
 try {
   if (mode === 'before') {
     let settled = false, queued = false;
@@ -63,6 +91,10 @@ try {
     console.log(JSON.stringify({ mode, genuineFifo: true, writer: false, declaredMs: 80, observedMs: 260, handlerSettled: settled, queuedSettled: queued, externallyTerminated: true }));
     process.exit(0);
   }
+  if (mode === 'lifetime-before') {
+    const outcomes = [await lifetimeCase('delayed-creation-before', 300, 0, 0, true), await lifetimeCase('delayed-final-before', 100, 150, 0, true)];
+    console.log(JSON.stringify({mode,realToolHandler:true,realTaskRunner:true,openedDescriptors:handles.length,closedDescriptors:handles.filter(h=>h.fd===-1).length,queueReleases:released,outcomes}));
+  } else {
   const outcomes = [];
   for (const [name, input, message] of [['fifo', fifo, /regular files/], ['symlink', symlink, /ELOOP|symbolic link/i]]) {
     const start = Date.now(); const result = await bounded(owner.handle(args(input)));
@@ -79,8 +111,10 @@ try {
   outcomes.push({name:'absolute-deadline',elapsedMs:Date.now()-begin,error:text(result),queueReleased:true,descriptorsClosed:true});
   result = await bounded(owner.handle({uid:'file',pageId:1,filePaths:[regular]}));assert.ok(!result.isError,text(result));assert.deepEqual(ordinary,[[regular]]);assertClosed();
   outcomes.push({name:'ordinary-filePaths',unchanged:true});
-  delayOpen=true;result=await bounded(owner.handle(args(regular)));delayOpen=false;assert.equal(result.isError,true);assert.match(text(result),/timed out/);await new Promise(r=>setTimeout(r,180));assertClosed();const lateGuard=await bounded(queue.scheduleTask());lateGuard[Symbol.dispose]();released++;outcomes.push({name:'late-real-descriptor',closed:true,queueReleased:true});
+  delayOpen=true;let lateSettled=false,lateQueued=false;const lateActive=owner.handle(args(regular)).then(value=>{lateSettled=true;return value});await sleep(100);const lateNext=queue.scheduleTask().then(g=>{lateQueued=true;g[Symbol.dispose]();});await sleep(5);assert.equal(lateSettled,false);assert.equal(lateQueued,false);result=await bounded(lateActive);await bounded(lateNext);delayOpen=false;assert.equal(result.isError,true);assert.match(text(result),/timed out/);assertClosed();released++;outcomes.push({name:'late-real-descriptor',closed:true,queueHeldUntilClosed:true,queueReleased:true});
   blockReceiver=true;result=await bounded(owner.handle(args(regular)));blockReceiver=false;assert.equal(result.isError,true);assert.match(text(result),/timed out/);await new Promise(r=>setTimeout(r,30));assertClosed();const readGuard=await bounded(queue.scheduleTask());readGuard[Symbol.dispose]();released++;outcomes.push({name:'read-transfer-deadline',closed:true,queueReleased:true});
+  outcomes.push(await lifetimeCase('delayed-creation',300,0,0), await lifetimeCase('delayed-final',100,150,0), await lifetimeCase('committed-late-reply',0,0,300));
   assert.ok(validations.includes(fifo)&&validations.includes(regular)&&validations.includes(symlink));
   console.log(JSON.stringify({mode,genuineFifo:true,writer:false,realToolHandler:true,realTaskRunner:true,openedDescriptors:handles.length,closedDescriptors:handles.filter(h=>h.fd===-1).length,queueReleases:released,outcomes}));
+  }
 } finally { fs.open=nativeOpen; await fs.rm(work,{recursive:true,force:true}); }
