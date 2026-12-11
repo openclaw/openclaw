@@ -188,7 +188,9 @@ it.each([
     const cards = [...(section?.querySelectorAll<HTMLElement>(".session-health__card") ?? [])];
     expect(cards.map((card) => card.dataset.tone)).toEqual(tones);
     for (const [i, value] of values.entries()) {
-      if (value !== null) expect(cards[i]?.querySelector("dd")?.textContent).toBe(value);
+      if (value !== null) {
+        expect(cards[i]?.querySelector("dd")?.textContent).toBe(value);
+      }
     }
     expect(cards[2]?.textContent).toContain(
       health ? `Samples: ${health.replyLatency.sampleCount}` : "Unavailable",

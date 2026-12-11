@@ -217,8 +217,8 @@ function Content(
   const eventLog = projectGatewayEventLog(source);
   const eventRevision = () =>
     !props.minimized && visible() ? eventLog.read().revision : undefined;
-  // Keep settled reads across compact/expanded presentation changes.
   const status = createMemo(() => sections.status);
+  // SAFETY: Only the status descriptor publishes this read, which the memo unwraps.
   const statusSnapshot = () => status() as DebugOverlayStatusSnapshot;
   const entries = DEBUG_OVERLAY_SECTIONS.map((section) => {
     if (section.id === "status") {
