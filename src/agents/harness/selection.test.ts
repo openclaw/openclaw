@@ -38,6 +38,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -1866,7 +1867,7 @@ describe("runAgentHarnessAttempt", () => {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),
         conversationToolPolicy: { deny: ["exec"] },
-        toolsAllow,
+        ...projectToolGrant(toolsAllow),
       });
     }
 

@@ -5,6 +5,7 @@ import {
   type DiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import { readToolGrant, type ExactToolGrant, type ToolGrant } from "../../../shared/tool-grant.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
@@ -66,7 +67,8 @@ export function buildEmbeddedAttemptToolRunContext(
     jobId?: string;
     memoryFlushWritePath?: string;
     memoryFlushTools?: RunEmbeddedAgentParams["memoryFlushTools"];
-    toolsAllow?: string[];
+    toolsAllow?: ToolGrant;
+    exactToolGrant?: ExactToolGrant;
     forceMessageTool?: boolean;
     swarmCollector?: boolean;
     swarmOutputSchema?: Record<string, unknown>;
@@ -87,7 +89,7 @@ export function buildEmbeddedAttemptToolRunContext(
       ? currentOwner
       : undefined);
   // Collector output is mandatory result transport, even on a narrowed tool surface.
-  const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.toolsAllow, {
+  const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(readToolGrant(params), {
     forceMessageTool: overrides.forceMessageTool,
     forceToolNames:
       params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : undefined,

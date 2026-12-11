@@ -4,18 +4,9 @@
  */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { exactToolAllowlistNames } from "../shared/runtime-tool-allowlist.js";
+import { exactToolGrant, isExactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import { CORE_TOOL_GROUPS } from "./tool-catalog.js";
 
-export {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-  exactToolAllowlist,
-  exactToolAllowlistNames,
-  isExactToolAllowlist,
-  ordinaryRuntimeToolList,
-  cronRuntimeToolPolicy,
-} from "../shared/runtime-tool-allowlist.js";
 export { resolveCoreToolProfilePolicy as resolveToolProfilePolicy } from "./tool-catalog.js";
 export type { ToolProfileId } from "./tool-catalog.js";
 
@@ -28,7 +19,61 @@ const TOOL_NAME_ALIASES = new Map<string, string>([
   ["cron", "automations"],
 ]);
 
+const TOOL_ALLOWLIST_INTERSECTION = Symbol.for("openclaw.toolAllowlistIntersection");
+type ToolAllowlistWithIntersection = readonly string[] & {
+  [TOOL_ALLOWLIST_INTERSECTION]?: readonly string[][];
+};
+
 const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
+
+/**
+ * Preserves independent allowlists until a concrete tool surface can evaluate
+ * them. Intersections of overlapping globs cannot be represented by one glob list.
+ */
+export function attachToolAllowlistIntersection(
+  toolsAllow: string[],
+  restrictions: readonly string[][],
+): string[] {
+  Object.defineProperty(toolsAllow, TOOL_ALLOWLIST_INTERSECTION, {
+    configurable: true,
+    enumerable: false,
+    value: restrictions,
+  });
+  return toolsAllow;
+}
+
+/** Reads independent restrictions attached by a modifying-hook merger. */
+export function readToolAllowlistIntersection(
+  toolsAllow: ToolGrant<readonly string[]>,
+): readonly string[][] | undefined {
+  if (isExactToolGrant(toolsAllow)) {
+    return undefined;
+  }
+  return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
+}
+
+export function copyToolGrant(grant: ToolGrant<readonly string[]>): ToolGrant;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined {
+  if (!grant) {
+    return undefined;
+  }
+  if (isExactToolGrant(grant)) {
+    return exactToolGrant([...grant.allow]);
+  }
+  const copy = [...grant];
+  const restrictions = readToolAllowlistIntersection(grant);
+  return restrictions
+    ? attachToolAllowlistIntersection(
+        copy,
+        restrictions.map((names) => names.slice()),
+      )
+    : copy;
+}
 
 /**
  * Normal (non-error) result for a tool that keeps its schema but sits outside the run's
@@ -38,8 +83,7 @@ export function formatToolExecutionGatedMessage(
   toolName: string,
   allowNames: readonly string[],
 ): string {
-  const names = exactToolAllowlistNames(allowNames);
-  const allowed = names.length > 0 ? names.join(", ") : "the tools named in your task";
+  const allowed = allowNames.length > 0 ? allowNames.join(", ") : "the tools named in your task";
   return `${toolName} is not available in this background run. Use ${allowed} instead; do not retry ${toolName}.`;
 }
 

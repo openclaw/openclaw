@@ -3,6 +3,7 @@ import { narrowSessionEventSettings } from "../../auto-reply/reply/session-event
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { readSessionControllerOperationState } from "../../sessions/session-controller.state.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import {
   readAdmittedRunOperatorAuthority,
@@ -114,7 +115,10 @@ export function captureCliRunToolAuthority(
         snapshot?.close();
       }
     },
-    finalizeSessionEventSourcePolicy(run: RunCliAgentParams, promptToolsAllow?: readonly string[]) {
+    finalizeSessionEventSourcePolicy(
+      run: RunCliAgentParams,
+      promptToolsAllow?: ToolGrant<readonly string[]>,
+    ) {
       return Object.freeze({
         ...sourcePolicy,
         toolsAllow: intersectSessionEventToolsAllow(

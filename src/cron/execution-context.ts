@@ -14,6 +14,7 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasTransferredCronOwner } from "./human-owner.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
@@ -25,7 +26,6 @@ import {
   resolveCronScheduledToolPolicy,
 } from "./scheduled-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
-import { resolveCronRunToolsAllow } from "./tools-allow.js";
 import type { CronStoredJob } from "./types.js";
 
 type ScheduledIngress = "webhook" | "plugin-hook" | "channel-join";
@@ -83,7 +83,7 @@ type ScheduledAutomationsScope =
 
 type ScheduledToolPolicy = Readonly<{
   /** Resolved run cap; undefined means the agent's own policy applies uncapped. */
-  allow?: readonly string[];
+  allow?: ToolGrant<readonly string[]>;
   policy?: CronScheduledToolPolicy;
   callerOrigin: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -159,7 +159,7 @@ export type ScheduledAdmissionFacts = Readonly<{
   agentSandboxMode: "off" | "non-main" | "all";
   creatorRoleSandbox?: "required";
   /** Output of resolveCronRunToolsAllow for this occurrence. */
-  resolvedToolsAllow?: readonly string[];
+  resolvedToolsAllow?: ToolGrant<readonly string[]>;
   /** Required for parent principals; undefined means the caller did not read it. */
   parentRow?: ScheduledParentRowFacts;
   /** Result of the requester's current owner check, by its existing owner. */
@@ -361,7 +361,7 @@ function resolveAutomationsScope(
   job: BuilderJob,
   principal: ScheduledPrincipal,
   authority: ScheduledAuthority,
-  allow: readonly string[] | undefined,
+  allow: ToolGrant<readonly string[]> | undefined,
 ): ScheduledAutomationsScope {
   if (!isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow)) {
     return { scope: "none" };
@@ -438,7 +438,7 @@ export function buildScheduledExecutionContext(
   const authority = resolveAuthority(job, principal, facts);
   const allow =
     facts.resolvedToolsAllow ??
-    (job.payload.kind === "agentTurn" ? resolveCronRunToolsAllow(job) : undefined);
+    (job.payload.kind === "agentTurn" ? job.payload.toolsAllow : undefined);
   const policy = resolveCronScheduledToolPolicy({
     toolsAllow: job.payload.kind === "agentTurn" ? job.payload.toolsAllow : undefined,
     scheduledToolPolicy: job.scheduledToolPolicy,

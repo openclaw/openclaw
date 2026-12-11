@@ -181,10 +181,7 @@ it("keeps ordinary SDK selectors inert across tool preparation and filtering", (
     const plan = resolveEmbeddedAttemptToolConstructionPlan({
       toolsEnabled: true,
       toolsAllow: context.runtimeToolAllowlist,
-      exactToolGrant: context.exactToolGrant,
     });
-    expect(
-      filterRunTools(tools, plan.runtimeToolAllowlist, { exactToolGrant: plan.exactToolGrant }),
-    ).toEqual([tools[exact ? 0 : 2]]);
+    expect(filterRunTools(tools, plan.runtimeToolAllowlist)).toEqual([tools[exact ? 0 : 2]]);
   }
 });

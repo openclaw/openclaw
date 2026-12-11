@@ -1,5 +1,4 @@
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { harnessRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import { buildAgentInternalEventContext } from "../internal-events.js";
@@ -43,10 +42,7 @@ export async function preparePluginHarnessParams<
       ? params
       : { ...params, model, resolvedApiKey, currentInboundContext };
   const policies = await preparePluginHarnessToolPolicies(
-    {
-      ...preparedParams,
-      toolsAllow: harnessRuntimeToolList(preparedParams.toolsAllow, preparedParams.exactToolGrant),
-    },
+    preparedParams,
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -78,10 +74,7 @@ export async function preparePluginHarnessParams<
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
   setInputAttachmentReadAllowed(
-    isRuntimeToolAllowed(
-      "read",
-      harnessRuntimeToolList(effectiveParams.toolsAllow, effectiveParams.exactToolGrant),
-    ) &&
+    isRuntimeToolAllowed("read", effectiveParams.exactToolGrant ?? effectiveParams.toolsAllow) &&
       isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&
       isToolAllowedByPolicies("read", [
         policies.senderPolicy,

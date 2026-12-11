@@ -2,6 +2,7 @@ import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
@@ -27,7 +28,7 @@ export type AgentToolSurfacePlanParams = {
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   trigger?: EmbeddedRunTrigger;
 };
 

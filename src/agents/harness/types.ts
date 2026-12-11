@@ -127,7 +127,6 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
 > & {
-  exactToolGrant?: import("../../shared/runtime-tool-allowlist.js").ExactToolGrant;
   /** Awaited in the original attempt scope; core alone decides whether to capture. */
   onSettledTurn?: (
     attempt: AgentHarnessCanonicalAttemptResult,

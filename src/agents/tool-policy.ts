@@ -16,10 +16,7 @@ import {
 export {
   attachToolAllowlistIntersection,
   couldNormalizeToolNamePrefixToAllowedTool,
-  exactToolAllowlist,
-  exactToolAllowlistNames,
   expandToolGroups,
-  isExactToolAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -72,7 +69,7 @@ const SHIPPED_CORE_POLICY_RENAMES = new Map<string, string>([
 /** Expands shipped policy names into their current tool families. */
 export function expandShippedCoreToolPolicyNames(list: string[] | undefined): string[] | undefined {
   if (!list) {
-    return list;
+    return undefined;
   }
   const expandNames = (entries: string[]) =>
     uniqueStrings(
@@ -92,7 +89,10 @@ export function expandShippedCoreToolPolicyNames(list: string[] | undefined): st
 }
 
 /** Returns true when an allow policy is narrower than all/default plugin tools. */
-export function hasRestrictiveAllowPolicy(policy?: { allow?: string[] }): boolean {
+export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
+  if (policy?.mode === "exact") {
+    return true;
+  }
   if (!policy?.allow) {
     return false;
   }

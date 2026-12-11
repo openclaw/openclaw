@@ -23,10 +23,6 @@ import {
   isCurrentSessionControllerOperation,
 } from "../sessions/session-controller.state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  projectHarnessToolGrant,
-  type HarnessToolGrant,
-} from "../shared/runtime-tool-allowlist.js";
 import { resolveAdmittedRunActiveAssertion } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
 import type { RunEmbeddedAgentInternalParams } from "./embedded-agent-runner/run/internal-params.js";
@@ -52,8 +48,7 @@ import {
   withoutGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 
-export type SessionPlacementTurnParams = RunEmbeddedAgentInternalParams &
-  HarnessToolGrant & { sessionFile: string };
+export type SessionPlacementTurnParams = RunEmbeddedAgentInternalParams & { sessionFile: string };
 
 export type SessionPlacementSandboxParams = {
   agentId: string;
@@ -338,13 +333,7 @@ async function executeAdmittedSessionPlacementTurn(
   const result = await withPlacementTurnCallerScope(params, () =>
     withoutSessionPlacementForcedTerminalSettlement(() =>
       provider
-        ? provider.executeTurn(
-            claim,
-            { ...params, ...projectHarnessToolGrant(params.toolsAllow) },
-            runAdmittedLocalTurn,
-            admitTurn,
-            assertCurrent,
-          )
+        ? provider.executeTurn(claim, params, runAdmittedLocalTurn, admitTurn, assertCurrent)
         : runAdmittedLocalTurn(),
     ),
   );

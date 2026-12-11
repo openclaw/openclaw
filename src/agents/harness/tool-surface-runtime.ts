@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
@@ -10,7 +11,6 @@ import {
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
-import { isExactToolAllowlist } from "../tool-policy-shared.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
@@ -48,7 +48,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
-  runtimeToolAllowlist?: readonly string[];
+  runtimeToolAllowlist?: ToolGrant<readonly string[]>;
   /** Owner-prepared policy projection for async tool-surface construction. */
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
@@ -82,9 +82,9 @@ export function prepareAgentHarnessToolSurface(
   };
   const plan: PreparedPlan = {
     codeModeControlsEnabled:
-      presentation.codeMode.enabled && !isExactToolAllowlist(input.runtimeToolAllowlist),
+      presentation.codeMode.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
     toolSearchControlsEnabled:
-      presentation.toolSearch.enabled && !isExactToolAllowlist(input.runtimeToolAllowlist),
+      presentation.toolSearch.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
     toolSearchRuntimeConfig: params.config,
@@ -139,7 +139,8 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     toolSearchControlsEnabled || codeModeControlsEnabled ? params.executeTool : undefined;
   let runtimePreserveToolNames: string[] | undefined;
   const preserveRuntimeTools = () =>
-    (runtimePreserveToolNames ??= resolvePreserveToolNames?.(runtimeToolAllowlist) ?? []);
+    (runtimePreserveToolNames ??=
+      resolvePreserveToolNames?.(toolGrantNames(runtimeToolAllowlist)) ?? []);
   const compactTools = (
     tools: AnyAgentTool[],
     options: {

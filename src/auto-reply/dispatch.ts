@@ -15,6 +15,7 @@ import {
 } from "../infra/outbound/deliver-hooks.js";
 import { logMessageReceived } from "../logging/diagnostic.js";
 import { createKeyedFifoLeaseRegistry, type KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
+import { projectToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import { observeAgentRunStart } from "./agent-run-start.js";
 import { resolveCommandTurnContext } from "./command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
@@ -193,7 +194,7 @@ export async function dispatchInboundMessage(params: {
   ctx: MsgContext | FinalizedMsgContext;
   cfg: OpenClawConfig;
   dispatcher: ReplyDispatcher;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   replyOptions?: InternalDispatchReplyOptions;
   replyResolver?: InternalGetReplyFromConfig;
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
@@ -206,7 +207,7 @@ export async function dispatchInboundMessage(params: {
   const replyOptions =
     params.toolsAllow === undefined
       ? params.replyOptions
-      : { ...params.replyOptions, toolsAllow: params.toolsAllow };
+      : { ...params.replyOptions, ...projectToolGrant(params.toolsAllow) };
   const replyPayloadRunState = params.replyPayloadRunState ?? {
     runId: replyOptions?.runId,
   };

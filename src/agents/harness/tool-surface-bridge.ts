@@ -1,5 +1,4 @@
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
-import { exactToolAllowlistNames } from "../../shared/runtime-tool-allowlist.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
@@ -33,10 +32,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     (runtimeToolAllowlist) =>
       resolveLocalModelLeanPreserveToolNames({
         toolNames: params.preparedToolOverrideAllowlist
-          ? [
-              ...params.preparedToolOverrideAllowlist,
-              ...exactToolAllowlistNames(runtimeToolAllowlist ?? []),
-            ]
+          ? [...params.preparedToolOverrideAllowlist, ...(runtimeToolAllowlist ?? [])]
           : resolveConversationCapabilityProfile({
               config: params.config,
               agentId: params.agentId,
