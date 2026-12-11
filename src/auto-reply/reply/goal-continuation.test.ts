@@ -825,6 +825,33 @@ describe("Goal return from committed child custody", () => {
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 
+  it("binds a child-result settlement turn's update_goal to the objective it was admitted on", async () => {
+    const f = retainedGoal();
+    f.retain();
+    f.operation.complete();
+    const sessionEntry = entry();
+    const scope = {
+      runId: "settle-run",
+      sessionKey: f.params.sessionKey,
+      agentId: "main",
+      storePath: f.params.storePath,
+    };
+    withGoalContinuationSettlement(
+      [f.child],
+      "settle-run",
+      () => true,
+      () => {
+        prepareGoalContinuationContext({ ...scope, sessionEntry });
+        expect(readGoalContinuationContext(scope)).toBeDefined();
+        expect(readGoalToolBinding(scope)).toEqual({
+          id: sessionEntry.goal!.id,
+          objective: sessionEntry.goal!.objective,
+        });
+      },
+    );
+    await f.finish();
+  });
+
   it("releases an obsolete return when a newer requester owns the same child cohort", async () => {
     const first = retainedGoal();
     const release = vi.fn();
