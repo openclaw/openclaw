@@ -4,10 +4,16 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Agent, type AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Message } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { renderSolidColorPngBase64 } from "../../../test/helpers/live-image-probe.js";
+import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
 import * as engineRegistry from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
+import {
+  clearMemoryPluginState,
+  registerTestMemoryPromptBuilder,
+  type MemoryPromptSectionParams,
+} from "../../plugins/memory-state.test-fixtures.js";
 import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
 import { createTurnBoundary } from "../harness/context-engine-turn.test-support.js";
 import { sanitizeToolUseResultPairing } from "../session-transcript-repair.js";
@@ -228,6 +234,48 @@ describe("installToolResultContextGuard", () => {
 });
 
 describe("installContextEngineLoopHook", () => {
+  it("renders owner-scoped memory once per active tool set during assembly", async () => {
+    onTestFinished(clearMemoryPluginState);
+    const prepare = vi.fn(({ agentId, availableTools }: MemoryPromptSectionParams) => {
+      if (!agentId) {
+        throw new Error("Memory recall requires a session owner");
+      }
+      return [`${agentId}: ${[...availableTools].join(",")}`];
+    });
+    registerTestMemoryPromptBuilder(prepare);
+    const engine = makeEngine();
+    engine.assemble.mockImplementation(async ({ availableTools = new Set(), citationsMode }) => ({
+      messages: [
+        makeUser(buildMemorySystemPromptAddition({ availableTools, citationsMode }) ?? ""),
+      ],
+      estimatedTokens: 0,
+    }));
+    const tools = new Set<string>();
+    const memoryPrompt = {
+      agentId: "research",
+      citationsMode: "on",
+      sandboxed: true,
+      projectKey: "lab",
+    } as const;
+    const sessionKey = "agent:research:main";
+    const { run } = hook(engine, {
+      memoryPrompt,
+      sessionKey,
+      deferredTurn: { prompt: "inspect", availableTools: tools },
+    });
+    const messages = exchange();
+    for (const name of ["memory_search", "memory_search", "memory_get"]) {
+      tools.clear();
+      tools.add(name);
+      messages.push(makeToolResult("read", "result"));
+      expect((await run(messages))[0]).toMatchObject({ content: `research: ${name}` });
+    }
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ ...memoryPrompt, agentSessionKey: sessionKey }),
+    );
+  });
+
   it.each(["live", "deferred"] as const)(
     "budgets %s assembly in the mid-turn precheck's units",
     async (mode) => {

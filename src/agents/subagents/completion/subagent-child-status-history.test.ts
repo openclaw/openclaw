@@ -86,12 +86,15 @@ async function customRows(scope: RequesterScope, customType: string) {
 const refusal =
   "This Daybreak program is not advertised for the current account, model, and runtime.";
 
-async function expectIdleParentNotice(scope: RequesterScope) {
+const usageLimit =
+  '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."},"request_id":"req_synthetic"}';
+
+async function expectIdleParentNotice(scope: RequesterScope, reason = "") {
   const [notice, ...extra] = await customRows(scope, "subagent-completion-notice");
   expect(extra).toEqual([]);
   expect(notice).toMatchObject({ display: true, excludeFromContext: true });
   expect(notice?.content).toBe(
-    `Child "Fix the parser" finished, but its result couldn't reach this chat: ${refusal}. Send a message to continue.`,
+    `Couldn't deliver the automatic follow-up from "Fix the parser"${reason}. Its status is saved for the next turn.`,
   );
   // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
   const [status] = await customRows(scope, "subagent-completion");
@@ -103,7 +106,7 @@ async function expectIdleParentNotice(scope: RequesterScope) {
   expect(JSON.stringify(displayed)).not.toContain("PARSER FIXED");
 }
 
-it("tells an idle parent's chat why a refused child result missed it", () =>
+it("tells an idle parent's chat that a refused child result missed it, without the refusal text", () =>
   withOpenClawTestState({ label: "child-status-notice-settle" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
@@ -116,15 +119,34 @@ it("tells an idle parent's chat why a refused child result missed it", () =>
     await expectIdleParentNotice(scope);
   }));
 
-it("names the announce give-up's recorded delivery error in the idle parent's chat", () =>
+it("gives the announce give-up's provider failure as a plain reason, never the raw error", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
-    child.delivery = { ...child.delivery, status: "pending", lastError: refusal };
+    child.delivery = { ...child.delivery, status: "pending", lastError: usageLimit };
     seedSubagentCompletionOwner({ subagent: child });
     await settleSubagentCompletionInHistory({ subagent: child });
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
+  }));
+
+it("keeps a successful child without a result in context without notifying an idle parent", () =>
+  withOpenClawTestState({ label: "child-status-silent" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.completion = { required: true, terminalReply: { disposition: "silent" } };
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "none" },
+    });
+    const [status] = await customRows(scope, "subagent-completion");
+    expect(status).toMatchObject({
+      display: false,
+      content: expect.stringContaining(": completed"),
+    });
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
   }));
 
 it("keeps a refused pause request once without finishing the waiting child", () =>
@@ -159,6 +181,7 @@ it("keeps a refused pause request once without finishing the waiting child", () 
     const notices = await customRows(scope, "subagent-completion-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({ display: true, excludeFromContext: true });
+    expect(String(notices[0]?.content)).toContain("Send a message to continue.");
     expect(String(notices[0]?.content)).not.toContain("finished");
     expect(String(notices[0]?.content)).not.toContain(refusal);
     const current = subagentRuns.get(child.runId)!;

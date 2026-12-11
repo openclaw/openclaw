@@ -167,6 +167,40 @@ describe("worktree run lease", () => {
     expect(live()).toBe(false);
   });
 
+  it.each(["unlocked", "externally locked"] as const)(
+    "settles the old run after restoring an %s checkout",
+    async (restoredLock) => {
+      const lease = await acquire();
+      try {
+        await expectCustody(true);
+        await git(repo, "worktree", "remove", "--force", "--force", created.path);
+        await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        const restored = await service.restore({ id: created.id });
+        expect(restored).toMatchObject({ id: created.id, path: created.path });
+        if (restoredLock === "externally locked") {
+          await git(repo, "worktree", "lock", "--reason", "operator backup", restored.path);
+        }
+
+        await expect(lease.release()).resolves.toBeUndefined();
+        expect(live()).toBe(false);
+        if (restoredLock === "externally locked") {
+          expect(await lock()).toEqual({ kind: "foreign", reason: "operator backup" });
+          await git(repo, "worktree", "unlock", restored.path);
+        }
+
+        const next = await acquire();
+        try {
+          await expectCustody(true);
+        } finally {
+          await next.release();
+        }
+        await expectCustody(false);
+      } finally {
+        await lease.release().catch(() => runLeaseTesting.resetForTest());
+      }
+    },
+  );
+
   it("releases received work's run lease before shutdown closes plugin state admission", async () => {
     const host = new LegacyPluginSdkResourceHost();
     const scheduler = new GatewayScheduler();

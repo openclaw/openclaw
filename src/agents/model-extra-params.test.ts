@@ -44,6 +44,16 @@ it("does not broaden default or agent-wide typed control exemptions", () => {
   }
 });
 
+it.each([undefined, "standard", "aggressive", "agressive", true, null])(
+  "keeps local repetition policy out of provider routing at every scope: %s",
+  (repetitionGuard) => {
+    for (const source of sources) {
+      expect(classify(configuration(source, { repetitionGuard }))).toBe(false);
+      expect(classify(configuration(source, { repetitionGuard, temperature: 0.4 }))).toBe(true);
+    }
+  },
+);
+
 it("resolves inherited access configuration without merging objects or inventing defaults", () => {
   const defaultModel: AgentModelEntryConfig = {};
   const agentModel: AgentModelEntryConfig = {};

@@ -425,7 +425,7 @@ export function createModelProviderProfileActions(options: {
       probeEpochs = new Map();
     },
     clearProbe,
-    async probe(cardId: string, providers: string[]) {
+    async probe(cardId: string, providerName: string, providers: string[]) {
       const client = options.getClient();
       const key = `probe:${cardId}`;
       if (!client || !options.canMutate() || options.isBusy(key)) {
@@ -434,6 +434,18 @@ export function createModelProviderProfileActions(options: {
       const { agentId, isCurrent } = captureScope(client);
       const isLatest = beginProbe(cardId);
       const ownsProbe = () => isCurrent() && isLatest();
+      const publishResult = (result: ModelsProbeResult) => {
+        if (!ownsProbe()) {
+          return;
+        }
+        options.setProbeResult(cardId, result);
+        if (result.error && result.status !== "ok") {
+          showToast({
+            severity: "error",
+            message: t("modelProviders.probe.failed", { provider: providerName }),
+          });
+        }
+      };
       options.setBusy(key, true);
       options.clearMessage(cardId);
       try {
@@ -446,14 +458,9 @@ export function createModelProviderProfileActions(options: {
             await client.request<ModelsProbeResult>("models.probe", { provider, agentId }),
           );
         }
-        if (ownsProbe()) {
-          options.setProbeResult(cardId, mergeProbeResults(cardId, results));
-        }
+        publishResult(mergeProbeResults(cardId, results));
       } catch (error) {
-        if (!ownsProbe()) {
-          return;
-        }
-        options.setProbeResult(cardId, {
+        publishResult({
           provider: cardId,
           status: "unknown",
           error: modelProviderErrorMessage(error),

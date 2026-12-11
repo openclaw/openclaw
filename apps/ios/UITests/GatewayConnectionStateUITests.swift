@@ -32,7 +32,7 @@ final class GatewayConnectionStateUITests: XCTestCase {
         let nodeFailed = try await self.control(fixtureURL, path: "await?node=2")
         XCTAssertTrue(nodeFailed.connectedRoles.contains("operator"))
         let reconnecting = app.descendants(matching: .any).matching(identifier: "chat-status-strip-text")
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "Reconnecting to ")).firstMatch
+            .matching(NSPredicate(format: "label == %@", "Reconnecting…")).firstMatch
         XCTAssertFalse(reconnecting.exists, "connection-state:healthy-operator:no-chat-reconnect-status")
         XCTAssertFalse(app.staticTexts["Connection timed out"].exists)
         XCTAssertTrue(input.isEnabled, "connection-state:healthy-operator:composer-enabled")

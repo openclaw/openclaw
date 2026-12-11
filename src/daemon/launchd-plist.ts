@@ -248,8 +248,8 @@ export async function retargetLaunchAgentPlist(
   const xml = await normalizeLaunchdPlistXml(contents);
   const doc = new DOMParser().parseFromString(xml, "text/xml");
   const dict = doc.querySelector("plist > dict")!;
-  const key = (name: string) =>
-    [...dict.children].find((node) => node.localName === "key" && node.textContent === name);
+  const key = (name: string, parent = dict) =>
+    [...parent.children].find((node) => node.localName === "key" && node.textContent === name);
   const element = (tag: string, value: string) => {
     const node = doc.createElement(tag);
     node.textContent = value;
@@ -270,7 +270,13 @@ export async function retargetLaunchAgentPlist(
     if (!envKey) {
       dict.append(element("key", "EnvironmentVariables"), environment);
     }
-    environment.append(element("key", "OPENCLAW_SQLITE_LIBRARY"), element("string", sqliteLibrary));
+    const name = "OPENCLAW_SQLITE_LIBRARY";
+    const value = key(name, environment)?.nextElementSibling;
+    if (value) {
+      value.textContent = sqliteLibrary;
+    } else {
+      environment.append(element("key", name), element("string", sqliteLibrary));
+    }
   }
   return xml.slice(0, xml.indexOf("<plist")) + doc.documentElement.outerHTML + "\n";
 }

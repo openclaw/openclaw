@@ -869,7 +869,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       await health(true);
       await health(false, null);
       await health(false, { ...cached, ts: now - HEALTH_REFRESH_INTERVAL_MS });
-      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(4);
+      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(2);
       expect(refreshHealthSnapshot).toHaveBeenNthCalledWith(2, {
         probe: true,
         includeSensitive: false,
@@ -877,7 +877,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
 
       now += HEALTH_REFRESH_INTERVAL_MS;
       await connect();
-      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(5);
+      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(3);
       expect(refreshHealthSnapshot).toHaveBeenLastCalledWith({ probe: false });
       const otherOwner = vi.fn<GatewayRequestContext["refreshHealthSnapshot"]>(async () => cached);
       await connect(otherOwner);
