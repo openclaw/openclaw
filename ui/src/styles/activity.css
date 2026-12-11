@@ -130,27 +130,8 @@ a.activity-current-work__row:hover {
 }
 
 .activity-feed__search {
-  position: relative;
   flex: 1 1 240px;
   min-width: 180px;
-}
-
-.activity-feed__search svg {
-  position: absolute;
-  top: 50%;
-  left: 9px;
-  width: 14px;
-  height: 14px;
-  translate: 0 -50%;
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.8px;
-  pointer-events: none;
-}
-
-.activity-feed__search input {
-  height: var(--settings-control-height);
-  padding-left: 30px;
 }
 
 .activity-feed__time-filter {
@@ -973,10 +954,6 @@ a.activity-current-work__row:hover {
   .activity-feed__search {
     flex: 1 1 0;
     min-width: 0;
-  }
-
-  .activity-feed__search input {
-    text-overflow: ellipsis;
   }
 
   .activity-feed__people-control {

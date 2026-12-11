@@ -169,42 +169,12 @@ main.content:where(.content--logs-page) .content-header {
 }
 
 .logs-toolbar__search {
-  position: relative;
   flex: 1 1 160px;
-  min-width: 0;
 }
 
-.logs-toolbar__search-icon {
-  position: absolute;
-  top: 50%;
-  left: 12px;
-  display: flex;
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.logs-toolbar__search-icon svg,
 .logs-toolbar__button svg {
   width: 15px;
   height: 15px;
-}
-
-.logs-toolbar__search input {
-  height: var(--settings-control-height);
-  padding-left: 34px;
-}
-
-.logs-toolbar__search input::-webkit-search-cancel-button {
-  width: 14px;
-  height: 14px;
-  background: var(--muted);
-  cursor: var(--cursor-action);
-  appearance: none;
-  mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg>")
-    center / contain no-repeat;
 }
 
 .logs-toolbar .logs-toolbar__button {

@@ -18,6 +18,7 @@ import { hasModalSurface } from "../../components/overlay-registry.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ContextNewSessionAction } from "../../components/solid/new-session-link.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsPage, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -259,19 +260,13 @@ function SessionsControls(
   const application = useOptionalApplication();
   return (
     <>
-      <div class="sessions-search">
-        <span class="sessions-search__icon" aria-hidden="true">
-          <Icon name="search" />
-        </span>
-        <input
-          type="search"
-          class="sessions-search__input"
-          value={props.searchQuery}
-          aria-label={t("sessionsView.searchPlaceholder")}
-          placeholder={t("sessionsView.searchPlaceholder")}
-          onInput={(event) => props.onSearchChange(event.currentTarget.value)}
-        />
-      </div>
+      <SearchField
+        class="sessions-search"
+        inputClass="sessions-search__input"
+        label={t("sessionsView.searchPlaceholder")}
+        query={props.searchQuery}
+        onQueryChange={props.onSearchChange}
+      />
       <TranscriptSearchForm {...props} phoneLayout />
       <div class="sessions-state" role="group" aria-label={t("sessionsView.sessionState")}>
         <For each={STATUS_FILTERS}>

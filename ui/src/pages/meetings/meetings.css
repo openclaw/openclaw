@@ -367,32 +367,6 @@
   }
 }
 
-.transcripts-filters__search {
-  position: relative;
-}
-
-.transcripts-filters__search-icon {
-  position: absolute;
-  inset-inline-start: 10px;
-  inset-block-start: 50%;
-  display: flex;
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.transcripts-filters__search-icon svg {
-  width: 100%;
-  height: 100%;
-}
-
-.transcripts-filters__search input {
-  height: var(--settings-control-height);
-  padding-inline-start: 32px;
-}
-
 .transcripts-page-menu__trigger {
   --settings-control-height: 44px;
 }

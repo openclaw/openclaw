@@ -19,6 +19,7 @@ import {
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsLoadingSkeleton,
@@ -426,17 +427,12 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
               </EditorSection>
             )}
           </Show>
-          <label class="plugin-editor__search">
-            <Icon name="search" />
-            <input
-              type="search"
-              class="settings-input"
-              aria-label={t("pluginsPage.editor.search")}
-              placeholder={t("pluginsPage.editor.search")}
-              value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
-            />
-          </label>
+          <SearchField
+            class="plugin-editor__search"
+            label={t("pluginsPage.editor.search")}
+            query={query()}
+            onQueryChange={setQuery}
+          />
           <PluginSettingsReadStatus
             model={props.model}
             loading={

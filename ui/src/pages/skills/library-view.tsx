@@ -3,6 +3,7 @@ import { createMemo, Errored, For, lazy, Loading, Show } from "solid-js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsLoadingSkeleton,
@@ -126,20 +127,17 @@ export function SkillLibrary(props: {
       </Show>
       <Show when={!props.library.showWorkspace()}>
         <div class="skill-library-search">
-          <label class="field">
-            <span>{t("common.search")}</span>
-            <input
-              class="settings-input"
-              name="library-search"
-              value={props.library.local.query}
-              placeholder={t("skillLibrary.search")}
-              onInput={(event) =>
-                props.library.setLocal((state) => {
-                  state.query = event.currentTarget.value;
-                })
-              }
-            />
-          </label>
+          <SearchField
+            class="skill-library-search__field"
+            label={t("skillLibrary.search")}
+            query={props.library.local.query}
+            inputProps={{ name: "library-search" }}
+            onQueryChange={(query) =>
+              props.library.setLocal((state) => {
+                state.query = query;
+              })
+            }
+          />
           <span class="skill-library-search__action">
             <RefreshButton
               label={t("common.refresh")}

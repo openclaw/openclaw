@@ -23,6 +23,7 @@ import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { PanelRefreshStatus } from "../../components/solid/panel-refresh-status.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsPage,
@@ -545,19 +546,12 @@ export function LogsView(props: LogsProps) {
     );
     return (
       <div class="logs-toolbar">
-        <div class="logs-toolbar__search">
-          <span class="logs-toolbar__search-icon" aria-hidden="true">
-            <Icon name="search" />
-          </span>
-          <input
-            type="search"
-            class="settings-input"
-            aria-label={t("gatewayLogs.searchPlaceholder")}
-            value={props.filterText}
-            onInput={(event) => props.onFilterTextChange(event.currentTarget.value)}
-            placeholder={t("gatewayLogs.searchPlaceholder")}
-          />
-        </div>
+        <SearchField
+          class="logs-toolbar__search"
+          label={t("gatewayLogs.searchPlaceholder")}
+          query={props.filterText}
+          onQueryChange={props.onFilterTextChange}
+        />
         <Menu
           id="logs-levels"
           label={filterName()}

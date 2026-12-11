@@ -4,6 +4,7 @@ import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   LearnMoreLink,
   SettingsEmpty,
@@ -343,15 +344,12 @@ function ProviderAccess(props: ModelProvidersViewProps) {
       }
     >
       <Show when={filterable()}>
-        <label class="field model-providers__search">
-          <input
-            type="search"
-            aria-label={t("modelProviders.searchConnected")}
-            placeholder={t("modelProviders.searchConnected")}
-            value={search()}
-            onInput={(event) => setSearch(event.currentTarget.value)}
-          />
-        </label>
+        <SearchField
+          class="model-providers__search"
+          label={t("modelProviders.searchConnected")}
+          query={search()}
+          onQueryChange={setSearch}
+        />
       </Show>
       <div class="model-providers__provider-list">
         <Show when={props.error}>

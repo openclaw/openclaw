@@ -422,7 +422,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   color: var(--muted);
 }
 
-.systems-filter > span,
 .systems-filter-menu {
   display: inline-flex;
   flex: 0 0 auto;
@@ -440,18 +439,18 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
 .systems-filter__sort > .oc-menu-item__label {
   display: flex;
 }
-.systems-filter input {
+.systems-filter__search {
+  --search-field-height: 28px;
+  --search-field-padding-start: 0;
+  --search-field-padding-end: 0;
+  --search-field-border: transparent;
+  --search-field-hover-border: transparent;
+  --search-field-focus-border: transparent;
+  --search-field-bg: transparent;
+  --search-field-font-size: var(--control-ui-text-sm);
+  --search-field-gap: var(--sidebar-row-gap, 8px);
+
   flex: 1 1 auto;
-  min-width: 0;
-  background: transparent;
-  border: 0;
-  padding: 4px 0;
-  font-size: var(--control-ui-text-sm);
-  color: var(--text);
-  outline: none;
-}
-.systems-filter input::placeholder {
-  color: var(--muted);
 }
 .systems-small-icon {
   width: 24px;

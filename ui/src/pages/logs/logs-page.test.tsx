@@ -321,11 +321,11 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
     .mockResolvedValueOnce(tail(2, ["recovered"], undefined, loaded, loaded))
     .mockRejectedValueOnce(missingReadScopeErrorFixture());
   const { context, page } = await setup(request);
-  const input = page.container.querySelector<HTMLInputElement>(".settings-input")!;
+  const input = page.container.querySelector<HTMLInputElement>(".logs-toolbar__search input")!;
   const stream = page.query(".log-stream");
   const expectRetainedControls = () => {
     expect(page.query(".log-stream")).toBe(stream);
-    expect(page.query(".settings-input")).toBe(input);
+    expect(page.query(".logs-toolbar__search input")).toBe(input);
     expect(document.activeElement).toBe(input);
   };
   input.focus();
@@ -391,7 +391,7 @@ it("keeps text and level filters active as quiet polls append rows", async () =>
     tail(2, [line("Café οσ next", "ERROR"), line("beta next", "ERROR")]),
   );
   const { page } = await setup(request);
-  const filter = page.container.querySelector<HTMLInputElement>(".settings-input")!;
+  const filter = page.container.querySelector<HTMLInputElement>(".logs-toolbar__search input")!;
   filter.value = query;
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
@@ -410,6 +410,24 @@ it("keeps text and level filters active as quiet polls append rows", async () =>
   await poll();
   expect(filter.value).toBe(query);
   page.expectRows(["Café ος error", "Café οσ next"]);
+});
+
+it("clears the text filter on Escape without relying on the browser", async () => {
+  const request = responding(tail(1, ["alpha", "beta"]));
+  const { page } = await setup(request);
+  const filter = page.container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  filter.focus();
+  filter.value = "beta";
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  page.expectRows(["beta"]);
+  filter.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+  );
+  flush();
+  expect(filter.value).toBe("");
+  expect(document.activeElement).toBe(filter);
+  page.expectRows(["alpha", "beta"]);
 });
 
 it("forces a scroll when auto-follow is re-enabled away from the bottom", async () => {

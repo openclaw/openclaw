@@ -40,13 +40,14 @@ suite.define(() => {
 
         const controls = page.locator(".sessions-controls");
         const searchBox = controls.getByRole("searchbox", { name: "Search sessions…" });
+        const searchWell = controls.locator(".sessions-search");
         const searchChats = controls.getByRole("button", { name: "Search chats" });
         const state = controls.getByRole("group", { name: "Session state" });
         const filter = controls.getByRole("button", { name: "Filters", exact: true });
         const select = controls.getByRole("button", { name: "Select", exact: true });
         const create = controls.getByRole("link", { name: "New session" });
-        const ordered = [searchBox, state, filter, select, create];
-        for (const control of [...ordered, searchChats]) {
+        const ordered = [searchWell, state, filter, select, create];
+        for (const control of [...ordered, searchBox, searchChats]) {
           await control.waitFor({ state: "visible" });
         }
         expect(await controls.getByRole("button", { name: "Refresh" }).count()).toBe(0);
@@ -70,7 +71,7 @@ suite.define(() => {
         ).toBe(true);
         expect(boxes[4]!.background).not.toBe("rgba(0, 0, 0, 0)");
         const [well, trigger] = await Promise.all([
-          searchBox.boundingBox(),
+          searchWell.boundingBox(),
           searchChats.boundingBox(),
         ]);
         expect(trigger!.x + trigger!.width).toBeLessThanOrEqual(well!.x + well!.width);
@@ -133,6 +134,7 @@ suite.define(() => {
 
         const controls = page.locator(".sessions-controls");
         const searchBox = controls.getByRole("searchbox", { name: "Search sessions…" });
+        const searchWell = controls.locator(".sessions-search");
         const searchChats = controls.getByRole("button", { name: "Search chats" });
         const filter = controls.getByRole("button", { name: "Filters", exact: true });
         const select = controls.getByRole("button", { name: "Select", exact: true });
@@ -140,7 +142,7 @@ suite.define(() => {
           await control.waitFor({ state: "visible" });
         }
         const [well, chatsBox, filterBox, selectBox, row] = await Promise.all([
-          searchBox.boundingBox(),
+          searchWell.boundingBox(),
           searchChats.boundingBox(),
           filter.boundingBox(),
           select.boundingBox(),

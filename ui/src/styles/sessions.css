@@ -25,49 +25,22 @@
 }
 
 .sessions-search {
-  position: relative;
+  --search-field-height: 36px;
+  --search-field-icon-size: 16px;
+  --search-field-padding-start: 10px;
+  --search-field-padding-end: 36px;
+  --search-field-border: transparent;
+  --search-field-radius: var(--radius-md);
+  --search-field-bg: color-mix(in srgb, var(--text) 6%, var(--bg-content));
+  --search-field-font-size: 14px;
+
   flex: 0 1 288px;
   min-width: 180px;
   margin-inline-end: auto;
 }
 
-.sessions-search__icon {
-  position: absolute;
-  inset-inline-start: 11px;
-  top: 50%;
-  display: flex;
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
-  pointer-events: none;
-  translate: 0 -50%;
-}
-
-.sessions-search__icon svg {
-  width: 100%;
-  height: 100%;
-}
-
-.sessions-search__input {
-  width: 100%;
-  height: 36px;
-  padding-block: 0;
-  padding-inline: 34px 36px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--text) 6%, var(--bg-content));
-  color: var(--text);
-  font-size: 14px;
-  outline: none;
-  text-overflow: ellipsis;
-}
-
-.sessions-search__input::placeholder {
-  color: var(--muted);
-}
-
-.sessions-search__input:focus-visible {
-  border-color: var(--border-hover);
+openclaw-projects-page .sessions-search {
+  --search-field-padding-end: 5px;
 }
 
 .sessions-controls .sessions-transcript-search__form {
@@ -1233,21 +1206,15 @@ a.worktree-row__owner:focus-visible {
   }
 
   .sessions-search {
+    --search-field-height: 44px;
+    --search-field-padding-start: 12px;
+    --search-field-padding-end: 124px;
+    --search-field-radius: 12px;
+    --search-field-font-size: 16px;
+    --search-field-icon-size: 18px;
+
     flex: 1 1 0;
     min-width: 0;
-  }
-
-  .sessions-search__input {
-    height: 44px;
-    padding-inline: 40px 124px;
-    border-radius: 12px;
-    font-size: 16px;
-  }
-
-  .sessions-search__icon {
-    inset-inline-start: 13px;
-    width: 18px;
-    height: 18px;
   }
 
   .sessions-controls .sessions-transcript-search__trigger {
@@ -1336,8 +1303,8 @@ a.worktree-row__owner:focus-visible {
     font-size: 12.5px;
   }
 
-  openclaw-projects-page .sessions-search__input {
-    padding-inline-end: 12px;
+  openclaw-projects-page .sessions-search {
+    --search-field-padding-end: 5px;
   }
 
   .btn.primary.projects-register {

@@ -14,10 +14,10 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
-  CatalogDiscoverySearch,
   CatalogDiscoverySection,
 } from "../../components/solid/catalog-discovery.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { TemplateCategoryIcon } from "../../components/solid/template-category-icon.tsx";
 import { registerTemplatesEnglish } from "../../i18n/locales/en-templates.ts";
@@ -316,18 +316,15 @@ export function TemplatesExplore(
             data-templates-explore
             aria-label={t("tabs.templates")}
           >
-            <CatalogDiscoverySearch>
-              <input
-                type="search"
-                class="oc-input"
-                data-templates-search
-                aria-label={t("templatesCatalog.search")}
-                placeholder={t("templatesCatalog.searchPlaceholder")}
-                value={props.selection.query}
-                disabled={!gateway.connected || unavailable()}
-                onInput={(event) => search(event.currentTarget.value)}
-              />
-            </CatalogDiscoverySearch>
+            <SearchField
+              class="catalog-search"
+              label={t("templatesCatalog.search")}
+              placeholder={t("templatesCatalog.searchPlaceholder")}
+              query={props.selection.query}
+              disabled={!gateway.connected || unavailable()}
+              inputProps={{ "data-templates-search": "" }}
+              onQueryChange={search}
+            />
             <CatalogDiscoveryChips label={t("templatesCatalog.categories")}>
               <For each={templateCategories}>
                 {([slug, label, icon]) => (

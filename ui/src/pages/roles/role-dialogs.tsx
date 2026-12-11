@@ -4,6 +4,7 @@ import "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
@@ -336,15 +337,7 @@ function AssignPeopleDialog(props: DialogProps) {
         })
       }
     >
-      <label class="field roles-field">
-        <span class="sr-only">{t("rolesPage.searchPeople")}</span>
-        <input
-          type="search"
-          placeholder={t("rolesPage.searchPeople")}
-          value={query()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
-        />
-      </label>
+      <SearchField label={t("rolesPage.searchPeople")} query={query()} onQueryChange={setQuery} />
       <PeoplePicker
         people={people()}
         selected={picked.selected()}

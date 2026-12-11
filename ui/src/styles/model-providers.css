@@ -433,10 +433,6 @@
   background: var(--overlay-modal-surface);
 }
 
-.model-provider-login__search .input {
-  width: 100%;
-}
-
 .model-provider-login__providers {
   margin: 0 calc(-1 * var(--space-2));
 }

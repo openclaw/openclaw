@@ -1,12 +1,13 @@
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { Menu, type MenuEntry } from "../../../components/solid/menu.tsx";
 import { RefreshButton } from "../../../components/solid/refresh-button.tsx";
+import { SearchField } from "../../../components/solid/search-field.tsx";
 import { SettingsSelect } from "../../../components/solid/settings-select.tsx";
 import {
   type SettingIdentifier,
@@ -668,36 +669,37 @@ function DreamingReview(props: DreamingProps) {
           )}
         >
           <Show when={props.onOpenKnowledge}>
-            {(open) => (
-              <form
-                class="row dreams-review__search"
-                role="search"
-                aria-label={t("dreaming.wiki.searchKnowledge")}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const query = new FormData(event.currentTarget).get("query");
-                  if (typeof query === "string" && query.trim()) {
-                    open()(query.trim());
-                  }
-                }}
-              >
-                <input
-                  class="settings-input"
-                  type="search"
-                  name="query"
-                  required
-                  maxlength={200}
+            {(open) => {
+              const [query, setQuery] = createSignal("");
+              return (
+                <form
+                  class="row dreams-review__search"
+                  role="search"
                   aria-label={t("dreaming.wiki.searchKnowledge")}
-                  placeholder={t("dreaming.wiki.searchKnowledge")}
-                />
-                <button class="btn btn--sm" type="submit">
-                  {t("common.search")}
-                </button>
-                <button class="btn btn--subtle btn--sm" type="button" onClick={() => open()()}>
-                  {t("dreaming.wiki.browseKnowledge")}
-                </button>
-              </form>
-            )}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const value = new FormData(event.currentTarget).get("query");
+                    if (typeof value === "string" && value.trim()) {
+                      open()(value.trim());
+                    }
+                  }}
+                >
+                  <SearchField
+                    class="dreams-review__query"
+                    label={t("dreaming.wiki.searchKnowledge")}
+                    query={query()}
+                    inputProps={{ name: "query", required: true, maxlength: 200 }}
+                    onQueryChange={setQuery}
+                  />
+                  <button class="btn btn--sm" type="submit">
+                    {t("common.search")}
+                  </button>
+                  <button class="btn btn--subtle btn--sm" type="button" onClick={() => open()()}>
+                    {t("dreaming.wiki.browseKnowledge")}
+                  </button>
+                </form>
+              );
+            }}
           </Show>
           <DreamingRead
             on={[props.selectedAgentId, props.wikiOverview === null && props.wikiOverviewLoading]}

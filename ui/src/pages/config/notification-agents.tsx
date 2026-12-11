@@ -4,6 +4,7 @@ import { ModalDialog } from "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { SettingsRow, type SettingIdentifier } from "../../components/solid/settings-ui.tsx";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
@@ -212,13 +213,10 @@ function AgentSelectionDialog(
             <p class="muted">{t("configView.notifications.inheritAgentsHint")}</p>
           </Show>
           <Show when={props.selection.mode === "specific"}>
-            <input
-              class="settings-input"
-              type="search"
-              aria-label={t("configView.notifications.searchAgents")}
-              placeholder={t("configView.notifications.searchAgents")}
-              value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
+            <SearchField
+              label={t("configView.notifications.searchAgents")}
+              query={query()}
+              onQueryChange={setQuery}
             />
             <div>
               <For each={rows()} keyed={(row) => row.id}>

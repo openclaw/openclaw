@@ -57,36 +57,12 @@
   margin-top: calc(var(--space-6) - var(--space-7));
 }
 
-.cron-search-box {
-  /* Text edits should repaint the search field without repainting every row. */
-  will-change: transform;
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.cron-search-box__icon {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-  pointer-events: none;
-}
-
-.cron-search-box__icon svg,
 .cron-trigger-icon svg,
 .cron-trigger-summary svg {
   width: 100%;
   height: 100%;
   stroke: currentColor;
   fill: none;
-}
-
-.cron-search-box input {
-  padding-left: 32px;
 }
 
 .cron-detail-actions .btn svg,
@@ -1367,10 +1343,6 @@ details[open] > .cron-advanced__summary > svg {
   /* The query shares a line with filters on wider screens. On phones, keep its hint readable. */
   .cron-run-filter-search {
     flex-basis: 100%;
-  }
-
-  .cron-run-filter-search input:placeholder-shown {
-    text-overflow: ellipsis;
   }
 
   .cron-run-entry__header {

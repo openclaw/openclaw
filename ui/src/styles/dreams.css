@@ -628,6 +628,10 @@
   font-size: var(--control-ui-text-sm);
 }
 
+.dreams-review__query {
+  flex: 1 1 220px;
+}
+
 @media (max-width: 640px) {
   .dreams-review__search {
     flex-wrap: wrap;

@@ -11,6 +11,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsPage,
@@ -364,19 +365,13 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           </Show>
           <section class="sessions-hub" aria-label={titleForRoute("projects")}>
             <div class="sessions-controls">
-              <div class="sessions-search">
-                <span class="sessions-search__icon" aria-hidden="true">
-                  <Icon name="search" />
-                </span>
-                <input
-                  type="search"
-                  class="sessions-search__input"
-                  aria-label={t("projectsPage.search")}
-                  placeholder={t("projectsPage.search")}
-                  value={search()}
-                  onInput={(event) => setSearch(event.currentTarget.value)}
-                />
-              </div>
+              <SearchField
+                class="sessions-search"
+                inputClass="sessions-search__input"
+                label={t("projectsPage.search")}
+                query={search()}
+                onQueryChange={setSearch}
+              />
               <Show when={canAdmin()}>
                 <RegisterMenu />
               </Show>

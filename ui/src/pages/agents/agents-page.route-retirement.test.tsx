@@ -454,7 +454,7 @@ it("keeps the Skills filter reactive across clearing and retained panel/agent ro
     [
       ...mounted.container.querySelectorAll(".agent-skill-row:not([hidden]) .settings-row__title"),
     ].map((node) => node.textContent?.trim());
-  const filter = () => mounted.getByRole<HTMLInputElement>("textbox", { name: "Filter" });
+  const filter = () => mounted.getByRole<HTMLInputElement>("searchbox", { name: "Filter" });
   const enter = (value: string) => {
     const control = filter();
     control.focus();
@@ -478,7 +478,9 @@ it("keeps the Skills filter reactive across clearing and retained panel/agent ro
     await waitForSolid(() => expect(titles()).toEqual(["Main shared"]));
 
     goTo("main", "files");
-    await waitForSolid(() => expect(mounted.queryByRole("textbox", { name: "Filter" })).toBeNull());
+    await waitForSolid(() =>
+      expect(mounted.queryByRole("searchbox", { name: "Filter" })).toBeNull(),
+    );
     goTo("main", "skills");
     await waitForSolid(() => expect(titles()).toEqual(["Main shared"]));
     expect(filter().value).toBe("shared");

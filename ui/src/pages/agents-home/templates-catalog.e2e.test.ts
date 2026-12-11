@@ -416,7 +416,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(chipIcons).toHaveLength(12);
     expect(new Set(chipIcons).size).toBe(chipIcons.length);
     const searchWidth = await page
-      .locator(".plugin-catalog-search")
+      .locator(".catalog-search")
       .evaluate((element) => element.getBoundingClientRect().width);
     const bodyWidth = await page
       .locator(".plugin-catalog-results__body")

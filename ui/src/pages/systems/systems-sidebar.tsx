@@ -2,6 +2,7 @@ import { Errored, For, Loading, Show, createMemo, createUniqueId, latest } from 
 import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { Menu, type MenuEntry, type MenuItem } from "../../components/solid/menu.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { registerSystemsEnglish } from "../../i18n/locales/en-systems.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -245,15 +246,11 @@ function SystemsInventory(props: { controller: Systems }) {
   return (
     <section class="systems-sidebar" aria-label={t("systems.inventory")}>
       <div class="systems-filter">
-        <span aria-hidden="true">
-          <Icon name="search" />
-        </span>
-        <input
-          type="search"
-          aria-label={t("systems.search")}
-          placeholder={t("systems.search")}
-          value={controller().state.query}
-          onInput={(event) => controller().updatePresentation({ query: event.currentTarget.value })}
+        <SearchField
+          class="systems-filter__search"
+          label={t("systems.search")}
+          query={controller().state.query}
+          onQueryChange={(next) => controller().updatePresentation({ query: next })}
         />
         <Menu
           id={menuId}

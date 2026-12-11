@@ -173,36 +173,19 @@
   padding-top: 0;
 }
 
-.plugin-catalog-search {
-  position: relative;
+.catalog-search {
+  --search-field-height: 44px;
+  --search-field-radius: max(var(--field-radius), var(--radius-md));
+  --search-field-icon-size: 16px;
+  --search-field-padding-start: 10px;
+
   width: 100%;
 }
 
-.plugin-catalog-search > span,
-.plugins-settings-search > span[aria-hidden="true"] {
-  position: absolute;
-  top: 50%;
-  display: inline-flex;
-  width: 16px;
-  color: var(--muted);
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.plugin-catalog-search > span {
-  left: 11px;
-  z-index: 1;
-}
-
-.plugin-catalog-search input {
-  width: 100%;
-  min-height: 44px;
-  padding-left: 34px;
-}
-
-/* The field radius runs tighter than the control radius in square themes. */
-.plugin-catalog-search input.settings-input {
-  border-radius: max(var(--field-radius), var(--radius-md));
+.plugin-catalog-results--rows .catalog-search {
+  --search-field-radius: var(--composer-radius);
+  --search-field-bg: var(--card);
+  --search-field-font-size: var(--control-ui-text-md);
 }
 
 .plugin-catalog-chips {
@@ -438,20 +421,6 @@
 .skills-toolbar__search {
   flex: 1 1 220px;
   min-width: 180px;
-}
-
-/* The placeholder names the field; the label stays for assistive technology. */
-:is(.skills-toolbar__search, .skill-library-search > .field) > span {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.skills-toolbar__search > input {
-  width: 100%;
 }
 
 .skill-row-status {
@@ -723,26 +692,17 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 }
 
 .plugins-settings-search {
-  position: relative;
-  display: block;
+  --search-field-radius: max(var(--field-radius), var(--radius-md));
+  --search-field-icon-size: 16px;
+  --search-field-padding-start: 12px;
+
   margin-bottom: var(--space-5);
 }
 
-.plugins-settings-search > span[aria-hidden="true"] {
-  left: var(--space-3);
-}
-
-.plugins-settings-search > span[aria-hidden="true"] svg,
 .plugin-catalog-detail__back svg,
 .plugin-catalog-detail__actions svg {
   width: 16px;
   height: 16px;
-}
-
-.plugins-settings-search .settings-input {
-  width: 100%;
-  padding-left: calc(var(--space-3) + 24px);
-  border-radius: max(var(--field-radius), var(--radius-md));
 }
 
 .plugins-settings-row {
@@ -1345,14 +1305,8 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     gap: var(--space-2);
   }
 
-  openclaw-skills-page .skill-library-search > .field {
+  openclaw-skills-page .skill-library-search__field {
     flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  openclaw-skills-page .skill-library-search input {
-    min-width: 0;
-    text-overflow: ellipsis;
   }
 
   openclaw-skills-page .skill-library-search__action,
@@ -1609,13 +1563,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .plugin-catalog-results--rows {
   --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
-}
-
-.plugin-catalog-results--rows .plugin-catalog-search input.settings-input,
-.plugin-catalog-results--rows .plugin-catalog-search input.oc-input {
-  border-radius: var(--composer-radius);
-  background: var(--card);
-  font-size: var(--control-ui-text-md);
 }
 
 .plugin-catalog-results--rows .plugin-catalog-chips {

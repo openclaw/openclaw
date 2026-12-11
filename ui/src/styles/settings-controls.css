@@ -515,9 +515,8 @@ select.settings-select {
     min-height: calc(var(--settings-control-height) - 6px);
   }
 
-  :root .plugin-catalog-search input {
-    height: var(--settings-control-height);
-    min-height: var(--settings-control-height);
+  :root .catalog-search {
+    --search-field-height: var(--settings-control-height);
   }
 
   :root .usage-creator-select,

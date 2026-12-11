@@ -17,6 +17,7 @@ import {
 } from "solid-js";
 import type { SkillStatusReport } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsSection,
   SettingsRow,
@@ -249,14 +250,12 @@ function AgentSkillsContent(
               : undefined
           }
           control={
-            <input
-              class="settings-input"
-              aria-label={t("agents.skillsPanel.filter")}
-              value={params.filter}
-              onInput={(event) => params.onFilterChange(event.currentTarget.value)}
+            <SearchField
+              label={t("agents.skillsPanel.filter")}
               placeholder={t("agents.skillsPanel.searchPlaceholder")}
-              autocomplete="off"
-              name="agent-skills-filter"
+              query={params.filter}
+              inputProps={{ name: "agent-skills-filter" }}
+              onQueryChange={(query) => params.onFilterChange(query)}
             />
           }
         />

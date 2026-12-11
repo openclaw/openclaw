@@ -13,6 +13,7 @@ import {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsStatus, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -407,16 +408,12 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   return (
     <div class="activity-feed">
       <div class="activity-feed__toolbar">
-        <label class="data-table-search activity-feed__search">
-          <Icon name="search" />
-          <input
-            type="search"
-            aria-label={t("activityFeed.searchPlaceholder")}
-            value={props.searchInputValue}
-            placeholder={t("activityFeed.searchPlaceholder")}
-            onInput={(event) => changeFilters({ query: event.currentTarget.value })}
-          />
-        </label>
+        <SearchField
+          class="activity-feed__search"
+          label={t("activityFeed.searchPlaceholder")}
+          query={props.searchInputValue}
+          onQueryChange={(query) => changeFilters({ query })}
+        />
         <SettingsSegmented
           mode="buttons"
           class="activity-feed__time-filter"

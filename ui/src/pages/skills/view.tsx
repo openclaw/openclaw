@@ -16,6 +16,7 @@ import { isHtmlElement } from "../../components/focus-navigation.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsEmpty,
@@ -349,17 +350,13 @@ function SkillsToolbar(props: {
 }) {
   return (
     <div class="plugins-toolbar plugins-toolbar--fields">
-      <label class="skills-toolbar__search">
-        <span>{t("common.search")}</span>
-        <input
-          class="settings-input"
-          value={props.view.state.skillsFilter}
-          onInput={(event) => props.view.onFilterChange(event.currentTarget.value)}
-          placeholder={t("skillsPage.filterPlaceholder")}
-          autocomplete="off"
-          name="skills-filter"
-        />
-      </label>
+      <SearchField
+        class="skills-toolbar__search"
+        label={t("skillsPage.filterPlaceholder")}
+        query={props.view.state.skillsFilter}
+        inputProps={{ name: "skills-filter" }}
+        onQueryChange={(query) => props.view.onFilterChange(query)}
+      />
       <SettingsSelect
         class="skills-toolbar__status"
         value={props.view.state.skillsStatusFilter}

@@ -16,6 +16,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/index.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
@@ -380,23 +381,13 @@ export function RunsSection(
         </div>
       ) : undefined}
       <div id={props.filtersId} class="cron-run-filters" hidden={props.filtersOpen === false}>
-        <div class="cron-search-box cron-run-filter-search">
-          <span class="cron-search-box__icon" aria-hidden="true">
-            <Icon name="search" />
-          </span>
-          <input
-            type="search"
-            class="settings-input"
-            value={props.runsQuery}
-            aria-label={t("cron.runs.searchRuns")}
-            placeholder={t("cron.runs.searchPlaceholder")}
-            onInput={(e) =>
-              props.onRunsFiltersChange({
-                cronRunsQuery: e.currentTarget.value,
-              })
-            }
-          />
-        </div>
+        <SearchField
+          class="cron-run-filter-search"
+          label={t("cron.runs.searchRuns")}
+          placeholder={t("cron.runs.searchPlaceholder")}
+          query={props.runsQuery}
+          onQueryChange={(cronRunsQuery) => props.onRunsFiltersChange({ cronRunsQuery })}
+        />
         <FilterDropdown
           id="status"
           title={t("cron.runs.status")}

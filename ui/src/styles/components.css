@@ -3856,7 +3856,6 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.sessions-sort) :where(select),
 :where(.dashboards-search) :where(input),
 :where(.data-table-search) :where(input),
-:where(.cron-search-box) :where(input),
 :where(.input) {
   corner-shape: superellipse(1.5);
   transition: border-color var(--duration-fast) var(--ease-out);
@@ -3873,7 +3872,6 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.sessions-sort) :where(select)::placeholder,
 :where(.dashboards-search) :where(input)::placeholder,
 :where(.data-table-search) :where(input)::placeholder,
-:where(.cron-search-box) :where(input)::placeholder,
 :where(.input)::placeholder {
   color: var(--muted);
 }
@@ -3889,7 +3887,6 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.sessions-sort) :where(select):focus-visible:focus-visible,
 :where(.dashboards-search) :where(input):focus-visible:focus-visible,
 :where(.data-table-search) :where(input):focus-visible:focus-visible,
-:where(.cron-search-box) :where(input):focus-visible:focus-visible,
 :where(.input):focus-visible:focus-visible,
 :where(.field) :where(input, textarea, select)[aria-expanded="true"]:not(.oc-menu-item),
 :where(.settings-input)[aria-expanded="true"]:not(.oc-menu-item),
@@ -3903,7 +3900,6 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.sessions-sort) :where(select)[aria-expanded="true"]:not(.oc-menu-item),
 :where(.dashboards-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
 :where(.data-table-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-:where(.cron-search-box) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
 :where(.input)[aria-expanded="true"]:not(.oc-menu-item) {
   border-color: var(--field-focus-border);
   outline: none;
@@ -3921,7 +3917,6 @@ openclaw-tooltip:last-child > .refresh-button,
   :where(.sessions-sort) :where(select):focus-visible:focus-visible,
   :where(.dashboards-search) :where(input):focus-visible:focus-visible,
   :where(.data-table-search) :where(input):focus-visible:focus-visible,
-  :where(.cron-search-box) :where(input):focus-visible:focus-visible,
   :where(.input):focus-visible:focus-visible,
   :where(.field) :where(input, textarea, select)[aria-expanded="true"]:not(.oc-menu-item),
   :where(.settings-input)[aria-expanded="true"]:not(.oc-menu-item),
@@ -3935,7 +3930,6 @@ openclaw-tooltip:last-child > .refresh-button,
   :where(.sessions-sort) :where(select)[aria-expanded="true"]:not(.oc-menu-item),
   :where(.dashboards-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
   :where(.data-table-search) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
-  :where(.cron-search-box) :where(input)[aria-expanded="true"]:not(.oc-menu-item),
   :where(.input)[aria-expanded="true"]:not(.oc-menu-item) {
     outline-offset: 2px;
     outline: 2px solid selecteditem;
@@ -4030,14 +4024,6 @@ openclaw-tooltip:last-child > .refresh-button,
       [aria-expanded="true"],
       [data-disabled]
     ),
-  :where(.cron-search-box)
-    :where(input):hover:not(
-      :disabled,
-      :focus-visible,
-      :focus-within,
-      [aria-expanded="true"],
-      [data-disabled]
-    ),
   :where(.input):hover:not(
       :disabled,
       :focus-visible,
@@ -4060,7 +4046,6 @@ openclaw-tooltip:last-child > .refresh-button,
 :where(.sessions-sort) :where(select):disabled,
 :where(.dashboards-search) :where(input):disabled,
 :where(.data-table-search) :where(input):disabled,
-:where(.cron-search-box) :where(input):disabled,
 :where(.input):disabled {
   opacity: 0.5;
   cursor: not-allowed;
