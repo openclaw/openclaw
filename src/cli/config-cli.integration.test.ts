@@ -78,6 +78,53 @@ async function getError(field: string, json: boolean): Promise<string> {
 }
 
 describe("config cli integration", () => {
+  it("leaves the authored config intact when a delegated tools write would remove an override", async () => {
+    const { resolveDelegatedChangePolicyApproval } =
+      await import("../system-agent/delegated-change-policy.js");
+    const config = {
+      gateway: { mode: "local" as const },
+      agents: {
+        entries: {
+          research: { tools: { profile: "full" as const } },
+        },
+      },
+      tools: { openclaw: { autoApproveChanges: true } },
+    };
+    const configKey = "agents.entries.research.tools";
+    const value = '{"profile":"full","deny":["exec"]}';
+    const check = resolveDelegatedChangePolicyApproval(
+      { kind: "config-set", path: configKey, value },
+      config,
+      "automatic",
+    );
+    if (typeof check !== "function") {
+      throw new Error("expected a conditional automatic approval");
+    }
+    const raw = JSON.stringify({
+      ...config,
+      agents: {
+        entries: {
+          research: {
+            tools: { profile: "full", openclaw: { autoApproveChanges: false } },
+          },
+        },
+      },
+    });
+    await withConfig(raw, async ({ configPath }) => {
+      await expect(
+        runConfigSet({
+          path: configKey,
+          value,
+          cliOptions: {},
+          runtime: createTestRuntime().runtime,
+          throwOnError: true,
+          checkConfigSetTransition: check,
+        }),
+      ).rejects.toThrow("would change standing OpenClaw approval policy");
+      expect(read(configPath)).toBe(raw);
+    });
+  });
+
   it.each(["restore", "empty external replacement"])(
     "openclaw config set reports owned root removal with %s",
     async (recovery) => {

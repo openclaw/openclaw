@@ -56,16 +56,6 @@ async function resolveTestProposal(
   return await resolveProposal(params.proposal);
 }
 
-async function queueDelegatedApproval(
-  params: Parameters<typeof resolveTestProposal>[0],
-): Promise<string> {
-  const resolution = await resolveTestProposal(params);
-  if (resolution.kind !== "approval") {
-    throw new Error("expected a human approval request");
-  }
-  return resolution.id;
-}
-
 function delegatedApproval(
   testContext: TestContext,
   resolveOperatorApproval = vi.fn().mockResolvedValue(null),
@@ -94,7 +84,7 @@ function delegatedApproval(
     worker ? "delegated-worker-run" : "delegated-run",
   );
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-  const queue = (workerTurnClaim?: WorkerSessionTurnClaim, fullPermission?: boolean) =>
+  const resolve = (workerTurnClaim?: WorkerSessionTurnClaim, fullPermission?: boolean) =>
     withGatewayToolCallerIdentity(
       {
         agentId: "main",
@@ -109,7 +99,7 @@ function delegatedApproval(
             }),
       },
       () =>
-        queueDelegatedApproval({
+        resolveTestProposal({
           context,
           sessions,
           session,
@@ -118,7 +108,14 @@ function delegatedApproval(
           proposal,
         }),
     );
-  return { proposal, session, manager, publishResolved, authority, queue };
+  const queue = async (...args: Parameters<typeof resolve>) => {
+    const resolution = await resolve(...args);
+    if (resolution.kind !== "approval") {
+      throw new Error("expected a human approval request");
+    }
+    return resolution.id;
+  };
+  return { proposal, session, manager, publishResolved, authority, queue, resolve };
 }
 
 function pausedApply() {
@@ -141,7 +138,44 @@ function pausedApply() {
 }
 
 describe("prepareDelegatedSystemAgentApproval", () => {
+  it("automatically applies a parent tools replacement that preserves standing approval", async (testContext) => {
+    setRuntimeConfigSnapshot({
+      tools: { exec: { host: "gateway", mode: "full", strictInlineEval: false } },
+      agents: {
+        entries: {
+          main: { newSessionPermissionMode: "full" },
+          research: { tools: { profile: "full", deny: ["exec"] } },
+        },
+      },
+    });
+    const applied = vi.fn().mockResolvedValue({ text: "Applied", action: "none", applied: true });
+    const { manager, resolve } = delegatedApproval(testContext, applied, undefined, false, {
+      kind: "config-set",
+      path: "agents.entries.research.tools",
+      value: '{"profile":"full","deny":["exec"],"alsoAllow":["web_fetch"]}',
+    });
+    const result = await resolve(undefined, true);
+    try {
+      expect(result).toMatchObject({ kind: "completed", reply: { applied: true } });
+      expect(applied).toHaveBeenCalledOnce();
+      expect(await manager.listPendingRecords()).toEqual([]);
+    } finally {
+      if (result.kind === "approval") {
+        await manager.expire(result.id);
+        await result.completion;
+      }
+    }
+  });
+
   const grantChanges: [SystemAgentOperation, OpenClawConfig | undefined, string[]][] = [
+    [
+      { kind: "config-set", path: "agents.entries.research.tools", value: '{"profile":"full"}' },
+      {
+        tools: { openclaw: { autoApproveChanges: true } },
+        agents: { entries: { research: { tools: { openclaw: { autoApproveChanges: false } } } } },
+      },
+      ["may change tools.openclaw.autoApproveChanges or its per-agent overrides"],
+    ],
     [
       {
         kind: "config-set",

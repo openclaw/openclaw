@@ -3,6 +3,7 @@ import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { resolveSessionFullAccessConsent } from "../../../../src/config/sessions/permission-selection.ts";
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
@@ -233,9 +234,11 @@ export async function runSessionPatch(
       }
     }
     if (permissionProjection) {
+      const fullAccessConsent = Boolean(resolveSessionFullAccessConsent(result.entry));
       const confirmation = permissionProjection.confirm({
         sessionId: result.entry?.sessionId,
         permissionMode: result.entry?.permissionMode,
+        fullAccessConsent,
         updatedAt: result.entry?.updatedAt,
       });
       if (confirmation === "superseded") {
@@ -250,6 +253,7 @@ export async function runSessionPatch(
           key,
           {
             permissionMode: result.entry?.permissionMode,
+            fullAccessConsent,
             ...(result.entry?.updatedAt === undefined ? {} : { updatedAt: result.entry.updatedAt }),
           },
           { agentId: confirmedTarget.agentId, sessionId: result.entry.sessionId },

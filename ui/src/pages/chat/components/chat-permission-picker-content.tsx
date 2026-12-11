@@ -58,7 +58,16 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
         const value = mode ?? DEFAULT_PERMISSION_VALUE;
         const selected = selectedMode() === mode;
         const locked = mode === "full" && !canSelectFull();
-        const label = mode ? modeLabel(mode) : agentDefaultLabel(defaultMode());
+        const confirmFull =
+          mode === "full" &&
+          !locked &&
+          (selectedMode() ?? defaultMode()) === "full" &&
+          props.picker.fullAccessConsent !== true;
+        const label = confirmFull
+          ? t("chat.permissionControls.confirmFull")
+          : mode
+            ? modeLabel(mode)
+            : agentDefaultLabel(defaultMode());
         const fullAccess = mode === "full" || (mode === null && defaultMode() === "full");
         return {
           id: value,
@@ -89,7 +98,7 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
           content: (
             <span class="chat-controls__permission-option-copy">
               <span class="chat-controls__permission-option-title">
-                <span>{mode ? modeLabel(mode) : t("chat.permissionControls.agentDefault")}</span>
+                <span>{mode ? label : t("chat.permissionControls.agentDefault")}</span>
                 {mode && mode === defaultMode() && (
                   <span class="chat-controls__permission-default-badge">
                     {t("chat.permissionControls.default")}
@@ -99,9 +108,11 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
               <span class="chat-controls__permission-option-description">
                 {locked
                   ? t("chat.permissionControls.requiresAdmin")
-                  : mode
-                    ? t(`chat.permissionControls.modes.${mode}.description`)
-                    : t("chat.permissionControls.defaultDescription")}
+                  : confirmFull
+                    ? t("chat.permissionControls.confirmFullDescription")
+                    : mode
+                      ? t(`chat.permissionControls.modes.${mode}.description`)
+                      : t("chat.permissionControls.defaultDescription")}
               </span>
             </span>
           ),
@@ -137,7 +148,7 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
     if (
       !disabled() &&
       (mode !== "full" || props.picker.canSelectFull) &&
-      mode !== (props.picker.mode ?? null)
+      (mode !== selectedMode() || (mode === "full" && props.picker.fullAccessConsent !== true))
     ) {
       // The owner reports failures; keep its pending choice visible until settlement.
       const result = props.picker.onSelect(mode);

@@ -8,6 +8,9 @@ const catalog = {
       agentDefault: "Agent default",
       agentDefaultWithMode: "Agent default ({mode})",
       defaultDescription: "Uses this agent’s settings.",
+      confirmFull: "Confirm Full access",
+      confirmFullDescription:
+        "Allows this session to approve permitted OpenClaw changes on your behalf.",
       fullRequiresAdmin: "Only admins can turn on Full access.",
       requiresAdmin: "Requires admin access.",
       modes: {
