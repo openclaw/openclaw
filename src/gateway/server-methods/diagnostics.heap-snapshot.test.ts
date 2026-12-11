@@ -7,6 +7,11 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import {
+  createCpuTrackedWorker,
+  markWorkerRetirement,
+  trackNativeWorkerForCpu,
+} from "../../infra/worker-cpu.js";
 import { diagnosticProfileEntrypoints } from "../../logging/diagnostic-profile-runtime.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -106,6 +111,22 @@ function expectUnavailable(respond: Awaited<ReturnType<typeof request>>, reason:
   );
 }
 
+const workers = new Set<import("node:worker_threads").Worker>();
+
+async function startWorker(source: string) {
+  const worker = createCpuTrackedWorker(source, { eval: true });
+  workers.add(worker);
+  const message = await new Promise<unknown>((resolve, reject) => {
+    worker.once("message", resolve);
+    worker.once("error", reject);
+  });
+  return { worker, message };
+}
+
+async function diagnosticsFiles() {
+  return fs.readdir(path.join(stateDir, "diagnostics")).catch(() => []);
+}
+
 function runSnapshotScript(source: string, ownerUrl: URL, signal: AbortSignal, executable: string) {
   const env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: stateDir };
   for (const key of ["PATH", "HOME", "TMPDIR", "TMP", "TEMP"]) {
@@ -146,7 +167,9 @@ beforeEach(() => {
     return filename;
   });
 });
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all([...workers].map((worker) => worker.terminate()));
+  workers.clear();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   setActivePluginRegistry(createEmptyPluginRegistry());
@@ -258,6 +281,116 @@ describe("diagnostics.heapSnapshot", () => {
       true,
       expect.objectContaining({ sizeBytes: 16 }),
       undefined,
+    );
+  });
+
+  it("writes one direct worker's snapshot while the main thread keeps running", async () => {
+    const { worker } = await startWorker(
+      "const { parentPort } = require('node:worker_threads');" +
+        "globalThis.marker = ['worker', 'retention', 'marker'].join('-');" +
+        "setInterval(() => {}, 1000);" +
+        "parentPort.postMessage('ready');",
+    );
+    let ticks = 0;
+    let ticking = true;
+    const tick = () => {
+      if (ticking) {
+        ticks++;
+        setImmediate(tick);
+      }
+    };
+    setImmediate(tick);
+    const respond = await request({
+      params: { threadId: worker.threadId, reason: "worker retention" },
+    });
+    ticking = false;
+    const result = respond.mock.calls[0]?.[1];
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      {
+        path: expect.stringMatching(/heap-.*\.heapsnapshot$/),
+        sizeBytes: expect.any(Number),
+        threadId: worker.threadId,
+        script: "other",
+        heapUsedBefore: expect.any(Number),
+        heapUsedAfter: expect.any(Number),
+        elapsedMs: expect.any(Number),
+      },
+      undefined,
+    );
+    expect(native.write).not.toHaveBeenCalled();
+    expect(native.warn).toHaveBeenCalledWith(
+      expect.stringContaining("worker heap snapshot"),
+      expect.objectContaining({ threadId: worker.threadId, reason: "worker retention" }),
+    );
+    expect(ticks).toBeGreaterThan(0);
+    expect(result.heapUsedBefore).toBeGreaterThan(0);
+    expect(path.dirname(result.path)).toBe(path.join(stateDir, "diagnostics"));
+    const metadata = await fs.stat(result.path);
+    expect(metadata.size).toBe(result.sizeBytes);
+    expect(metadata.mode & 0o777).toBe(0o600);
+    const snapshot = JSON.parse(await fs.readFile(result.path, "utf8"));
+    expect(snapshot.snapshot.node_count).toBeGreaterThan(0);
+    expect(snapshot.strings).toContain("worker-retention-marker");
+    expectUnavailable(await request({ params: { threadId: worker.threadId } }), "cooldown");
+    expectUnavailable(await request(), "cooldown");
+  });
+
+  it.each(["unknown", "exited", "nested", "retiring", "virtual"])(
+    "refuses a %s thread id without writing a file",
+    async (kind) => {
+      let threadId = 2_000_000_000;
+      const virtual = {
+        threadId: 2_000_000_001,
+        cpuUsage: async () => process.cpuUsage(),
+        getHeapStatistics: async () => {
+          throw new Error("not used");
+        },
+        once: () => undefined,
+      };
+      if (kind === "virtual") {
+        threadId = virtual.threadId;
+        trackNativeWorkerForCpu(virtual, "virtual.worker.js");
+      } else if (kind !== "unknown") {
+        const { worker, message } = await startWorker(
+          "const { parentPort, Worker } = require('node:worker_threads');" +
+            (kind === "nested"
+              ? "const nested = new Worker('setInterval(() => {}, 1000)', { eval: true });" +
+                "nested.once('online', () => parentPort.postMessage(nested.threadId));"
+              : "setInterval(() => {}, 1000); parentPort.postMessage(0);"),
+        );
+        threadId = kind === "nested" ? Number(message) : worker.threadId;
+        if (kind === "exited") {
+          await worker.terminate();
+        } else if (kind === "retiring") {
+          markWorkerRetirement(worker, "idle-expiry");
+        }
+      }
+      const respond = await request({ params: { threadId } });
+      virtual.threadId = -1;
+      expectUnavailable(
+        respond,
+        kind === "retiring"
+          ? "worker-retiring"
+          : kind === "virtual"
+            ? "unsupported"
+            : "worker-not-found",
+      );
+      expect(await diagnosticsFiles()).toEqual([]);
+      expect(await request()).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ sizeBytes: 16 }),
+        undefined,
+      );
+    },
+  );
+
+  it.each([0, -1, 1.5, "1"])("rejects threadId %s", async (threadId) => {
+    const respond = await request({ params: { threadId } });
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST" }),
     );
   });
 
