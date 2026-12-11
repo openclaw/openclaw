@@ -47,7 +47,8 @@ vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
   readActiveGatewayLockIdentity: transport.activeOwner,
 }));
 
-vi.mock("../config/gateway-dispatch-config.js", () => ({
+vi.mock("../config/gateway-dispatch-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/gateway-dispatch-config.js")>()),
   readGatewayDispatchConfig: transport.readConfig,
   readGatewayDispatchConfigWithShellEnvFallback: async () => transport.readConfig(),
 }));
