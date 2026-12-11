@@ -359,7 +359,6 @@ export function sidebarRowsInputs(
     host.hiddenSessionCatalogIds,
     host.sessionOwnerFilterId,
     host.sessionInvolvingMeFilterActive,
-    host.sessionDataContext?.sessions.sidebarRootPreviewRevision,
     host.sessionDataContext?.gateway.snapshot.selfUser,
     // Off-window selection is prepended, or appended in roster mode.
     // Held rows are already covered by the source identities above.

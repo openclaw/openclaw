@@ -29,6 +29,7 @@ import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import { projectSessionPatchRowFields } from "./session-patch-row-facts.ts";
 import {
   type PendingRowTarget,
+  type createOptimisticRowField,
   type SessionPinFields,
   resolvePendingConversation,
 } from "./session-pending-rows.ts";
@@ -86,6 +87,63 @@ export async function reconcileConfirmedSessionConnection(
   return true;
 }
 
+export type SessionPlacement = {
+  identity: (row: import("../../api/types.ts").GatewaySessionRow) => string | null;
+  rowPatches: Pick<
+    ReturnType<typeof createOptimisticRowField>,
+    "hasPending" | "observe" | "clear" | "applyRow"
+  >[];
+  roots?: ReturnType<typeof createRootPreviews>;
+};
+
+function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacement) {
+  const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
+  placement.rowPatches.push({
+    hasPending: () => pending.size > 0,
+    applyRow: (row) => row,
+    clear: () => pending.clear(),
+    observe(row, names, identity) {
+      const entry = identity && pending.get(identity);
+      if (
+        identity &&
+        entry &&
+        entry.uncertain &&
+        entry.sessionId === row.sessionId &&
+        names.includes("sidebarRoot")
+      ) {
+        pending.delete(identity);
+      }
+    },
+  });
+  return {
+    preview(row: import("../../api/types.ts").GatewaySessionRow) {
+      if (!pending.size) {
+        return false;
+      }
+      const identity = placement.identity(row);
+      return Boolean(
+        identity && row.sessionId && pending.get(identity)?.sessionId === row.sessionId,
+      );
+    },
+    start(target: PendingRowTarget) {
+      const entry = { sessionId: target.sessionId, uncertain: false };
+      pending.set(target.identity, entry);
+      host.notifyPendingChange();
+      return (uncertain: boolean) => {
+        if (pending.get(target.identity) !== entry) {
+          return;
+        }
+        if (uncertain) {
+          entry.uncertain = true;
+          return;
+        }
+        pending.delete(target.identity);
+        host.notifyPendingChange();
+      };
+    },
+  };
+}
+
 export async function runSessionPatch(
   host: SessionMutationsHost,
   scope: SessionConnectionScope,
@@ -103,7 +161,8 @@ export async function runSessionPatch(
     settingsTargetWasReplaced: () => boolean;
     canDispatchSettings: () => boolean;
     ownsSettingsPatch: () => boolean;
-    releaseUncertainPlacement: () => void;
+    placement: SessionPlacement;
+    releaseUncertainCategory: () => void;
     patchRowLocal: ReturnType<typeof createSessionRowLocalPatch>;
   },
 ): Promise<SessionPatchResult | null> {
@@ -162,8 +221,11 @@ export async function runSessionPatch(
   let rowPatchConfirmed = false;
   let writeConfirmed = false;
   let permissionProjection: SessionPermissionClaim | undefined;
-  const settleOptimisticPatch = (completed: boolean) =>
+  let finishPreview: ((uncertain: boolean) => void) | undefined;
+  const settleOptimisticPatch = (completed: boolean) => {
+    finishPreview?.(false);
     owner.settleOptimisticPatch(completed, rowPatchConfirmed);
+  };
   try {
     if (options.waitFor) {
       await options.waitFor;
@@ -187,6 +249,16 @@ export async function runSessionPatch(
       return null;
     }
     startOptimisticPatch();
+    if (
+      options.previewSidebarRoot &&
+      pendingTarget &&
+      options.expectedSessionId === pendingTarget.sessionId &&
+      patchParams.sidebarRoot === true &&
+      Object.keys(patchParams).length === 1
+    ) {
+      const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));
+      finishPreview = roots.start(pendingTarget);
+    }
     if (Object.hasOwn(patchParams, "permissionMode")) {
       permissionProjection = host.claimPermissionProjection(
         key,
@@ -310,7 +382,9 @@ export async function runSessionPatch(
       !writeConfirmed &&
       !isRejectedSessionMutation(error);
     if (uncertainPlacement) {
-      owner.releaseUncertainPlacement();
+      finishPreview?.(true);
+      finishPreview = undefined;
+      owner.releaseUncertainCategory();
     }
     try {
       if (

@@ -180,23 +180,6 @@ export function projectSidebarAgentSessionRows({
         (!host.sessionInvolvingMeFilterActive || rowsByKey.has(key)),
     ),
   );
-  const sessions = host.sessionDataContext?.sessions;
-  const grouping = host.effectiveSessionsGrouping();
-  let canonicalRows: Map<GatewaySessionRow, GatewaySessionRow> | undefined;
-  if (
-    !grouped &&
-    (grouping === "category" || grouping === "none") &&
-    sessions?.sidebarRootPreviewRevision
-  ) {
-    for (const row of rows) {
-      if (row.sidebarRoot || !visibleRowsByKey.has(row.key) || !sessions.sidebarRootPreview(row)) {
-        continue;
-      }
-      const preview = { ...row, sidebarRoot: true };
-      (canonicalRows ??= new Map()).set(preview, row);
-      visibleRowsByKey.set(row.key, preview);
-    }
-  }
   // A directly opened Home can live only in the accepted lineage descriptor,
   // outside the bounded roster. Its links still own loading and child placement.
   if (
@@ -280,29 +263,20 @@ export function projectSidebarAgentSessionRows({
     promotedRows.length > 0 || categorizedChildRows.length > 0
       ? scopedRootRows.toSorted(compareSessions)
       : scopedRootRows;
-  const roots = grouped
-    ? orderedRootRows.filter((row) => visibleRowsByKey.has(row.key))
-    : orderedRootRows;
   // Owner filtering and catalog placement consume the complete tree;
   // dropping a parent first would orphan or lose matching descendants.
   const projected = projectSessionTree({
+    previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys,
-    grouping,
-    roots: canonicalRows
-      ? roots.map((row) => {
-          const preview = visibleRowsByKey.get(row.key);
-          return preview && canonicalRows?.has(preview) ? preview : row;
-        })
-      : roots,
+    grouping: host.effectiveSessionsGrouping(),
+    roots: orderedRootRows.filter((row) => !grouped || visibleRowsByKey.has(row.key)),
     rowsByKey: visibleRowsByKey,
     childKeysByParent,
     loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible,
     compareSessions,
     resolveAttention,
-    toSidebarSession: canonicalRows
-      ? (row, isChild) => navigationState.toSidebarSession(canonicalRows?.get(row) ?? row, isChild)
-      : navigationState.toSidebarSession,
+    toSidebarSession: navigationState.toSidebarSession,
   });
   if (
     selectedFallback &&

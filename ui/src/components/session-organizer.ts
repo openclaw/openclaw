@@ -48,6 +48,10 @@ function dropPosition(
 }
 
 export class SessionOrganizer {
+  declare restorePromotionFocus?: (
+    row: SidebarRecentSession,
+    controls: import("./app-sidebar-session-catalogs.ts").CatalogRowControls,
+  ) => void;
   readonly sectionHeaders = new Map<string, HTMLElement>();
   collapsedSessionSections = loadStoredCollapsedSessionSections();
   draggingSession: SidebarRecentSession | null = null;
@@ -131,18 +135,9 @@ export class SessionOrganizer {
     );
   }
 
-  promoteSession(
-    session: SidebarRecentSession,
-    options?: { fromMenu: true; onRefused?: () => void },
-  ): Promise<void> {
+  promoteSession(session: SidebarRecentSession): Promise<void> {
     return this.runOperation((operations, scope) =>
-      operations.promoteSession(
-        this.deps,
-        session,
-        scope,
-        options?.fromMenu && this.deps.canPreviewSidebarPromotion?.(session),
-        options?.onRefused,
-      ),
+      operations.promoteSession(this.deps, session, scope),
     );
   }
 

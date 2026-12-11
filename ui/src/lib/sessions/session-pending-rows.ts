@@ -209,7 +209,6 @@ export function createOptimisticRowPatches<T>(
       sessionId: string | undefined;
       hasProjectedRow: boolean;
       isCurrent?: () => boolean;
-      releaseOnObservation?: string;
       previous: T;
       next: T;
       canonical: T;
@@ -279,13 +278,7 @@ export function createOptimisticRowPatches<T>(
   return {
     prepare,
     owns,
-    releaseOnObservation(target: PendingRowTarget, token: symbol, field: string): void {
-      const current = pending.get(target.identity);
-      if (current?.token === token && current.sessionId === target.sessionId) {
-        current.releaseOnObservation = field;
-      }
-    },
-    read(identity: string): { readonly next: T; readonly sessionId?: string } | undefined {
+    read(identity: string): { readonly next: T } | undefined {
       const current = pending.get(identity);
       return current && current.isCurrent?.() !== false ? current : undefined;
     },
@@ -297,13 +290,6 @@ export function createOptimisticRowPatches<T>(
       // Values come from an admitted source, never the row decorated by this intent.
       current.canonical = fields.observe(current.canonical, row, names);
       current.previous = fields.observe(current.previous, row, names);
-      if (
-        identity &&
-        current.releaseOnObservation &&
-        names.includes(current.releaseOnObservation)
-      ) {
-        pending.delete(identity);
-      }
     },
     settle(
       target: PendingRowPresentationTarget,
@@ -355,7 +341,6 @@ export function createOptimisticRowField<
     | "icon"
     | "color"
     | "category"
-    | "sidebarRoot"
     | "unread"
     | "snoozedUntil"
     | "thinkingLevel"

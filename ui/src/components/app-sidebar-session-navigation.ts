@@ -11,7 +11,6 @@ import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
-  groupSidebarSessionRows,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
 import { runSessionNavigationIntent } from "../lib/sessions/navigation-handoff.ts";
@@ -493,7 +492,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   /** Collapsed zones keep full rows for true header counts and status dots. */
-  protected zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
+  zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot);
     }
@@ -671,42 +670,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  canPreviewSidebarPromotion(session: SidebarRecentSession): boolean {
-    const grouping = this.effectiveSessionsGrouping();
-    if (
-      this.sidebarSnapshot ||
-      (grouping !== "category" && grouping !== "none") ||
-      !session.isChild ||
-      !session.sessionId ||
-      session.archived ||
-      session.sidebarRoot ||
-      isSubagentSessionKey(session.key) ||
-      this.sessionOrganizer.isPersonalSessionPin(session.key) ||
-      !groupSidebarSessionRows([session], { grouping }).some(
-        (section) => section.id === "ungrouped" && section.rows.length > 0,
-      )
-    ) {
-      return false;
-    }
-    const matches = (row: Pick<GatewaySessionRow, "key" | "sessionId">) =>
-      row.key === session.key && row.sessionId === session.sessionId;
-    if (!this.selectedAgentSessionResult()?.sessions.some(matches)) {
-      return false;
-    }
-    const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const destination = this.zonedVisibleSections(rows).sections.find(
-      (section) => section.id === "ungrouped",
-    );
-    return Boolean(
-      destination &&
-      destination.visibleRowCount > 0 &&
-      destination.totalRowCount < destination.visibleLimit &&
-      this.sessionProjection
-        .visibleTree(destination.rows, this)
-        .some((row) => row.isChild && matches(row)),
-    );
-  }
-
   findSidebarHovercardRowByKey(sessionKey: string) {
     return findSidebarHovercardRow(
       this,
@@ -716,9 +679,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   /** Personal windows retain their configured-agent scope while the chat selection changes. */
-  protected selectedAgentSessionRows(
-    navigationState: SidebarSessionNavigationState,
-  ): SidebarRecentSession[] {
+  selectedAgentSessionRows(navigationState: SidebarSessionNavigationState): SidebarRecentSession[] {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot).visibleRows;
     }
@@ -820,7 +781,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return roster ? null : adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
   }
 
-  private selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
+  selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
     const roster = this.rosterSessionSource;
     return roster ? roster.result : this.sessionData.resultForAgent(agentId);
   }

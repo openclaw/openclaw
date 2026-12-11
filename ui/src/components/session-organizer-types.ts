@@ -1,11 +1,22 @@
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
-export interface SessionOrganizerDependencies {
+export interface SessionOrganizerDependencies extends Pick<
+  AppSidebarSessionNavigationElement,
+  | "sidebarSnapshot"
+  | "selectedAgentSessionResult"
+  | "selectedAgentSessionRows"
+  | "getSessionNavigationState"
+  | "zonedVisibleSections"
+  | "sessionProjection"
+  | "isSessionChildrenExpanded"
+  | "isSessionChildrenFullyShown"
+> {
   readonly sessionData: Pick<
     SessionDataOwner,
     | "beginSessionMutation"
@@ -28,7 +39,6 @@ export interface SessionOrganizerDependencies {
   sessionsStatusFilter: SidebarSessionStatusFilter;
   clearSessionSelection(): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
-  canPreviewSidebarPromotion?(session: SidebarRecentSession): boolean;
   knownSessionGroups(): string[];
   sessionGroupWorkspace(): string | undefined;
   knownSessionCatalogIds(): string[];
