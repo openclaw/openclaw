@@ -13,9 +13,17 @@ const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String();
 const rememberItems = RememberInput.properties.items;
+const occurrenceRoleHint =
+  "When the event happened or the commitment was made. A deadline uses due_at.";
 const claim = Type.Object(
   {
     ...rememberItems.items.properties,
+    occurred_at: Type.With(rememberItems.items.properties.occurred_at, {
+      description: occurrenceRoleHint,
+    }),
+    due_at: Type.With(rememberItems.items.properties.due_at, {
+      description: "When a commitment must be fulfilled, even if its deadline has passed.",
+    }),
     date_clause: Type.Optional(
       Type.String({
         minLength: 1,
@@ -376,15 +384,19 @@ export function importClaimDates<
     clause: usedClause ? clause : undefined,
   };
 }
-const occurrenceDateHint =
-  "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";
 const timestampHint =
   "Use a UTC timestamp stated in the source. Omit this field if that timestamp is unknown.";
 const sourceTimestamp = Type.Optional(Type.String({ description: timestampHint }));
 const importItem = Type.Object(
   {
     ...claim.properties,
-    occurred_at: Type.Optional(Type.String({ description: occurrenceDateHint })),
+    occurred_at: Type.Optional(
+      Type.String({
+        description:
+          occurrenceRoleHint +
+          " Keep the source’s stated precision and leave a time without a date in the claim text.",
+      }),
+    ),
     valid_from: sourceTimestamp,
     expires_at: sourceTimestamp,
     kind: Type.Enum([...claim.properties.kind.anyOf.map((choice) => choice.const), "skip"], {
