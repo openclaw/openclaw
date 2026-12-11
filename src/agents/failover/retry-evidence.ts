@@ -127,6 +127,15 @@ export function resolveRetryAfterMs(
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
+  // ChatGPT HTTP errors carry a display copy of the same header in their message.
+  // Only use that copy after a text-only boundary has discarded the native headers.
+  if (
+    headers?.explicitSeconds !== undefined &&
+    errorBody instanceof Error &&
+    errorBody.name === "CodexApiError"
+  ) {
+    return Math.ceil(headers.explicitSeconds * 1000);
+  }
   const seconds =
     maxDefined(
       headers?.explicitSeconds,

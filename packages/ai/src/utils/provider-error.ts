@@ -130,6 +130,11 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   };
 }
 
+/** Stable display form shared by raw ChatGPT errors and bounded provider projections. */
+export function providerRetryAfterSuffix(seconds: number): string {
+  return `; Retry-After: ${seconds} seconds`;
+}
+
 /** Projects one hostile provider throw into final, bounded assistant terminal fields. */
 export function projectProviderError(
   error: unknown,
@@ -175,8 +180,17 @@ export function projectProviderError(
         // JSON cannot carry Infinity; null preserves the non-retryable timing floor.
         projection.retryAfterMs = null;
       }
-      const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
-      projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
+      const suffix = providerRetryAfterSuffix(retryAfterSeconds);
+      // A ChatGPT HTTP error already appended its header at receipt. An HTTP-date's
+      // remaining duration may have changed since then; replace, rather than repeat, it.
+      const message =
+        asOptionalRecord(snapshot)?.name === "CodexApiError"
+          ? projection.errorMessage.replace(
+              /; Retry-After: (?:Infinity|\d+(?:\.\d+)?(?:e[+-]?\d+)?) seconds$/u,
+              "",
+            )
+          : projection.errorMessage;
+      projection.errorMessage = truncateUtf16Safe(message, 4096 - suffix.length) + suffix;
     }
     return projection;
   } catch {

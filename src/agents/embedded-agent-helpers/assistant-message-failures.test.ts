@@ -1,6 +1,8 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
+import { CodexApiError } from "../../../packages/ai/src/providers/openai-chatgpt-responses-events.js";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { makeAssistantMessageFixture as message } from "../test-helpers/assistant-message-fixtures.js";
 import {
   buildAssistantFailoverSignal as signal,
@@ -21,6 +23,25 @@ describe("buildAssistantFailoverSignal provider timing", () => {
   ])("uses the explicit retry delay or falls back to the bucket refill: %s", (text, delay) => {
     const error = new APIError(429, { message: text }, undefined, new Headers(exhaustedTokens));
     expect(signalFor(error).retryAfterMs).toBe(delay);
+  });
+
+  it("keeps precise ChatGPT pacing before and after a text-only boundary", () => {
+    const error = new CodexApiError("Overloaded", {
+      status: 503,
+      headers: new Headers({ "retry-after-ms": "59250" }),
+    });
+    expect(error.message).toBe("Overloaded; Retry-After: 59.25 seconds");
+    expect(resolveRetryAfterMs("Overloaded; Retry-After: 60 seconds", Date.now(), error)).toBe(
+      59_250,
+    );
+    const assistant = message({ api: "openai-chatgpt-responses", ...projectProviderError(error) });
+    expect(assistant.errorMessage).toBe("503: Overloaded; Retry-After: 59.25 seconds");
+    expect(signal({ ...assistant, retryAfterMs: undefined }).retryAfterMs).toBe(59_250);
+    // A lossy text bridge must not overrule surviving structured provider timing.
+    expect(
+      signal({ ...assistant, errorMessage: "503: Overloaded; Retry-After: 60 seconds" })
+        .retryAfterMs,
+    ).toBe(59_250);
   });
 
   it("keeps Gemini RetryInfo that body truncation would cut off, in any key order", () => {

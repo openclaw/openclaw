@@ -1,10 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseRetryAfterHeadersTiming } from "../internal/retry-after.js";
 import {
   responsesRequestLifecycle,
   withResponsesRequestAcceptance,
 } from "../transports/openai-responses-request-lifecycle.js";
 import { createResponseModelTracker } from "../transports/openai-transport-shared.js";
 import type { StreamOptions } from "../types.js";
+import { providerRetryAfterSuffix } from "../utils/provider-error.js";
 
 export class CodexApiError extends Error {
   readonly code?: string;
@@ -22,7 +24,8 @@ export class CodexApiError extends Error {
       cause?: unknown;
     },
   ) {
-    super(message);
+    const seconds = parseRetryAfterHeadersTiming(options?.headers)?.explicitSeconds;
+    super(seconds === undefined ? message : message + providerRetryAfterSuffix(seconds));
     this.name = "CodexApiError";
     this.code = options?.code;
     this.status = options?.status;

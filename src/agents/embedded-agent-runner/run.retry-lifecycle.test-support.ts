@@ -5,6 +5,7 @@ import { runChatgpt } from "../../../packages/ai/src/providers/openai-chatgpt-re
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeCompactionSuccess, makeOverflowError } from "./run.overflow-compaction.fixture.js";
 import {
@@ -394,20 +395,36 @@ describe("direct embedded retry lifecycle", () => {
     {
       progress: true,
       budget: undefined,
-      codexWaitMs: 120_250,
+      codexWaitMs: 59_250,
       expectedAttempts: 3,
       expectedRetries: [1, 1],
+    },
+    {
+      progress: true,
+      budget: undefined,
+      codexWaitMs: 120_250,
+      expectedAttempts: 2,
+      expectedRetries: [1],
     },
     { progress: true, budget: 8, expectedAttempts: 3, expectedRetries: [1, 1] },
     { progress: false, budget: 8, expectedAttempts: 3, expectedRetries: [1, 2] },
     { progress: true, budget: 1, expectedAttempts: 3, expectedRetries: [1, 1] },
     { progress: false, budget: 1, expectedAttempts: 2, expectedRetries: [1] },
   ])(
-    "handles a later outage after model progress=$progress with retry budget=$budget",
+    "handles a later outage after model progress=$progress with retry budget=$budget (provider wait=$codexWaitMs)",
     async ({ progress, budget, codexWaitMs, expectedAttempts, expectedRetries }) => {
       const { buildEmbeddedRunPayloads } =
         await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
       mockedBuildEmbeddedRunPayloads.mockImplementation(buildEmbeddedRunPayloads);
+      const providerRetry =
+        codexWaitMs === undefined
+          ? undefined
+          : createPreparedEmbeddedAgentSettingsManager({
+              sessionId: session.runParams.sessionId,
+              cwd: session.runParams.workspaceDir,
+              agentDir: path.dirname(session.runParams.sessionTarget.storePath),
+              cfg: session.runParams.config,
+            }).getProviderRetrySettings();
       let nowMs = performance.now();
       const now = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
       const onAgentEvent = vi.fn();
@@ -442,7 +459,7 @@ describe("direct embedded retry lifecycle", () => {
             assistant = await runChatgpt({ transport: "sse" });
           }
           return session.makeAttemptResult({
-            providerRetryMaxDelayMs: codexWaitMs,
+            providerRetryMaxDelayMs: providerRetry?.maxRetryDelayMs,
             providerRetryMaxRetries: budget,
             hasSuccessfulModelResponse: attempts === 2 ? progress : false,
             assistantTexts: failed ? [] : ["Recovered reply"],
@@ -464,7 +481,7 @@ describe("direct embedded retry lifecycle", () => {
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
         expect(retries.map((event) => event.data.retryAttempt)).toEqual(expectedRetries);
-        if (codexWaitMs) {
+        if (codexWaitMs && expectedAttempts === 3) {
           expect(retries.at(-1)?.data).toMatchObject({
             reason: "overloaded",
             retryAttempt: 1,

@@ -12,17 +12,24 @@ import type { PreparedProviderFailoverOwner } from "../failover/provider-pattern
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
+
+function resolveAssistantRetryFloor(msg: AssistantHistoryMessage): number | undefined {
+  const structured = msg.retryAfterMs;
+  if (structured === null) {
+    return Infinity;
+  }
+  if (msg.api === "openai-chatgpt-responses" && structured !== undefined) {
+    return structured;
+  }
+  const fromText = resolveRetryAfterMs(msg.errorMessage, Date.now(), msg.errorBody);
+  return structured === undefined ? fromText : Math.max(structured, fromText ?? 0);
+}
+
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string },
 ): FailoverSignal {
-  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, Date.now(), msg.errorBody);
-  const retryAfterMs =
-    msg.retryAfterMs === null
-      ? Infinity
-      : msg.retryAfterMs === undefined
-        ? textRetryAfterMs
-        : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
+  const retryAfterMs = resolveAssistantRetryFloor(msg);
   return {
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
