@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { loadPersistedAuthProfileStoreAtDatabasePath } from "../agents/auth-profiles/persisted.js";
@@ -23,6 +24,7 @@ import {
   generateStoredDeviceIdentity,
   storedDeviceIdentityToRow,
 } from "../infra/device-identity-material.js";
+import { toErrorObject } from "../infra/errors.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { summarizeMigrationItems } from "../plugin-sdk/migration.js";
 import type {
@@ -289,8 +291,7 @@ it("rejects deferred activation from providers without a retry-safe contract", a
 
 it("ends a pending imported-model verification probe when the setup session is cancelled", async () => {
   const controller = new AbortController();
-  let enterProbe!: () => void;
-  const inProbe = new Promise<void>((resolve) => (enterProbe = resolve));
+  const inProbe = createDeferred();
   let probe!: Promise<never>;
   fixture.install({
     mutateDuringApply: async (ctx) => {
@@ -306,14 +307,18 @@ it("ends a pending imported-model verification probe when the setup session is c
   mocks.verify.mockImplementation(offerLiveModelVerification);
   mocks.runEmbedded.mockImplementation((params: { abortSignal?: AbortSignal }) => {
     probe = new Promise<never>((_resolve, reject) => {
-      enterProbe();
+      inProbe.resolve();
       const signal = params.abortSignal;
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signal?.addEventListener(
+        "abort",
+        () => reject(toErrorObject(signal.reason, "Setup cancelled")),
+        { once: true },
+      );
     });
     return probe;
   });
   const imported = fixture.run(undefined, controller.signal);
-  await inProbe;
+  await inProbe.promise;
   controller.abort(new WizardCancelledError());
   // A bare await would hang until the probe's own timeout, so bound the wait and fail with the cause.
   expect(await settleWithin(probe, 5_000)).toBeInstanceOf(WizardCancelledError);
