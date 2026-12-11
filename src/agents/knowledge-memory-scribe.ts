@@ -119,16 +119,26 @@ export class MemoryScribeWork {
         continue;
       }
       if (!file.sha256) {
-        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its supported items without a checkpoint and report that the file could not be confirmed.`;
+        const save = path === "DREAMS.md" ? "record_observation" : "save";
+        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, use operation "${save}" without a checkpoint and report that the file could not be confirmed.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
+      if (path === "DREAMS.md") {
+        const record = JSON.stringify({
+          operation: "record_observation",
+          sha256: file.sha256,
+          about: "",
+          observation: "",
+        });
+        const empty = JSON.stringify({
+          operation: "no_grounded_observations",
+          sha256: file.sha256,
+          reason: "",
+        });
+        return `${read} Finish this diary before reading the next file. Consider each statement. What does it say was present, absent or uncertain about a specific subject? To retain a finding, call knowledge_memory_import_progress with ${record}. Fill about with the short subject phrase and observation with the exact words about it, preserving uncertainty. Include excerpt when you need more context to identify the entry. Include the checked hash on the last observation to complete the diary. Omit it on earlier observations. Use an empty review only when none of the entries says anything about a subject beyond the diary itself. In that case, use ${empty} and explain why.`;
+      }
       const complete = (result: Record<string, unknown>) =>
         JSON.stringify({ operation: "complete", file: { path, sha256: file.sha256 }, result });
-      if (path === "DREAMS.md") {
-        const empty = complete({ noGroundedObservations: "" });
-        const observed = complete({ about: "", observation: "", excerpt: "" });
-        return `${read} What does the diary tell you about a specific subject? Choose one knowledge_memory_import_progress call and fill its blank fields. If the entry only reports the status of the diary, or has no grounded observation, give the reason in ${empty}. If it makes an observation about a subject, fill ${observed}. Copy the subject into about and its observation into observation from the supporting excerpt, preserving any uncertainty. Use operation "save" for earlier observations and "complete" for the final result.`;
-      }
       const noteDate = /^memory\/(\d{4}-\d{2}-\d{2})\b/.exec(path)?.[1];
       const result = {
         excerpt: "<exact passage>",

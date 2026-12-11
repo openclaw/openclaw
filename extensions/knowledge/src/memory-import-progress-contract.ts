@@ -11,28 +11,11 @@ const reviewed = Type.Object(
   { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
   { additionalProperties: false },
 );
-const diaryObservation = Type.Object(
-  {
-    ...Type.Pick(RememberItem, ["occurred_at", "due_at", "valid_from", "expires_at"]).properties,
-    about: Type.String({ minLength: 1, maxLength: 200 }),
-    observation: Type.String({ minLength: 1, maxLength: 500 }),
-    excerpt: RememberInput.properties.excerpt,
-  },
-  {
-    additionalProperties: false,
-    description:
-      "Copy the subject and the observation about it from the supporting diary passage, preserving uncertainty.",
-  },
-);
-const diaryReviewed = Type.Object(
-  { noGroundedObservations: reviewed.properties.noDurableFacts },
-  { additionalProperties: false },
-);
 const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
 );
-const importOutcome = Type.Union([learning, diaryObservation, reviewed, diaryReviewed]);
+const noteOutcome = Type.Union([learning, reviewed]);
 
 export const MemoryImportProgressInput = Type.Union([
   Type.Object(
@@ -47,7 +30,7 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Union([Type.Literal("save"), Type.Literal("complete")]),
       file,
-      result: Type.Optional(importOutcome),
+      result: Type.Optional(noteOutcome),
     },
     {
       additionalProperties: false,
@@ -60,37 +43,82 @@ export const MemoryImportProgressInput = Type.Union([
       ],
     },
   ),
+  Type.Object(
+    {
+      operation: Type.Literal("record_observation"),
+      sha256: Type.Optional(hash),
+      about: Type.String({
+        minLength: 1,
+        maxLength: 200,
+        description: "Short, exact subject phrase from the diary.",
+      }),
+      observation: Type.String({
+        minLength: 1,
+        maxLength: 500,
+        description:
+          "Quote what the diary says about the subject, including an absence or uncertainty.",
+      }),
+      excerpt: Type.Optional(RememberInput.properties.excerpt),
+      ...Type.Pick(RememberItem, ["occurred_at", "due_at", "valid_from", "expires_at"]).properties,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      operation: Type.Literal("no_grounded_observations"),
+      sha256: hash,
+      reason: reviewed.properties.noDurableFacts,
+    },
+    { additionalProperties: false },
+  ),
 ]);
-export function memoryImportResult(
-  path: string,
-  result: Static<typeof importOutcome>,
-): Static<typeof learning> | Static<typeof reviewed> | Static<typeof diaryReviewed> {
-  if (path === "DREAMS.md") {
-    if ("observation" in result) {
-      const { observation, excerpt, ...details } = result;
-      if (![details.about, observation].every((quote) => quote.trim() && excerpt.includes(quote))) {
-        throw new Error(
-          "The subject or observation does not occur in the supporting passage. Quote both from the diary, or explain why there are no grounded observations.",
-        );
+
+export function memoryImportWrite(
+  input: Exclude<Static<typeof MemoryImportProgressInput>, { operation: "check" }>,
+) {
+  const sourceFile = "file" in input ? input.file : { path: "DREAMS.md", sha256: input.sha256 };
+  const checkpointHash = input.operation === "save" ? undefined : sourceFile.sha256;
+  let result: Static<typeof noteOutcome> | { noGroundedObservations: string } | undefined;
+  if (input.operation === "record_observation") {
+    const {
+      operation: _operation,
+      sha256: _hash,
+      about,
+      observation,
+      excerpt = observation,
+      ...dates
+    } = input;
+    if (!observation.trim() || !excerpt.includes(observation)) {
+      throw new Error(
+        "The observation does not occur in the supporting passage. Copy the observation exactly from DREAMS.md.",
+      );
+    }
+    result = { excerpt, items: [{ ...dates, about, text: observation, kind: "belief" }] };
+  } else if (input.operation === "no_grounded_observations") {
+    const reason = input.reason.trim();
+    if (!reason) {
+      throw new Error("Give a reason for the empty diary review.");
+    }
+    result = { noGroundedObservations: reason };
+  } else {
+    if (input.operation === "complete" && !checkpointHash) {
+      throw new Error("Complete the file with the SHA-256 returned by the import check.");
+    }
+    result = input.result;
+    if (sourceFile.path === "DREAMS.md" && result) {
+      throw new Error(
+        "Use record_observation for a diary observation or no_grounded_observations for an empty diary review.",
+      );
+    }
+    if (result && "noDurableFacts" in result) {
+      const reason = result.noDurableFacts.trim();
+      if (!reason) {
+        throw new Error("Explain why this Memory file contains no durable facts.");
       }
-      return { excerpt, items: [{ ...details, text: observation, kind: "belief" }] };
+      result = { noDurableFacts: reason };
     }
-    if ("noGroundedObservations" in result && result.noGroundedObservations.trim()) {
-      return { noGroundedObservations: result.noGroundedObservations.trim() };
-    }
-    throw new Error(
-      "Give the subject, the quoted observation and their supporting excerpt, or explain in result.noGroundedObservations why the diary contains no grounded observations.",
-    );
   }
-  if ("items" in result) {
-    return result;
-  }
-  if ("noDurableFacts" in result && result.noDurableFacts.trim()) {
-    return { noDurableFacts: result.noDurableFacts.trim() };
-  }
-  throw new Error(
-    "Give the items and their supporting excerpt, or explain in result.noDurableFacts why this Memory file contains no durable facts.",
-  );
+  return { file: sourceFile, checkpointHash, result };
 }
 
 export const MemoryImportProgressOutput = Type.Object({

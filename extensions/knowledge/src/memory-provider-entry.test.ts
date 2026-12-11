@@ -397,17 +397,29 @@ it.each([
     ),
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
-  const result =
+  const outcome = (excerpt: string) =>
     scenario.source === "dreams"
-      ? { excerpt: passages.at(-1)!, observation: text, about: "Orchidglass" }
-      : { excerpt: passages.at(-1)!, items: [{ kind: "fact" as const, text }] };
+      ? {
+          operation: "record_observation" as const,
+          sha256: file.sha256,
+          about: "Orchidglass",
+          observation: text,
+          excerpt,
+        }
+      : { ...complete, result: { excerpt, items: [{ kind: "fact" as const, text }] } };
   if (scenario.source === "dreams") {
+    expect(
+      Check(contract.operations.memory_import_progress.input, {
+        ...complete,
+        result: { noGroundedObservations: "There was a working impression about Orchidglass." },
+      }),
+    ).toBe(false);
     await expect(
       f.service.memory_import_progress(
         { ...complete, result: { noDurableFacts: "Only a working impression." } },
         f.tool,
       ),
-    ).rejects.toThrow(/grounded observations/i);
+    ).rejects.toThrow(/no_grounded_observations/);
     await expect(
       f.service.memory_import_progress(
         {
@@ -422,15 +434,22 @@ it.each([
     ).rejects.toThrow(/observation/);
     await expect(
       f.service.memory_import_progress(
-        { ...complete, result: { observation: text, excerpt: passages[0]!, about: "Night shift" } },
+        {
+          operation: "record_observation",
+          sha256: file.sha256,
+          observation: text,
+          excerpt: passages[0]!,
+          about: "Night shift",
+        },
         f.tool,
       ),
-    ).rejects.toThrow(/subject or observation/);
+    ).rejects.toThrow(/subject in about/);
     await f.service.memory_import_progress(
       {
-        operation: "save",
-        file,
-        result: { excerpt: passages[0]!, observation: text, about: "Orchidglass" },
+        operation: "record_observation",
+        excerpt: passages[0]!,
+        observation: text,
+        about: "Orchidglass",
       },
       f.tool,
     );
@@ -439,17 +458,14 @@ it.each([
     /without a source outcome/,
   );
   await expect(
-    f.service.memory_import_progress(
-      { ...complete, result: { ...result, excerpt: "From a different file." } },
-      f.tool,
-    ),
+    f.service.memory_import_progress(outcome("From a different file."), f.tool),
   ).rejects.toThrow(/does not occur/);
   expect(checkpoints.size).toBe(0);
   await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
+    f.service.memory_import_progress(outcome(passages.at(-1)!), f.tool),
   ).resolves.toMatchObject({ completed: [file.path], saved: scenario.saved });
   await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
+    f.service.memory_import_progress(outcome(passages.at(-1)!), f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
   const { hits } = await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool);
   expect(hits).toHaveLength(1);

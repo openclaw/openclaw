@@ -90,14 +90,11 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
   const save = (about: string, quote: string, excerpt = quote, occurredAt?: string) =>
     tool("knowledge_memory_import_progress", {
-      operation: "save",
-      file,
-      result: {
-        excerpt,
-        about,
-        observation: quote,
-        ...(occurredAt ? { occurred_at: occurredAt } : {}),
-      },
+      operation: "record_observation",
+      about,
+      observation: quote,
+      excerpt,
+      ...(occurredAt ? { occurred_at: occurredAt } : {}),
     });
   await expect
     .soft(save("Amber labels", old))
@@ -201,9 +198,11 @@ it.each([true, false])(
     });
     for (const [i, about] of subjects.entries()) {
       const result = await tool("knowledge_memory_import_progress", {
-        operation: i === 0 ? "save" : "complete",
-        file,
-        result: { about, observation, excerpt: passages[i] },
+        operation: "record_observation",
+        ...(i === 0 ? {} : { sha256: file.sha256 }),
+        about,
+        observation,
+        excerpt: passages[i],
       });
       expect(result.saved).toBe(1);
     }
@@ -217,10 +216,11 @@ it.each([true, false])(
         includeEvidence: true,
       });
       expect(remaining.delete(record.subjectHint)).toBe(true);
-      if (linked)
+      if (linked) {
         expect(record.about.map((page: { title: string }) => page.title)).toEqual([
           record.subjectHint,
         ]);
+      }
       expect(evidence.map((citation: { excerpt: string }) => citation.excerpt)).toEqual([
         `${record.subjectHint}: ${observation}`,
       ]);

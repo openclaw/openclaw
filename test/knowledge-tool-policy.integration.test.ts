@@ -65,8 +65,8 @@ it("advertises both diary write operations to llama.cpp", async () => {
     excerpt: "The labels were legible.",
   };
   for (const args of [
-    { operation: "save", file, result: observation },
-    { operation: "complete", file, result: { noGroundedObservations: "No observations." } },
+    { operation: "record_observation", sha256: file.sha256, ...observation },
+    { operation: "no_grounded_observations", sha256: file.sha256, reason: "No observations." },
   ]) {
     expect(
       validateToolArguments(

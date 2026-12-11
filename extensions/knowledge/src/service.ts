@@ -21,7 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { memoryImportResult } from "./memory-import-progress-contract.js";
+import { memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
@@ -378,14 +378,9 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
-        const finishing = input.operation === "check" ? undefined : input;
-        const checkpointHash =
-          finishing?.operation === "complete" ? finishing.file.sha256 : undefined;
-        if (finishing?.operation === "complete" && !checkpointHash) {
-          throw new Error("Complete the file with the SHA-256 returned by the import check.");
-        }
-        const decision =
-          finishing?.result && memoryImportResult(finishing.file.path, finishing.result);
+        const finishing = input.operation === "check" ? undefined : memoryImportWrite(input);
+        const decision = finishing?.result;
+        const checkpointHash = finishing?.checkpointHash;
         const learning = decision && "items" in decision ? decision : undefined;
         const diary = finishing?.file.path === "DREAMS.md";
         const reviewed = decision && !("items" in decision) ? decision : undefined;
@@ -418,6 +413,14 @@ export function createKnowledgeService(
                 learning?.excerpt,
                 context.signal,
               );
+              if (
+                input.operation === "record_observation" &&
+                (!input.about.trim() || !excerpt?.includes(input.about))
+              ) {
+                throw new Error(
+                  "The subject in about does not occur as one phrase in this diary passage. Retry record_observation with the exact subject words from the passage. Supply a wider verbatim excerpt if it names the subject elsewhere.",
+                );
+              }
               if (learning && excerpt !== undefined && excerpt !== learning.excerpt) {
                 verified = { ...learning, excerpt };
               }
