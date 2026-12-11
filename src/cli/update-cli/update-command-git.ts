@@ -30,9 +30,9 @@ import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
 import {
   readBranchName,
+  readExactGitReleaseTag,
   readRemoteTagRevisions,
   selectChannelTag,
-  selectGitReleaseRemote,
 } from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
@@ -130,25 +130,23 @@ async function resolveCurrentRemoteTagRevision(
     releaseTag?: string;
   },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
+  if (params.releaseTag) {
+    const release = await readExactGitReleaseTag(params.releaseTag, async (args) => {
+      const result = await runReadOnlyGitCommand({ ...params, args });
+      return result?.code === 0 ? result.stdout : null;
+    });
+    return release
+      ? { revision: release.sha }
+      : { metadataUnreadable: "could not resolve the selected Git release tag" };
+  }
   const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });
   if (remoteList?.code !== 0) {
     return { metadataUnreadable: "could not inspect configured Git remotes" };
   }
-  let remotes = remoteList.stdout
+  const remotes = remoteList.stdout
     .split("\n")
     .map((value) => value.trim())
     .filter(Boolean);
-  if (params.releaseTag) {
-    const tracked = await runReadOnlyGitCommand({
-      ...params,
-      args: ["config", "--get", `branch.${DEV_BRANCH}.remote`],
-    });
-    if (!tracked || (tracked.code !== 0 && tracked.code !== 1)) {
-      return { metadataUnreadable: "could not inspect the Git release remote" };
-    }
-    const remote = selectGitReleaseRemote(remotes, tracked.stdout.trim());
-    remotes = remote ? [remote] : [];
-  }
   if (remotes.length === 0) {
     return { metadataUnreadable: "could not resolve a remote for the selected Git release" };
   }
@@ -156,7 +154,7 @@ async function resolveCurrentRemoteTagRevision(
   for (const remote of remotes) {
     const result = await runReadOnlyGitCommand({
       ...params,
-      args: ["ls-remote", "--tags", "--", remote, `refs/tags/${params.releaseTag ?? "v"}*`],
+      args: ["ls-remote", "--tags", "--", remote, "refs/tags/v*"],
     });
     const remoteTags = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
     if (!remoteTags) {
@@ -170,7 +168,7 @@ async function resolveCurrentRemoteTagRevision(
       tagRevisions.set(tag, revision);
     }
   }
-  const tag = params.releaseTag ?? selectChannelTag([...tagRevisions.keys()], params.channel);
+  const tag = selectChannelTag([...tagRevisions.keys()], params.channel);
   const revision = tag && tagRevisions.get(tag);
   return revision
     ? { revision }

@@ -483,7 +483,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     defaultRuntime.writeJson(
       record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
     );
-  } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
+  } else if (
+    !record ||
+    (record.status === "running" && !isPendingActivation(record)) ||
+    (opts.gitTag && record.reason === "timeout")
+  ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
     const overrideWarning = record.steps.find(

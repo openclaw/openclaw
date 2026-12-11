@@ -392,14 +392,39 @@ export function readRemoteTagRevisions(stdout: string): Map<string, string> | nu
   return new Map([...direct, ...peeled]);
 }
 
-export function selectGitReleaseRemote(
-  remotes: string[],
-  trackedRemote: string,
-): string | undefined {
+function selectGitReleaseRemote(remotes: string[], trackedRemote: string): string | undefined {
   if (remotes.includes(trackedRemote)) {
     return trackedRemote;
   }
   return remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined;
+}
+
+export async function readExactGitReleaseTag(
+  tag: string,
+  readGit: (args: string[]) => Promise<string | null>,
+) {
+  const remotes = await readGit(["remote"]);
+  const tracked = await readGit([
+    "config",
+    "--default",
+    "",
+    "--get",
+    `branch.${DEV_BRANCH}.remote`,
+  ]);
+  if (remotes === null || tracked === null) {
+    return null;
+  }
+  const remote = selectGitReleaseRemote(
+    normalizeStringEntries(remotes.split("\n")),
+    tracked.trim(),
+  );
+  if (!remote) {
+    return null;
+  }
+  const ref = `refs/tags/${tag}`;
+  const advertised = await readGit(["ls-remote", "--tags", "--", remote, ref, `${ref}^{}`]);
+  const sha = advertised && readRemoteTagRevisions(advertised)?.get(tag);
+  return sha ? { remote, ref, sha } : null;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -425,6 +450,35 @@ export async function fetchGitUpdateTarget(params: {
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
+  if (params.releaseTag) {
+    const release = await readExactGitReleaseTag(params.releaseTag, async (args) => {
+      const read = await runStep(step("git-resolve-target", ...args));
+      return isFailedUpdateStep(read) ? null : (read.stdoutTail ?? "");
+    });
+    if (!release) {
+      return result(false);
+    }
+    const fetched = await runStep(
+      work(
+        "git-fetch-tags",
+        "fetch",
+        "--no-tags",
+        "--no-prune",
+        "--no-prune-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        "--refmap=",
+        "--",
+        release.remote,
+        release.ref,
+      ),
+    );
+    return {
+      ...result(!isFailedUpdateStep(fetched)),
+      releaseRemote: release.remote,
+      releaseRevision: release.sha,
+    };
+  }
   if (channel === "dev" && devTarget?.mode === "detached" && isFullGitObjectId(devTarget.ref)) {
     // A pinned commit needs no remote freshness. Avoid promised-object hydration
     // when Git supports it; candidate/transfer owners still verify its contents.
@@ -594,27 +648,6 @@ export async function fetchGitUpdateTarget(params: {
   }
   // Only the release authority may replace shared tag refs. Disable pruning
   // even when Git config enables it, so operator-only tags survive.
-  const releaseTag = params.releaseTag;
-  const ref = `refs/tags/${releaseTag ?? "*"}`;
-  let releaseRevision: string | undefined;
-  if (releaseTag) {
-    const advertised = await runStep(
-      step(
-        "git-resolve-target",
-        "ls-remote",
-        "--exit-code",
-        "--tags",
-        "--",
-        tagRemote,
-        ref,
-        `${ref}^{}`,
-      ),
-    );
-    releaseRevision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(releaseTag);
-    if (isFailedUpdateStep(advertised) || !releaseRevision) {
-      return result(false);
-    }
-  }
   const tags = await runStep(
     work(
       "git-fetch-tags",
@@ -622,17 +655,13 @@ export async function fetchGitUpdateTarget(params: {
       "--no-tags",
       "--no-prune",
       "--no-prune-tags",
-      ...(releaseTag
-        ? ["--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "--"]
-        : []),
       tagRemote,
-      releaseTag ? ref : `+${ref}:${ref}`,
+      "+refs/tags/*:refs/tags/*",
     ),
   );
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
-    releaseRevision,
   };
 }
 

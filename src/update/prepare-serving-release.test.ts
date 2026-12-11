@@ -8,6 +8,7 @@ import { writePackageDistInventory } from "../../scripts/lib/package-dist-invent
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
+import * as configMutation from "../config/mutate.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -27,6 +28,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { node, repository, root } from "./prepare.test-support.js";
@@ -568,15 +570,34 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["switched", "unreadable", "confirmed"])(
+  it.each(["switched", "unreadable", "confirmed", "late answer", "slow channel write"])(
     "decides Git pin consent after the locked tag lookup (%s)",
     async (scenario) => {
       const fixture = await selectedRelease();
+      const configPath = path.join(root, "state", "openclaw.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
       const tag = `v${servingVersion}`;
       await fixture.git("tag", tag, fixture.servingSha);
       await fixture.git("push", "origin", `refs/tags/${tag}`);
       const next = path.join(fixture.prefix, "releases", "next", "openclaw");
-      const run = await createUpdateRunAsync({ trigger: "cli" });
+      let lockedRunId: string | undefined;
+      const timeoutMs = 60_000;
+      const expire = () => vi.spyOn(Date, "now").mockReturnValue(Date.now() + timeoutMs + 1);
+      const mutate = configMutation.mutateConfigFileWithRetry;
+      const channelWrite = vi.spyOn(configMutation, "mutateConfigFileWithRetry");
+      if (scenario === "late answer") {
+        vi.spyOn(shared, "requestUpdateDowngradeConfirmation").mockImplementationOnce(async () => {
+          expire();
+          return "confirmed";
+        });
+      } else if (scenario === "slow channel write") {
+        channelWrite.mockImplementationOnce(async (...args) => {
+          const result = await mutate(...args);
+          expire();
+          return result;
+        });
+      }
       const actual = processExec.runCommandWithTimeout;
       if (scenario === "switched") {
         await fixture.git("worktree", "add", "--detach", next, fixture.targetSha);
@@ -590,32 +611,46 @@ describe("preparing the selected Git release", () => {
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (...args) => {
         const result = await actual(...args);
         if (args[0].includes("ls-remote")) {
-          expect(await readUpdateLock()).toMatchObject({ runId: run.runId });
+          lockedRunId = (await readUpdateLock())?.runId;
           if (scenario === "switched") {
             await switchLink(next);
           }
         }
         return result;
       });
-      const result = await prepareUpdate({
-        runId: run.runId,
-        runningRoot: fixture.checkout,
-        runningVersion: servingVersion,
-        channel: "dev",
-        requestedChannel: "dev",
-        gitPin: { tag, json: true, yes: scenario === "confirmed" },
-        node,
-      });
+      const exitCode = process.exitCode;
+      try {
+        await runReleaseUpdateCli({
+          runningRoot: fixture.checkout,
+          channel: "dev",
+          storedChannel: "stable",
+          gitTag: tag,
+          yes: scenario === "confirmed" || scenario === "slow channel write",
+          json: true,
+          restart: false,
+          timeoutMs,
+        });
+      } finally {
+        process.exitCode = exitCode;
+      }
+      const [run] = await listUpdateRunsAsync();
+      expect(lockedRunId).toBe(run.runId);
       if (scenario === "confirmed") {
         expect(await readTrial()).toMatchObject({ runId: run.runId, phase: "pending" });
         return;
       }
-      expect(result).toMatchObject({
-        status: "failed",
-        reason: "downgrade-confirmation-required",
-        record: { status: "skipped" },
-      });
+      if (scenario === "slow channel write") {
+        const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+        expect(config.update.channel).toBe("stable");
+      } else {
+        expect(channelWrite).not.toHaveBeenCalled();
+      }
       expect(allocate).not.toHaveBeenCalled();
+      expect(run.reason).toBe(
+        scenario === "late answer" || scenario === "slow channel write"
+          ? "timeout"
+          : "downgrade-confirmation-required",
+      );
       expect(await readTrial()).toBeNull();
     },
   );

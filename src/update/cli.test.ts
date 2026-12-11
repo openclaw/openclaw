@@ -918,19 +918,6 @@ it.each([
   },
 );
 
-it("hands a Git pin to preparation before writing the requested channel", async () => {
-  const gitTag = "v2026.12.8";
-  await runReleaseUpdateCli({
-    json: true,
-    restart: false,
-    runningRoot: root,
-    gitTag,
-    channel: "dev",
-  });
-  expect(prepared).toMatchObject([{ gitPin: { tag: gitTag } }]);
-  expect(mutateConfig).not.toHaveBeenCalled();
-});
-
 it("prepares locally when the local Gateway has no usable credentials", async () => {
   missingCredentials.enabled = true;
   install.kind = "package";

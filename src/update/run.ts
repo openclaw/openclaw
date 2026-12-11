@@ -50,6 +50,7 @@ import {
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
 import {
@@ -178,6 +179,8 @@ export async function prepareUpdate(params: {
     });
     return { status: "failed", reason, message, record };
   };
+  const timedOut = () =>
+    fail("timeout", "The update timed out before staging the release. Run the update again.");
   const noTarget = (error: unknown) =>
     error instanceof UpdatePreMutationError
       ? fail(error.reason, error.message)
@@ -220,12 +223,18 @@ export async function prepareUpdate(params: {
         owner = await readGitPinInstallation(params.runningRoot, env);
         const version = owner ? owner.version : params.runningVersion;
         if (!pin.yes && gitPinDowngradeRisk(version, target.version) !== false) {
+          const controller = new AbortController();
+          const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
           const decision = await requestUpdateDowngradeConfirmation({
             json: pin.json,
             currentVersion: version ?? "an unknown Gateway version",
             targetVersion: target.version,
             tag: pin.tag,
-          });
+            signal: controller.signal,
+          }).finally(cancelDeadline);
+          if (controller.signal.aborted || Date.now() >= deadline) {
+            return await timedOut();
+          }
           if (decision === "cancelled") {
             return await fail("cancelled", "Update cancelled.");
           }
@@ -355,8 +364,14 @@ export async function prepareUpdate(params: {
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
       if (pin && params.requestedChannel) {
+        if (Date.now() >= deadline) {
+          return await timedOut();
+        }
         await writeUpdateChannel(params.requestedChannel);
         undoPinChannel = true;
+      }
+      if (pin && Date.now() >= deadline) {
+        return await timedOut();
       }
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
