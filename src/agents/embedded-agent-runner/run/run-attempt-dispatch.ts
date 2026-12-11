@@ -780,11 +780,17 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const originalAccessProgram =
     params.cyberAccessProgram ??
     readAccessProgramFallback(runtimePlan.transport.extraParams)?.previous;
-  if (originalAccessProgram !== undefined && rawAttempt.cyberAccessProgram !== undefined) {
+  const effectiveAccessProgram =
+    rawAttempt.cyberAccessProgram ??
+    resolveCyberAccessProgramForProvider(
+      originalAccessProgram,
+      rawAttempt.runtimeModelSelection?.provider ?? provider,
+    ).program;
+  if (originalAccessProgram !== undefined && effectiveAccessProgram !== undefined) {
     rawAttempt.cyberAccessProgramFallback =
-      rawAttempt.cyberAccessProgram === originalAccessProgram
+      effectiveAccessProgram === originalAccessProgram
         ? undefined
-        : { previous: originalAccessProgram, program: rawAttempt.cyberAccessProgram };
+        : { previous: originalAccessProgram, program: effectiveAccessProgram };
   }
   if (
     params.cyberAccessProgram !== undefined &&

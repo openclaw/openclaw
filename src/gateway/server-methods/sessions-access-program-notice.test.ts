@@ -7,12 +7,18 @@ import { publishSessionPatchAccessProgramNotice } from "./sessions-access-progra
 const mocks = vi.hoisted(() => ({
   catalog: vi.fn<() => Promise<ModelsListResult>>(),
   persist: vi.fn<() => Promise<boolean>>(),
+  acquireLease: vi.fn(),
+  lease: { assertCurrent: vi.fn(), release: vi.fn() },
 }));
 // mock-isolation: Catalog acquisition and transcript writes have independent integration coverage.
 vi.mock("./models-list-result.js", () => ({ buildModelsListResult: mocks.catalog }));
 // mock-isolation: Verify notice selection without opening a session database.
 vi.mock("../../agents/access-program-notice.js", () => ({
   persistAccessProgramFallbackNotice: mocks.persist,
+}));
+// mock-isolation: Storage tests exercise the transcript lease; selection checks its retained authority.
+vi.mock("../../config/sessions/transcript-lease.js", () => ({
+  acquireTranscriptLease: mocks.acquireLease,
 }));
 
 const config: OpenClawConfig = {
@@ -63,6 +69,8 @@ function catalog(programs: CyberAccessProgram[] | undefined): ModelsListResult {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.lease.assertCurrent.mockReset();
+  mocks.acquireLease.mockResolvedValue(mocks.lease);
   mocks.persist.mockResolvedValue(true);
 });
 it.each([
@@ -82,9 +90,21 @@ it.each([
         storePath: params.storePath,
       }),
       fallback: { previous, program },
-      assertCurrent: params.assertCurrent,
+      assertCurrent: expect.any(Function),
     }),
   );
+  expect(mocks.lease.release).toHaveBeenCalledOnce();
+});
+it("does not publish after its transcript lease is revoked during catalog preparation", async () => {
+  mocks.catalog.mockImplementationOnce(async () => {
+    mocks.lease.assertCurrent.mockImplementation(() => {
+      throw new Error("transcript lease revoked");
+    });
+    return catalog(["standard"]);
+  });
+  await publishSessionPatchAccessProgramNotice(fixture("daybreak_blue", "standard"));
+  expect(mocks.persist).not.toHaveBeenCalled();
+  expect(mocks.lease.release).toHaveBeenCalledOnce();
 });
 it.each([undefined, ["standard", "daybreak_blue"]] as const)(
   "does not label unknown or valid choices unavailable: %s",

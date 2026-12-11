@@ -3,9 +3,14 @@ import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/
 import { persistAccessProgramFallbackNotice } from "../../agents/access-program-notice.js";
 import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../config/sessions/transcript-lease.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { GatewayModelCatalogContext } from "./models-list-context.js";
 
 const log = createSubsystemLogger("gateway/access-program");
@@ -21,7 +26,7 @@ export async function publishSessionPatchAccessProgramNotice(params: {
   requesterProfileId?: string;
   assertCurrent: () => void;
 }): Promise<void> {
-  const { entry, agentId, sessionKey, storePath, assertCurrent } = params;
+  const { entry, agentId, sessionKey, storePath } = params;
   const program = entry.cyberAccessProgram;
   const model = resolveSessionModelRef(params.config, entry, agentId);
   if (!program || !model) {
@@ -38,8 +43,16 @@ export async function publishSessionPatchAccessProgramNotice(params: {
   if (configured === program) {
     return;
   }
-  assertCurrent();
+  params.assertCurrent();
+  let lease: TranscriptLease | undefined;
   try {
+    const writer = await acquireTranscriptLease(chatRef({ agentId, sessionKey, storePath }), entry);
+    lease = writer;
+    const assertCurrent = () => {
+      params.assertCurrent();
+      writer.assertCurrent();
+    };
+    assertCurrent();
     const { buildModelsListResult } = await import("./models-list-result.js");
     const catalog = await buildModelsListResult({
       source: { kind: "gateway", context: params.context },
@@ -77,14 +90,15 @@ export async function publishSessionPatchAccessProgramNotice(params: {
         sessionKey,
         storePath,
         sessionId: entry.sessionId,
-        expectedLifecycleRevision: entry.lifecycleRevision,
       },
       fallback: { previous, program },
       noticeKey: `settings:${randomUUID()}`,
       assertCurrent,
     });
   } catch {
-    assertCurrent();
+    params.assertCurrent();
     log.warn("Access fallback notice could not be prepared.");
+  } finally {
+    lease?.release();
   }
 }

@@ -77,7 +77,11 @@ vi.mock("../../runtime-plan/build.js", () => ({
     provider: string;
     modelId: string;
     preparedAuthPlan: unknown;
-  }) => ({ resolvedRef: { provider, modelId }, auth: preparedAuthPlan }),
+  }) => ({
+    resolvedRef: { provider, modelId },
+    auth: preparedAuthPlan,
+    transport: { extraParams: {} },
+  }),
 }));
 
 afterEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
@@ -914,6 +918,13 @@ it.each(dispatchCases)(
         sourceTurn.expectPrepared(result.preparedAttempt);
         const dispatched = runAttempt.mock.calls[0]?.[0];
         expect(result.rawAttempt.terminal).toEqual({ kind: "ok" });
+        if (cyberAccessProgram === "daybreak_blue" && !nativeAccess) {
+          expect(result.rawAttempt.cyberAccessProgramFallback).toEqual({
+            previous: "daybreak_blue",
+            program: "standard",
+          });
+          expect(result.rawAttempt.cyberAccessProgramRepair).toBeUndefined();
+        }
         if (nativeAccess) {
           expect(result.rawAttempt.cyberAccessProgramRepair).toBeUndefined();
           expect(result.rawAttempt.runtimeModelSelection).toEqual({
