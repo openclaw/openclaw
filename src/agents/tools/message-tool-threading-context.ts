@@ -1,7 +1,6 @@
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import type { ChannelThreadingToolContext } from "../../channels/plugins/types.core.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
-import { resolveMessageToolDeliveryContext } from "./message-tool-delivery-context.js";
 import type { MessageToolOptions } from "./message-tool-execution.types.js";
 
 type CurrentChannel = Pick<
@@ -17,7 +16,7 @@ export function buildMessageToolThreadingContext(
   trustedContext?: InternalChannelThreadingToolContext,
 ): InternalChannelThreadingToolContext | undefined {
   if (trustedContext) {
-    return resolveMessageToolDeliveryContext(trustedContext, {});
+    return { ...trustedContext, skipCrossContextDecoration: true };
   }
   if (
     !current.currentChannelId &&
