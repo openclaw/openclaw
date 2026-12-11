@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
+import * as toast from "../../../lib/toast.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
 import { installModelPickerLayout } from "../../../test-helpers/model-picker-layout.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
@@ -33,6 +34,7 @@ async function mount(
   overrides: Partial<ReturnType<typeof modelPickerProps>> = {},
   expand = true,
 ) {
+  const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
   const request = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
     if (method === "users.prefs.get") {
       return { status: "ok", entries: { ...entries } };
@@ -93,7 +95,7 @@ async function mount(
       expect(view.container.querySelector("[data-chat-model-favorite]")).not.toBeNull(),
     );
   }
-  return { ...view, star, request, gateway, params, entries };
+  return { ...view, star, request, gateway, params, entries, showToast };
 }
 
 async function selectProvider(container: HTMLElement, provider: string) {
@@ -335,14 +337,18 @@ it("shows a pending last unstar and restores the active Favorites tab on rejecti
     expect(view.request).toHaveBeenLastCalledWith("users.prefs.get", { keys: [key] }),
   );
   await waitForSolid(() =>
-    expect(view.getByRole("alert").textContent).toContain("Favorite save rejected"),
+    expect(view.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Couldn’t save favorites.", severity: "error" }),
+    ),
   );
   expect(view.getByRole("tab", { name: "Favorites" }).getAttribute("aria-selected")).toBe("true");
   expect(rowValues(view.container)).toEqual([model]);
   expect(view.queryByText("Saving favorites…")).toBeNull();
   expect(view.star().disabled).toBe(true);
   readback.reject(new Error("Favorite readback failed"));
-  await waitForSolid(() => expect(view.getByText(/Favorite readback failed/)).toBeTruthy());
+  await waitForSolid(() => expect(view.getByRole("button", { name: "Retry" })).toBeTruthy());
+  expect(view.showToast).toHaveBeenCalledTimes(1);
+  expect(view.queryByRole("alert")).toBeNull();
   expect(rowValues(view.container)).toEqual([model]);
   view.request.mockResolvedValue({ status: "ok", entries: view.entries });
   view.getByRole("button", { name: "Retry" }).click();
@@ -435,8 +441,8 @@ it("shows a conflicting write and reconciles the authoritative favorites", async
   });
   view.star().click();
   await waitForSolid(() =>
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Favorites changed",
+    expect(view.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Couldn’t save favorites." }),
     ),
   );
   await selectProvider(view.container, "openai");
@@ -489,7 +495,7 @@ it.each(["viewer", "connection", "agent"])(
     write.resolve({ status: "conflict" });
     await waitForSolid(() => expect(view.star().disabled).toBe(false));
     expect(view.star().getAttribute("aria-pressed") === "true").toBe(false);
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.showToast).not.toHaveBeenCalled();
     expect(
       view.container.querySelector('[data-chat-model-provider-group="$favorites"]'),
     ).toBeNull();
@@ -533,7 +539,7 @@ it("keeps the active agent's pending intent when the previous agent's save fails
   await waitForSolid(() => expect(view.star().disabled).toBe(false));
   expect(view.star().getAttribute("aria-pressed")).toBe("true");
   expect(view.getByRole("tab", { name: "Favorites" })).toBeTruthy();
-  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.showToast).not.toHaveBeenCalled();
 });
 
 it("keeps an acknowledged favorite visible when reading it back fails", async () => {
@@ -548,7 +554,17 @@ it("keeps an acknowledged favorite visible when reading it back fails", async ()
     expect(view.request).toHaveBeenLastCalledWith("users.prefs.get", { keys: [key] }),
   );
   readback.reject(new Error("Favorite readback failed"));
-  await waitForSolid(() => expect(view.getByText(/Favorite readback failed/)).toBeTruthy());
+  await waitForSolid(() =>
+    expect(view.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Saved. Couldn’t refresh favorites.",
+        severity: "warning",
+      }),
+    ),
+  );
+  expect(view.queryByRole("alert")).toBeNull();
+  view.getByRole("button", { name: "Retry" }).click();
+  await waitForSolid(() => expect(view.showToast).toHaveBeenCalledTimes(2));
   expect(view.star().getAttribute("aria-pressed")).toBe("true");
   expect(view.star().disabled).toBe(true);
   expect(view.queryByText("Saving favorites…")).toBeNull();
@@ -579,7 +595,9 @@ it("restores the star after a rejected write and retries a failed preference rea
   });
   view.star().click();
   await waitForSolid(() =>
-    expect(view.getByRole("alert").textContent).toContain("Favorite save rejected"),
+    expect(view.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Couldn’t save favorites.", severity: "error" }),
+    ),
   );
   expect(view.star().getAttribute("aria-pressed") === "true").toBe(false);
   expect(view.star().disabled).toBe(false);
@@ -590,7 +608,11 @@ it("restores the star after a rejected write and retries a failed preference rea
     payload: { profileId: "operator", keys: [key] },
   });
   await waitForSolid(() => expect(view.star().disabled).toBe(true));
-  await waitForSolid(() => expect(view.container.textContent).toContain("Favorite read rejected"));
+  await waitForSolid(() =>
+    expect(view.showToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: "Couldn’t refresh favorites." }),
+    ),
+  );
   view.request.mockResolvedValue({ status: "ok", entries: {} });
   view.getByRole("button", { name: "Retry" }).click();
   await waitForSolid(() => expect(view.star().disabled).toBe(false));

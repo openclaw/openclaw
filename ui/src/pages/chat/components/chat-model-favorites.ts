@@ -6,7 +6,7 @@ import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-fa
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectAgentSelection, projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { loadModelPickerFavoritesTab } from "./model-provider-order.ts";
 
@@ -15,12 +15,15 @@ registerEnglishCatalog(registerModelFavoritesEnglish);
 type FavoriteScope = NonNullable<
   ReturnType<ReturnType<typeof createChatModelFavoritesScope>["scope"]>
 >;
+type FavoriteFailure = {
+  kind: "unavailable" | "savedNotRefreshed" | "notRefreshed" | "saveFailed";
+};
 type FavoriteSnapshot =
   | { keys: readonly string[]; raw: unknown; ready: true; scope: FavoriteScope; error?: never }
-  | { keys: readonly string[]; ready: false; scope?: FavoriteScope; error?: string };
+  | { keys: readonly string[]; ready: false; scope?: FavoriteScope; error?: FavoriteFailure };
 type FavoriteAttempt = { scope: FavoriteScope } & (
   | { phase: "saving"; keys: readonly string[] }
-  | { phase: "reconciling" | "failed"; error: string }
+  | { phase: "reconciling" | "failed"; error: FavoriteFailure }
 );
 const empty = { keys: [], ready: false } satisfies FavoriteSnapshot;
 
@@ -57,7 +60,9 @@ export function createChatModelFavoritesScope(sessionKey: () => string) {
 export function createChatModelFavorites(owner: ReturnType<typeof createChatModelFavoritesScope>) {
   const { context, scope } = owner;
   let disposed = false;
-  let inFlight: { scope: FavoriteScope; acknowledgedKeys?: readonly string[] } | undefined;
+  let inFlight:
+    | { scope: FavoriteScope; acknowledgedKeys?: readonly string[]; refusal?: FavoriteFailure }
+    | undefined;
   const current = (target: FavoriteScope) => {
     const snapshot = context?.gateway.snapshot;
     return (
@@ -76,16 +81,21 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       if (!target) {
         return empty;
       }
-      const unavailable = t("chat.modelFavorites.unavailable");
-      const failedRead = (error: string): FavoriteSnapshot => {
-        const write = inFlight;
+      const failedRead = (): FavoriteSnapshot => {
+        const write = inFlight?.scope === target ? inFlight : undefined;
+        const prior = previous?.scope === target ? previous : undefined;
         return {
           ready: false,
           scope: target,
-          keys:
-            (write?.scope === target ? write.acknowledgedKeys : undefined) ??
-            (previous?.scope === target ? previous.keys : empty.keys),
-          error,
+          keys: write?.acknowledgedKeys ?? prior?.keys ?? empty.keys,
+          error: write?.refusal ?? {
+            kind:
+              write?.acknowledgedKeys !== undefined || prior?.error?.kind === "savedNotRefreshed"
+                ? "savedNotRefreshed"
+                : prior?.ready || (prior?.error && prior.error.kind !== "unavailable")
+                  ? "notRefreshed"
+                  : "unavailable",
+          },
         };
       };
       try {
@@ -93,11 +103,11 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
           keys: [target.key],
         });
         if (result.status !== "ok") {
-          return failedRead(unavailable);
+          return failedRead();
         }
         const raw = result.entries[target.key] ?? null;
         if (raw !== null && (!Array.isArray(raw) || !raw.every((key) => typeof key === "string"))) {
-          return failedRead(unavailable);
+          return failedRead();
         }
         // Older preferences included the runtime. Preserve raw for compare-and-set;
         // reading only projects membership and never migrates storage on its own.
@@ -117,8 +127,8 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
           ),
         ];
         return { keys, raw, ready: true, scope: target };
-      } catch (error) {
-        return failedRead(String(error));
+      } catch {
+        return failedRead();
       }
     },
     { loadingValue: empty },
@@ -137,6 +147,13 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
     keys: readonly string[],
   ) {
     const target = observed.scope;
+    const refuse = () => {
+      if (inFlight?.scope === target) {
+        const error: FavoriteFailure = { kind: "saveFailed" };
+        inFlight.refusal = error;
+        setAttempt({ scope: target, phase: "reconciling", error });
+      }
+    };
     try {
       const result = await saveUserPreferences(target.client, {
         entries: { [target.key]: keys.length ? keys : null },
@@ -145,16 +162,15 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       if (!current(target)) {
         return;
       }
-      if (result.status !== "ok") {
-        throw new Error(t("chat.modelFavorites.changed"));
+      if (result.status === "ok") {
+        if (inFlight?.scope === target) {
+          inFlight.acknowledgedKeys = keys;
+        }
+      } else {
+        refuse();
       }
-      if (inFlight?.scope === target) {
-        inFlight.acknowledgedKeys = keys;
-      }
-    } catch (error) {
-      if (inFlight?.scope === target) {
-        setAttempt({ scope: target, phase: "reconciling", error: String(error) });
-      }
+    } catch {
+      refuse();
     } finally {
       try {
         if (current(target)) {
@@ -222,7 +238,7 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
     saving: () => activeAttempt()?.phase === "saving",
     error: () => {
       const write = activeAttempt();
-      return write?.phase === "saving" ? undefined : write?.error;
+      return write?.phase === "saving" ? undefined : (snapshot().error ?? write?.error);
     },
     available: () => Boolean(scope()),
     disabled: () => {
@@ -260,6 +276,9 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
     retry() {
       const target = scope();
       if (target) {
+        setAttempt((write) =>
+          write?.scope === target && write.phase === "failed" ? undefined : write,
+        );
         invalidateUserPreferences(target.client);
       }
       void refresh(readPreferences);
