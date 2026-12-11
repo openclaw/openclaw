@@ -297,6 +297,20 @@ export async function prepareGatewayOperatorRunAuthority(
         (client.authPolicy?.authMethod === "token" ||
           client.authPolicy?.authMethod === "password")));
   const authenticatedOwner = isAuthenticatedOwner(actor);
+  if (
+    client &&
+    !actor &&
+    client.connect.role === "operator" &&
+    client.authPolicy?.authMethod === "none" &&
+    client.internal?.isLocalClient === true &&
+    !client.internal.agentRuntimeIdentity
+  ) {
+    // An authless local socket is the local-host principal: the owner, with its own scopes.
+    return retainGatewayOperatorInvocation(
+      await admitOwnerCredential(client, params.context, true),
+      params.invocationAuthority,
+    );
+  }
   if (!client || (actor?.kind !== "operator" && !authenticatedOwner)) {
     return undefined;
   }
@@ -363,12 +377,12 @@ export async function prepareGatewayOperatorRunAuthority(
         operatorRoleSubject(assertProfileCurrent()),
       ),
     );
-  const assertCurrent = () => {
+  const assertCurrent = (assert = params.invocationAuthority?.assertFenceCurrent) => {
     if (references === 0) {
       throw createOperatorAuthorityInactiveError("closure-released", "before-sources", capturedAt);
     }
     params.invocationAuthority?.signal?.throwIfAborted();
-    params.invocationAuthority?.assertCurrent();
+    assert?.();
     params.invocationAuthority?.signal?.throwIfAborted();
     if (references === 0) {
       throw createOperatorAuthorityInactiveError("closure-released", "after-sources", capturedAt);
@@ -422,7 +436,7 @@ export async function prepareGatewayOperatorRunAuthority(
     }
   };
   try {
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     preparedProfile = await prepareUserProfileIdentity(profileId);
     for (const authority of sourceAuthorities) {
@@ -483,7 +497,7 @@ export async function prepareGatewayOperatorRunAuthority(
       identity: preparedProfile,
       config: getConfig(),
     });
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     const authority = createAdmittedRunOperatorAuthority({
       ...admission,
@@ -555,14 +569,19 @@ export async function prepareGatewayHttpOperatorRunAuthority(
   const { client } = input;
   // The owner's own credential (shared token or password, private no-auth) names the owner
   // principal with the request's scopes, as on a Control UI socket; admission decides the grant.
-  if (
-    client.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID ||
+  return client.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID ||
     client.internal?.openclawIdPrincipal
-  ) {
-    return prepareGatewayOperatorRunAuthority(input);
-  }
+    ? prepareGatewayOperatorRunAuthority(input)
+    : admitOwnerCredential(client, input.context);
+}
+
+async function admitOwnerCredential(
+  client: GatewayClient,
+  context: GatewayOperatorRunAdmissionInput["context"],
+  localOwner = false,
+) {
   const facts = {
-    kind: "recorded",
+    kind: localOwner ? "local-owner" : "recorded",
     snapshot: {
       profileId: GATEWAY_OWNER_PROFILE_ID,
       scopes: client.connect.scopes ?? [],
@@ -570,5 +589,5 @@ export async function prepareGatewayHttpOperatorRunAuthority(
       assignedRole: null,
     },
   } as const;
-  return decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, input.context));
+  return decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
 }

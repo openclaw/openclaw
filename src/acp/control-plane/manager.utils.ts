@@ -1,4 +1,4 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { toErrorObject } from "../../infra/errors.js";
@@ -65,7 +65,7 @@ export function resolveAcpSessionTarget(params: {
   sessionKey: string;
   agentId?: string;
 }): AcpSessionTarget {
-  const normalized = normalizeLowercaseStringOrEmpty(params.sessionKey);
+  const normalized = normalizeStoreSessionKey(params.sessionKey);
   if (!normalized) {
     throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP session key is required.");
   }
@@ -78,10 +78,7 @@ export function resolveAcpSessionTarget(params: {
 
 /** Components normalize before encoding; base64url itself is case-sensitive. */
 export function acpSessionActorKey(target: AcpSessionTarget): string {
-  return buildAcpDatabaseSessionKey(
-    normalizeLowercaseStringOrEmpty(target.sessionKey),
-    target.agentId,
-  );
+  return buildAcpDatabaseSessionKey(normalizeStoreSessionKey(target.sessionKey), target.agentId);
 }
 
 export function normalizeAcpErrorCode(code: string | undefined): AcpRuntimeError["code"] {

@@ -70,6 +70,8 @@ export type LegacyConfigMigrationContext = {
   resolvedRaw: unknown;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
+  /** Startup leaves implicit primaries unset when the authored version is newer. */
+  preserveImplicitPrimary?: boolean;
 };
 
 export type LegacyConfigMigrationSpec = {

@@ -1,4 +1,4 @@
-import { onCleanup } from "solid-js";
+import { onCleanup, onSettled } from "solid-js";
 import { listen } from "./listener.ts";
 
 type PointerDragHandlers = {
@@ -36,10 +36,12 @@ export function createPointerDrag(options?: { cancelOnEscape: boolean }) {
       current.handlers.cancel();
     }
   };
-  onCleanup(() => {
+  const dispose = () => {
     disposed = true;
     finish();
-  });
+  };
+  onSettled(() => dispose);
+  onCleanup(dispose);
 
   return {
     cancel: () => finish(),

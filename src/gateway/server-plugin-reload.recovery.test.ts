@@ -34,6 +34,7 @@ import { TranscriptsStore } from "../transcripts/store.js";
 import { createChannelManager } from "./server-channels.js";
 import { startGatewayDiscovery } from "./server-discovery-runtime.js";
 import {
+  registerPluginReloadHealthTests,
   verifyIndependentPostCommitActivation,
   verifyLifecycleHookSettlement,
   verifyIndependentRollbackRestoration,
@@ -89,9 +90,9 @@ import {
 } from "./server-plugin-reload.resources.test-support.js";
 import { registerPluginServiceRecoveryTests } from "./server-plugin-reload.service-recovery.test-support.js";
 import {
-  createTranscriptFixtures,
-  registerTranscriptFixture,
-  startTranscriptReloadFixtureSidecars,
+  createTranscriptRecoveryFixture,
+  expectWatch,
+  stopTranscripts,
 } from "./server-plugin-reload.transcripts.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -181,7 +182,6 @@ function transcriptSource(providerId: string, channelId = "original-room") {
 }
 
 type RecoveryFixture = Awaited<ReturnType<typeof createRecoveryFixture>>;
-type TranscriptProvider = ReturnType<typeof registerTranscriptFixture>;
 
 function publicationFailure(outcome: string, failure: Error) {
   const reject = rejectWith(failure);
@@ -207,63 +207,6 @@ async function startDiscovery(fixture: RecoveryFixture, minimal = false) {
   });
   fixture.runtime.runtimeState.discovery = discovery;
   return discovery;
-}
-
-async function createTranscriptRecoveryFixture(
-  stateDir: string,
-  config: OpenClawConfig,
-  options: NonNullable<Parameters<typeof createRecoveryFixture>[0]> & {
-    ready?: Promise<void>;
-    onlySibling?: boolean;
-  } = {},
-) {
-  const { ready, onlySibling, ...fixtureOptions } = options;
-  const { providers, register } = createTranscriptFixtures();
-  const fixture = await createRecoveryFixture({
-    config,
-    abortOnCandidateStart: false,
-    register: (api, owner) => {
-      if (!onlySibling || owner === "sibling") {
-        register(api, owner);
-      }
-    },
-    ...fixtureOptions,
-  });
-  const sidecars = await withPluginRuntimeRegistryScope(fixture.registryOwner.registry, () =>
-    startTranscriptReloadFixtureSidecars(
-      fixture,
-      stateDir,
-      mocks.log,
-      cleanups,
-      ready ? () => ready : undefined,
-    ),
-  );
-  return {
-    fixture,
-    sidecars,
-    providers,
-    first: providers.first[0]!,
-    sibling: providers.sibling[0]!,
-  };
-}
-
-function expectWatch(
-  provider: TranscriptProvider,
-  config: OpenClawConfig,
-  channelId: string,
-  index = -1,
-) {
-  const watch = provider.watches.at(index);
-  expect([watch?.cfg, watch?.source.channelId]).toEqual([config, channelId]);
-}
-
-async function stopTranscripts(
-  sidecars: Awaited<ReturnType<typeof createTranscriptRecoveryFixture>>["sidecars"],
-  sibling: TranscriptProvider,
-) {
-  await sidecars.stop();
-  expect(activeSessions.size).toBe(0);
-  expect(sibling.unwatch).toHaveBeenCalledOnce();
 }
 
 it.each(["gateway_stop", "runtime-lifecycle"] as const)(
@@ -393,6 +336,8 @@ it.each([
 ] as const)("finishes independent post-commit activation after a %s failure", (boundary) =>
   verifyIndependentPostCommitActivation(createRecoveryFixture, boundary),
 );
+
+registerPluginReloadHealthTests(createRecoveryFixture);
 
 it.each(["start", "stop"] as const)(
   "joins lifecycle %s hook completion before dependent work",
@@ -796,10 +741,15 @@ it.for([
       const failure = new Error("fixture publication rejected");
       const startupReady = outcome === "deferred startup" ? createDeferredCore() : undefined;
       const { fixture, sidecars, providers, first, sibling } =
-        await createTranscriptRecoveryFixture(stateDir, config, {
-          ...publicationFailure(outcome, failure),
-          ready: startupReady?.promise,
-        });
+        await createTranscriptRecoveryFixture(
+          { createRecoveryFixture, log: mocks.log, cleanups },
+          stateDir,
+          config,
+          {
+            ...publicationFailure(outcome, failure),
+            ready: startupReady?.promise,
+          },
+        );
       const acceptedConfig = {
         ...config,
         transcripts: { autoStart: [entry("first", "replacement-room"), entry("sibling")] },
@@ -991,6 +941,7 @@ it("starts the first configured transcript capture after plugin reload", async (
       sidecars,
       sibling: provider,
     } = await createTranscriptRecoveryFixture(
+      { createRecoveryFixture, log: mocks.log, cleanups },
       stateDir,
       { plugins: { allow: ["first", "sibling"] } },
       { onlySibling: true },
@@ -1030,14 +981,19 @@ it.for(["replace", "remove", "disable", "rollback"] as const)(
       };
       const events: string[] = [];
       const { fixture, sidecars, providers, first, sibling } =
-        await createTranscriptRecoveryFixture(stateDir, config, {
-          beforePublish: async () => {
-            events.push("publish");
-            if (change === "rollback") {
-              throw new Error("fixture publication rejected");
-            }
+        await createTranscriptRecoveryFixture(
+          { createRecoveryFixture, log: mocks.log, cleanups },
+          stateDir,
+          config,
+          {
+            beforePublish: async () => {
+              events.push("publish");
+              if (change === "rollback") {
+                throw new Error("fixture publication rejected");
+              }
+            },
           },
-        });
+        );
       const nextConfig: OpenClawConfig = {
         ...config,
         transcripts:

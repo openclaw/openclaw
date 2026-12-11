@@ -22,12 +22,15 @@ export function canUseQuestionPrompts(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase" | "selfUser">,
 ): boolean {
   return (
-    !isRemoteControlUiIngress() ||
-    (snapshot.selfUser?.identity?.type === "profile" &&
-      snapshot.selfUser.id !== GATEWAY_OWNER_PROFILE_ID) ||
     canCallGatewayMethod(snapshot, "question.list", "operator.questions", {
       requireAdvertisement: false,
-    })
+    }) ||
+    (canCallGatewayMethod(snapshot, "question.list", "operator.sessions.write", {
+      requireAdvertisement: false,
+    }) &&
+      (!isRemoteControlUiIngress() ||
+        (snapshot.selfUser?.identity?.type === "profile" &&
+          snapshot.selfUser.id !== GATEWAY_OWNER_PROFILE_ID)))
   );
 }
 

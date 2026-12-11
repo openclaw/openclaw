@@ -43,6 +43,7 @@ import { reclaimSessionMaintenanceInTransaction } from "./session-accessor.sqlit
 import { deleteSessionDeliveryArtifacts } from "./session-accessor.sqlite-node-artifacts.js";
 import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session-accessor.sqlite-projection-state.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { hasSessionColdResetCustody } from "./session-cold-storage-purge.worker.js";
 
 const reclamationQueue = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteSessionReclamationQueue"),
@@ -216,12 +217,22 @@ function reclaimSqliteRowsInTransaction(
           ...plan.deleteParams.target.storeKeys,
           ...snapshot.map((row) => row.sessionKey),
         ];
+        const custody: { coldFilesPending?: true } = {};
         const archivedTranscripts = deleteMaterializedSessionStatePlans(
           transactionDb,
           plan.materializedPlans,
           undefined,
           new Set(sessionKeys),
+          undefined,
+          plan.deleteParams.reclaimColdWithoutArchive ? custody : undefined,
         );
+        if (
+          plan.deleteParams.reclaimColdWithoutArchive &&
+          !custody.coldFilesPending &&
+          hasSessionColdResetCustody(transactionDb)
+        ) {
+          custody.coldFilesPending = true;
+        }
         const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
           transactionDb,
           plan.deleteParams.target,
@@ -238,6 +249,7 @@ function reclaimSqliteRowsInTransaction(
         callbacks.onCommit?.(transactionDb);
         return {
           archivedTranscripts,
+          ...custody,
           deleted: true,
           deletedEntry: entry,
           ...(plan.materializedPlans.length === 0 && transcriptInventoryUnchanged
@@ -303,12 +315,16 @@ function reclaimSqliteRowsInTransaction(
       ) {
         protectedSessionIds.add(plan.sessionId);
       }
+      const custody: { coldFilesPending?: true } = {};
       const archivedTranscripts = deleteMaterializedSessionStatePlans(
         transactionDb,
         plan.materializedPlans,
         protectedSessionIds,
         excludedSessionKeys,
         diskBudget,
+        plan.kind === "historical-generation" && plan.deleteParams.reclaimColdWithoutArchive
+          ? custody
+          : undefined,
       );
       const db = getSessionKysely(transactionDb.db);
       const deleted =
@@ -322,7 +338,7 @@ function reclaimSqliteRowsInTransaction(
       if (deleted) {
         callbacks.onCommit?.(transactionDb);
       }
-      return { archivedTranscripts: deleted ? archivedTranscripts : [], deleted };
+      return { archivedTranscripts: deleted ? archivedTranscripts : [], deleted, ...custody };
     },
     plan.databaseOptions,
     { operationLabel: `session.reclaim.${plan.kind}` },
@@ -375,6 +391,7 @@ export function createSessionMaintenanceStatisticsOperation(
 
 export function createSessionMaintenanceFinalizationOperation(params: {
   agentId: string;
+  retainedMcpSessionIds?: readonly string[];
   databaseOptions: OpenClawAgentDatabaseOptions;
   entries: SessionEntryRemovalPlan[];
   materializedPlans: MaterializedSessionStateDeletePlan[];

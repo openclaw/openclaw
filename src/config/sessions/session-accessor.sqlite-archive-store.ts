@@ -35,6 +35,7 @@ export async function publishSessionStateArchives(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "ownerStorePath" | "path">,
   requested: readonly SessionLifecycleArchivedTranscript[],
   assertSourceCurrent?: () => void,
+  recoverySessionKeys?: readonly string[],
 ): Promise<SessionLifecycleArchivedTranscript[]> {
   assertSourceCurrent?.();
   const databaseOptions = resolveSessionReclamationDatabaseOptions(toDatabaseOptions(scope));
@@ -69,6 +70,7 @@ export async function publishSessionStateArchives(
         return publishSessionStateArchivesInWorker({
           scope: { ...scope, path: databaseOptions.path },
           requested,
+          recoverySessionKeys,
           assertCurrent,
           signal,
         });
@@ -116,6 +118,7 @@ export async function publishSessionStateArchives(
                   materializedPlans: [],
                   archiveDirectory: resolveSqliteTranscriptArchiveDirectory(scope),
                   requested: requestedForPass,
+                  recoverySessionKeys,
                 },
               });
               assertOwnerCurrent();
@@ -150,6 +153,7 @@ export async function publishSessionStateArchives(
             },
           },
           signal,
+          recoverySessionKeys !== undefined,
         );
       } catch (operationError) {
         try {
@@ -189,12 +193,14 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     toDatabaseOptions(params.scope),
     async (_reclaim, assertCurrent, _options, archives) => {
       const now = params.nowMs ?? Date.now();
+      // Bound SQL by the shortest rule; fetching young rows can walk archive_blob overflow pages.
+      const createdBefore = now - Math.min(...rules.values());
       const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(params.scope);
       let removed = 0;
       let offset = 0;
       // Drain bounded pages so an older retained prefix cannot starve later eligible rows.
       while (true) {
-        const candidates = await archives.readRetentionCandidates(offset);
+        const candidates = await archives.readRetentionCandidates({ offset, createdBefore });
         assertCurrent();
         if (candidates.length === 0) {
           break;

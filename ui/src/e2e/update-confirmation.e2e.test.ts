@@ -449,10 +449,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.messages.subscribe");
 
       await page.locator(".sidebar-issues-button").click();
-      const scopeGuidance = page.locator('[data-attention-kind="scopeUpgrade"]');
-      await scopeGuidance.hover();
-      await scopeGuidance.locator(".sidebar-issues-panel__dismiss").click();
-      await scopeGuidance.waitFor({ state: "detached" });
       const updateIssue = updateCard(page);
       await updateIssue.waitFor();
       expect(await updateIssue.locator(".sidebar-issues-panel__dismiss").count()).toBe(0);
@@ -560,7 +556,7 @@ suite.define(() => {
       expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
       await gateway.waitForRequest("config.get");
       await gateway.emitGatewayEvent("update.available", { updateAvailable: UPDATE_AVAILABLE });
-      await button(page, "Update Gateway…").click();
+      await button(page.locator(".updates-timeline"), "Update and restart").click();
 
       const dialog = confirmationDialog(page);
       await dialog.waitFor();

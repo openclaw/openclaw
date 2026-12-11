@@ -13,9 +13,8 @@ import type { CronJobCreate } from "../cron/types.js";
 import type { TemplateCronGateway } from "./cron.js";
 
 type TemplateCronCreatorCapture = CronAddOptions & {
-  assertInferenceSelectionCurrent?: () => void;
+  assertPersonalModelSelectionCurrent?: () => void;
   disposeOperatorSource?: () => void;
-  disposeInferenceAuthorization?: () => void;
 };
 
 /** Both transports use the ordinary scheduler owner, with the same declaration and commit guards. */
@@ -42,7 +41,7 @@ export function createTemplateCronGateway(
       const guard = () => {
         assertCurrent();
         options?.commitGuard?.();
-        creator?.assertInferenceSelectionCurrent?.();
+        creator?.assertPersonalModelSelectionCurrent?.();
       };
       guard();
       const normalized = normalizeCronJobCreate(input);
@@ -79,7 +78,6 @@ export function createTemplateCronGateway(
         );
       } finally {
         creator?.disposeOperatorSource?.();
-        creator?.disposeInferenceAuthorization?.();
       }
     },
     get: async (id) => {

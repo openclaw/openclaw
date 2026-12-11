@@ -10,6 +10,7 @@ import { resolveUpdateSqlitePath } from "./update-database-path.js";
 // owner registers its migration attribution when it starts, so workers that open databases
 // never load update inspection code.
 export type UpdateDoctorMigrationCapture = {
+  sharedLedger?: { path: string; readerPinned: boolean };
   /** Captured SQLite sources admitted by this Doctor session. */
   openedSqlitePaths?: Set<string>;
   expected(pathname: string): string | null | undefined;
@@ -37,8 +38,6 @@ export const updateDoctorMigrationContext = new AsyncLocalStorage<{
   assertMigrationCurrent?: () => void;
   backup?: DoctorMigrationBackup;
   fullBackups?: Map<string, DoctorMigrationFullBackup>;
-  /** The startup owner already retained the originals before this private Doctor pass. */
-  stateUpgradeLiveStateDir?: string;
 }>();
 
 export function hasUpdateDoctorMigrationCapture(): boolean {

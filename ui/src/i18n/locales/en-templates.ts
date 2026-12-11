@@ -16,7 +16,6 @@ const enTemplates = {
     reviewingArchive: "Reviewing template…",
     importingArchive: "Importing…",
     incompleteImport: "Installation did not complete. Inspect the agent before retrying.",
-    explore: "Templates",
     exploreDescription: "Ready-made Claws that get the job done",
     title: "Templates",
     featured: "Featured",
@@ -48,8 +47,13 @@ const enTemplates = {
     addNamed: "Add {name}",
     adding: "Adding…",
     addAnyway: "Add anyway",
+    checkSetupStatus: "Check setup status",
+    checkingSetup: "Checking setup with the Gateway…",
+    setupRunning: "Setup is still running. This chat will update when it finishes.",
+    setupUnconfirmed:
+      "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
     addFailed: "Couldn’t add the agent. Try again.",
-    openChatFailed: "The agent was added. Couldn’t open its session. Try again.",
+    openChatFailed: "The agent was added, but its chat didn’t open. Select Retry opening chat.",
     retryOpenChat: "Retry opening chat",
     installed: "Installed",
     back: "Back to templates",
@@ -86,7 +90,6 @@ const enTemplates = {
     backToCategory: "Back to {category}",
     description: "Description",
     content: "Content",
-    instructionAdded: "Added to the workspace",
     trustReview: "ClawHub flagged this package for review. Read the warning before adding.",
     reviewTitle: "Review before adding",
     reviewDescription:
@@ -95,7 +98,6 @@ const enTemplates = {
     dependencyClawHub: "ClawHub · Version {version}",
     dependencyBundled: "Bundled with template",
     contentsLoading: "Loading template contents…",
-    noVersion: "This template has no published release yet.",
   },
   templatesTrustWarning: {
     title: "ClawHub security review",

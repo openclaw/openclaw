@@ -365,6 +365,76 @@ export function analyzeBackportCompanions({ baseline, candidate, scanEnd, select
   };
 }
 
+function logRecords(range) {
+  return git(["log", "--format=%H%x1f%ct%x1f%B%x1e", range])
+    .split("\x1e")
+    .map((record) => record.trim())
+    .filter(Boolean)
+    .map((record) => {
+      const [sha, time, message] = record.split("\x1f");
+      return { sha, time: Number(time), message, subject: message.split("\n", 1)[0] };
+    });
+}
+
+function shaTokens(message) {
+  return [...message.matchAll(/\b[a-f0-9]{7,40}\b/giu)].map((match) => match[0].toLowerCase());
+}
+
+export function findPickFollowUps({ candidate, scanEnd }) {
+  const candidateSha = resolveCommit(candidate, "candidate");
+  const scanEndSha = resolveCommit(scanEnd, "scan end");
+  const baseSha = git(["merge-base", candidateSha, scanEndSha]).trim();
+  const picks = new Map();
+  for (const commit of logRecords(baseSha + ".." + candidateSha).toReversed()) {
+    for (const m of commit.message.matchAll(/^\(cherry picked from commit ([a-f0-9]{40})\)$/gmu)) {
+      picks.set(m[1], commit);
+    }
+  }
+  const upstreamCommits = logRecords(baseSha + ".." + scanEndSha);
+  const byPr = new Map();
+  const byPrefix = new Map();
+  for (const source of picks.keys()) {
+    const prefix = source.slice(0, 7);
+    byPrefix.set(prefix, [...(byPrefix.get(prefix) ?? []), source]);
+  }
+  for (const { sha, subject } of upstreamCommits) {
+    const pr = /\(#(\d+)\)$/u.exec(subject)?.[1];
+    if (pr && picks.has(sha)) {
+      byPr.set(pr, [...(byPr.get(pr) ?? []), sha]);
+    }
+  }
+  const followUps = [];
+  for (const { sha, time, subject, message } of upstreamCommits) {
+    const sources = new Set([
+      ...shaTokens(message).flatMap((token) =>
+        (byPrefix.get(token.slice(0, 7)) ?? []).filter((source) => source.startsWith(token)),
+      ),
+      ...pullRequestNumbers(message).flatMap((pr) => byPr.get(pr) ?? []),
+    ]);
+    for (const source of sources) {
+      const pick = picks.get(source);
+      if (!pick || source === sha || time < pick.time) {
+        continue;
+      }
+      followUps.push({ sha, subject, source, pick: pick.sha });
+    }
+  }
+  return {
+    scanEndSha,
+    pickCount: picks.size,
+    followUps,
+  };
+}
+
+export function formatPickFollowUps(report) {
+  return [
+    `Pick follow-ups at ${short(report.scanEndSha)} (${report.pickCount} picks):`,
+    ...report.followUps.map(
+      (row) => `- ${short(row.sha)} ${row.subject} (source ${short(row.source)})`,
+    ),
+  ].join("\n");
+}
+
 function parseArgs(argv) {
   const options = { selected: [], json: false };
   let packageManagerSeparator = false;
@@ -375,7 +445,7 @@ function parseArgs(argv) {
       continue;
     }
     if (arg === "--json") {
-      options.json = true;
+      options[arg.slice(2)] = true;
       continue;
     }
     if (["--baseline", "--candidate", "--scan-end", "--selected"].includes(arg)) {
@@ -392,9 +462,10 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  if (!options.baseline || !options.scanend || options.selected.length === 0) {
+  const followUps = !options.baseline && options.selected.length === 0 && options.candidate;
+  if (!options.scanend || (!followUps && (!options.baseline || options.selected.length === 0))) {
     throw new Error(
-      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]",
+      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json]",
     );
   }
   return {
@@ -464,6 +535,13 @@ function formatMarkdown(report) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.selected.length === 0) {
+    const report = findPickFollowUps(options);
+    process.stdout.write(
+      `${options.json ? JSON.stringify(report, null, 2) : formatPickFollowUps(report)}\n`,
+    );
+    return;
+  }
   const report = analyzeBackportCompanions(options);
   process.stdout.write(
     options.json ? `${JSON.stringify(report, null, 2)}\n` : formatMarkdown(report),

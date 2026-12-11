@@ -15,7 +15,7 @@ import {
   runProviderDynamicModel,
   shouldPreferProviderRuntimeResolvedModel,
 } from "../../plugins/provider-runtime.js";
-import { createVendorModelFactsResolver } from "../bundled-model-identity-facts.js";
+import { resolveVendorModelFacts } from "../bundled-model-identity-facts.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { canonicalizeOpenAIModelId } from "../openai-routing.js";
 import { inheritModelProviderRequestRouteFacts } from "../provider-request-config.js";
@@ -86,9 +86,6 @@ export function resolveRuntimeHooks(params?: {
   });
 }
 
-// Bundled vendor rows are fixed for the process, so one resolver serves every lookup.
-let resolveVendorModelFacts: ReturnType<typeof createVendorModelFactsResolver> | undefined;
-
 /** A route that does not declare a model fact inherits it from the vendor's own row. */
 function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T): T {
   if (
@@ -97,8 +94,13 @@ function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T):
   ) {
     return model;
   }
-  const facts = (resolveVendorModelFacts ??= createVendorModelFactsResolver())(model);
-  return facts ? { ...model, compat: { ...model.compat, ...facts } } : model;
+  const replay = resolveVendorModelFacts(model)?.requiresReasoningContentOnAssistantMessages;
+  return replay === undefined
+    ? model
+    : {
+        ...model,
+        compat: { ...model.compat, requiresReasoningContentOnAssistantMessages: replay },
+      };
 }
 
 export function normalizeResolvedModel(params: {
@@ -209,7 +211,11 @@ export function normalizeResolvedModel(params: {
       ? "tools"
       : undefined);
   // Capture the final route's preference once; tool construction must not reload provider policy.
-  const modelWithToolSearch = { ...modelWithProviderTimeout, toolSearchMode };
+  const modelWithToolSearch = {
+    ...modelWithProviderTimeout,
+    toolSearchMode,
+    ...(providerConfig?.remote ? { remote: true as const } : {}),
+  };
   const canonicalModelId = canonicalizeOpenAIModelId(params.provider, modelWithToolSearch.id);
   return inheritModelProviderRequestRouteFacts(
     params.model,

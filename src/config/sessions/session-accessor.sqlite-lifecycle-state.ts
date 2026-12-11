@@ -46,6 +46,7 @@ import {
   collectSessionStateIdsForEntry,
 } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely, withSqliteSessionDatabase } from "./session-accessor.sqlite-scope.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
@@ -62,6 +63,7 @@ export function deleteMaterializedSessionStatePlans(
   protectedSessionIds?: ReadonlySet<string>,
   excludedSessionKeys?: ReadonlySet<string>,
   diskBudget?: { preserveRecentMs?: number | null },
+  custody?: { coldFilesPending?: true; disposition?: never } | { disposition: "detach" },
 ): SessionLifecycleArchivedTranscript[] {
   if (plans.length === 0) {
     return [];
@@ -77,18 +79,30 @@ export function deleteMaterializedSessionStatePlans(
     referencedSessionIds.add(sessionId);
   }
   for (const plan of plans) {
-    if (
-      referencedSessionIds.has(plan.sessionId) ||
-      readSessionColdTranscript(database.db, plan.sessionId)
-    ) {
+    if (referencedSessionIds.has(plan.sessionId)) {
       continue;
     }
-    const currentSnapshot = readSessionStateDeleteSnapshot(database.db, plan.sessionId);
+    const cold = readSessionColdTranscript(database.db, plan.sessionId);
+    const reclaimCold = plan.snapshot.coldArchiveSha256 !== undefined;
+    if (cold && !reclaimCold) {
+      continue;
+    }
+    const currentSnapshot = readSessionStateDeleteSnapshot(
+      database.db,
+      plan.sessionId,
+      reclaimCold ? (cold ?? null) : undefined,
+    );
     if (!sqliteSessionStateDeleteSnapshotsEqual(currentSnapshot, plan.snapshot)) {
       throw new Error(`SQLite session state changed before deletion for ${plan.sessionId}`);
     }
     if (plan.archive) {
       persistSessionTranscriptArchive(database, plan);
+    }
+    if (cold?.storage === "file" && custody?.disposition !== "detach") {
+      retainSessionColdFilesForReset(database, cold, undefined, custody ? "purge" : "reset");
+      if (custody) {
+        custody.coldFilesPending = true;
+      }
     }
     deleteSqliteSessionStateRows(database, plan.sessionId);
     if (plan.snapshot.lastSeq !== null && plan.archivedTranscript) {
@@ -103,6 +117,7 @@ export function deleteMaterializedSessionStatePlans(
 export function planSessionStateAfterEntryRemoval(params: {
   archiveDirectory: string;
   archiveTranscript?: boolean;
+  reclaimCold?: boolean;
   database: OpenClawAgentDatabase;
   entry: SessionEntry;
   referencedSessionIds?: ReadonlySet<string>;
@@ -113,6 +128,7 @@ export function planSessionStateAfterEntryRemoval(params: {
   return candidates.flatMap((sessionId) => {
     const plan = planSessionStateDeleteIfUnreferenced({
       archiveTranscript: params.archiveTranscript,
+      reclaimCold: params.reclaimCold,
       archiveDirectory: params.archiveDirectory,
       database: params.database,
       reason: "deleted",

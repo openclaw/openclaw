@@ -124,7 +124,7 @@ function publishedUpgradeSurvivorLane(
       "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
       'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"',
     )}`,
-    imageKind: "bare",
+    imageKind: scenario === "cron-requester-admission" ? "functional" : "bare",
     live: false,
     name,
     resources: ["docker", "npm"],
@@ -657,6 +657,67 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
+  it("plans the eleven published npm, pnpm, and release-tag Git first hops", () => {
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines:
+        "2026.11.5 2026.11.10 2026.11.11 2026.11.12 2026.12.1-beta.1 2026.12.1-beta.2",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    });
+    expect(plan.lanes.map((lane) => lane.name).toSorted()).toEqual(
+      [
+        "published-upgrade-survivor-2026.11.5",
+        "published-upgrade-survivor-2026.11.10",
+        "published-upgrade-survivor-2026.11.11",
+        "published-upgrade-survivor-2026.11.12",
+        "published-upgrade-survivor-2026.12.1-beta.1",
+        "published-upgrade-survivor-2026.12.1-beta.2",
+        "published-upgrade-survivor-2026.11.5-pnpm-first-hop",
+        "published-upgrade-survivor-2026.11.12-pnpm-first-hop",
+        "published-upgrade-survivor-2026.12.1-beta.2-pnpm-first-hop",
+        "published-upgrade-survivor-2026.11.12-git-release",
+        "published-upgrade-survivor-2026.12.1-beta.2-git-release",
+      ].toSorted(),
+    );
+    for (const lane of plan.lanes.filter((entry) => entry.name.endsWith("-git-release"))) {
+      expect(lane.command).toContain("OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE=first-hop");
+    }
+  });
+
+  it("plans all three published first hops from 2026.11.13", () => {
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines: "2026.11.13",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    });
+    expect(plan.lanes.map((lane) => lane.name).toSorted()).toEqual([
+      "published-upgrade-survivor-2026.11.13",
+      "published-upgrade-survivor-2026.11.13-git-release",
+      "published-upgrade-survivor-2026.11.13-pnpm-first-hop",
+    ]);
+    expect(plan.omittedUnsupportedLanes).toEqual([]);
+  });
+
+  it("reports requested first hops excluded by the baseline policy", () => {
+    const request = {
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines: "2026.11.10",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    };
+    const plan = planFor(request);
+    expect(plan.lanes.map((lane) => lane.name)).toEqual(["published-upgrade-survivor-2026.11.10"]);
+    expect(plan.omittedUnsupportedLanes).toEqual([
+      "published-upgrade-survivor-2026.11.10-pnpm-first-hop",
+      "published-upgrade-survivor-2026.11.10-git-release",
+    ]);
+    expect(() => planFor({ ...request, allowFrozenTargetScenarioOmissions: false })).toThrow(
+      "unsupported frozen target lanes require authorized scenario omissions: " +
+        "published-upgrade-survivor-2026.11.10-pnpm-first-hop, " +
+        "published-upgrade-survivor-2026.11.10-git-release; " +
+        "narrow the request or set allow_frozen_target_scenario_omissions=true",
+    );
+  });
+
   it("rejects pre-June baselines before scheduling against the target", () => {
     expect(() =>
       planFor({
@@ -792,12 +853,14 @@ describe("scripts/lib/docker-e2e-plan", () => {
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
     { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
+    { scenario: "cron-requester-admission", baselines: ["2026.11.5", "2026.12.7"] },
   ])(
     "plans $scenario only for its exact supported published writers without registry or credential fixtures",
     ({ scenario, baselines }) => {
       const plan = planFor({
         selectedLaneNames: ["published-upgrade-survivor"],
-        upgradeSurvivorBaselines: "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 latest",
+        upgradeSurvivorBaselines:
+          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 latest",
         upgradeSurvivorScenarios: scenario,
       });
       const expected = baselines.map((baseline) =>
@@ -858,7 +921,9 @@ describe("scripts/lib/docker-e2e-plan", () => {
     });
 
     expect(plan.omittedUnsupportedLanes).toEqual([
+      "published-upgrade-survivor-2026.6.11-legacy-operator-state",
       "published-upgrade-survivor-2026.6.11-acpx-openclaw-tools-bridge",
+      "published-upgrade-survivor-2026.6.11-custom-plugin-siblings",
       "published-upgrade-survivor-2026.6.11-meeting-transcripts-sqlite",
       "published-upgrade-survivor-2026.6.11-cron-scheduled-authority",
       "published-upgrade-survivor-2026.9.8-package-publication-recovery",
@@ -927,6 +992,7 @@ describe("scripts/lib/docker-e2e-plan", () => {
       "update-migration-2026.8.1-watchos-direct-node",
     ]);
     expect(plan.omittedUnsupportedLanes).toEqual([
+      "update-migration-2026.7.1-watchos-direct-node",
       "update-migration-2026.7.1-mobile-pairing-reconnect",
       "update-migration-2026.8.1-mobile-pairing-reconnect",
     ]);

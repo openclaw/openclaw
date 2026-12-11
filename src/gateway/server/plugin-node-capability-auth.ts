@@ -6,7 +6,8 @@ import {
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../auth.js";
-import { getBearerToken, resolveHttpBrowserOriginPolicy } from "../http-auth-utils.js";
+import { resolveHttpBrowserOriginPolicy } from "../http-auth-utils.js";
+import { selectGatewayHttpAuthorization } from "../http-header-value.js";
 import {
   prepareGatewayIngressAttribution,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
@@ -56,7 +57,11 @@ export async function authorizePluginNodeCapabilityRequest(params: {
   if (attribution.kind === "unattributable-proxy") {
     return { ok: false, reason: PROXY_ATTRIBUTION_REQUIRED_REASON };
   }
-  const token = getBearerToken(req);
+  const selected = selectGatewayHttpAuthorization(req);
+  if (!selected.ok) {
+    return selected;
+  }
+  const token = selected.token;
   const run = async (): Promise<GatewayAuthResult> => {
     let lastAuthFailure: GatewayAuthResult | null = null;
     if (token) {

@@ -19,8 +19,8 @@ it("keeps an escaped preview closed when hiding exposes its hovered trigger", as
       tooltip.addEventListener(type, () => events.push(type));
     }
     await page.elementLocator(trigger).hover();
-    await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
     const surface = tooltipSurface(tooltip)!;
+    await expect.poll(() => surface.dataset.phase).toBe("open");
     const target = trigger.getBoundingClientRect();
     const popup = surface.getBoundingClientRect();
     surface.style.translate = `${target.x + target.width / 2 - popup.x - popup.width / 2}px ${target.y + target.height / 2 - popup.y - popup.height / 2}px`;
