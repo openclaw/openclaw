@@ -187,19 +187,14 @@ export function createAcpAgentHarness(params: {
     `agent:${agentId}:harness:${id}:${sessionId}`;
   const findOwnedSessions = async (
     input: { agentId: string; sessionId: string; sessionKey: string; workspaceDir?: string },
-    isolatedOnly: boolean,
+    variants: readonly string[],
     assertCurrent: () => void,
   ) => {
     const runtime = await runtimeFor(input.workspaceDir);
     assertCurrent();
-    const base = resource(input.agentId, input.sessionId);
-    const sessionKeys = !contained
-      ? [base]
-      : isolatedOnly
-        ? [`${base}:contained`]
-        : [base, `${base}:contained`];
     const handles = [];
-    for (const sessionKey of sessionKeys) {
+    for (const variant of variants) {
+      const sessionKey = `${resource(input.agentId, input.sessionId)}${variant}`;
       const handle = await runtime.findSession({
         sessionKey,
         agent: params.agent,
@@ -219,7 +214,11 @@ export function createAcpAgentHarness(params: {
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
   ) => {
-    const { runtime, handles } = await findOwnedSessions(input, false, assertCurrent);
+    const { runtime, handles } = await findOwnedSessions(
+      input,
+      contained ? ["", ":contained"] : [""],
+      assertCurrent,
+    );
     for (const handle of handles) {
       await runtime.prepareFreshSession({ handle });
     }
@@ -415,7 +414,11 @@ export function createAcpAgentHarness(params: {
         handles: [handle],
       } = await findOwnedSessions(
         { ...input, agentId: input.agentId, sessionKey: input.sessionKey },
-        input.nativeToolSurface === "host-isolated",
+        contained &&
+          (input.nativeToolSurface === "host-isolated" ||
+            Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+          ? [":contained"]
+          : [""],
         assertActive,
       );
       if (!handle) {

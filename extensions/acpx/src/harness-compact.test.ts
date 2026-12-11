@@ -1,14 +1,20 @@
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import type {
   AgentHarnessAttemptParamsV2,
+  AgentHarnessCompactParams,
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import {
+  createPluginRuntimeMock,
+  runInHarnessToolAuthorityForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AcpRuntimeHandle } from "../runtime-api.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
+import { createAcpAgentHarness } from "./harness.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 type TurnParams = {
@@ -249,5 +255,56 @@ describe("ACP native compaction", () => {
     await runTurn(afterCompact());
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain("next question");
+  });
+});
+
+describe("Antigravity compaction session", () => {
+  it.each([
+    { turns: "unrestricted", policy: {}, variant: "" },
+    {
+      turns: "restricted",
+      policy: { nativeToolSurface: "host-isolated" },
+      variant: ":contained",
+    },
+    {
+      turns: "safe-denied",
+      policy: {
+        nativeToolSurface: "unrestricted",
+        pluginHarnessToolPolicySafeDeniedTools: ["run_command"],
+      },
+      variant: ":contained",
+    },
+  ])("compacts the agent session its $turns turns use", async ({ policy, variant }) => {
+    const runtime = makeRuntime("user-entry-1:acp:r1");
+    vi.mocked(runtime.findSession).mockImplementation(
+      async (input) => ({ sessionKey: input.sessionKey }) as AcpRuntimeHandle,
+    );
+    const antigravity = createAcpAgentHarness({
+      agent: "antigravity",
+      label: "Antigravity",
+      isEnabled: () => true,
+      shutdown: () => {},
+      api: createTestPluginApi({
+        id: "acpx",
+        pluginConfig: { agents: { antigravity: { command: process.execPath } } },
+        runtime: createPluginRuntimeMock(),
+      }),
+      getRuntime: async () => runtime,
+    });
+    await antigravity.compact?.({
+      agentId: "main",
+      sessionId,
+      sessionKey: "agent:main:main",
+      sessionFile: "session.json",
+      workspaceDir: testState.workspaceDir,
+      config: {},
+      hostCapabilities: { assertActive: () => {} },
+      ...policy,
+    } as unknown as AgentHarnessCompactParams<2>);
+    expect(prompts).toEqual(["/compact"]);
+    const sent = streamMock.consume.mock.calls[0]?.[0] as { turn: { handle: AcpRuntimeHandle } };
+    expect(sent.turn.handle.sessionKey).toBe(
+      `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
+    );
   });
 });
