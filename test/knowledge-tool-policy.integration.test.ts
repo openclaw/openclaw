@@ -355,6 +355,7 @@ it.each(["TBD", "unknown", "12:00", "2026-12-10", null])(
             kind: "event",
             subject: "expedition",
             occurred_at,
+            date_clause: null,
             due_at: "2026-12-10T12:00:00Z",
             valid_from: "2026-12-10T12:00:00Z",
           },
@@ -659,11 +660,13 @@ it("saves paraphrases with their own verified date clauses and recovers an older
   const path = "MEMORY.md";
   await writeFile(join(f.f.root, path), excerpt);
   const [file] = (await check("workspace")).files;
-  const summary = {
+  const event = (text: string, occurred_at: string, date_clause?: string) => ({
     kind: "event",
-    text: "The Orchard committee held its meeting.",
-    occurred_at: "2022-03-02",
-  };
+    text,
+    occurred_at,
+    ...(date_clause && { date_clause }),
+  });
+  const summary = event("The Orchard committee held its meeting.", "2022-03-02");
   const incomplete = await run({
     operation: "complete",
     file,
@@ -682,24 +685,9 @@ it("saves paraphrases with their own verified date clauses and recovers an older
       excerpt,
       items: [
         { ...summary, date_clause: orchard },
-        {
-          kind: "event",
-          text: "The Aster flight never departed.",
-          occurred_at: "2023-04-18",
-          date_clause: flight,
-        },
-        {
-          kind: "event",
-          text: "Bracken lodging shut its doors.",
-          occurred_at: "2023-04-18",
-          date_clause: hotel,
-        },
-        {
-          kind: "event",
-          text: "The Cedar board assembled.",
-          occurred_at: "2022-03-02",
-          date_clause: "The Cedar board met on March 2, 2022.",
-        },
+        event("The Aster flight never departed.", "2023-04-18", flight),
+        event("Bracken lodging shut its doors.", "2023-04-18", hotel),
+        event("The Cedar board assembled.", "2022-03-02", "The Cedar board met on March 2, 2022."),
       ],
     },
   });

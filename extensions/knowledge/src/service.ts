@@ -547,7 +547,7 @@ export function createKnowledgeService(
                   return { completed: [path], unchanged: true as const };
                 }
                 if (
-                  !publication &&
+                  !learning &&
                   !reviewReason &&
                   path !== "DREAMS.md" &&
                   hasMemorySourceSelection(selection)

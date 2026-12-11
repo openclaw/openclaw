@@ -251,7 +251,12 @@ export function importClaimDates<
   let result: T | undefined;
   let needsClause = false;
   let usedClause = false;
-  const clause = typeof item.date_clause === "string" ? item.date_clause : undefined;
+  const clause =
+    typeof item.date_clause === "string" && item.date_clause.trim() ? item.date_clause : undefined;
+  if (clause === undefined && item.date_clause !== undefined) {
+    result = { ...item };
+    delete result.date_clause;
+  }
   for (const field of dateFields) {
     const value = item[field];
     if (value === undefined) {
