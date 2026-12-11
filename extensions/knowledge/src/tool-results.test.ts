@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
@@ -62,7 +63,7 @@ function selectDiary(fixture: Awaited<ReturnType<typeof registered>>) {
         ...options,
         env: { ...process.env, OPENCLAW_STATE_DIR: f.stateRoot },
       },
-      authority,
+      expectDefined(authority, "selected import store authority"),
     );
   const progress = (args: Record<string, unknown>) =>
     tool("knowledge_memory_import_progress", args);
@@ -281,7 +282,7 @@ it("retains the same observation across shorter quotes, a Dreaming append and wi
   const claims = async () =>
     (await tool("knowledge_grep", { query: observation, kind: "claim" })).hits;
   const [claim] = await claims();
-  const shorter = { ...save, about: "The west gate", observation: observation.slice(0, -1) };
+  const shorter = { ...save, about: "The west gate", observation: "gate stuck" };
   expect((await progress(shorter)).alreadyKnown).toBe(1);
   await write("knowledge_withdraw", { ...fence(claim), reason: "Retire the observation." });
   const amended = entry.replace(observation, "The rehearsal started late.\n" + observation);
