@@ -15,6 +15,7 @@ import {
   transformProviderSystemPrompt,
 } from "../../plugins/provider-runtime.js";
 import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
+import { recordAccessProgramFallback } from "../access-program-fallback.js";
 import { resolvePreparedExtraParams } from "../embedded-agent-runner/extra-params.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import {
@@ -230,8 +231,10 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
           selected,
           params.permittedCyberAccessPrograms,
         );
-        if (cyber !== selected) {
-          return { ...extraParams, accessPrograms: { cyber } };
+        if (cyber !== undefined && cyber !== selected) {
+          const prepared = { ...extraParams, accessPrograms: { cyber } };
+          recordAccessProgramFallback(prepared, selected, cyber);
+          return prepared;
         }
       }
       return extraParams;

@@ -30,6 +30,7 @@ import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool
 import { isFailoverError } from "../failover-error.js";
 import { readErrorRetrySignal } from "../failover/retry-evidence.js";
 import { resolveCyberAccessProgramForProvider } from "../model-catalog-access-programs.js";
+import { resolveConfiguredCyberAccessProgram } from "../model-extra-params.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -521,8 +522,17 @@ export function buildCliRunResult(params: {
     userTurnHandled,
   } = params;
   const runParams = context.params;
+  const requestedAccessProgram =
+    runParams.cyberAccessProgram ??
+    runParams.sessionEntry?.cyberAccessProgram ??
+    resolveConfiguredCyberAccessProgram({
+      config: runParams.config,
+      provider: runParams.modelProvider ?? runParams.provider,
+      modelId: context.modelId,
+      agentId: runParams.agentId,
+    });
   const accessProgram = resolveCyberAccessProgramForProvider(
-    runParams.cyberAccessProgram ?? runParams.sessionEntry?.cyberAccessProgram,
+    requestedAccessProgram,
     runParams.modelProvider ?? runParams.provider,
   ).program;
   const compatibleAccessProgram = resolveCompatibleCyberAccessProgram(["standard"], accessProgram);
@@ -717,7 +727,19 @@ export function buildCliRunResult(params: {
         // the execution trace and keys native session bindings.
         provider: runParams.modelProvider ?? runParams.provider,
         model: context.modelId,
+        ...(requestedAccessProgram !== undefined &&
+        compatibleAccessProgram !== undefined &&
+        compatibleAccessProgram !== requestedAccessProgram
+          ? {
+              cyberAccessProgramFallback: {
+                previous: requestedAccessProgram,
+                program: compatibleAccessProgram,
+              },
+            }
+          : {}),
         ...(runParams.modelRoutingProvenance?.stage !== "fallback" &&
+        (runParams.cyberAccessProgram !== undefined ||
+          runParams.sessionEntry?.cyberAccessProgram !== undefined) &&
         accessProgram !== undefined &&
         compatibleAccessProgram !== undefined &&
         compatibleAccessProgram !== accessProgram

@@ -281,6 +281,13 @@ describe("Codex native configuration", () => {
           await expect(run).resolves.toMatchObject({
             terminal: { kind: "ok" },
             assistantTexts: ["Synthetic Blue reply"],
+            cyberAccessProgramFallback:
+              expectedProgram === "daybreakBlue"
+                ? undefined
+                : {
+                    previous: "daybreak_blue",
+                    program: expectedProgram === "daybreakRed" ? "daybreak_red" : "standard",
+                  },
             cyberAccessProgram:
               expectedProgram === "daybreakBlue"
                 ? "daybreak_blue"

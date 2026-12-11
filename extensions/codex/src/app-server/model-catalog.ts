@@ -177,10 +177,17 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           try {
             // Codex serializes this read after login's delayed account/updated.
             // Drain startup before pinning the account revision for discovery.
-            const current = await request<CodexGetAccountResponse>({
+            const startupIsCurrent = captureSharedCodexAppServerCatalogLifetime(client);
+            let current = await request<CodexGetAccountResponse>({
               method: "account/read",
               requestParams: { refreshToken: false },
             });
+            if (!startupIsCurrent()) {
+              current = await request<CodexGetAccountResponse>({
+                method: "account/read",
+                requestParams: { refreshToken: false },
+              });
+            }
             // Codex refetches an uncached /models on every model/list and remembers no failure,
             // so an unreachable endpoint costs its full timeout per call. Reuse an earlier
             // discovery only on the same client and account revision, for the account Codex

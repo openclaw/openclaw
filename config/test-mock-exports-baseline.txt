@@ -1253,7 +1253,6 @@
 ["src/agents/command/session-preparation.test.ts","../../sessions/session-state-events.js","deb26c24e3169897b4eb7c8dbafc68d04ef3e3baae79782ef5362d812f5de9c5",1]
 ["src/agents/command/session-preparation.test.ts","../../skills/discovery/agent-filter.js","140a472ac4fad85216d64486339f065d16970bbd2910aa702117ad6b45d5527b",1]
 ["src/agents/command/session-preparation.test.ts","../subagents/registry/subagent-registry-read.js","97238c5416e34f6dcbe757af5ddd49cad35e9a75a1b25b4925281aaf39b6db99",1]
-["src/agents/command/session-store.test.ts","../model-selection.js","c16be4a7bfe9a4c152cedc014045af71c6abc4ed84bb1a48843abc7df26b0d03",1]
 ["src/agents/command/session.provider-owned-reset.test.ts","../../config/sessions/paths.js","9bdbebf60f9318331f5810c1cc0cca8d6664534ab6ee7d62d1617836bdb20a79",1]
 ["src/agents/command/session.resolve-session-key.test.ts","../../config/sessions/main-session.js","e8a36a73aeb952780d07a02dfe16a134b9d2d2441b478a1bb5f7d7aa43a1e4c5",1]
 ["src/agents/command/session.resolve-session-key.test.ts","../../config/sessions/paths.js","b08ba3aadc38ff24b94d39cb2a055501216561052f79798d2f6eaeea0fa9a662",1]

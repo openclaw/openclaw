@@ -1,4 +1,9 @@
 import path from "node:path";
+export { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+export {
+  consumesCyberAccessPrograms,
+  resolveTurnCyberAccessProgram,
+} from "../agents/model-catalog-access-programs.js";
 import {
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,

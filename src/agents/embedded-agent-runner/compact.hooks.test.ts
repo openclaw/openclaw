@@ -2,6 +2,7 @@
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -24,6 +25,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import {
   gateAgentToolExecution,
@@ -745,6 +747,17 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
           preparedExtraParams: { accessPrograms: { cyber: "standard" } },
         });
         expectCall(resolveEmbeddedAgentStreamMock, { authProfileId: selectedProfile });
+        const notices = (await loadTranscriptEvents(defaultSessionTarget())).filter(
+          (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+        );
+        expect(notices).toEqual([
+          expect.objectContaining({
+            type: "custom_message",
+            display: true,
+            excludeFromContext: true,
+            content: "Access level `blue` not available on this model, falling back to `standard`.",
+          }),
+        ]);
       } finally {
         resolveParams.mockImplementation(previous);
       }

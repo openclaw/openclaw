@@ -147,7 +147,7 @@ it.each(["fresh", "native"] as const)(
     let submitted = false;
     runAttempt.mockImplementation(async (prepared) => {
       const bind = expectDefined(
-        prepared.hostCapabilities.bindModelExecution,
+        prepared.hostCapabilities?.bindModelExecution,
         "native model binding",
       );
       const execution = bind({ ...permittedModel, cyberAccessProgram: "daybreak_blue" });
@@ -175,7 +175,7 @@ it("admits the final native Standard choice without granting the saved Daybreak 
   attempt.cyberAccessProgram = "daybreak_blue";
   runAttempt.mockImplementation(async (prepared) => {
     const bind = expectDefined(
-      prepared.hostCapabilities.bindModelExecution,
+      prepared.hostCapabilities?.bindModelExecution,
       "native model binding",
     );
     expect(() => bind({ ...permittedModel, cyberAccessProgram: "daybreak_blue" })).toThrow(

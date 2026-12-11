@@ -167,13 +167,12 @@ requester's saved Access; pass
 [`cyberAccessProgram`](/tools/subagents/tool-reference#tool-parameters) to choose
 a program for the child explicitly.
 
-Daybreak applies only to OpenAI models. When a chat with a saved Blue or Red
-choice runs a different provider, for example after a model change, a fallback,
-or a Claude CLI turn, that turn uses Standard and the chat shows a one-time
-notice. The saved choice is kept and applies again when the chat returns to an
-OpenAI model. CLI runtimes continue with native settings instead of rejecting a
-stale host Access choice. Unknown account capabilities still fail visibly rather
-than granting a program.
+Daybreak applies only to OpenAI models. A different provider or CLI turn uses
+Standard while preserving the saved choice for a return to OpenAI. CLI runtimes
+keep their native settings. Automatic Access changes produce a one-time **System**
+notice, for example: “Access level `blue` not available on this model, falling back
+to `standard`.” The notice survives reload and stays out of model context.
+Unknown capabilities retain existing access checks.
 
 An operator admitted with `operator.admin` can use eligible programs when the role
 omits `accessPrograms`. An explicit
@@ -230,8 +229,8 @@ model excludes Standard; use
 `accessPrograms: {}` to retain OpenAI's model/account/project defaults. Neither `accessPrograms` nor `cyber` accepts
 `null`. Native Codex also accepts this model setting on ChatGPT authentication,
 with the session override taking precedence. This setting never grants access.
-An explicit incompatible program or missing entitlement returns the provider
-error; OpenClaw does not silently switch to standard safeguards.
+Known incompatible choices are repaired with a System notice. Missing entitlement
+still fails; compatibility repair never grants access.
 
 Daybreak and speed are separate request settings. For example, an approved
 account using the publicly documented GPT-6.1 Sol route can request:

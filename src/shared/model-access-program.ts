@@ -5,19 +5,21 @@ export function resolveCompatibleCyberAccessProgram(
   selected: CyberAccessProgram | undefined,
   permitted?: readonly CyberAccessProgram[],
 ): CyberAccessProgram | undefined {
+  let effectivePrograms = programs;
   if (programs && permitted && (selected === undefined || !programs.includes(selected))) {
     const allowed = programs.filter((program) => permitted.includes(program));
     if (programs.length > 0 && allowed.length === 0) {
       return selected;
     }
-    programs = allowed;
+    effectivePrograms = allowed;
   }
   if (
-    programs === undefined ||
-    (selected !== undefined && programs.includes(selected)) ||
-    (selected === undefined && (programs.length === 0 || programs.includes("standard")))
+    effectivePrograms === undefined ||
+    (selected !== undefined && effectivePrograms.includes(selected)) ||
+    (selected === undefined &&
+      (effectivePrograms.length === 0 || effectivePrograms.includes("standard")))
   ) {
     return selected;
   }
-  return programs.find((program) => program !== "standard") ?? "standard";
+  return effectivePrograms.find((program) => program !== "standard") ?? "standard";
 }

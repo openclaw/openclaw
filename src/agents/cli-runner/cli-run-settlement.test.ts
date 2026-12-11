@@ -116,9 +116,27 @@ it.each([
     expect(result.meta.agentMeta?.cyberAccessProgramRepair).toEqual(
       repair ? { previous: selected, program: "standard" } : undefined,
     );
+    expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual(
+      selected === "standard" ? undefined : { previous: selected, program: "standard" },
+    );
     expect(context.params.cyberAccessProgram).toBe(selected);
   },
 );
+
+it("reports configured CLI Access fallback without creating a saved preference repair", () => {
+  const context = replyContext();
+  context.params.modelProvider = "openai";
+  context.params.config = {
+    agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_blue" } } } },
+  };
+  const result = testRunResult({ context, output: { text: "Configured task complete" } });
+  expect(result.payloads).toMatchObject([{ text: "Configured task complete" }]);
+  expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual({
+    previous: "daybreak_blue",
+    program: "standard",
+  });
+  expect(result.meta.agentMeta?.cyberAccessProgramRepair).toBeUndefined();
+});
 
 function mcpFixture(sessionId: string) {
   const manager = createSessionMcpRuntimeManager();

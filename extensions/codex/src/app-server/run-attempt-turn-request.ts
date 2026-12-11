@@ -1,10 +1,12 @@
 import {
-  embeddedAgentLog,
-  formatErrorMessage,
-  runAgentHarnessLlmInputHook,
   resolveCompatibleCyberAccessProgram,
   resolveTurnCyberAccessProgram,
   consumesCyberAccessPrograms,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  embeddedAgentLog,
+  formatErrorMessage,
+  runAgentHarnessLlmInputHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   CodexAccessProgramUnavailableError,
@@ -19,6 +21,7 @@ import {
   createCodexModelCallDiagnosticEmitter,
   utf8JsonByteLength,
 } from "./attempt-diagnostics.js";
+import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { codexPreparedInferenceApi } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
@@ -152,6 +155,7 @@ export async function prepareCodexAttemptTurnRequest(
     return references;
   };
   let cyberAccessProgram: ReturnType<typeof resolveCompatibleCyberAccessProgram>;
+  let cyberAccessProgramFallback: EmbeddedRunAttemptResult["cyberAccessProgramFallback"];
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
     const activeTurnRoute = await ensureCurrentThreadRoute();
     // Resume may observe a newer native tuple after host auth was prepared. Keep
@@ -229,15 +233,16 @@ export async function prepareCodexAttemptTurnRequest(
     });
     const selectedModel = turnStartParams.model ?? model;
     const selectedProvider = nativeModel?.modelProvider ?? params.provider;
+    const requestedAccessProgram =
+      turnStartParams.cyberAccessProgram === "daybreakBlue"
+        ? "daybreak_blue"
+        : turnStartParams.cyberAccessProgram === "daybreakRed"
+          ? "daybreak_red"
+          : turnStartParams.cyberAccessProgram === "standard"
+            ? "standard"
+            : undefined;
     cyberAccessProgram = resolveTurnCyberAccessProgram({
-      program:
-        turnStartParams.cyberAccessProgram === "daybreakBlue"
-          ? "daybreak_blue"
-          : turnStartParams.cyberAccessProgram === "daybreakRed"
-            ? "daybreak_red"
-            : turnStartParams.cyberAccessProgram === "standard"
-              ? "standard"
-              : undefined,
+      program: requestedAccessProgram,
       provider: selectedProvider,
       model: selectedModel ?? params.modelId,
       noticeScope: `log:${params.sessionKey ?? params.sessionId}`,
@@ -328,6 +333,12 @@ export async function prepareCodexAttemptTurnRequest(
             ? "daybreakRed"
             : "standard";
     }
+    cyberAccessProgramFallback =
+      requestedAccessProgram !== undefined &&
+      cyberAccessProgram !== undefined &&
+      requestedAccessProgram !== cyberAccessProgram
+        ? { previous: requestedAccessProgram, program: cyberAccessProgram }
+        : undefined;
     const serviceTier =
       fastMode === "ultrafast" ? selectedThread.preparedServiceTier : turnStartParams.serviceTier;
     assertTurnCurrent();
@@ -623,6 +634,9 @@ export async function prepareCodexAttemptTurnRequest(
     buildLlmOutputEvent,
     get cyberAccessProgram() {
       return cyberAccessProgram;
+    },
+    get cyberAccessProgramFallback() {
+      return cyberAccessProgramFallback;
     },
   };
 }

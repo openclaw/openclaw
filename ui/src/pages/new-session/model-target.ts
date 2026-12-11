@@ -1,5 +1,4 @@
 import type { ChatAccountSelection } from "@openclaw/gateway-protocol";
-import { resolveCompatibleCyberAccessProgram } from "../../../../src/shared/model-access-program.ts";
 import type {
   CyberAccessProgram,
   FastMode,
@@ -11,6 +10,7 @@ import type {
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
+import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
 import {
   buildQualifiedChatModelValue,
   normalizeChatModelProviderId,
@@ -82,7 +82,7 @@ export function resolveDraftAccessProgram(
     resolveDraftDefaultModelTarget(params);
   const selected = params.requested ?? target?.entry?.cyberAccessProgramDefault;
   const programs = target?.entry?.availableAccessPrograms?.cyber;
-  return resolveCompatibleCyberAccessProgram(programs, selected);
+  return resolveDaybreakModelSwitch(programs, selected, selected) ?? selected;
 }
 
 export function resolveDraftModelControls(params: {

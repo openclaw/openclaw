@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
+import { recordAccessProgramFallback } from "../../access-program-fallback.js";
 import {
   assertOperatorAccessProgramAllowed,
   readRunOperatorAuthority,
@@ -61,6 +62,16 @@ export async function prepareAttemptAccessPrograms(
   > & { auth?: AgentRuntimeAuthPlan; runtimeId: string },
   requiredProgram?: CyberAccessProgram,
 ): Promise<() => CyberAccessProgram[] | undefined> {
+  const route = attempt.auth?.modelRoute;
+  if (
+    !consumesCyberAccessPrograms({
+      provider: attempt.provider,
+      runtimeId: attempt.runtimeId,
+      route,
+    })
+  ) {
+    return () => undefined;
+  }
   const runtime = attempt.preparedModelRuntime;
   const profileId = attempt.authProfileId;
   const authStore = attempt.authProfileStore;
@@ -123,17 +134,11 @@ export async function prepareAttemptAccessPrograms(
         })
       : undefined;
   };
-  const route = attempt.auth?.modelRoute;
   if (
     requiredProgram &&
     runtime?.isCurrent() &&
     account?.isCurrent() !== false &&
     route?.requestTransportOverrides !== "present" &&
-    consumesCyberAccessPrograms({
-      provider: attempt.provider,
-      runtimeId: attempt.runtimeId,
-      route,
-    }) &&
     !read()?.includes(requiredProgram)
   ) {
     // Discover during preparation only. The final HTTP guard must stay synchronous and live.
@@ -270,6 +275,9 @@ export async function prepareEmbeddedAccessProgramGuard(
         );
   if (program !== selected && extraParams) {
     extraParams.accessPrograms = { cyber: program };
+    if (selected !== undefined && program !== undefined) {
+      recordAccessProgramFallback(extraParams, selected, program);
+    }
   }
   const assertRole = () =>
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);

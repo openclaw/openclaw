@@ -400,7 +400,9 @@ it.each(["ordinary", "followup"] as const)(
     fixture.context.followupRun.run.model = model;
     fixture.context.followupRun.run.cyberAccessProgram = "daybreak_blue";
     fixture.context.execution.resolved = { provider: "openai", model };
-    fixture.turn.session.kind === "session" && fixture.turn.session.publish(entry);
+    if (fixture.turn.session.kind === "session") {
+      fixture.turn.session.publish(entry);
+    }
     await fixture.account(lane, {
       model,
       cyberAccessProgram: "standard",

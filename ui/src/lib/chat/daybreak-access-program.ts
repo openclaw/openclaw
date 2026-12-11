@@ -1,4 +1,3 @@
-import { resolveCompatibleCyberAccessProgram } from "../../../../src/shared/model-access-program.ts";
 import type { CyberAccessProgram } from "../../api/types.ts";
 
 export function resolveDaybreakAccessProgram(
@@ -32,7 +31,8 @@ export function resolveDaybreakModelSwitch(
   if (programs === undefined) {
     return undefined;
   }
-  const next = resolveCompatibleCyberAccessProgram(programs, current);
+  const { on, program } = resolveDaybreakAccessProgram(programs, current);
+  const next = on ? program : current === undefined ? undefined : "standard";
   if (next === "standard" && current === "standard" && stored === undefined) {
     return undefined;
   }

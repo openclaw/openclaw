@@ -13,6 +13,7 @@ import {
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import * as providerRuntime from "../../plugins/provider-runtime.js";
 import type { ProviderSystemPromptContributionContext } from "../../plugins/types.js";
+import { readAccessProgramFallback } from "../access-program-fallback.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { PreparedModelProfile } from "../model-profile.types.js";
@@ -481,6 +482,17 @@ describe("AgentRuntimePlan", () => {
         }).accessPrograms,
       ).toEqual({ cyber: "daybreak_red" });
       expect(build({}).transport.resolveExtraParams().accessPrograms).toEqual({});
+      expect(
+        readAccessProgramFallback(
+          build({ cyber: "daybreak_blue" }, ["standard"]).transport.extraParams,
+        ),
+      ).toEqual({ previous: "daybreak_blue", program: "standard" });
+      expect(
+        readAccessProgramFallback(build({ cyber: "daybreak_blue" }).transport.extraParams),
+      ).toBeUndefined();
+      expect(
+        readAccessProgramFallback(build(undefined, ["daybreak_red"]).transport.extraParams),
+      ).toBeUndefined();
     },
   );
 

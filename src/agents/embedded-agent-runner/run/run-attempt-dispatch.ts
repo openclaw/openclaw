@@ -3,6 +3,7 @@ import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { copyExplicitSkillSelectionFileHost } from "../../../skills/discovery/skill-command-provenance.js";
+import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
@@ -776,6 +777,15 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     }
   }
 
+  const originalAccessProgram =
+    params.cyberAccessProgram ??
+    readAccessProgramFallback(runtimePlan.transport.extraParams)?.previous;
+  if (originalAccessProgram !== undefined && rawAttempt.cyberAccessProgram !== undefined) {
+    rawAttempt.cyberAccessProgramFallback =
+      rawAttempt.cyberAccessProgram === originalAccessProgram
+        ? undefined
+        : { previous: originalAccessProgram, program: rawAttempt.cyberAccessProgram };
+  }
   if (
     params.cyberAccessProgram !== undefined &&
     params.cyberAccessProgram ===

@@ -1,13 +1,14 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { streamOpenAICodexResponses } from "../../../../packages/ai/src/providers/openai-chatgpt-responses.js";
 import { streamOpenAIResponses } from "../../../../packages/ai/src/providers/openai-responses.js";
-import "../../../llm/ai-transport-host.js";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import "../../../llm/ai-transport-host.js";
 import { fetchWithSsrFGuard } from "../../../infra/net/fetch-guard.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { isRetryableAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
+import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import type { OAuthCredential } from "../../auth-profiles/types.js";
@@ -104,6 +105,36 @@ function attemptWith(
   } as unknown as EmbeddedRunAttemptParams;
 }
 
+it.each([
+  { provider: "litellm", api: "openai-completions", baseUrl: "https://proxy.example/v1" },
+  { provider: "proxy-fixture", api: "openai-completions", baseUrl: "https://proxy.example/v1" },
+  { provider: "openai", api: "openai-responses", baseUrl: "https://proxy.example/v1" },
+] as const)(
+  "does not read Access metadata for $provider on $api at $baseUrl",
+  async (modelRoute) => {
+    const attempt = {
+      ...attemptWith(discovered),
+      provider: modelRoute.provider,
+      cyberAccessProgram: undefined,
+    };
+    const readFullModelCatalog = vi.fn(() => {
+      throw new Error("unrelated catalog publication was superseded");
+    });
+    attempt.authProfileId = undefined;
+    attempt.runtimePlan!.auth.modelRoute = {
+      ...modelRoute,
+      modelId: attempt.modelId,
+      authRequirement: "api-key",
+      requestTransportOverrides: "none",
+    };
+    attempt.runtimePlan!.auth.selectedAuthMode = "api-key";
+    attempt.preparedModelRuntime = { ...attempt.preparedModelRuntime!, readFullModelCatalog };
+    const guard = await prepareEmbeddedAccessProgramGuard(attempt, {});
+    expect(() => guard?.()).not.toThrow();
+    expect(readFullModelCatalog).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps the discovered program across an OAuth refresh of the same account", async () => {
   await expect(prepareEmbeddedAccessProgramGuard(attemptWith(discovered))).resolves.toBeTypeOf(
     "function",
@@ -145,6 +176,7 @@ it.each([
   const extraParams = { accessPrograms: { cyber: selected as CyberAccessProgram } };
   const check = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
   expect(extraParams.accessPrograms.cyber).toBe(expected);
+  expect(readAccessProgramFallback(extraParams)).toEqual({ previous: selected, program: expected });
   expect(check).toBeTypeOf("function");
   expect(() => check?.()).not.toThrow();
 });
