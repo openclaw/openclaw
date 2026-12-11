@@ -12,7 +12,8 @@ const userQuoteSource =
   "Quote the current user message, including steering, or a user message in the prepared flush.";
 const claimGrouping =
   "If a sentence supports several facts, quote it whole once and put each fact in items[].text.";
-export const UNVERIFIED_USER_EXCERPT = `Nothing was saved. The excerpt must match the user's words. ${excerptGuidance} ${userQuoteSource} ${claimGrouping}`;
+export const NOTHING_SAVED = "Nothing was saved.";
+export const UNVERIFIED_USER_EXCERPT = `${NOTHING_SAVED} The excerpt must match the user's words. ${excerptGuidance} ${userQuoteSource} ${claimGrouping}`;
 
 export const RememberItem = Type.Object(
   {

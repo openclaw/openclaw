@@ -12,6 +12,7 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
@@ -25,6 +26,7 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
@@ -480,6 +482,16 @@ export class StorageIngestion extends StorageLifecycle {
       Buffer.byteLength(sourceExcerpt) > REMEMBER_EXCERPT_MAX_BYTES
     ) {
       throw new Error("The source passage exceeds 16 KiB. Cite a shorter passage.");
+    }
+    if (typeof input.attribution === "string" && authoredExcerpt) {
+      const index = input.items.findIndex((item) =>
+        contradictsCitedPassage(item.text, authoredExcerpt),
+      );
+      if (index !== -1) {
+        throw new Error(
+          `${NOTHING_SAVED} Claim ${index + 1} reverses the cited passage. Resubmit the supported claims.`,
+        );
+      }
     }
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,

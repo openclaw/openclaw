@@ -18,16 +18,16 @@ const registered = createToolResultsFixture();
 
 it("checks the excerpt source independently of its display attribution and replays an accepted save", async () => {
   const { context, tool } = await registered();
-  const excerpt = "We meet on Thursday, in York.";
-  const submitted = "We meet on Thursday — in York!";
+  const excerpt =
+    "We have never rehearsed with any other choirs or soloists; we always rehearse alone.";
+  const submitted =
+    "We have never rehearsed with any other choirs or soloists — we always rehearse alone!";
   context.resolveUserMessageExcerpt = (text: string) => (text === submitted ? excerpt : undefined);
+  const paraphrase = { kind: "fact", text: "Our rehearsals are solo." };
   const input = {
     attribution: "Ada in this conversation",
     excerpt: submitted,
-    items: [
-      { kind: "fact", text: "We meet on Thursday." },
-      { kind: "fact", text: "We meet in York." },
-    ],
+    items: [paraphrase, { kind: "fact", text: "We rehearse without another choir." }],
   };
   const save = (extra: Record<string, unknown>) =>
     tool("knowledge_remember", { ...input, ...extra });
@@ -43,15 +43,33 @@ it("checks the excerpt source independently of its display attribution and repla
     }),
   ).rejects.toThrow(/nothing was saved/i);
   const request = { requestId: randomUUID() };
+  await expect(
+    save({
+      ...request,
+      items: [
+        paraphrase,
+        { kind: "fact", text: "We have rehearsed with other choirs and soloists." },
+      ],
+    }),
+  ).rejects.toThrow(/claim 2 reverses the cited passage/i);
   const accepted = await save(request);
   expect(accepted.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
   const detail = await tool("knowledge_record", {
     id: accepted.items[0].id,
     includeEvidence: true,
   });
+  expect(detail.record.text).toBe(paraphrase.text);
   expect(detail.evidence[0].excerpt).toBe(excerpt);
   context.resolveUserMessageExcerpt = () => undefined;
   expect(await save(request)).toEqual(accepted);
+  const correction = "The hall is not open. Scratch that. It is open after all.";
+  context.resolveUserMessageExcerpt = (text: string) =>
+    text === correction ? correction : undefined;
+  const revised = await save({
+    excerpt: correction,
+    items: [{ kind: "fact", text: "The hall is open." }],
+  });
+  expect(revised.items[0].status).toBe("inserted");
 });
 
 it("retains and cites the original workspace file on the first remember call", async () => {

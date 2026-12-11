@@ -170,7 +170,13 @@ optional `subject`, an optional `about`, an `origin` of `source` (default) or
 For user quotes, pass the speaker’s name as `attribution` and copy their words from the active message, including
 steering received during the turn. When punctuation or spacing differs, Knowledge retains the original passage from the message. A pre-compaction flush can cite a user message
 from its prepared conversation. An item marked `user_belief` always needs the
-user's own words.
+user's own words. Each accepted item keeps its supplied `text` as the claim body.
+
+For user-sourced claims, Knowledge refuses the whole save when an item directly
+reverses an unqualified English statement in its cited passage, such as “The pump
+is running” against “The pump is not running.” The refusal identifies the item so
+the caller can resubmit the supported claims. Role swaps, antonyms, and changed
+numbers fall outside this check.
 
 For a workspace file, pass `attribution: { filePath, start_line, end_line }`.
 One save retains the original, checks the excerpt against those inclusive lines,
