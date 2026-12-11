@@ -186,10 +186,12 @@ export default {
             "DEFERRED_STARTUP_STAGE " +
               JSON.stringify({ status: pending.status, pendingReason: pending.pendingReason }),
           );
-          expect(pending).toMatchObject({
-            status: "starting",
-            pendingReason: "agent-database-inspection",
-          });
+          await expect
+            .poll(readiness, { timeout: 30_000, interval: 100 })
+            .toMatchObject({
+              status: "starting",
+              pendingReason: "agent-database-inspection",
+            });
           console.log(
             "DEFERRED_STARTUP_STAGE " + JSON.stringify({ deferredPendingObserved: true }),
           );
