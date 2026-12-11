@@ -15,8 +15,10 @@ import { logVerbose } from "../../globals.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
-import { isExplicitCommandTurn } from "../command-turn-context.js";
-import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isExplicitCommandTurnContext,
+  resolveDetectedCommandTurnContext,
+} from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import type { ReplyPayload } from "../reply-payload.js";
@@ -196,14 +198,12 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       sessionStore: sessionStoreEntry.store,
       turnModelOverride: params.replyOptions?.modelOverride,
     });
-  const detectedCommandTurn = resolveDetectedCommandTurnContext(ctx, cfg);
-  const explicitCommandTurnCtx = isExplicitCommandTurn(detectedCommandTurn);
   const effectiveVisibleReplies = configuredVisibleReplies ?? harnessDefaultVisibleReplies;
   const prefersMessageToolDelivery =
     params.replyOptions?.sourceReplyDeliveryMode === "message_tool_only" ||
     (ctx.InboundEventKind === "room_event" && !isInternalWebchatTurn) ||
     (params.replyOptions?.sourceReplyDeliveryMode === undefined &&
-      !explicitCommandTurnCtx &&
+      !isExplicitCommandTurnContext(ctx, cfg) &&
       (configuredVisibleReplies === "message_tool" ||
         (!isInternalWebchatTurn && effectiveVisibleReplies === "message_tool")));
   const groupResolution = resolveGroupSessionKey(ctx);
@@ -310,10 +310,11 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     queuedFinal,
     counts: dispatcher.getQueuedCounts(),
   });
+  const explicitCommandTurnCtx = isExplicitCommandTurnContext(ctx, cfg);
   const activeRunSafeCommandTurn =
     explicitCommandTurnCtx &&
     isActiveRunSafeCommandTurn({
-      commandTurn: detectedCommandTurn,
+      commandTurn: resolveDetectedCommandTurnContext(ctx, cfg),
       cfg,
       provider: ctx.Provider ?? ctx.Surface,
     });

@@ -26,12 +26,14 @@ import { waitForReplyOperationSourceRelease } from "../../sessions/session-contr
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import {
-  isExplicitCommandTurn,
   isNativeCommandTurn,
   isExplicitFollowupCommandTurn,
   resolveCommandTurnTargetSessionKey,
 } from "../command-turn-context.js";
-import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isExplicitCommandTurnContext,
+  resolveDetectedCommandTurnContext,
+} from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import {
@@ -310,7 +312,8 @@ export function createDispatchReplyOperationCoordinator(
     const explicitQueueCommandTurn =
       isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
-      (isExplicitCommandTurn(commandTurn) || isUnauthorizedTextSlashCommand(params.ctx)) &&
+      (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
+        isUnauthorizedTextSlashCommand(params.ctx)) &&
       !activeRunSafe &&
       !explicitQueueCommandTurn;
     const queueEligible =

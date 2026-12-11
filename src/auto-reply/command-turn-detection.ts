@@ -10,30 +10,14 @@ import {
   type CommandTurnContext,
   type CommandTurnContextInput,
 } from "./command-turn-context.js";
-import { normalizeCommandBody } from "./commands-registry-normalize.js";
-import { shouldHandleTextCommands } from "./commands-text-routing.js";
 
-export type DetectedCommandTurnContextInput = CommandTurnContextInput & {
-  Surface?: unknown;
-  Provider?: unknown;
-};
-
-/** Resolves command turn metadata, promoting authorized unmarked control commands when text commands are enabled. */
 export function resolveDetectedCommandTurnContext(
-  input: DetectedCommandTurnContextInput,
+  input: CommandTurnContextInput,
   cfg: OpenClawConfig,
 ): CommandTurnContext {
-  const commandTurn = resolveCommandTurnContext(input);
-  if (
-    commandTurn.kind !== "normal" ||
-    input.CommandAuthorized !== true ||
-    !shouldHandleTextCommands({
-      cfg,
-      surface: normalizeOptionalString(input.Surface ?? input.Provider) ?? "",
-      commandSource: undefined,
-    })
-  ) {
-    return commandTurn;
+  const turn = resolveCommandTurnContext(input);
+  if (turn.kind !== "normal" || input.CommandAuthorized !== true) {
+    return turn;
   }
   let fallbackBody: string | undefined;
   if (input.CommandTurn !== undefined || input.CommandSource === "message") {
@@ -48,21 +32,19 @@ export function resolveDetectedCommandTurnContext(
   } else {
     fallbackBody = resolveCommandBody(input);
   }
-  const botUsername = normalizeOptionalString(input.BotUsername);
-  if (!fallbackBody || !isControlCommandMessage(fallbackBody, cfg, { botUsername })) {
-    return commandTurn;
-  }
-  const normalizedBody = normalizeCommandBody(fallbackBody, { botUsername });
-  return createCommandTurnContext("text", {
-    authorized: true,
-    commandName: resolveCommandTurnContext({ commandText: normalizedBody }).commandName,
-    body: normalizedBody,
-  });
+  return isControlCommandMessage(fallbackBody, cfg, {
+    botUsername: normalizeOptionalString(input.BotUsername),
+  })
+    ? createCommandTurnContext("text", {
+        authorized: true,
+        commandName: turn.commandName,
+        body: fallbackBody,
+      })
+    : turn;
 }
 
-/** Returns true when inbound metadata or command text identifies an explicit command turn. */
 export function isExplicitCommandTurnContext(
-  input: DetectedCommandTurnContextInput,
+  input: CommandTurnContextInput,
   cfg: OpenClawConfig,
 ): boolean {
   return isExplicitCommandTurn(resolveDetectedCommandTurnContext(input, cfg));
