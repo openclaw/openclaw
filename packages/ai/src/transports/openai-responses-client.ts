@@ -455,6 +455,7 @@ function createResponsesTransportExecutor(config: {
                 `headersHash=${redactIdentifier(JSON.stringify(Object.entries(websocketHeaders ?? {}).toSorted(([a], [b]) => a.localeCompare(b))))}`,
             );
             responseStream = createRecoverableResponsesWebSocketStream({
+              model,
               trackedWebSocketStream: observeResponsesStream(
                 responseModelTracker.track(undefined, websocket.stream),
                 model,

@@ -217,6 +217,33 @@ export const executePreparedWorkerInference = async (
     const toolSurface = getWorkerTurnToolSurface(identity);
     await toolSurface?.getSurface(identity);
     const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
+    const recordServiceTierObservation = prepared.recordServiceTierObservation;
+    if (recordServiceTierObservation) {
+      streamAgent.streamFn = createOpenAIServiceTierObservationWrapper(
+        streamAgent.streamFn,
+        (model, observation) =>
+          !signal.aborted &&
+          params.isCurrent() &&
+          recordServiceTierObservation({
+            modelId: model.id,
+            runtimeId: "openclaw",
+            api: model.api,
+            baseUrl: model.baseUrl,
+            ...observation,
+          }),
+        {
+          runId: request.runId,
+          sessionId: request.sessionId,
+          authScope: agentDir,
+          accountRoute: prepared.auth.profileId
+            ? `profile:${prepared.auth.profileId}`
+            : "direct:openai",
+        },
+        providerModel.compat && "supportedServiceTiers" in providerModel.compat
+          ? providerModel.compat.supportedServiceTiers
+          : undefined,
+      );
+    }
     // Capability preparation only catches the synchronous policy read.
     // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>
@@ -252,30 +279,6 @@ export const executePreparedWorkerInference = async (
         },
       ),
     );
-    const recordServiceTierObservation = prepared.recordServiceTierObservation;
-    const scopedStream = recordServiceTierObservation
-      ? createOpenAIServiceTierObservationWrapper(
-          streamAgent.streamFn,
-          (model, observation) =>
-            !signal.aborted &&
-            params.isCurrent() &&
-            recordServiceTierObservation({
-              modelId: model.id,
-              runtimeId: "openclaw",
-              api: model.api,
-              baseUrl: model.baseUrl,
-              ...observation,
-            }),
-          {
-            runId: request.runId,
-            sessionId: request.sessionId,
-            authScope: agentDir,
-            accountRoute: prepared.auth.profileId
-              ? `profile:${prepared.auth.profileId}`
-              : "direct:openai",
-          },
-        )
-      : streamAgent.streamFn;
     const model = providerModel;
     if (
       [request.options.maxTokens, ...Object.values(request.options.thinkingBudgets ?? {})].some(
@@ -298,7 +301,7 @@ export const executePreparedWorkerInference = async (
     const startedAt = Date.now();
     const trace = createDiagnosticTraceContextFromActiveScope();
     let modelCallSeq = 0;
-    const stream = wrapStreamFnWithDiagnosticModelCallEvents(scopedStream, {
+    const stream = wrapStreamFnWithDiagnosticModelCallEvents(streamAgent.streamFn, {
       config,
       runId: request.runId,
       sessionKey: target.sessionKey,

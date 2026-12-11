@@ -25,6 +25,7 @@ type RecoveryParams = Parameters<typeof createResponsesStreamWithRecovery>[0];
 export function createRecoverableResponsesWebSocketStream<
   TRequest extends OpenAIResponsesRequestParams,
 >(params: {
+  model: RecoveryParams["model"];
   trackedWebSocketStream: AsyncIterable<unknown>;
   websocket: {
     request: Record<string, unknown>;
@@ -97,7 +98,11 @@ export function createRecoverableResponsesWebSocketStream<
       } catch (error) {
         if (error instanceof OpenAIResponsesWebSocketSafeRetryError) {
           if (isResponsesServiceTierRejection(error)) {
-            const nextTier = nextResponsesServiceTier(websocket.request.service_tier, error);
+            const nextTier = nextResponsesServiceTier(
+              websocket.request.service_tier,
+              error,
+              params.model,
+            );
             if (
               !nextTier ||
               outputObserved ||
