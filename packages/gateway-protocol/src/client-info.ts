@@ -69,6 +69,7 @@ export type GatewayClientInfo = {
 };
 
 export const GATEWAY_CLIENT_CAPS = {
+  HELLO_FEATURE_CATALOG: "hello-feature-catalog-v1",
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
