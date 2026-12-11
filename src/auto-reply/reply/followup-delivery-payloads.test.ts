@@ -5,7 +5,11 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
-import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
+import {
+  resolveFollowupDeliveryPayloads,
+  resolveFollowupPayloadContext,
+} from "./followup-delivery-payloads.js";
+import { createTurn } from "./followup-delivery.test-helpers.js";
 
 vi.mock("../../channels/plugins/index.js", () => ({
   getChannelPlugin: () => undefined,
@@ -28,6 +32,48 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 });
 
 describe("resolveFollowupDeliveryPayloads", () => {
+  it.each(["off", "first", "all"] as const)(
+    "threads untargeted queued replies to the current message, not inbound ancestry, with %s mode",
+    (mode) => {
+      const turn = createTurn();
+      Object.assign(turn.queued, {
+        messageId: "103",
+        originatingChannel: "telegram",
+        originatingReplyToId: "50",
+        originatingReplyToMode: mode,
+      });
+      turn.queued.run.messageProvider = "telegram";
+      const replies = resolveFollowupDeliveryPayloads({
+        ...resolveFollowupPayloadContext(turn),
+        payloads: [{ text: answer }, { text: "second" }],
+      });
+      expect(replies.map((reply) => reply.replyToId)).toEqual(
+        mode === "off"
+          ? [undefined, undefined]
+          : mode === "first"
+            ? ["103", undefined]
+            : ["103", "103"],
+      );
+      for (const payload of [
+        { text: answer, replyToCurrent: false },
+        { text: "[[reply_to:75]] " + answer },
+      ]) {
+        const [reply] = resolveFollowupDeliveryPayloads({
+          ...resolveFollowupPayloadContext(turn),
+          payloads: [payload],
+        });
+        expect(reply?.replyToId).toBe(payload.replyToCurrent === false ? undefined : "75");
+      }
+      turn.queued.originatingReplyThreading = { implicitCurrentMessage: "deny" };
+      expect(
+        resolveFollowupDeliveryPayloads({
+          ...resolveFollowupPayloadContext(turn),
+          payloads: [{ text: answer }],
+        })[0]?.replyToId,
+      ).toBeUndefined();
+    },
+  );
+
   it.each([
     { payload: { text: answer }, expectedReply: undefined },
     { payload: { text: answer, isStatusNotice: true }, expectedReply: threadId },
