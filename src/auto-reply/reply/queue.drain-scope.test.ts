@@ -28,7 +28,7 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
+it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
@@ -50,7 +50,7 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
-        ...(senderId === "Alice" && {
+        ...((senderId === "Alice" || editable) && {
           retainQueuedRows: () => (entry: { body: string }) => entry.body,
         }),
       },
@@ -104,13 +104,17 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     await survivor.controllerInput!.settlement.promise;
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
-    expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(context.text).toMatch(
+      editable
+        ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
+        : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
+    );
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
     expect(context.fragments?.[0]).toMatchObject({
       kind: "conversation-data",
-      text: expect.stringContaining("Room: quiet"),
+      text: expect.stringContaining(editable ? "Room: changed A" : "Room: quiet"),
     });
   } finally {
     operation.complete();
