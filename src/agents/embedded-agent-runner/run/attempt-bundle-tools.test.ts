@@ -12,7 +12,12 @@ import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
 } from "../../agent-tool-availability.js";
-import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
+import { captureChildToolAllowlist } from "../../agent-tools.inheritance.js";
+import {
+  prepareDelegatedToolDenyFloor,
+  resolveConversationCapabilityProfile,
+} from "../../conversation-capability-profile.js";
+import { selectDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -90,6 +95,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         cronCreatorToolAllowlist: [],
         cronCreatorToolAllowlistCaptureRef: {},
         inheritedToolAllowlist,
+        requesterToolAllowlist: [],
         additionalInheritedToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
@@ -103,6 +109,74 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     mocks.acquireSessionMcpRuntime.mockResolvedValue({ runtime: {}, releaseLease: () => {} });
     mocks.materializeBundleMcpToolsForRun.mockResolvedValue({ tools, dispose });
   }
+
+  it("keeps the captured ancestor fallback separate from the final requester surface", async () => {
+    const root = "agent:front:main";
+    const child = "agent:worker:dashboard:child";
+    const config = {
+      agents: {
+        entries: {
+          front: {
+            tools: { allow: ["sessions_create"] },
+            subagents: {
+              allowAgents: ["worker"],
+              delegateToolsTo: ["worker"],
+              delegateToolsWithoutOwnAllowlist: true,
+            },
+          },
+          worker: { tools: { allow: ["sessions_spawn", "exec"] } },
+        },
+      },
+    };
+    const rootProfile = resolveConversationCapabilityProfile({ config, sessionKey: root });
+    const inheritedToolAllowlist: string[] = [];
+    captureChildToolAllowlist({
+      capabilityProfile: rootProfile,
+      tools: [createStubTool("sessions_create")],
+      inheritedToolAllowlist,
+      includeOpenClawTools: true,
+      isMemoryFlushRun: false,
+    });
+    const delegatedToolPolicy = selectDelegatedToolPolicy({
+      config,
+      requesterSessionKey: root,
+      requesterAgentId: "front",
+      targetAgentId: "worker",
+      inheritedToolAllowlist,
+      floor: prepareDelegatedToolDenyFloor(rootProfile),
+    });
+    const worker = resolveConversationCapabilityProfile({
+      config,
+      sessionKey: child,
+      preparedSessionCapabilityStore: {
+        [child]: {
+          sessionId: "child",
+          spawnedBy: root,
+          spawnDepth: 1,
+          inheritedToolPolicyVersion: 1,
+          inheritedToolAllow: inheritedToolAllowlist,
+          delegatedToolPolicy,
+        },
+      },
+    });
+    const input = createInput([], [createStubTool("sessions_spawn"), createStubTool("exec")]);
+    input.preparedToolBase.runtimeCapabilityProfile = worker;
+    captureChildToolAllowlist({
+      capabilityProfile: worker,
+      tools: input.preparedToolBase.toolsRaw,
+      inheritedToolAllowlist: input.preparedToolBase.inheritedToolAllowlist,
+      requesterToolAllowlist: input.preparedToolBase.requesterToolAllowlist,
+      includeOpenClawTools: true,
+      isMemoryFlushRun: false,
+    });
+    mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
+      tools: tools.filter((tool) => tool.name !== "exec"),
+      diagnostics: [],
+    }));
+    await prepare(input);
+    expect(input.preparedToolBase.inheritedToolAllowlist).toEqual(["sessions_create"]);
+    expect(input.preparedToolBase.requesterToolAllowlist).toEqual(["sessions_spawn"]);
+  });
 
   function setAllow(input: ReturnType<typeof createInput>, allow: string[]) {
     input.attempt.toolsAllow = allow;

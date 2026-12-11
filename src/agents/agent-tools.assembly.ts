@@ -378,7 +378,7 @@ export function* assembleOpenClawCodingTools(
   );
   // Populate the spawn-captured array after final filtering.
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
-  const requesterToolAllowlist: string[] = [];
+  const requesterToolAllowlist = options?.requesterToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
   const gatewayCaller = resolveScheduledToolCallerContext({
     scheduledToolPolicy: options?.scheduledToolPolicy,

@@ -59,6 +59,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     effectiveToolsAllow,
     fixedListing,
     inheritedToolAllowlist,
+    requesterToolAllowlist,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
@@ -305,13 +306,17 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       if (inheritedToolAllowlist?.length) {
         // Runtime availability limits this turn; independently approved workspace
         // capabilities remain delegable under the same final runtime cap.
-        replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
+        const inheritableTools = [
           ...executable,
           ...applyEmbeddedAttemptToolsAllow(
             toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
             effectiveToolsAllow,
           ),
-        ]);
+        ];
+        if (runtimeCapabilityProfile.policy.delegatedToolPolicy?.allow === undefined) {
+          replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, inheritableTools);
+        }
+        replaceWithEffectiveToolAllowlist(requesterToolAllowlist, inheritableTools);
       }
       recordQuarantine({
         diagnostics: schemaProjection.diagnostics,
