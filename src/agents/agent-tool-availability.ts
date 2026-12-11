@@ -1,4 +1,4 @@
-import { markToolExecutionRefused } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { textResult } from "./tools/tool-results.js";
@@ -104,6 +104,7 @@ export function gateAgentToolExecution<T extends AnyAgentTool>(
     reason: message,
     pureGate: true,
     ...(cause ? { cause } : {}),
+    ...(hold ? { held: () => refuse() } : {}),
   });
   return markAgentToolExecutionUnavailable(
     copyAgentToolAvailability(tool, {
@@ -116,6 +117,22 @@ export function gateAgentToolExecution<T extends AnyAgentTool>(
   );
 }
 
+/** An inert gate only refuses; a held gate may run its source once a decision allows it. */
+export function isInertAgentToolGate(tool: Pick<AnyAgentTool, "execute">): boolean {
+  const refusal = readToolExecutionRefusal(tool.execute);
+  return refusal?.pureGate === true && refusal.held === undefined;
+}
+
+/** Callers that cannot carry a held call's decision get the gate's refusal instead. */
+export async function executeAgentToolGate(
+  tool: Pick<AnyAgentTool, "execute">,
+  ...args: Parameters<AnyAgentTool["execute"]>
+): Promise<GatedToolResult> {
+  const held = readToolExecutionRefusal(tool.execute)?.held;
+  return held ? (held() as GatedToolResult) : await tool.execute(...args);
+}
+
+/** Finalize owner-controlled affordances after filtering; never rebind or grant tools. */
 export function finalizeAgentToolAvailability<T extends ToolDefinition>(
   tools: readonly T[],
   options?: {
