@@ -334,8 +334,19 @@ export async function runProviderEntry(params: {
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const resolvedEntry =
+      params.request?.resolveModelRequest && entry.request
+        ? {
+            ...entry,
+            request: await params.request.resolveModelRequest(
+              entry,
+              Object.keys(entry.request.headers ?? {}),
+              false,
+            ),
+          }
+        : entry;
     const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
-      entry,
+      resolvedEntry,
       params.configuredModelIndex,
       params.request?.resolveModelBearerToken,
     );
