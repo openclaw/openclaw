@@ -380,6 +380,26 @@ async function integrate(
         );
       }
       let head = await git(["rev-parse", "HEAD"]);
+      // The Gateway stages host HEAD's entries. A staged entry that differs from them is guest
+      // index-only work, which restaging would lose; an uncommitted edit beside it is not.
+      const hostEntries = new Map<string, string>();
+      if (guest.partiallyStaged.length) {
+        const listed = await git([
+          "ls-tree",
+          "-z",
+          head,
+          "--",
+          ...guest.partiallyStaged.map(({ path }) => `:(literal)${path}`),
+        ]);
+        for (const line of listed.split("\0").filter(Boolean)) {
+          const tab = line.indexOf("\t");
+          const [mode, , oid] = line.slice(0, tab).split(" ");
+          hostEntries.set(line.slice(tab + 1), `${mode} ${oid}`);
+        }
+      }
+      const indexOnlyWork = guest.partiallyStaged.some(
+        ({ path, entry }) => hostEntries.get(path) !== entry,
+      );
       if (!pending) {
         if (input.initial) {
           const headTree = await git(["rev-parse", "HEAD^{tree}"]);
@@ -390,7 +410,7 @@ async function integrate(
           if ((await probe(["merge-base", "--is-ancestor", source, "HEAD"])).code === 0) {
             return { status: "current", changedPaths: [], conflictPaths: [] };
           }
-          if (guest.partiallyStaged.length) {
+          if (indexOnlyWork) {
             throw new Error(STAGED_ERROR);
           }
           const workspaceTree = await snapshot();
@@ -424,9 +444,8 @@ async function integrate(
       )
         .split("\0")
         .filter(Boolean);
-      // Completing a pending integration restages the workspace. Its own changed paths
-      // were staged at their pre-integration entries; any other index-only version is guest work.
-      if (pending && guest.partiallyStaged.some((file) => !changedPaths.includes(file))) {
+      // Completing a pending integration restages the workspace.
+      if (pending && indexOnlyWork) {
         throw new Error(STAGED_ERROR);
       }
       if (!pending) {
@@ -643,13 +662,17 @@ async function readSandboxGitState(workspace: PreparationWorkspace) {
     .slice(head.length + 1)
     .split("\0")
     .filter(Boolean);
-  // Files whose index differs from both HEAD and the working file; restaging would lose them.
-  const partiallyStaged: string[] = [];
+  // Index entries ("<mode> <oid>") that differ from both the guest HEAD and the working file.
+  // Unmerged entries carry no single entry and always count as guest work.
+  const partiallyStaged: Array<{ path: string; entry: string }> = [];
   for (const record of records) {
     const fields = record.split(" ");
     const [kind, xy] = fields;
     if (kind === "u" || ((kind === "1" || kind === "2") && xy?.[0] !== "." && xy?.[1] !== ".")) {
-      partiallyStaged.push(fields.slice(kind === "1" ? 8 : kind === "2" ? 9 : 10).join(" "));
+      partiallyStaged.push({
+        path: fields.slice(kind === "1" ? 8 : kind === "2" ? 9 : 10).join(" "),
+        entry: kind === "u" ? "" : `${fields[4]} ${fields[7]}`,
+      });
     }
   }
   return { head, dirty: records.length > 0, partiallyStaged };

@@ -172,6 +172,17 @@ describe("imported PR source refresh", () => {
       ).rejects.toThrow("Commit the staged changes");
       expect(await f.guestGit("show", ":untracked.txt")).toBe("staged-only guest work");
       await f.guestGit("rm", "--cached", "-f", "--quiet", "untracked.txt");
+      // The same holds for a file the integration changed.
+      await fs.writeFile(path.join(f.projection, "artifact.txt"), "staged-only resolution\n");
+      await f.guestGit("add", "artifact.txt");
+      await fs.writeFile(
+        path.join(f.projection, "artifact.txt"),
+        "remote PR change\nguest saved conflict\n",
+      );
+      await expect(
+        f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
+      ).rejects.toThrow("Commit the staged changes");
+      await f.guestGit("add", "artifact.txt");
       expect(
         await f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
       ).toMatchObject({
@@ -282,7 +293,14 @@ describe("imported PR source refresh", () => {
       await upstreamGit("commit", "-m", "Advance the unchanged target branch");
       const liveBase = await upstreamGit("rev-parse", "HEAD");
       expect(liveBase).not.toBe(staleBase);
+      // An uncommitted edit to a PR file sits beside the staged PR version; it is not index-only work.
+      const [prFile = ""] = (await f.guestGit("diff", "--cached", "--name-only")).split("\n");
+      await fs.writeFile(path.join(f.projection, prFile), "uncommitted guest edit\n");
+      expect(await f.guestGit("status", "--porcelain", "--", prFile)).toMatch(/^[AM]M /u);
       expect(await refresh()).toMatchObject({ status: "refreshed", baseCommit: liveBase });
+      expect(await fs.readFile(path.join(f.projection, prFile), "utf8")).toBe(
+        "uncommitted guest edit\n",
+      );
       expect(await fs.readFile(path.join(f.projection, "live-base.txt"), "utf8")).toBe(
         "new live target contents\n",
       );
