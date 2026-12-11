@@ -593,10 +593,8 @@ export function registerGoalAutomaticContinuationCases(
     await expectDrained();
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(testCase.stopCall);
     const stoppedEntry = loadSessionEntry(scope());
-    expect(stoppedEntry?.goal).toMatchObject({
-      status: "paused",
-      lastStatusNote: "Paused after an interruption. Resume to continue.",
-    });
+    expect(stoppedEntry?.goal).toMatchObject({ status: "active" });
+    expect(stoppedEntry?.goal?.lastStatusNote).toBeUndefined();
     expect(stoppedEntry?.abortedLastRun).toBe(true);
     const goal = stoppedEntry?.goal;
     const request = {

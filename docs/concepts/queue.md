@@ -240,7 +240,7 @@ access cancels the collected turn and blocks further effects.
   do not own active-run timeout semantics; only the active phase does.
 - A queued request that expires or is cancelled before execution settles only
   that request. Its saved input stays marked cancelled; it does not end the
-  active turn, pause its goal, or add an active-run failure to the conversation.
+  active turn or add an active-run failure to the conversation.
 - Removing a specific queued message in Control UI also hides that pending
   prompt and its attachments. The cancellation record prevents replay after
   reconnect. Stop and timeout cancellations keep their recovery messages.

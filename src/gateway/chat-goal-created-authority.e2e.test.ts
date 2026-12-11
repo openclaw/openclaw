@@ -540,10 +540,7 @@ it(
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey }),
           ).toMatchObject({
             abortedLastRun: true,
-            goal: {
-              status: "paused",
-              lastStatusNote: "Paused after an interruption. Resume to continue.",
-            },
+            goal: { status: "active" },
           });
         } else {
           expect(scenario.parentCalls).toBe(7);
