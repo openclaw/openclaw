@@ -321,6 +321,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#scrollRestoreHost = {
       offsetState: this.offsetState,
       virtualizer: this.virtualizer,
+      viewport: this.viewport,
       getScrollElement: () => this.scrollElement,
       isContentReady: () => this.layout.ready,
       getRowCount: () => this.#rowKeys.length,

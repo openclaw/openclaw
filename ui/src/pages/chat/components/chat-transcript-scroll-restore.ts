@@ -6,6 +6,7 @@ import {
   CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES,
   type ChatTranscriptPendingScrollOffset,
 } from "./chat-transcript-session.ts";
+import type { TranscriptViewport } from "./chat-transcript-viewport.ts";
 
 export type TranscriptScrollRestoreHost = {
   readonly offsetState: { pendingScrollOffset: ChatTranscriptPendingScrollOffset | null };
@@ -13,6 +14,7 @@ export type TranscriptScrollRestoreHost = {
   isContentReady(): boolean;
   getRowCount(): number;
   readonly virtualizer: Pick<Virtualizer<HTMLDivElement, HTMLElement>, "scrollToOffset">;
+  readonly viewport: Pick<TranscriptViewport, "write">;
   isConnected(): boolean;
   pendingScrollFrame: number | null;
   onReaderScroll(): void;
@@ -63,6 +65,11 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
     }
   }
   const targetOffset = Math.min(pending.offset, maxOffset);
+  const element = owner.getScrollElement();
+  // The native extent is authoritative; the virtualizer's estimate can clamp short.
+  if (element) {
+    owner.viewport.write(element, targetOffset);
+  }
   owner.virtualizer.scrollToOffset(targetOffset);
   const currentOffset = owner.getScrollElement()?.scrollTop;
   if (currentOffset != null) {

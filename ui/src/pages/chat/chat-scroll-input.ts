@@ -1,5 +1,4 @@
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
-import { publishTranscriptScroll } from "./components/chat-transcript-scroll-events.ts";
 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
@@ -65,7 +64,7 @@ export function forwardChatWheelToTranscript(
       : event.deltaMode === WheelEvent.DOM_DELTA_LINE
         ? Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2
         : 1;
-  publishTranscriptScroll(transcript, { type: "forwarded-wheel", delta: event.deltaY * unit });
+  transcript.scrollBy({ top: event.deltaY * unit, behavior: "instant" });
 }
 
 export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLElement): boolean {

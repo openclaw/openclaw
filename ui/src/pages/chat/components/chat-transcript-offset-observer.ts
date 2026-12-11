@@ -315,11 +315,9 @@ export function observeTranscriptOffset(
           owner.onComposerLayout(observation.changed);
         } else if (observation.type === "before-resize") {
           owner.onComposerLayout(true);
+          // A measured composer resize keeps an end reader at the end regardless of follow policy.
           owner.endAnchor.recordViewport(element);
-          owner.endAnchor.invalidateComposerResize(owner.canFollowEnd());
-        } else if (observation.type === "forwarded-wheel") {
-          // Reader movement: its native scroll event classifies it like any wheel.
-          owner.endAnchor.write(element, element.scrollTop + observation.delta);
+          owner.endAnchor.invalidateComposerResize(true);
         } else if (observation.type === "resize" && observation.scrollCorrection) {
           const { before, after } = observation.scrollCorrection;
           recordProgrammaticScroll(before, after);
