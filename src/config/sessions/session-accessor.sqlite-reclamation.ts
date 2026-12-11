@@ -216,11 +216,14 @@ function reclaimSqliteRowsInTransaction(
           ...plan.deleteParams.target.storeKeys,
           ...snapshot.map((row) => row.sessionKey),
         ];
+        const custody: { coldFilesPending?: true } = {};
         const archivedTranscripts = deleteMaterializedSessionStatePlans(
           transactionDb,
           plan.materializedPlans,
           undefined,
           new Set(sessionKeys),
+          undefined,
+          plan.deleteParams.reclaimColdWithoutArchive ? custody : undefined,
         );
         const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
           transactionDb,
@@ -238,6 +241,7 @@ function reclaimSqliteRowsInTransaction(
         callbacks.onCommit?.(transactionDb);
         return {
           archivedTranscripts,
+          ...custody,
           deleted: true,
           deletedEntry: entry,
           ...(plan.materializedPlans.length === 0 && transcriptInventoryUnchanged
@@ -303,12 +307,16 @@ function reclaimSqliteRowsInTransaction(
       ) {
         protectedSessionIds.add(plan.sessionId);
       }
+      const custody: { coldFilesPending?: true } = {};
       const archivedTranscripts = deleteMaterializedSessionStatePlans(
         transactionDb,
         plan.materializedPlans,
         protectedSessionIds,
         excludedSessionKeys,
         diskBudget,
+        plan.kind === "historical-generation" && plan.deleteParams.reclaimColdWithoutArchive
+          ? custody
+          : undefined,
       );
       const db = getSessionKysely(transactionDb.db);
       const deleted =
@@ -322,7 +330,7 @@ function reclaimSqliteRowsInTransaction(
       if (deleted) {
         callbacks.onCommit?.(transactionDb);
       }
-      return { archivedTranscripts: deleted ? archivedTranscripts : [], deleted };
+      return { archivedTranscripts: deleted ? archivedTranscripts : [], deleted, ...custody };
     },
     plan.databaseOptions,
     { operationLabel: `session.reclaim.${plan.kind}` },

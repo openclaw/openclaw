@@ -156,6 +156,34 @@ test.each(["sessions.reset", "sessions.delete"] as const)(
   },
 );
 
+test("permanent purge deletes stored transcript without a deletion archive", async () => {
+  const { sessionKey, sessionId, storePath } = await createStoredSession();
+  await replaceTranscriptEvents({ storePath, sessionKey, sessionId }, [
+    { type: "session", version: 3, id: sessionId, timestamp: "2026-01-01T00:00:00Z", cwd: "/" },
+  ]);
+  const params = { key: sessionKey, purge: true, expectedSessionId: sessionId };
+  for (const rejected of [
+    { key: sessionKey, purge: true },
+    { ...params, expectedSessionId: null },
+    { ...params, expectedSessionId: "replaced-session" },
+    { ...params, deleteTranscript: false },
+    { ...params, deleteTranscript: true },
+  ]) {
+    expect(await directSessionReq("sessions.delete", rejected)).toMatchObject({ ok: false });
+    expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
+  }
+  const response = await directSessionReq("sessions.delete", params);
+  expect(response).toMatchObject({
+    ok: true,
+    payload: { deleted: true, archived: [], purgeStatus: "purged" },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: true,
+    payload: { deleted: false, archived: [], purgeStatus: "already-absent" },
+  });
+});
+
 test("repository ownership survives reset and archive, then permanent deletion releases it", async () => {
   const { storePath } = await createSessionStoreDir();
   const sessionKey = "agent:main:dashboard:repository-lifecycle";

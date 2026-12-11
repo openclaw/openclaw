@@ -116,6 +116,12 @@ async function deleteGatewaySessionInScope(
 ): Promise<DeleteGatewaySessionResult> {
   assertCallerCurrent?.();
   const key = p.key.trim();
+  const purge = p.purge === true;
+  if (purge && (!p.expectedSessionId?.trim() || p.deleteTranscript !== undefined)) {
+    return invalidSessionRequest(
+      "Permanent purge requires an exact expectedSessionId and cannot be combined with deleteTranscript.",
+    );
+  }
   const cfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedGlobalAgentId(cfg, key, p.agentId);
   if (!requestedAgent.ok) {
@@ -205,6 +211,18 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    if (purge && !initialDeleteEntry) {
+      assertExternalCurrent();
+      const result: SessionsDeleteResult = {
+        ok: true,
+        key: target.canonicalKey,
+        deleted: false,
+        archived: [],
+        purgeStatus: "already-absent",
+      };
+      onDeleted?.(result);
+      return { ok: true, result };
+    }
     if (p.expectedSessionId === null) {
       if (p.archivedOnly === true) {
         return invalidSessionRequest("Archive recovery cannot be combined with archivedOnly.");
@@ -374,6 +392,15 @@ async function deleteGatewaySessionInScope(
         key: target.canonicalKey,
         deleted: deletion.deleted,
         archived: deletion.archivedTranscripts.map((entry) => entry.archivedPath),
+        ...(purge
+          ? {
+              purgeStatus: !deletion.deleted
+                ? "already-absent"
+                : deletion.coldFilesPending
+                  ? "files-pending"
+                  : "purged",
+            }
+          : {}),
         ...(worktreePreserved ? { worktreePreserved } : {}),
       };
       if (published) {
@@ -510,7 +537,7 @@ async function deleteGatewaySessionInScope(
               postCleanupEntry?.incognito === true || isIncognitoSessionKey(target.canonicalKey);
             const deletionParams = {
               agentId: target.agentId,
-              archiveTranscript: incognito ? false : deleteTranscript,
+              archiveTranscript: !purge && !incognito && deleteTranscript,
               commitGuard: () => {
                 // Storage checks the exact row; its history cleanup can invalidate projections.
                 if (memory) {
@@ -521,7 +548,8 @@ async function deleteGatewaySessionInScope(
                 assertDeletionOwnersCurrent();
               },
               deleteDeliveryArtifacts: true,
-              deleteTranscriptWithoutArchive: incognito,
+              deleteTranscriptWithoutArchive: incognito || purge,
+              ...(purge ? { reclaimColdWithoutArchive: true as const } : {}),
               // Compare the incarnation, not the full row: this delete's own Stop can still
               // save the stopped reply's partial and usage after the refresh above.
               expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
@@ -573,7 +601,7 @@ async function deleteGatewaySessionInScope(
               // The absent session plus its retained registry binding survive a crash.
               // Keep this mutation and request lifetime through lossless cleanup, but
               // acknowledge archived cleanup once the visible deletion is committed.
-              if (p.archivedOnly === true && !incognito) {
+              if (p.archivedOnly === true && !incognito && !purge) {
                 publishDeletion(result);
               }
               worktreePreserved = await removeSessionWorktree({

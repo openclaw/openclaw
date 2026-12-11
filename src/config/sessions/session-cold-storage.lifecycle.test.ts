@@ -1,6 +1,7 @@
 import nativeFs, { realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -10,6 +11,7 @@ import {
 } from "../../../test/helpers/temp-dir.js";
 import * as directoryDurability from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { withSessionColdBackupCustody } from "../../infra/session-cold-backup-custody.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -64,6 +66,7 @@ import {
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { trimSessionTranscriptForManualCompact } from "./session-accessor.transcript.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
+import { embedSessionColdArchivesInSnapshotInWorker } from "./session-cold-storage-backup.worker.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
@@ -483,6 +486,87 @@ describe("cold current transcript lifecycle", () => {
         name.includes(".deleted."),
       ),
     ).toEqual([]);
+  });
+
+  it("purges a cold stub without opening its payload and drains live custody on maintenance", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, scope, target } = fixture;
+    const bytes = await fs.readFile(archivePath);
+    await fs.writeFile(archivePath, "corrupt");
+    await expect(
+      deleteSessionEntryLifecycle({
+        ...scope,
+        target,
+        archiveTranscript: false,
+        reclaimColdWithoutArchive: true,
+        expectedSessionId: scope.sessionId,
+      }),
+    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [], coldFilesPending: true });
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt");
+    await fs.writeFile(archivePath, bytes);
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([archivePath]);
+    const maintain = () =>
+      runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    await withSessionColdBackupCustody(maintain);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    await maintain();
+    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
+    expect(
+      fixture.database().prepare("SELECT session_id FROM session_transcript_archives").all(),
+    ).toEqual([]);
+  });
+
+  it("keeps a shared digest while an embedded sibling is between file verification and commit", async () => {
+    const { archivePath, scope, target, original } = await createColdCurrentSession();
+    const peerPath = path.join(path.dirname(scope.storePath), "peer.sqlite");
+    await createVerifiedSqliteSnapshot({ sourcePath: scope.storePath, targetPath: peerPath });
+    {
+      using peer = new DatabaseSync(peerPath);
+      await embedSessionColdArchivesInSnapshotInWorker({
+        database: peer,
+        sourceStorePath: scope.storePath,
+      });
+    }
+    const before = await fs.readFile(archivePath);
+    const prepared = createDeferredCore();
+    const commit = createDeferredCore();
+    const prepare = archiveWorkers.prepareSqliteColdArchiveBatch;
+    vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch").mockImplementation(
+      async (...args) => {
+        const result = await prepare(...args);
+        if (result.some((batch) => batch.externalizations.length > 0)) {
+          prepared.resolve();
+          await commit.promise;
+        }
+        return result;
+      },
+    );
+    const publication = runSessionColdStorageMaintenance({ config: maintenanceConfig(peerPath) });
+    try {
+      await awaitGateBeforeSettlement(
+        prepared.promise,
+        publication,
+        "sibling cold archive verification",
+      );
+      await expect(
+        deleteSessionEntryLifecycle({
+          ...scope,
+          target,
+          archiveTranscript: false,
+          reclaimColdWithoutArchive: true,
+          expectedSessionId: scope.sessionId,
+        }),
+      ).resolves.toMatchObject({ deleted: true, coldFilesPending: true });
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+      expect(await fs.readFile(archivePath)).toEqual(before);
+    } finally {
+      commit.resolve();
+      await publication;
+    }
+    expect(await publication).toMatchObject({ externalizedTranscripts: 1 });
+    expect(await loadTranscriptEvents({ ...scope, storePath: peerPath })).toEqual(original);
   });
 
   it("deletes without reading cold payloads and keeps their scoped reset custody", async () => {
