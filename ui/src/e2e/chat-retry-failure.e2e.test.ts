@@ -256,6 +256,7 @@ suite.define(() => {
       const copy = notice.getByRole("button", { name: "Copy error", exact: true });
       const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
       const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
+      expect(await notice.evaluate((el) => getComputedStyle(el).display)).toBe("flex");
       const earlier = notice.getByText("Previous");
       expect(await earlier.count()).toBe(0);
       if (captureUiProofEnabled) {
@@ -320,6 +321,7 @@ suite.define(() => {
           const touchCopy = touchNotice.getByRole("button", { name: "Copy error", exact: true });
           await touchNotice.getByRole("button", { name: "Couldn’t finish this reply" }).tap();
           await touchNotice.locator('[role="dialog"][data-phase="open"]').waitFor();
+          expect(await touchNotice.evaluate((el) => getComputedStyle(el).display)).toBe("flex");
           expect(await touchPage.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
           expect(await touchCopy.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
           expect(await touchCopy.evaluate((node) => node.getBoundingClientRect().width)).toBe(32);
@@ -405,6 +407,42 @@ suite.define(() => {
       }
       expect(await notice.getByText("3:45 AM").isVisible()).toBe(true);
       expect(await earlier.isVisible()).toBe(true);
+      await page.reload();
+      await completedReply.waitFor();
+      await earlier.waitFor();
+      const undated = {
+        role: "custom",
+        customType: "run-failed-before-reply",
+        content: "Earlier billing failure",
+        openclawRunError: {
+          runId: "old-billing",
+          summary: "Earlier billing failure",
+          cause: { provider: "openai", failoverReason: "billing" },
+        },
+      };
+      await gateway.setMethodResponse("chat.history", {
+        messages: [undated, ...historyMessages, reply],
+        sessionInfo,
+      });
+      await page.clock.setFixedTime(Date.UTC(2026, 11, 12, 3, 46));
+      await page.reload();
+      await completedReply.waitFor();
+      const dated = page.locator(`[data-run-failure="${runId}"]`);
+      await dated.getByText(/12\/11.*3:45 AM/).waitFor();
+      const billing = page.locator('[data-run-failure="old-billing"]');
+      await billing.getByText(/billing problem/i).waitFor();
+      expect(await billing.getAttribute("data-ts")).toBeNull();
+      expect((await billing.locator(".chat-run-failure__repeat").textContent())?.trim()).toBe(
+        "· Previous",
+      );
+      expect(await billing.getByRole("button", { name: "Open Models" }).count()).toBe(0);
+      expect(await retryButton.count()).toBe(0);
+      if (captureUiProofEnabled) {
+        const frame = await takeControlUiScreenshotFrame(page, billing, [dated], {
+          animations: "disabled",
+        });
+        await writeFile(join(suite.artifactDir, "reloaded-failures.png"), frame.png);
+      }
     });
   });
 });

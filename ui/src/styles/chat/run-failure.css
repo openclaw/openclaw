@@ -48,18 +48,13 @@
 
 .chat-run-failure__icon,
 .chat-run-failure__chevron {
-  display: inline-flex;
   flex: none;
+  width: 13px;
+  height: 13px;
 }
 
 .chat-run-failure__icon {
   color: var(--danger);
-}
-
-.chat-run-failure__icon svg,
-.chat-run-failure__chevron svg {
-  width: 13px;
-  height: 13px;
 }
 
 .chat-run-failure__title {

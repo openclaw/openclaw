@@ -1,3 +1,4 @@
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
@@ -249,13 +250,13 @@ export function projectChatSystemNotice(
         ]
       : [];
   const notice = (
-    timestamp: number,
+    timestamp: number | undefined,
     fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
   ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
-    return notice(readMessage()?.timestamp ?? 0, { text: runError.summary, runError });
+    return notice(asPositiveFiniteNumber(raw?.timestamp), { text: runError.summary, runError });
   }
   // Persisted notices from before structured skill markers still carry the
   // Workshop writer's idempotency key. Keep their original text, not a guessed

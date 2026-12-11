@@ -400,7 +400,7 @@ function chatItemTimestamp(item: ChatItem): number | null {
     case "divider":
     case "compaction":
     case "notice":
-      return item.timestamp;
+      return item.timestamp ?? null;
     case "stream":
     case "question":
       return item.startedAt;

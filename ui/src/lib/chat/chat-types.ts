@@ -258,7 +258,7 @@ export type ChatItem =
       kind: "notice";
       key: string;
       text: string;
-      timestamp: number;
+      timestamp?: number;
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
