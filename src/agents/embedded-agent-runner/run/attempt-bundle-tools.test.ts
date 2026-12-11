@@ -606,78 +606,108 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     });
   });
 
-  it("preserves finalized worker tools on persisted same-target resume", async () => {
-    const { prepareNativeDelegatedToolPolicy } = await import("../../delegated-tool-policy.js");
-    const { preserveSessionInheritedToolPolicy } =
-      await import("../../../config/sessions/session-entry-lineage.js");
-    const { projectConversationToolNames } =
-      await import("../../conversation-tool-policy-pipeline.js");
-    const fixture = delegationChain(["sessions_spawn", "exec"]);
-    const input = createInput([], [createStubTool("sessions_spawn"), createStubTool("exec")]);
-    input.attempt.config = fixture.config;
-    input.attempt.sessionKey = fixture.child;
-    input.setup.sessionAgentId = "worker";
-    input.preparedToolBase.runtimeCapabilityProfile = fixture.worker;
-    captureChildToolAllowlist({
-      capabilityProfile: fixture.worker,
-      tools: input.preparedToolBase.toolsRaw,
-      inheritedToolAllowlist: input.preparedToolBase.inheritedToolAllowlist,
-      requesterToolAllowlist: input.preparedToolBase.requesterToolAllowlist,
-      inheritedToolDenylist: input.preparedToolBase.inheritedToolDenylist,
-      requesterToolDenylist: input.preparedToolBase.requesterToolDenylist,
-      includeOpenClawTools: true,
-      isMemoryFlushRun: false,
-    });
-    mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
-      tools: tools.filter((tool) => tool.name !== "exec"),
-      diagnostics: [],
-    }));
-    const result = await prepare(input);
-    expect(result.uncompactedEffectiveTools.map((tool) => tool.name)).toEqual(["sessions_spawn"]);
-    const captured = input.preparedToolBase;
-    expect(captured.requesterToolAllowlist).toEqual(["sessions_spawn"]);
-    expect(captured.inheritedToolDenylist).toContain("*");
-    const selected = prepareNativeDelegatedToolPolicy({
-      config: fixture.config,
-      requesterSessionKey: fixture.child,
-      requesterAgentId: "worker",
-      targetAgentId: "worker",
-      context: {
-        delegatedToolDenyFloor: prepareDelegatedToolDenyFloor(fixture.worker),
-        inheritedToolAllowlist: captured.inheritedToolAllowlist,
-        inheritedToolDenylist: captured.inheritedToolDenylist,
-        requesterToolAllowlist: captured.requesterToolAllowlist,
-        requesterToolDenylist: captured.requesterToolDenylist,
-      },
-    });
-    expect(selected.policy).toBeDefined();
-    selected.assertCurrent?.();
-    const helper = "agent:worker:subagent:delegation-snapshot-resumed";
-    const saved = {
-      sessionId: "delegation-snapshot-resumed",
-      spawnedBy: fixture.child,
-      spawnDepth: 2,
-      ...preserveSessionInheritedToolPolicy({
-        inheritedToolPolicyVersion: 1,
-        inheritedToolAllow: captured.inheritedToolAllowlist,
-        inheritedToolDeny: captured.inheritedToolDenylist,
-        delegatedToolPolicy: selected.policy,
-      }),
-    };
-    const resumed = resolveConversationCapabilityProfile({
-      config: fixture.config,
-      agentId: "worker",
-      sessionKey: helper,
-      preparedSessionCapabilityStore: {
-        [fixture.child]: fixture.stored,
-        [helper]: structuredClone(saved),
-      },
-    });
-    const visible = projectConversationToolNames({
-      capabilityProfile: resumed,
-      toolNames: ["sessions_spawn", "exec"],
-      warn: () => {},
-    });
-    expect(visible).toEqual(["sessions_spawn"]);
-  });
+  it.each([
+    { removed: "exec", configured: ["sessions_spawn", "exec"], expected: ["sessions_spawn"] },
+    {
+      removed: "apply_patch",
+      configured: ["sessions_spawn", "write"],
+      expected: ["sessions_spawn", "write"],
+    },
+  ])(
+    "keeps finalized $removed exclusion on resume and completion",
+    async ({ removed, configured, expected }) => {
+      const { prepareNativeDelegatedToolPolicy } = await import("../../delegated-tool-policy.js");
+      const { preserveSessionInheritedToolPolicy } =
+        await import("../../../config/sessions/session-entry-lineage.js");
+      const { projectConversationToolNames } =
+        await import("../../conversation-tool-policy-pipeline.js");
+      const fixture = delegationChain(configured);
+      const names = [...expected, removed];
+      const input = createInput([], names.map(createStubTool));
+      input.attempt.config = fixture.config;
+      input.attempt.sessionKey = fixture.child;
+      input.setup.sessionAgentId = "worker";
+      input.preparedToolBase.runtimeCapabilityProfile = fixture.worker;
+      captureChildToolAllowlist({
+        capabilityProfile: fixture.worker,
+        tools: input.preparedToolBase.toolsRaw,
+        inheritedToolAllowlist: input.preparedToolBase.inheritedToolAllowlist,
+        requesterToolAllowlist: input.preparedToolBase.requesterToolAllowlist,
+        inheritedToolDenylist: input.preparedToolBase.inheritedToolDenylist,
+        requesterToolDenylist: input.preparedToolBase.requesterToolDenylist,
+        includeOpenClawTools: true,
+        isMemoryFlushRun: false,
+      });
+      mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
+        tools: tools.filter((tool) => tool.name !== removed),
+        diagnostics: [],
+      }));
+      const result = await prepare(input);
+      expect(result.uncompactedEffectiveTools.map((tool) => tool.name)).toEqual(expected);
+      const captured = input.preparedToolBase;
+      expect(captured.requesterToolAllowlist).toEqual(expected);
+      expect(captured.inheritedToolDenylist).toContain("*");
+      const selected = prepareNativeDelegatedToolPolicy({
+        config: fixture.config,
+        requesterSessionKey: fixture.child,
+        requesterAgentId: "worker",
+        targetAgentId: "worker",
+        context: {
+          delegatedToolDenyFloor: prepareDelegatedToolDenyFloor(fixture.worker),
+          inheritedToolAllowlist: captured.inheritedToolAllowlist,
+          inheritedToolDenylist: captured.inheritedToolDenylist,
+          requesterToolAllowlist: captured.requesterToolAllowlist,
+          requesterToolDenylist: captured.requesterToolDenylist,
+        },
+      });
+      expect(selected.policy).toBeDefined();
+      selected.assertCurrent?.();
+      const helper = "agent:worker:subagent:delegation-snapshot-resumed";
+      const saved = {
+        sessionId: "delegation-snapshot-resumed",
+        spawnedBy: fixture.child,
+        spawnDepth: 2,
+        ...preserveSessionInheritedToolPolicy({
+          inheritedToolPolicyVersion: 1,
+          inheritedToolAllow: captured.inheritedToolAllowlist,
+          inheritedToolDeny: captured.inheritedToolDenylist,
+          delegatedToolPolicy: selected.policy,
+        }),
+      };
+      const store = { [fixture.child]: fixture.stored, [helper]: structuredClone(saved) };
+      const resumed = resolveConversationCapabilityProfile({
+        config: fixture.config,
+        agentId: "worker",
+        sessionKey: helper,
+        preparedSessionCapabilityStore: store,
+      });
+      const completion = resolveConversationCapabilityProfile({
+        config: fixture.config,
+        agentId: "worker",
+        sessionKey: fixture.child,
+        sessionId: fixture.stored.sessionId,
+        modelProvider: "test",
+        modelId: "model",
+        preparedSessionCapabilityStore: store,
+        inputProvenance: {
+          kind: "inter_session",
+          sourceSessionKey: helper,
+          sourceTool: "subagent_announce",
+        },
+        trustedInternalHandoff: {
+          kind: "subagent-completion",
+          sourceSessionKey: helper,
+          targetSessionKey: fixture.child,
+          targetSessionId: fixture.stored.sessionId,
+          provider: "test",
+          model: "model",
+        },
+      });
+      for (const capabilityProfile of [resumed, completion]) {
+        expect(
+          projectConversationToolNames({ capabilityProfile, toolNames: names, warn: () => {} }),
+        ).toEqual(expected);
+      }
+    },
+  );
 });

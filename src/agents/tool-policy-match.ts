@@ -6,7 +6,9 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
  * an empty allow list means "allow everything not denied".
  */
 import {
+  createToolExecutionMatcher,
   expandToolGroups,
+  isToolExecutionAllowlist,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "./tool-policy-shared.js";
@@ -44,6 +46,11 @@ export function createToolPolicyMatcher(
         : () => false,
     );
     return (name) => matchers.every((matches) => matches(name));
+  }
+  if (isToolExecutionAllowlist(policy.allow)) {
+    const allowed = createToolExecutionMatcher(policy.allow ?? []);
+    const notDenied = createToolPolicyMatcher({ deny: policy.deny });
+    return (name) => allowed(name) && notDenied(name);
   }
   const deny = compileGlobPatterns({
     raw: expandToolGroups(policy.deny ?? []),
@@ -105,9 +112,13 @@ export function createRuntimeToolMatcher(
   writeAllowsApplyPatch = true,
 ) {
   const matchers = (
-    toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [[...toolsAllow]])
+    toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow])
   ).map((allow) =>
-    allow.length > 0 ? createToolPolicyMatcher({ allow }, writeAllowsApplyPatch) : () => false,
+    isToolExecutionAllowlist(allow)
+      ? createToolExecutionMatcher(allow)
+      : allow.length > 0
+        ? createToolPolicyMatcher({ allow: [...allow] }, writeAllowsApplyPatch)
+        : () => false,
   );
   return (name: string) => matchers.every((matches) => matches(name));
 }

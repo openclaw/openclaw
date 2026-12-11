@@ -39,6 +39,7 @@ import {
 } from "./subagents/spawn/subagent-capabilities.js";
 import {
   attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "./tool-policy.js";
@@ -133,7 +134,7 @@ function policyFromEnvelope(
   const requesterAllow = completion ? envelope.delegatedToolPolicy?.requesterAllow : undefined;
   const allow =
     requesterAllow !== undefined
-      ? attachToolAllowlistIntersection([...requesterAllow], [[...requesterAllow]])
+      ? attachToolExecutionAllowlist([...requesterAllow])
       : envelope.inheritedToolAllow;
   const restrictAllow = requesterAllow !== undefined || allow.length > 0;
   return restrictAllow || deny.length > 0

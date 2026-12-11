@@ -6,7 +6,11 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { listAgentIds, resolveAgentConfig } from "./agent-scope.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { resolveSubagentTargetPolicy } from "./subagents/spawn/subagent-target-policy.js";
-import { attachToolAllowlistIntersection, hasRestrictiveAllowPolicy } from "./tool-policy.js";
+import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+  hasRestrictiveAllowPolicy,
+} from "./tool-policy.js";
 
 export type DelegatedToolPolicy = NonNullable<SessionEntry["delegatedToolPolicy"]>;
 export type DelegatedToolPolicyContext = {
@@ -136,12 +140,7 @@ export function selectDelegatedToolPolicy(params: {
     targetAgentId: params.targetAgentId,
     ...(params.floor.allow !== undefined
       ? {
-          allow: [
-            ...params.floor.allow.map((allow) => allow.slice()),
-            ...(continuation
-              ? [[...(params.requesterToolAllowlist ?? params.inheritedToolAllowlist ?? [])]]
-              : []),
-          ],
+          allow: params.floor.allow.map((allow) => allow.slice()),
           requesterAllow: [
             ...(params.requesterToolAllowlist ?? params.inheritedToolAllowlist ?? []),
           ],
@@ -225,6 +224,7 @@ export function readDelegatedToolPolicy(value: unknown): DelegatedToolPolicy | u
 export function resolveDelegatedExecutionToolPolicy(params: {
   config?: OpenClawConfig;
   sessionKey: string;
+  spawnedBy: string;
   inheritedToolAllow: string[];
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicy?: DelegatedToolPolicy;
@@ -247,10 +247,18 @@ export function resolveDelegatedExecutionToolPolicy(params: {
   ) {
     return undefined;
   }
+  const allow = floor.allow
+    ? [
+        ...floor.allow,
+        ...(params.spawnedBy !== floor.requesterSessionKey
+          ? [attachToolExecutionAllowlist([...(floor.requesterAllow ?? [])])]
+          : []),
+      ]
+    : undefined;
   return {
-    ...(floor.allow !== undefined
-      ? floor.allow.length
-        ? { allow: attachToolAllowlistIntersection(floor.allow.flat(), floor.allow) }
+    ...(allow !== undefined
+      ? allow.length
+        ? { allow: attachToolAllowlistIntersection(allow.flat(), allow) }
         : {}
       : params.inheritedToolAllow.length
         ? { allow: [...params.inheritedToolAllow] }
