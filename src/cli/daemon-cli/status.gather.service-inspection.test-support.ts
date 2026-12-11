@@ -17,7 +17,7 @@ import {
   findExtraGatewayServices,
 } from "./status.gather.probes.test-support.js";
 
-export const unreadableSystemdInspectionError = [
+const unreadableSystemdInspectionError = [
   {
     source: "/etc/systemd/system/openclaw-unreadable.service",
     message: "Service path could not be inspected.",
