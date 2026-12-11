@@ -119,15 +119,19 @@ async function measure() {
     config = { ...config, writesEnabled: true };
     const access = { agentId: "main", scope: { visibility: "private" }, assertCurrent() {} };
     const acceptLockMs = [];
-    const storage =
-      mode === "originals"
-        ? new KnowledgeStorage(
-            config,
-            undefined,
-            timeAcceptance(acceptLockMs),
-            new GitHistory(config.root, path.join(dir, "missing-git")),
-          )
-        : new KnowledgeStorage(config);
+    let storage;
+    if (mode === "originals") {
+      const { SqliteIdentityStore } = await load("identity-store");
+      const state = new SqliteIdentityStore(config.statePath);
+      storage = new KnowledgeStorage(
+        config,
+        state,
+        timeAcceptance(state, acceptLockMs),
+        new GitHistory(config.root, path.join(dir, "missing-git")),
+      );
+    } else {
+      storage = new KnowledgeStorage(config);
+    }
     const inputs = [];
     const loadBefore = loadavg();
     const cpu = process.cpuUsage();
@@ -289,21 +293,26 @@ async function measure() {
   }
 }
 
-function timeAcceptance(holds) {
-  const exec = DatabaseSync.prototype.exec;
-  let next = false,
-    start;
-  DatabaseSync.prototype.exec = function (sql) {
-    const result = exec.call(this, sql);
-    if (next && /^BEGIN\b/i.test(sql)) {
-      start = performance.now();
-      next = false;
-    } else if (start !== undefined && /^(COMMIT|ROLLBACK)\b/i.test(sql)) {
-      holds.push(performance.now() - start);
-      start = undefined;
-    }
-    return result;
-  };
+function timeAcceptance(state, holds) {
+  const open = state.withDatabase.bind(state);
+  let next = false;
+  state.withDatabase = (operation) =>
+    open((db) => {
+      const exec = db.exec.bind(db);
+      let start;
+      db.exec = (sql) => {
+        const result = exec(sql);
+        if (next && /^BEGIN\b/i.test(sql)) {
+          start = performance.now();
+          next = false;
+        } else if (start !== undefined && /^(COMMIT|ROLLBACK)\b/i.test(sql)) {
+          holds.push(performance.now() - start);
+          start = undefined;
+        }
+        return result;
+      };
+      return operation(db);
+    });
   return (stage) => {
     if (stage === "before-accept-commit") {
       next = true;
