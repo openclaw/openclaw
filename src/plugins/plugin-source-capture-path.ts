@@ -13,26 +13,40 @@ import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
 export const PLUGIN_SOURCE_SNAPSHOT_PREFIX = "snapshot-v1-";
 export const PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX = `${PLUGIN_SOURCE_SNAPSHOT_PREFIX}staging-`;
+const PLUGIN_SOURCE_CAPTURES_DIRECTORY_NAME = "plugin-captures";
+const PLUGIN_SOURCE_CAPTURE_FALLBACK_PREFIX = "openclaw-plugin-captures-";
 
 export function resolvePluginSourceCapturesDirectory(stateDir: string): string {
-  return path.join(stateDir, "tmp", "plugin-captures");
+  return path.join(stateDir, "tmp", PLUGIN_SOURCE_CAPTURES_DIRECTORY_NAME);
 }
 
 export function resolvePluginSourceCaptureFallbackPrefix(stateDir: string): string {
   const identity = resolveIdentityPathViaExistingAncestorSync(stateDir);
-  return `openclaw-plugin-captures-${sha256HexPrefixCore(identity, 32)}-`;
+  return `${PLUGIN_SOURCE_CAPTURE_FALLBACK_PREFIX}${sha256HexPrefixCore(identity, 32)}-`;
 }
 
 export async function resolvePluginSourceCaptureFallbackPrefixAsync(
   stateDir: string,
 ): Promise<string> {
   const identity = await resolveIdentityPathViaExistingAncestor(stateDir);
-  return `openclaw-plugin-captures-${sha256HexPrefixCore(identity, 32)}-`;
+  return `${PLUGIN_SOURCE_CAPTURE_FALLBACK_PREFIX}${sha256HexPrefixCore(identity, 32)}-`;
 }
 
 export function isLegacyPluginSourceCaptureName(name: string): boolean {
   return (
     name.startsWith(PLUGIN_SOURCE_CAPTURE_PREFIX) || name.startsWith("openclaw-model-catalog-")
+  );
+}
+
+/**
+ * Top-level `<stateDir>/tmp` names whose lifetime belongs to plugin capture custody.
+ * Fallback and legacy captures land there too when the Gateway's temp dir is the state temp dir.
+ */
+export function isPluginSourceCaptureStateTempName(name: string): boolean {
+  return (
+    name === PLUGIN_SOURCE_CAPTURES_DIRECTORY_NAME ||
+    name.startsWith(PLUGIN_SOURCE_CAPTURE_FALLBACK_PREFIX) ||
+    isLegacyPluginSourceCaptureName(name)
   );
 }
 

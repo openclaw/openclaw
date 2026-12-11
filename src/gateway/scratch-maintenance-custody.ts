@@ -19,15 +19,18 @@ import {
   captureWorktreeRunEndContext,
 } from "../agents/worktrees/run-end-lifecycle.js";
 import { readResolvedSessionStoreTargetsInWorker } from "../config/sessions/session-accessor.entry-read-runtime.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
+import { isGatewayStateTempName } from "../infra/gateway-state-temp-names.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
+import { isPluginSourceCaptureStateTempName } from "../plugins/plugin-source-capture-path.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
@@ -99,6 +102,10 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
     }
   }
   return { keys, sourcePaths, needsBinding, unboundSince, unboundPaths, startedAtByKey };
+}
+
+function isGatewayOwnedStateTempName(name: string): boolean {
+  return isGatewayStateTempName(name) || isPluginSourceCaptureStateTempName(name);
 }
 
 /** Read only current run bindings; scratch never consults transcripts or artifact references. */
@@ -379,12 +386,21 @@ export async function prepareScratchMaintenanceTargets(
         (unboundSince < Infinity && createdAtByRoot.get(root)! >= unboundSince)
       );
     };
-    const targets: ScratchCleanupTarget[] = Array.from(roots, ([root, ids]) => ({
-      root,
-      kind: "checkout",
-      prepare,
-      isLive: () => isLive(root, ids),
-    }));
+    // A workspace at the state dir's parent (e.g. $HOME) shares `.openclaw/tmp` with the
+    // Gateway; its runtime directories and plugin captures there keep their own owners.
+    const realPath = (value: string) => fs.realpath(value).catch(() => path.resolve(value));
+    const stateTemp = await realPath(path.join(resolveStateDir(process.env), "tmp"));
+    const targets: ScratchCleanupTarget[] = [];
+    for (const [root, ids] of roots) {
+      const sharesStateTemp = (await realPath(path.join(root, ".openclaw", "tmp"))) === stateTemp;
+      targets.push({
+        root,
+        kind: "checkout",
+        prepare,
+        isLive: () => isLive(root, ids),
+        ...(sharesStateTemp ? { retain: isGatewayOwnedStateTempName } : {}),
+      });
+    }
     // Coverage has no checkout/run binding; unrelated activity is not a retention veto.
     targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
     return { targets, release };

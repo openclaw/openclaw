@@ -26,6 +26,8 @@ export type ScratchCleanupTarget = {
   kind: "checkout" | "coverage";
   isLive: () => boolean;
   prepare?: () => Promise<void>;
+  /** Top-level `.openclaw/tmp` names another owner reclaims; this sweep leaves them alone. */
+  retain?: (name: string) => boolean;
 };
 
 export type ScratchCleanupResult = {
@@ -274,6 +276,10 @@ export async function cleanScratch(params: {
             target.kind === "coverage" &&
             (!next.value.isDirectory || !/^node-coverage-.+/u.test(next.value.name))
           ) {
+            result.scanned++;
+            continue;
+          }
+          if (target.retain?.(next.value.name)) {
             result.scanned++;
             continue;
           }
