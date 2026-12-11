@@ -484,7 +484,10 @@ describe("secrets apply", () => {
       await apply(plan);
       expect(await readText(fixture.envPath)).toBe(source);
       await expect(
-        resolveSecretRefValue(ref, { config, env: parseDotEnv(await readText(fixture.envPath)) }),
+        resolveSecretRefValue(ref, {
+          config: await readJsonFile(fixture.configPath),
+          env: parseDotEnv(await readText(fixture.envPath)),
+        }),
       ).resolves.toBe(credential);
       if (surface === "agent") {
         expect((await readAuthStore({ ...fixture, agentDir: otherDir })).profiles).toEqual({
