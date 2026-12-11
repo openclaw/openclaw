@@ -4,6 +4,7 @@
  */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { exactToolGrant, isExactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import { CORE_TOOL_GROUPS } from "./tool-catalog.js";
 
 export { resolveCoreToolProfilePolicy as resolveToolProfilePolicy } from "./tool-catalog.js";
@@ -23,21 +24,7 @@ type ToolAllowlistWithIntersection = readonly string[] & {
   [TOOL_ALLOWLIST_INTERSECTION]?: readonly string[][];
 };
 
-const EXACT_TOOL_ALLOWLIST_ENTRY = "@exact";
-
 const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
-
-export function exactToolAllowlist(names: readonly string[]): string[] {
-  return [...names, EXACT_TOOL_ALLOWLIST_ENTRY];
-}
-
-export function isExactToolAllowlist(toolsAllow: readonly string[] | undefined): boolean {
-  return toolsAllow?.includes(EXACT_TOOL_ALLOWLIST_ENTRY) === true;
-}
-
-export function exactToolAllowlistNames(toolsAllow: readonly string[]): string[] {
-  return toolsAllow.filter((name) => name !== EXACT_TOOL_ALLOWLIST_ENTRY);
-}
 
 /**
  * Preserves independent allowlists until a concrete tool surface can evaluate
@@ -57,9 +44,35 @@ export function attachToolAllowlistIntersection(
 
 /** Reads independent restrictions attached by a modifying-hook merger. */
 export function readToolAllowlistIntersection(
-  toolsAllow: readonly string[],
+  toolsAllow: ToolGrant<readonly string[]>,
 ): readonly string[][] | undefined {
+  if (isExactToolGrant(toolsAllow)) {
+    return undefined;
+  }
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
+}
+
+export function copyToolGrant(grant: ToolGrant<readonly string[]>): ToolGrant;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined {
+  if (!grant) {
+    return undefined;
+  }
+  if (isExactToolGrant(grant)) {
+    return exactToolGrant([...grant.allow]);
+  }
+  const copy = [...grant];
+  const restrictions = readToolAllowlistIntersection(grant);
+  return restrictions
+    ? attachToolAllowlistIntersection(
+        copy,
+        restrictions.map((names) => names.slice()),
+      )
+    : copy;
 }
 
 /**
@@ -70,8 +83,7 @@ export function formatToolExecutionGatedMessage(
   toolName: string,
   allowNames: readonly string[],
 ): string {
-  const names = exactToolAllowlistNames(allowNames);
-  const allowed = names.length > 0 ? names.join(", ") : "the tools named in your task";
+  const allowed = allowNames.length > 0 ? allowNames.join(", ") : "the tools named in your task";
   return `${toolName} is not available in this background run. Use ${allowed} instead; do not retry ${toolName}.`;
 }
 

@@ -11,6 +11,7 @@ import type {
   ProviderModelRouteRuntimePolicy,
   ProviderRouteOverridePresence,
 } from "../../plugin-sdk/provider-model-types.js";
+import type { ToolGrantOptions } from "../../shared/tool-grant.js";
 import type { McpToolCatalog } from "../agent-bundle-mcp-catalog.types.js";
 import type { PreparedAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
@@ -115,6 +116,7 @@ type AgentHarnessLegacyAttemptResult = Omit<AgentHarnessCanonicalAttemptResult, 
 type AgentHarnessAttemptParamsBase = Omit<
   InternalEmbeddedRunAttemptParams,
   | "thinkingExplicit"
+  | "toolsAllow"
   | "admittedRunContext"
   | "disableToolSearch"
   | "sessionReadScopeKey"
@@ -126,15 +128,16 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "inputAttachmentMedia"
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
-> & {
-  /** Awaited in the original attempt scope; core alone decides whether to capture. */
-  onSettledTurn?: (
-    attempt: AgentHarnessCanonicalAttemptResult,
-    captureContext: () => Promise<
-      AgentHarnessCanonicalAttemptResult["settledTurnFinalizationContext"]
-    >,
-  ) => Promise<void>;
-};
+> &
+  ToolGrantOptions & {
+    /** Awaited in the original attempt scope; core alone decides whether to capture. */
+    onSettledTurn?: (
+      attempt: AgentHarnessCanonicalAttemptResult,
+      captureContext: () => Promise<
+        AgentHarnessCanonicalAttemptResult["settledTurnFinalizationContext"]
+      >,
+    ) => Promise<void>;
+  };
 /**
  * @deprecated Use AgentHarnessAttemptParamsV2. The optional capability keeps
  * existing harness source compatible through 2026-10-12.

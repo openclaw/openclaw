@@ -1,8 +1,5 @@
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
-import {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-} from "../../agents/tool-policy.js";
+import { copyToolGrant } from "../../agents/tool-policy-shared.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
 
@@ -11,13 +8,7 @@ export function captureReplyToolAuthorityInput(
   run: ReplyToolAuthorityInput,
 ): ReplyToolAuthorityInput {
   const handoff = run.run.trustedInternalHandoff;
-  const toolsAllow = run.toolsAllow ? [...run.toolsAllow] : undefined;
-  const intersection = run.toolsAllow
-    ? readToolAllowlistIntersection(run.toolsAllow)?.map((restriction) => restriction.slice())
-    : undefined;
-  if (toolsAllow && intersection) {
-    attachToolAllowlistIntersection(toolsAllow, intersection);
-  }
+  const toolsAllow = copyToolGrant(run.toolsAllow);
   return {
     originatingChannel: run.originatingChannel,
     operatorAuthority: run.operatorAuthority,

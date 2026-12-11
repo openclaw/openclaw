@@ -1,3 +1,4 @@
+import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { hashCliSessionText } from "../cli-session.js";
 import {
@@ -8,12 +9,8 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import {
-  exactToolAllowlistNames,
-  expandToolGroups,
-  isExactToolAllowlist,
-  normalizeToolPolicyName,
-} from "../tool-policy.js";
+import { copyToolGrant } from "../tool-policy-shared.js";
+import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -40,24 +37,26 @@ export async function resolveCliRuntimeToolPolicy(input: {
   skipsTurnPreparation: boolean;
 }): Promise<{
   params: RunCliAgentParams;
-  runtimeToolsAllowPolicy: string[] | undefined;
+  runtimeToolsAllowPolicy: ToolGrant | undefined;
   managedNativeTools: readonly string[];
 }> {
   let { params } = input;
-  let runtimeToolsAllowPolicy: string[] | undefined;
+  let runtimeToolsAllowPolicy: ToolGrant | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {
     if (params.cliToolAvailability !== undefined) {
       throw new Error(`CLI backend ${input.backendId} received conflicting runtime tool policies`);
     }
-    if (params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")) {
+    if (
+      !isExactToolGrant(params.toolsAllow) &&
+      params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
+    ) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = [...params.toolsAllow];
-      const exact = isExactToolAllowlist(params.toolsAllow);
-      const fallbackOpenClawTools = exact
-        ? exactToolAllowlistNames(params.toolsAllow)
-        : expandToolGroups(params.toolsAllow);
+      runtimeToolsAllowPolicy = copyToolGrant(params.toolsAllow);
+      const cap = params.toolsAllow;
+      const exact = isExactToolGrant(cap);
+      const fallbackOpenClawTools = exact ? [...cap.allow] : expandToolGroups(cap);
       if (
         !exact &&
         fallbackOpenClawTools.includes("write") &&
@@ -223,7 +222,7 @@ export function resolveCliBootstrapFileAccess(input: {
 /** Apply a `before_prompt_build` tool cap to native tools (by name or conferred capability) and mediated tools. */
 export function capCliToolAvailability(
   params: RunCliAgentParams,
-  toolsAllow: string[] | undefined,
+  toolsAllow: ToolGrant | undefined,
   projectNativeToolAuthority?: ResolvedCliBackend["projectNativeToolAuthority"],
 ): RunCliAgentParams {
   const availability = params.cliToolAvailability;

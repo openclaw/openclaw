@@ -1,10 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it } from "vitest";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
@@ -16,12 +12,11 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
-import { createPluginRuntime } from "./runtime/index.js";
+import { listPluginRecipes } from "./plugin-recipes.js";
 
 afterEach(() => {
   resetPluginLoaderTestStateForTest();
   clearCurrentPluginMetadataSnapshot();
-  clearRuntimeConfigSnapshot();
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
@@ -60,9 +55,7 @@ it("lists active plugins' recipes from the host's published inventory only", () 
       entries: { "notes-off": { enabled: false } },
     },
   };
-  const list = () => createPluginRuntime().plugins.listRecipes("knowledge.scribe");
-  expect(list()).toEqual([]);
-  setRuntimeConfigSnapshot(config);
+  const list = () => listPluginRecipes({ config, kind: "knowledge.scribe" });
   expect(list()).toEqual([]);
   setGatewayPluginMetadataSnapshot(
     loadPluginMetadataSnapshot({ config, workspaceDir: root, env: process.env }),

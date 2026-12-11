@@ -9,7 +9,6 @@ import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
-  isExactToolAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -17,10 +16,7 @@ import {
 export {
   attachToolAllowlistIntersection,
   couldNormalizeToolNamePrefixToAllowedTool,
-  exactToolAllowlist,
-  exactToolAllowlistNames,
   expandToolGroups,
-  isExactToolAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -29,6 +25,7 @@ export {
 
 /** Tool allow/deny policy shape accepted by agent and sandbox config. */
 export type ToolPolicyLike = {
+  mode?: "exact";
   allow?: string[];
   deny?: string[];
   [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]?: true;
@@ -71,8 +68,8 @@ const SHIPPED_CORE_POLICY_RENAMES = new Map<string, string>([
 
 /** Expands shipped policy names into their current tool families. */
 export function expandShippedCoreToolPolicyNames(list: string[] | undefined): string[] | undefined {
-  if (!list || isExactToolAllowlist(list)) {
-    return list;
+  if (!list) {
+    return undefined;
   }
   const expandNames = (entries: string[]) =>
     uniqueStrings(
@@ -92,7 +89,10 @@ export function expandShippedCoreToolPolicyNames(list: string[] | undefined): st
 }
 
 /** Returns true when an allow policy is narrower than all/default plugin tools. */
-export function hasRestrictiveAllowPolicy(policy?: { allow?: string[] }): boolean {
+export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
+  if (policy?.mode === "exact") {
+    return true;
+  }
   if (!policy?.allow) {
     return false;
   }
@@ -113,6 +113,9 @@ export function hasRestrictiveAllowPolicy(policy?: { allow?: string[] }): boolea
 
 /** Returns whether a policy removes at least one tool from the default surface. */
 export function toolPolicyRestrictsTools(policy?: ToolPolicyLike): boolean {
+  if (policy?.mode === "exact") {
+    return true;
+  }
   if (!policy) {
     return false;
   }
@@ -221,8 +224,8 @@ export function expandPolicyWithPluginGroups(
   if (!policy) {
     return undefined;
   }
-  if (isExactToolAllowlist(policy.allow)) {
-    return { allow: policy.allow, deny: expandPluginGroups(policy.deny, groups, "deny") };
+  if (policy.mode === "exact") {
+    return { ...policy, deny: expandPluginGroups(policy.deny, groups, "deny") };
   }
   const allow = expandPluginGroups(policy.allow, groups, "allow");
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);

@@ -21,6 +21,7 @@ import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/s
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -400,13 +401,13 @@ describe("createPersistCronSessionEntry", () => {
       ),
       lifecycleRevision,
     } as MutableCronSession;
-    const toolsAllow = ["image_generate", "exec", "write", "@exact"];
+    const toolsAllow = ["image_generate", "exec", "write"];
     const continuation = createCronRunContinuationSession({
       cronSession,
       runSessionKey,
       createdActor: { type: "human", source: "profile", id: "profile-ada" },
       thinkingLevel: "high",
-      toolsAllow,
+      toolsAllow: exactToolGrant(toolsAllow),
       toolsAllowIsDefault: true,
       scheduledToolPolicy: {
         version: 1,
@@ -465,7 +466,7 @@ describe("createPersistCronSessionEntry", () => {
       cronRunContinuation: {
         lifecycleRevision,
         phase: "running",
-        toolsAllow: ["image_generate", "write", "@exact"],
+        toolsAllow: exactToolGrant(["image_generate", "write"]),
         toolsAllowIsDefault: true,
       },
     });
@@ -509,7 +510,7 @@ describe("createPersistCronSessionEntry", () => {
     expect(persisted?.cronRunContinuation).toMatchObject({
       phase: "ready",
       basePersisted: true,
-      toolsAllow: ["image_generate", "write", "@exact"],
+      toolsAllow: exactToolGrant(["image_generate", "write"]),
     });
     const target = resolveSqliteTargetFromSessionStorePath(storePath);
     using db = openNodeSqliteDatabase(target.path, { readOnly: true });

@@ -439,7 +439,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       cfg: params.config,
       manifestRegistry: bundleManifestRegistry,
       metadata: params.preparedModelRuntime?.metadataSnapshot,
-      toolsAllow: params.toolsAllow,
+      toolsAllow: params.exactToolGrant ?? params.toolsAllow,
       toolOverrides: codexMcpToolOverrides,
       autoApproveCodexAppServerApprovals: shouldAutoApproveCodexAppServerApprovals(
         connection.appServer,

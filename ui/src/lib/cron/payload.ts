@@ -14,6 +14,9 @@ export function buildCronPayload(
   // Clones carry public restrictions, not the source's capture markers or authority.
   // Updates must omit caps so the Gateway retains that job's existing authority.
   const toolsAllow = !isUpdate && source && "toolsAllow" in source ? source.toolsAllow : undefined;
+  if (source?.kind === "agentTurn" && source.toolsAllowExact && form.payloadKind !== "agentTurn") {
+    throw new Error(t("cron.errors.exactActionType"));
+  }
   const restrictions = toolsAllow ? { toolsAllow: [...toolsAllow] } : {};
   if (!isUpdate && form.payloadKind === "script" && source?.kind === "script") {
     return {

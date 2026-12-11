@@ -13,6 +13,7 @@ import {
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
@@ -444,10 +445,9 @@ export async function runAgentHarnessAttempt(
           const hostOpenClawAuthority =
             isHostScopedAgentToolActive("openclaw") &&
             isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-          nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-            harness,
-            params,
-          );
+          nativePermissionsConsented =
+            (await assertAgentHarnessExecutionEnvironment(harness, params)) &&
+            pluginAttempt.params.exactToolGrant === undefined;
           let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
@@ -633,7 +633,7 @@ function withoutPluginHarnessPrivateState(
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams
   } = params;
-  return pluginParams;
+  return { ...pluginParams, ...projectToolGrant(pluginParams.toolsAllow) };
 }
 
 function prepareHarnessFinalizationParams(
@@ -648,7 +648,7 @@ function prepareHarnessFinalizationParams(
     ...withoutCapabilities
   } = params;
   const { onSettledTurn: _onSettledTurn, ...finalizationParams } = builtIn
-    ? withoutCapabilities
+    ? { ...withoutCapabilities, ...projectToolGrant(withoutCapabilities.toolsAllow) }
     : withoutPluginHarnessPrivateState(withoutCapabilities);
   if (builtIn) {
     return finalizationParams;
@@ -679,7 +679,7 @@ async function withoutInternalHarnessAuthority(
     return {
       // The caller hands us its fresh rest object; extend it without copying again.
       // Only plugin handoffs need the private-state projection below.
-      params: Object.assign(params, {
+      params: Object.assign(params, projectToolGrant(params.toolsAllow), {
         operationalRunInstance: params.admittedRunContext.operationalRunInstance,
       }) as import("./types.js").AgentHarnessAttemptParamsV2,
       closeHostCapabilities: () => {},

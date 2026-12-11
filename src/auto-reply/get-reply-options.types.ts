@@ -18,6 +18,7 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
+import type { ToolGrantOptions } from "../shared/tool-grant.js";
 import type { ReplyPayload } from "./reply-payload.js";
 import type { HistoryEntry } from "./reply/history.types.js";
 import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-authority.js";
@@ -203,7 +204,7 @@ export type ReasoningStreamPayload = Pick<
 type ProgressCallbackResult = boolean | void;
 
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */
-export type GetReplyOptions = {
+export type GetReplyOptions = ToolGrantOptions & {
   /** Process-local quiet history, distinct from this request. Only matched, rendered rows
    * can move to a surviving request in the same group, queue, authority scope and channel buffer. */
   pendingGroupHistory?: {
@@ -307,8 +308,6 @@ export type GetReplyOptions = {
   bootstrapContextMode?: "full" | "lightweight";
   /** If true, run the model without OpenClaw tools for this turn. */
   disableTools?: boolean;
-  /** Runtime tool allow-list for this turn. Empty means no tools. */
-  toolsAllow?: string[];
   /** Trusted installer conversation only; instruction loading still uses the workspace. */
   deferWorkspaceBootstrap?: true;
   /**

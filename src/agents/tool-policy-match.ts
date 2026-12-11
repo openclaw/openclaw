@@ -1,3 +1,9 @@
+import {
+  exactToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+  type ToolGrant,
+} from "../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
@@ -7,7 +13,7 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
  */
 import {
   expandToolGroups,
-  isExactToolAllowlist,
+  attachToolAllowlistIntersection,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "./tool-policy-shared.js";
@@ -36,14 +42,14 @@ function matchExactToolNames(names: readonly string[]): (name: string) => boolea
 
 /** Snapshot one synchronous filtering operation; execution checks must prepare current policy. */
 export function createToolPolicyMatcher(
-  policy?: SandboxToolPolicy,
+  policy?: SandboxToolPolicy & { mode?: "exact" },
   writeAllowsApplyPatch = true,
 ): (name: string) => boolean {
   if (!policy) {
     return () => true;
   }
-  if (policy.allow && isExactToolAllowlist(policy.allow)) {
-    const allowed = matchExactToolNames(policy.allow);
+  if (policy.mode === "exact") {
+    const allowed = matchExactToolNames(policy.allow ?? []);
     const notDenied = createToolPolicyMatcher({ deny: policy.deny });
     return (name) => allowed(name) && notDenied(name);
   }
@@ -112,11 +118,11 @@ export function isToolAllowedByPolicyName(name: string, policy?: SandboxToolPoli
 
 /** Runtime caps deny empty lists and preserve every independently merged restriction. */
 export function createRuntimeToolMatcher(
-  toolsAllow?: readonly string[],
+  toolsAllow?: ToolGrant<readonly string[]>,
   writeAllowsApplyPatch = true,
 ) {
-  if (toolsAllow && isExactToolAllowlist(toolsAllow)) {
-    return matchExactToolNames(toolsAllow);
+  if (isExactToolGrant(toolsAllow)) {
+    return matchExactToolNames(toolsAllow.allow);
   }
   const matchers = (
     toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [[...toolsAllow]])
@@ -126,7 +132,40 @@ export function createRuntimeToolMatcher(
   return (name: string) => matchers.every((matches) => matches(name));
 }
 
-export function isRuntimeToolAllowed(name: string, toolsAllow?: readonly string[]): boolean {
+export function intersectRuntimeToolGrants(
+  ...grants: (ToolGrant<readonly string[]> | undefined)[]
+): ToolGrant | undefined {
+  const present = grants.filter((grant) => grant !== undefined);
+  if (present.length === 0) {
+    return undefined;
+  }
+  const exact = present.find(isExactToolGrant);
+  if (exact) {
+    const matchers = present
+      .filter((grant) => grant !== exact)
+      .map((grant) => createRuntimeToolMatcher(grant));
+    return exactToolGrant(exact.allow.filter((name) => matchers.every((matches) => matches(name))));
+  }
+  const restrictions = present.flatMap((grant) =>
+    (readToolAllowlistIntersection(grant) ?? [toolGrantNames(grant)]).map((list) => list.slice()),
+  );
+  const matchers = restrictions.map((list) => createRuntimeToolMatcher(list));
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((name) =>
+          normalizeToolPolicyName(name).startsWith("group:") ? expandToolGroups([name]) : [name],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
+  return attachToolAllowlistIntersection(candidates, restrictions);
+}
+
+export function isRuntimeToolAllowed(
+  name: string,
+  toolsAllow?: ToolGrant<readonly string[]>,
+): boolean {
   return createRuntimeToolMatcher(toolsAllow)(name);
 }
 

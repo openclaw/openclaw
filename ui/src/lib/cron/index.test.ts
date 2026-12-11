@@ -465,6 +465,18 @@ it("copies the saved script and its limits without inheriting its authority", as
   expect(create).not.toHaveProperty("owner");
 });
 
+it("refuses to copy an exact condition into a system event", async () => {
+  const { state, request } = cloneJob(
+    makeJob({
+      payload: agentPayload({ toolsAllow: ["sessions_list"], toolsAllowExact: true }),
+      trigger: { script: "return true" },
+    }),
+  );
+  Object.assign(state.cronForm, { sessionTarget: "main", payloadKind: "systemEvent" });
+  expect(await addCronJob(state)).toEqual({ saved: false });
+  expect(request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
+});
+
 it("keeps exact mode on a copied agent turn", async () => {
   const payload = agentPayload({ toolsAllow: ["write"], toolsAllowExact: true });
   const { submit } = cloneJob(makeJob({ payload }));

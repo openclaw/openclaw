@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../get-reply-options.types.js";
@@ -96,7 +97,7 @@ export type AcpDispatchAttemptParams = Omit<
 > & {
   preparedTtsPreferences?: PreparedTtsPreferences;
   ctx: FinalizedRuntimeMsgContext;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   images?: Array<{ data: string; mimeType: string }>;
   extractedFileImages?: ExtractedFileImage[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;

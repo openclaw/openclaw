@@ -381,33 +381,31 @@ still open the plugin page without selecting an example.
 ## Recipes
 
 `recipes` lets a plugin offer small static recipes that other plugins and
-clients can discover. Each consumer owns one `kind` and reads only the recipes
-of that kind; [Knowledge scribes](/plugins/knowledge/scribes#scribes-from-other-plugins)
-use `knowledge.scribe`.
+clients can discover. Each consumer defines the recipe kinds and versions it understands.
 
 ```json
 {
-  "id": "gbrain-scribe",
-  "name": "GBrain",
+  "id": "garden-notes",
+  "name": "Garden notes",
   "configSchema": { "type": "object", "additionalProperties": false },
   "recipes": [
     {
-      "kind": "knowledge.scribe",
+      "kind": "garden.report",
       "version": 1,
-      "id": "gbrain",
-      "spec": { "title": "Learn from GBrain", "skill": "knowledge-gbrain-ingest" }
+      "id": "weekly",
+      "spec": { "title": "Weekly harvest" }
     }
   ]
 }
 ```
 
 - `kind` is a dotted lowercase name owned by the consumer, such as
-  `knowledge.scribe`. `version` is a positive integer; a consumer reads the
+  `garden.report`. `version` is a positive integer. A consumer reads the
   versions it knows and ignores the rest.
 - `id` is lowercase letters, digits and dashes, at most 64 characters, unique
   per kind within the plugin.
 - `spec` is a JSON object of at most 16,384 characters. OpenClaw never reads
-  it; the consumer validates it.
+  its fields. The consumer validates them.
 - A plugin declares at most 16 recipes. An invalid declaration is ignored as a
   whole, with a manifest warning, and the plugin still loads.
 
@@ -415,13 +413,12 @@ Discovery reads the published plugin metadata with the same activation rules
 as plugin skills: a plugin that is disabled, denied, or not selected for its
 memory slot offers nothing. A recipe of an enabled plugin is listed even when
 its runtime failed to load. Clients with `operator.read` call
-[`plugins.recipes`](/gateway/protocol/operator-methods) with a `kind`, and
-native plugins call `api.runtime.plugins.listRecipes(kind)`; both return the
-same frozen list of `{ pluginId, pluginName, kind, version, id, spec }`.
+[`plugins.recipes`](/gateway/protocol/operator-methods) with a `kind` to receive
+the matching `{ pluginId, pluginName, kind, version, id, spec }` records.
 
 A recipe is data. Discovering one never runs the offering plugin's code and
-grants no access to its config, state, or tools; a consumer that acts on a
-recipe does so through its own permissions.
+grants no access to its config, state, or tools. Consumers use their own
+permissions to act on a recipe.
 
 ## Catalog categories
 

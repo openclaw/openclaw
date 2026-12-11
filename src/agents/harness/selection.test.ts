@@ -1831,6 +1831,7 @@ describe("runAgentHarnessAttempt", () => {
       pluginHarnessToolPolicyRestricted: boolean | undefined;
       pluginHarnessToolPolicyScope: EmbeddedRunAttemptParams["pluginHarnessToolPolicyScope"];
       toolsAllow: string[] | undefined;
+      exactToolGrant?: { mode: "exact"; allow: string[] };
     }> = [];
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attempt) => {
       received.push({
@@ -1838,6 +1839,7 @@ describe("runAgentHarnessAttempt", () => {
         pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted,
         pluginHarnessToolPolicyScope: attempt.pluginHarnessToolPolicyScope,
         toolsAllow: attempt.toolsAllow,
+        exactToolGrant: attempt.exactToolGrant,
       });
       return createAttemptResult("codex");
     });
@@ -1848,7 +1850,11 @@ describe("runAgentHarnessAttempt", () => {
       runAttempt,
     });
 
-    for (const toolsAllow of [undefined, ["Read", "Bash"]]) {
+    for (const toolsAllow of [
+      undefined,
+      ["Read", "Bash"],
+      { mode: "exact" as const, allow: ["read"] },
+    ]) {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),
         conversationToolPolicy: { deny: ["exec"] },
@@ -1868,6 +1874,13 @@ describe("runAgentHarnessAttempt", () => {
         pluginHarnessToolPolicyRestricted: true,
         pluginHarnessToolPolicyScope: "turn",
         toolsAllow: ["Read", "Bash"],
+      },
+      {
+        conversationToolPolicy: { deny: ["exec"] },
+        pluginHarnessToolPolicyRestricted: true,
+        pluginHarnessToolPolicyScope: "turn",
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
       },
     ]);
   });

@@ -1,5 +1,4 @@
 // Cron payload merge rules applied when cron.update patches an existing job.
-import { isDeepStrictEqual } from "node:util";
 import type { CronPayload, CronPayloadPatch } from "../types.js";
 
 type CronPayloadToolAllow = Pick<CronPayload, "toolsAllow" | "toolsAllowIsDefault">;
@@ -47,28 +46,23 @@ export function applyCronToolsAllowExact(
   const wasExact = previous.kind === "agentTurn" && previous.toolsAllowExact === true;
   const { toolsAllow, toolsAllowExact } = requested;
   if (next.kind !== "agentTurn") {
-    if (wasExact && toolsAllow === undefined) {
+    if (wasExact) {
       throw new TypeError(
-        `payload.kind="${next.kind}" requires toolsAllow when replacing an exact tool list`,
+        "Change the saved agentTurn to toolsAllowExact: false with a replacement toolsAllow list before changing its payload kind.",
       );
     }
     return;
   }
-  const keepExact =
-    wasExact &&
-    (toolsAllow === undefined ||
-      (Array.isArray(toolsAllow) &&
-        isDeepStrictEqual(new Set(toolsAllow), new Set(previous.toolsAllow))));
   if (
     !Array.isArray(toolsAllow) &&
-    toolsAllowExact !== undefined &&
-    toolsAllowExact !== keepExact
+    ((toolsAllowExact !== undefined && toolsAllowExact !== wasExact) ||
+      (wasExact && toolsAllow === null))
   ) {
     throw new TypeError(
       "Changing toolsAllowExact requires toolsAllow. Include the complete tool list.",
     );
   }
-  if (toolsAllowExact ?? keepExact) {
+  if (toolsAllowExact ?? wasExact) {
     next.toolsAllowExact = true;
   } else {
     delete next.toolsAllowExact;

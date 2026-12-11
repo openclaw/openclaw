@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { parseScribeRecipe } from "./scribe-contributions.js";
 import {
   checkRunMessage,
@@ -256,6 +256,24 @@ const savedJob = (
     ...(toolsAllowExact && { toolsAllowExact }),
   },
   state: {},
+});
+
+it("repairs a supplied scribe with the saved names and their saved match mode", async () => {
+  const saved = parse("Notes A", scribe())!;
+  const job = savedJob(saved, ["read"], false);
+  const world = fixture({
+    jobs: [{ ...job, scheduledToolPolicy: { mode: "account" } }],
+    supplied: recipes("Notes A", scribe()),
+  });
+  world.ui.s.scribe = "notes-a:daily";
+  buttonNamed(await world.render(), "Repair…").click();
+  buttonNamed(world.page.querySelector("dialog")!, "Repair").click();
+  await vi.waitFor(() =>
+    expect(writes(world.calls).some(([method]) => method === "cron.add")).toBe(true),
+  );
+  const created = writes(world.calls).find(([method]) => method === "cron.add")![1]!;
+  expect(created.payload).toMatchObject({ toolsAllow: ["read"] });
+  expect(created.payload).not.toHaveProperty("toolsAllowExact", true);
 });
 
 it("keeps a saved grant current when the recipe lists the same tools in another order", async () => {

@@ -5,7 +5,7 @@ import {
   normalizeSessionColorValue,
   normalizeSessionIconValue,
 } from "../../../packages/gateway-protocol/src/session-agent-status.js";
-import { exactToolAllowlist } from "../../agents/tool-policy-shared.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
 import { hasLegacySessionEntryState } from "./session-entry-state-format.js";
 import { assertSupportedSessionStoreEntry } from "./supported-session-store.js";
@@ -71,7 +71,7 @@ export function projectCanonicalSessionEntryShape(
     canonicalValue.cronRunContinuation = {
       ...marker.exact,
       lifecycleRevision: marker.lifecycleRevision,
-      toolsAllow: exactToolAllowlist(toolsAllow),
+      toolsAllow: exactToolGrant(toolsAllow),
     };
   }
   // Keep only the cycle for startup's upgrade bridge; never restore execution snapshots.

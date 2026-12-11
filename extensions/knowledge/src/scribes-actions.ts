@@ -121,6 +121,10 @@ async function declareScribe(
     enabled,
     schedule: declaration.schedule,
   };
+  const approvedGrant = declaration.toolsAllow && {
+    toolsAllow: declaration.toolsAllow,
+    toolsAllowExact: true,
+  };
   const result = keep
     ? await host.request("cron.update", {
         id: keep.id,
@@ -129,10 +133,7 @@ async function declareScribe(
           payload: {
             kind: "agentTurn",
             message: declaration.runMessage,
-            ...(declaration.toolsAllow && {
-              toolsAllow: declaration.toolsAllow,
-              toolsAllowExact: true,
-            }),
+            ...approvedGrant,
           },
         },
         ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
@@ -145,14 +146,12 @@ async function declareScribe(
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
         payload: {
-          ...(scribe.supplied
-            ? { toolsAllow: [...scribe.supplied.tools], toolsAllowExact: true }
-            : { toolsAllow: ["*"] }),
           ...declaration.saved?.payload,
-          ...(declaration.toolsAllow && {
-            toolsAllow: declaration.toolsAllow,
-            toolsAllowExact: true,
-          }),
+          ...(approvedGrant ??
+            declaration.saved?.grant ??
+            (scribe.supplied
+              ? { toolsAllow: scribe.supplied.tools, toolsAllowExact: true }
+              : { toolsAllow: ["*"] })),
           kind: "agentTurn",
           message: declaration.runMessage,
         },
@@ -251,19 +250,20 @@ export async function repairScribe(
   });
 }
 
-// Payload fields the page sets itself, or the scheduler derives; the rest are run options.
-// An explicit tool list (not a generated default) is a saved option too: it caps the runs.
-const DECLARED_PAYLOAD = new Set(["kind", "message", "toolsAllowIsDefault"]);
-
-/** Options saved on the automation that a replacement would drop unless passed again. */
 function savedOptions(job: ScribeJob) {
-  const payload: Record<string, unknown> = {};
-  for (const [field, value] of Object.entries(job.payload ?? {})) {
-    const generatedTools = field === "toolsAllow" && job.payload?.toolsAllowIsDefault === true;
-    if (!DECLARED_PAYLOAD.has(field) && !generatedTools && value !== undefined) {
-      payload[field] = value;
-    }
-  }
+  const savedPayload: Record<string, unknown> = job.payload ?? {};
+  const {
+    kind: _kind,
+    message: _message,
+    toolsAllow,
+    toolsAllowExact,
+    toolsAllowIsDefault,
+    ...payload
+  } = savedPayload;
+  const grant =
+    toolsAllow !== undefined && toolsAllowIsDefault !== true
+      ? { toolsAllow, ...(toolsAllowExact === true && { toolsAllowExact }) }
+      : undefined;
   const saved: Record<string, unknown> = {};
   for (const field of [
     "activeHours",
@@ -277,7 +277,7 @@ function savedOptions(job: ScribeJob) {
       saved[field] = job[field];
     }
   }
-  return { payload, job: saved };
+  return { grant, payload, job: saved };
 }
 
 // What a refused run means for the operator, by the scheduler's reason.

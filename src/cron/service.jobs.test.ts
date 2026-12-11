@@ -212,6 +212,16 @@ it.each<[AgentPatch, string[], true | undefined]>([
 
 const options = { configuredChannels: ["reef", "discord"] };
 
+it("requires an explicit tool list when creating an exact job", () => {
+  expect(() =>
+    createTestJob(agentInput({ payload: agentPayload({ toolsAllowExact: true }) })),
+  ).toThrow(/toolsAllow/);
+  expect(
+    createTestJob(agentInput({ payload: agentPayload({ toolsAllowExact: true, toolsAllow: [] }) }))
+      .payload.toolsAllow,
+  ).toEqual([]);
+});
+
 it("preserves explicit empty caps and leaves transport-only jobs capless", () => {
   const noTools = agentInput({
     sessionTarget: "session:project-alpha",
@@ -245,12 +255,12 @@ it.each([
   );
 });
 
-it("requires a new tool list to declare an exact job as a system event", () => {
+it("requires ordinary matching before declaring an exact job as a system event", () => {
   const current = fixtureJob({
     payload: agentPayload({ toolsAllow: ["write"], toolsAllowExact: true }),
   });
   expect(() => applyDeclarativeJobSpec(current, input(), convergence)).toThrow(
-    'payload.kind="systemEvent" requires toolsAllow',
+    /before changing its payload kind/,
   );
 });
 

@@ -91,9 +91,6 @@ export type PluginRuntimeCore = {
   /** Optional host behavior guarantees; absent capabilities remain unsupported on older hosts. */
   readonly capabilities?: readonly string[];
   decisions: import("../../decisions/runtime-types.js").DecisionRuntimeV2;
-  plugins: {
-    listRecipes: (kind: string) => readonly import("../plugin-recipes.js").PluginRecipe[];
-  };
   config: {
     /** Current process runtime config snapshot. Prefer config passed into the active call path. */
     current: {

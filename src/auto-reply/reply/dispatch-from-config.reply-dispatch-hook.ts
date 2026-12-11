@@ -18,6 +18,7 @@ export function runReplyDispatchHook(
   const { hookRunner, params } = state;
   if (
     !state.allowInboundHandlers ||
+    params.replyOptions?.exactToolGrant !== undefined ||
     admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {

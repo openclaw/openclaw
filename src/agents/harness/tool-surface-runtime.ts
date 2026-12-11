@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
@@ -47,7 +48,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
-  runtimeToolAllowlist?: readonly string[];
+  runtimeToolAllowlist?: ToolGrant<readonly string[]>;
   /** Owner-prepared policy projection for async tool-surface construction. */
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
@@ -80,8 +81,10 @@ export function prepareAgentHarnessToolSurface(
     config: { tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch } },
   };
   const plan: PreparedPlan = {
-    codeModeControlsEnabled: presentation.codeMode.enabled,
-    toolSearchControlsEnabled: presentation.toolSearch.enabled,
+    codeModeControlsEnabled:
+      presentation.codeMode.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
+    toolSearchControlsEnabled:
+      presentation.toolSearch.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
     toolSearchRuntimeConfig: params.config,
@@ -136,7 +139,8 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     toolSearchControlsEnabled || codeModeControlsEnabled ? params.executeTool : undefined;
   let runtimePreserveToolNames: string[] | undefined;
   const preserveRuntimeTools = () =>
-    (runtimePreserveToolNames ??= resolvePreserveToolNames?.(runtimeToolAllowlist) ?? []);
+    (runtimePreserveToolNames ??=
+      resolvePreserveToolNames?.(toolGrantNames(runtimeToolAllowlist)) ?? []);
   const compactTools = (
     tools: AnyAgentTool[],
     options: {

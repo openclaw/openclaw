@@ -67,6 +67,8 @@ const enCron = {
       invalidIntervalAmount: "Invalid interval amount.",
       cronExprRequiredShort: "Cron expression required.",
       invalidStaggerAmount: "Invalid stagger amount.",
+      exactActionType:
+        "This automation can only use the tools approved for its task. Create a new automation to send a timeline message.",
       systemEventTextRequired: "System event text required.",
       agentMessageRequiredShort: "Agent message required.",
     },

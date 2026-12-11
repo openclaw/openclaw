@@ -5,6 +5,7 @@ import {
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
 import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { toolGrantNames } from "../../../shared/tool-grant.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -167,7 +168,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       { label: "sandbox tools.allow", allow: sandboxPolicy?.allow },
       { label: "subagent tools.allow", allow: subagentPolicy?.allow },
       { label: "inherited tools.allow", allow: inheritedToolPolicy?.allow },
-      { label: "runtime toolsAllow", allow: attempt.toolsAllow, enforceWhenToolsDisabled: true },
+      {
+        label: "runtime toolsAllow",
+        allow: toolGrantNames(attempt.toolsAllow),
+        enforceWhenToolsDisabled: true,
+      },
     ].flatMap(({ label, allow, enforceWhenToolsDisabled }) => {
       const entries = normalizeStringEntries(allow);
       return entries.length === 0 ? [] : [{ label, entries, enforceWhenToolsDisabled }];
@@ -289,7 +294,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const emptyExplicitToolAllowlistError = (() => {
       const toolsIntentionallyDisabled =
         attempt.disableTools === true ||
-        preparedToolBase.effectiveToolsAllow?.length === 0 ||
+        toolGrantNames(preparedToolBase.effectiveToolsAllow)?.length === 0 ||
         runtimeCapabilityProfile.policy.explicitToolDenylist.includes("*");
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)

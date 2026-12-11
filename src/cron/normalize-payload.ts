@@ -4,7 +4,6 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { exactToolAllowlistNames } from "../agents/tool-policy-shared.js";
 import { isRecord } from "../utils.js";
 import {
   TimeoutSecondsFieldSchema,
@@ -116,7 +115,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     if (field in next) {
       const value = normalizeTrimmedStringArray(next[field]);
       if (value !== undefined) {
-        next[field] = field === "toolsAllow" && value ? exactToolAllowlistNames(value) : value;
+        next[field] = value;
       } else {
         delete next[field];
       }

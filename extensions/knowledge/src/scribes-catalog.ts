@@ -856,8 +856,6 @@ export function checkRunMessage(
         !message.includes(current[part]!),
     ),
   );
-  // A differing message keeps its settings when its Settings block names their lines in order.
-  // Matched by its source settings alone, so a message from before run amounts keeps them.
   const block =
     message
       .split("\n\n")
