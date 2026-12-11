@@ -378,6 +378,7 @@ it
         },
       });
     }
+    let deviceToken: string | undefined;
     const connect = async () => {
       if (action !== "policy-unavailable") {
         return connectRestartClient(instance, {}, signal);
@@ -387,8 +388,20 @@ it
         origin,
         scopes,
         signal,
+        deviceToken,
       });
-      return { request: connection.call, stopAndWait: connection.close };
+      // Resume the credential that owns the saved work instead of signing in again.
+      try {
+        assert(connection.deviceToken, "Trusted-proxy person credential was not issued");
+        if (deviceToken) {
+          expect(connection.deviceToken).toBe(deviceToken);
+        }
+        deviceToken = connection.deviceToken;
+        return { request: connection.call, stopAndWait: connection.close };
+      } catch (error) {
+        await connection.close();
+        throw error;
+      }
     };
     let client: Pick<GatewayClient, "request" | "stopAndWait"> | undefined;
     let phase = "startup";

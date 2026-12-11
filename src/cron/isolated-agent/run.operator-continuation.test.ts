@@ -970,7 +970,7 @@ it.each([
       expect(readsByAction.inspect).toBeLessThanOrEqual(1);
       if (resultsByAction.has("inspect")) {
         expect(resultsByAction.get("inspect")).toMatchObject({
-          details: { state: "open", publishingSessionKey: SESSION, headCommit: "a".repeat(40) },
+          details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
         });
       }
     }
