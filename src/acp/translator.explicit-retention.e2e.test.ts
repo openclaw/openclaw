@@ -123,6 +123,32 @@ it(
 
       const explicitKey = "agent:main:acp-bridge:proof:root";
       first = await connectAcp(instance);
+
+      const adoptKey = "agent:main:acp-bridge:proof:adopt";
+      const adoptCwd = instance.stateDir;
+      const adoptCreate = await instance.cli([
+        "gateway",
+        "call",
+        "sessions.create",
+        "--json",
+        "--params",
+        JSON.stringify({ key: adoptKey, cwd: adoptCwd }),
+      ]);
+      expect(adoptCreate.code, adoptCreate.stderr).toBe(0);
+      const adoptSession = await first.agent.request(methods.agent.session.new, {
+        cwd: process.cwd(),
+        mcpServers: [],
+        _meta: { sessionKey: adoptKey },
+      });
+      await first.agent.request(methods.agent.session.prompt, {
+        sessionId: adoptSession.sessionId,
+        prompt: [{ type: "text", text: "Reply on the adopted conversation." }],
+      });
+      const adoptedRows = await gatewayRows(instance, adoptKey);
+      expect(adoptedRows).toHaveLength(1);
+      expect(adoptedRows[0]?.pinnedAt ?? null).toBeNull();
+      expect(adoptedRows[0]?.spawnedCwd ?? adoptedRows[0]?.spawnedWorkspaceDir).toBe(adoptCwd);
+
       const created = await first.agent.request(methods.agent.session.new, {
         cwd: process.cwd(),
         mcpServers: [],
