@@ -140,7 +140,6 @@ export async function openHarnessToolLoopback(params: {
   if (excluded.length) {
     context.excludedToolNames = excluded;
   }
-  // Uncontained turns keep the harness's own coding tools; children may inherit them, cron may not.
   if (hostOwnedTools === undefined && params.nativeTools) {
     context.nativeSpawnToolAllowlist = applyEmbeddedAttemptToolsAllow(
       params.nativeTools
