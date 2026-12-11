@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from "vitest";
+import WebSocket from "ws";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -187,6 +188,50 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
     releaseInitialModels.resolve();
     await withinTest(initialPublished.promise, signal);
     expect(publications).toMatchObject(snapshot({ agentId: "alpha" }, [model("first")]));
+    expect(publications[0]).not.toHaveProperty("revision");
+    expect(publications[0]).not.toHaveProperty("unchanged");
+    // The production Node client does not offer receipts. Add only the optional
+    // connect field at its actual WebSocket send boundary for these fixtures.
+    const send = WebSocket.prototype.send;
+    let knownRevision = "";
+    const receiptClient = async (agentId: string) => {
+      using _ = vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (
+        this: WebSocket,
+        ...args: Parameters<typeof send>
+      ) {
+        if (typeof args[0] === "string") {
+          const frame = JSON.parse(args[0]);
+          if (frame.type === "req" && frame.method === "connect") {
+            frame.params.knownModelCatalogRevision = knownRevision;
+            args[0] = JSON.stringify(frame);
+          }
+        }
+        return Reflect.apply(send, this, args);
+      });
+      return await connect({ modelCatalog: { agentId } });
+    };
+    {
+      await using prime = await receiptClient("alpha");
+      await withinTest(prime.published, signal);
+      const revision = prime.snapshots[0]?.revision;
+      expect(revision).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      knownRevision = revision!;
+    }
+    {
+      await using warm = await receiptClient("alpha");
+      await withinTest(warm.published, signal);
+      expect(warm.snapshots[0]).toMatchObject({ unchanged: true, revision: knownRevision });
+      expect(warm.snapshots[0]).not.toHaveProperty("catalog");
+    }
+    {
+      await using changed = await receiptClient("bravo");
+      await withinTest(changed.published, signal);
+      expect(changed.snapshots[0]).toMatchObject({
+        scope: { agentId: "bravo" },
+        catalog: { models: [expect.objectContaining(model("second"))] },
+      });
+      expect(changed.snapshots[0]).not.toHaveProperty("unchanged");
+    }
     for (const selection of [
       { hint: "bravo", agentId: "bravo", modelId: "second" },
       { hint: "missing", agentId: "alpha", modelId: "first" },
