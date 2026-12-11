@@ -1011,7 +1011,6 @@ export function createAgentEventHandler({
         run.liveTextEpoch = {};
       }
     }
-    // An unowned terminal bypasses this handler, so it cannot retire a sequence entry.
     if (!unownedStatus) {
       agentRunSeq.set(evt.runId, evt.seq);
     }
