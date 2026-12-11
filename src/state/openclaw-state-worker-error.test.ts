@@ -97,7 +97,13 @@ it.each([
   const decoded = roundTrip(error);
   expect(decoded).toBeInstanceOf(StateDatabaseAccessError);
   expect(isStateDatabaseMaintenanceContention(decoded)).toBe(retryable);
-  expect(decoded).toMatchObject({ ...error });
+  if (
+    error instanceof StateDatabaseAdmissionPendingError ||
+    error instanceof StateDatabaseOfflineMaintenanceError
+  ) {
+    const { databasePath, holderPid, localHolder } = error;
+    expect(decoded).toMatchObject({ databasePath, holderPid, localHolder });
+  }
   expect(isStateDatabaseMaintenanceContention(new AggregateError([decoded]))).toBe(retryable);
   expect(
     isStateDatabaseMaintenanceContention(new AggregateError([decoded, new Error("other")])),

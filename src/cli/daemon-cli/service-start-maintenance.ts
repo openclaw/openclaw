@@ -34,7 +34,7 @@ function isStartupMaintenance(
     (action === "start" &&
       error instanceof StateDatabaseAdmissionPendingError &&
       error.localHolder &&
-      !!error.holderPid)
+      Boolean(error.holderPid))
   );
 }
 
