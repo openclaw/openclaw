@@ -611,6 +611,7 @@ export async function prepareModelsListResult({
     const readCatalog = await withCurrentReadAuthority(authority, () =>
       prepareLogicalVisibleModelCatalog({
         cfg,
+        projection: "runtimeEntry",
         isCurrent: () => isCurrent() && projector.isCurrent(),
         metadataSnapshot,
         catalog,

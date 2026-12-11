@@ -173,7 +173,20 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     For the embedded OpenClaw runtime, the Control UI uses provider model and
     route limits when offering Standard, Fast, and Ultrafast. This works for
     auth profiles, environment keys, and provider config (including SecretRefs).
-    Models limited to Standard or Fast keep those restrictions. Custom endpoints
+    With an OpenAI API key, OpenClaw also reads each model's tiers from the same
+    account model listing Codex uses for that key, and offers only those: for
+    example, GPT-6 Cyber advertises no Fast or Ultrafast tier, so the picker
+    shows Standard only. If the listing is unavailable, known model limits still
+    apply. The hosted OpenClaw catalog can update `compat.supportedServiceTiers`
+    for the direct Responses route without updating OpenClaw. If both the model
+    and the selected API account declare tiers, only tiers in both lists are
+    available. Standard remains available. If Fast is unavailable, a saved Fast
+    preference requests Standard (`service_tier: "default"`) without changing the saved choice. An unsupported
+    explicit `service_tier` stops locally. If
+    your saved Ultrafast speed is unavailable, the picker leaves the choices
+    unselected. Choose Standard or an available Fast speed to update the chat,
+    or keep your preference until Ultrafast returns. A model with no declaration
+    keeps the existing route behavior. Custom endpoints
     and ChatGPT account catalogs retain their own tier policy.
 
     If a response to an Ultrafast request echoes a different `service_tier`,
@@ -186,14 +199,15 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
 
     If the native OpenAI API explicitly rejects `service_tier` before output,
     tool activity, or active-response steering, OpenClaw automatically retries
-    that request at a slower tier: Ultrafast → Fast → Standard. The hint records
+    that request at a slower tier: Ultrafast → Fast → Standard. If the model or
+    account excludes Fast, the retry goes straight to Standard. The hint records
     that recovery without changing saved preferences. After two consecutive
     Ultrafast rejections in the same run and account/model route, later model
-    requests use Fast directly for ten minutes or twenty model requests,
-    whichever ends first. The next Ultrafast request probes the tier again: a
-    rejection renews the cooldown, while a successful Ultrafast request resets
-    the rejection count. A new run starts fresh. A successful response served at
-    a different tier does not itself trigger a cooldown.
+    requests use Fast directly when allowed for ten minutes or twenty model
+    requests, whichever ends first. The next Ultrafast request probes the tier
+    again: a rejection renews the cooldown, while a successful Ultrafast request
+    resets the rejection count. A new run starts fresh. A successful response
+    served at a different tier does not itself trigger a cooldown.
 
     The cooldown also applies to explicit Ultrafast request overrides; other
     tiers remain as configured. OpenClaw does not retry tier errors after

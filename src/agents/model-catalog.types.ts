@@ -6,7 +6,7 @@ import type {
 import type { ModelDataMediaInputConfig as ModelMediaInputConfig } from "../../packages/llm-core/src/model-data.js";
 import type { ModelApi } from "../config/model-config-vocabulary.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
-import type { ThinkingLevelMap } from "../llm/types.js";
+import type { OpenAIResponsesCompat, ThinkingLevelMap } from "../llm/types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
 
 export type ModelInputType = "text" | "image" | "audio" | "video" | "document";
@@ -46,7 +46,7 @@ export type ModelCatalogEntry = {
   thinkingLevelMap?: ThinkingLevelMap;
   input?: ModelInputType[];
   params?: Record<string, unknown>;
-  compat?: ModelCompatConfig;
+  compat?: ModelCompatConfig & Pick<OpenAIResponsesCompat, "supportedServiceTiers">;
   mediaInput?: ModelMediaInputConfig;
   status?: ModelCatalogStatus;
   statusReason?: string;

@@ -19,7 +19,8 @@ export function createOpenAIServiceTierObservationWrapper(
     model: Parameters<StreamFn>[0],
     observation: Pick<ModelServiceTierObservation, "requestedTier" | "responseTier">,
   ) => boolean,
-  attribution: { runId: string; sessionId: string; accountRoute: string },
+  attribution: { runId: string; sessionId: string; authScope: string; accountRoute: string },
+  allowedTiers?: readonly string[],
 ): StreamFn {
   const run = getAgentRunContext(attribution.runId);
   const recoveries = (run && runRecoveries.get(run)) ?? new Map<string, TierRecovery>();
@@ -38,7 +39,11 @@ export function createOpenAIServiceTierObservationWrapper(
     }
     let rejectedTier: string | undefined;
     const observedOptions = { ...options };
-    if (recovery.remaining > 0 && Date.now() < recovery.until) {
+    if (
+      recovery.remaining > 0 &&
+      Date.now() < recovery.until &&
+      (!allowedTiers || (allowedTiers.includes("ultrafast") && allowedTiers.includes("priority")))
+    ) {
       recovery.remaining--;
       observedOptions.onPayload = async (payload, payloadModel) => {
         const replacement = await options?.onPayload?.(payload, payloadModel);
