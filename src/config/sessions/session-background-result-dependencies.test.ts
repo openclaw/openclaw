@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
+import {
+  findUnavailableBackgroundResultPlacementResultIds,
+  fitBackgroundResultDependencies,
+} from "./session-background-result-dependencies.js";
 
 function pendingResultEvent(id: string) {
   return {
@@ -75,7 +78,35 @@ it("keeps fitting the remaining placements when one payload is unavailable", () 
   ];
   const fitted = fitBackgroundResultDependencies(selected, candidates, 0);
   expect(fitted.unavailablePlacementResultIds).toEqual(["gone-result"]);
-  // The valid payload is still pulled in despite the dangling sibling placement.
   expect(fitted.rows.map((row) => row.seq)).toEqual([1, 2, 3]);
   expect(fitted.serializedBytes).toBe(32);
+});
+
+it("finds no unavailable placement ids while every payload resolves", () => {
+  const entries = [
+    pendingResultEvent("result-1"),
+    placementEvent("placement", ["result-1"]),
+    { type: "message", id: "m1", message: { role: "user", content: "hi" } },
+  ];
+  expect(findUnavailableBackgroundResultPlacementResultIds(entries)).toEqual([]);
+});
+
+it("finds placement ids whose payload is absent or no longer pending", () => {
+  const placement = placementEvent("placement", ["result-1", "ghost"]);
+  const plain = { type: "message", id: "m1", message: { role: "user", content: "hi" } };
+  expect(findUnavailableBackgroundResultPlacementResultIds([placement, plain])).toEqual([
+    "result-1",
+    "ghost",
+  ]);
+  const delivered = {
+    type: "message",
+    id: "result-2",
+    message: { role: "assistant", content: "already delivered" },
+  };
+  expect(
+    findUnavailableBackgroundResultPlacementResultIds([
+      delivered,
+      placementEvent("placement-2", ["result-2"]),
+    ]),
+  ).toEqual(["result-2"]);
 });

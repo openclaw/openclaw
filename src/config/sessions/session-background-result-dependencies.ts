@@ -3,15 +3,12 @@ import {
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { getLogger } from "../../logging/logger.js";
 
 /**
  * Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost.
  * The reserved boundary stands for all earlier history: it outranks newer rows, but never a
  * required payload.
- *
- * A placement whose payload is no longer among the candidates degrades instead of aborting the
- * read: the dangling reference is reported through `unavailablePlacementResultIds` so the caller
- * can log it, and the rest of the context is assembled normally (openclaw/openclaw#218237).
  */
 export function fitBackgroundResultDependencies(
   selected: readonly { seq: number; serialized_bytes: number }[],
@@ -117,10 +114,6 @@ function fitBackgroundResultDependencyFacts(
     for (const id of placements.get(row.seq) ?? []) {
       const source = sources.get(id);
       if (!source) {
-        // The payload was pruned, compacted away, or rewritten after its placement was
-        // recorded. Failing every later context build for the session is disproportionate
-        // (openclaw/openclaw#218237): drop the reference from this window and report it so
-        // the loss stays visible instead of silent.
         unavailablePlacementResultIds.add(id);
         continue;
       }
@@ -147,4 +140,45 @@ function fitBackgroundResultDependencyFacts(
     truncated,
     unavailablePlacementResultIds: [...unavailablePlacementResultIds],
   };
+}
+
+export function reportUnavailableBackgroundResultPlacementIds(
+  identity: { sessionId?: string; sessionKey?: string },
+  resultEntryIds: readonly string[],
+): void {
+  if (resultEntryIds.length === 0) {
+    return;
+  }
+  try {
+    getLogger().warn({
+      event: "background-result-placement-unavailable",
+      ...identity,
+      resultEntryIds: [...resultEntryIds],
+    });
+  } catch {
+    /* Emission is best effort and never fails the read. */
+  }
+}
+
+export function findUnavailableBackgroundResultPlacementResultIds(
+  entries: readonly unknown[],
+): readonly string[] {
+  const byId = new Map<string, unknown>();
+  for (const entry of entries) {
+    const record = asOptionalRecord(entry);
+    if (record && typeof record.id === "string") {
+      byId.set(record.id, record);
+    }
+  }
+  const unavailable = new Set<string>();
+  for (const entry of entries) {
+    for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
+      const result = byId.get(id);
+      const record = asOptionalRecord(result);
+      if (record?.type !== "message" || !isPendingBackgroundResultMessage(record.message)) {
+        unavailable.add(id);
+      }
+    }
+  }
+  return [...unavailable];
 }

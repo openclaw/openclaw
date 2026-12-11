@@ -201,10 +201,6 @@ function* iterateContextSource<T extends ContextEntry>(
     const resolved: T[] = [];
     for (const id of placement) {
       const result = sourcesById.get(id);
-      // A payload pruned, compacted away, or rewritten after its placement was recorded must
-      // not abort every later context build for the session (openclaw/openclaw#218237).
-      // Degrade to "this result is no longer placeable" and skip the dangling reference;
-      // the SQLite active-context reader reports dropped references while fitting the window.
       if (result?.type !== "message" || !source.pending(result)) {
         continue;
       }

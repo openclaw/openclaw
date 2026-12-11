@@ -4,6 +4,10 @@ import { iterateSessionContextMessages } from "../../../packages/agent-core/src/
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { SessionActorMemoryHistoryScope } from "./session-actor-memory-history-projection.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
+import {
+  findUnavailableBackgroundResultPlacementResultIds,
+  reportUnavailableBackgroundResultPlacementIds,
+} from "./session-background-result-dependencies.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
@@ -107,6 +111,10 @@ export function readSessionActorMemoryContext(
     }),
     tree.nodes,
   );
+  reportUnavailableBackgroundResultPlacementIds(
+    { sessionKey: window.hot.target.sessionKey },
+    findUnavailableBackgroundResultPlacementResultIds(entries),
+  );
   const project = (request: ModelContextRequest) =>
     projectSessionModelContextEntry(originalEntries.get(request.entry.seq)!, request);
   return projectSessionModelContext(
@@ -139,6 +147,10 @@ export function readSessionActorMemoryContextMessages(
       isIndexedSessionEntry(node.entry) ? [{ ...node.entry, parentId: node.parentId }] : [],
     ),
     tree.nodes,
+  );
+  reportUnavailableBackgroundResultPlacementIds(
+    { sessionKey: window.hot.target.sessionKey },
+    findUnavailableBackgroundResultPlacementResultIds(entries),
   );
   return {
     ...(seed
