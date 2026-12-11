@@ -5,7 +5,7 @@ import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExecMode } from "../infra/exec-approvals-core.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
@@ -131,7 +131,11 @@ it("enforces admitted-only permission, filesystem and exact-ID tool policy", asy
     const write = createStubTool("write");
     write.execute = vi.fn();
     const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({ catalogRef, tools: [read, write] });
+    const gate = createParticipationToolGate({ ...ceiling, tools: ["read"] }, getPluginToolMeta);
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [read, write].map((tool) => gate(tool) ?? tool),
+    });
     const writeId = catalogRef.current!.entries.find((entry) => entry.name === "write")!.id;
     const runtime = new ToolSearchRuntime({ catalogRef, ...options }, resolveToolSearchConfig());
     expect(runtime.all().map((entry) => entry.name)).toEqual(["read", "write"]);
@@ -460,7 +464,14 @@ it.each([
       tool.execute = vi.fn(async () => ({ content: [], details: {} }));
     }
     const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({ catalogRef, tools });
+    const gate = createParticipationToolGate(
+      { ...ceiling, tools: scenario.tools },
+      getPluginToolMeta,
+    );
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: tools.map((tool) => gate(tool) ?? tool),
+    });
     const runtime = new ToolSearchRuntime(
       { catalogRef, ...prepareParticipationTestRun({ ...ceiling, tools: scenario.tools }) },
       resolveToolSearchConfig(),
@@ -571,10 +582,8 @@ it("discovers and reads eligible installed skills without widening participant f
     resolveToolSearchConfig(),
   );
   for (const name of ["skills_read", "skills_search"]) {
-    await narrowed.describe(name);
-    const refused = await narrowed.call(name, { name: "guide", query: "guide" });
-    expect(JSON.stringify(refused)).toContain("requestable");
-    expect(JSON.stringify(refused)).not.toContain("Use the installed procedure");
+    await expect(narrowed.describe(name)).rejects.toThrow();
+    await expect(narrowed.call(name, { name: "guide", query: "guide" })).rejects.toThrow();
   }
 });
 

@@ -26,7 +26,7 @@ import {
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { gateParticipationTool, participationToolMatcher } from "./participation-ceiling.js";
+import { participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
@@ -564,18 +564,11 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
     );
     const entries = catalog.entries.flatMap((entry) => {
       const allowed = permitted.get(entry.id);
-      if (allowed) {
-        return [allowed];
-      }
-      if (entry.source === "client") {
-        return [];
-      }
-      // SAFETY: OpenClaw and MCP catalog tools are agent tools; only client entries are not.
-      if (!isAgentToolExecutionAvailable(entry.tool as AnyAgentTool)) {
-        return [entry];
-      }
-      const tool = gateParticipationTool(entry.tool as AnyAgentTool, participationCeiling);
-      return [{ ...entry, tool }];
+      return allowed
+        ? [allowed]
+        : entry.source !== "client" && !isAgentToolExecutionAvailable(entry.tool)
+          ? [entry]
+          : [];
     });
     if (
       entries.length !== catalog.entries.length ||
