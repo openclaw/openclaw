@@ -140,7 +140,7 @@ Use the selected files in the agent’s workspace. Leave the originals intact.
    `memory/YYYY-MM-DD-slug.md` notes saved by `/new` or `/reset` when daily notes
    are selected. Quote a verbatim excerpt and include all supported items, even
    those already known. Use `operation: "save"` with `file: {path}` and
-   `result: {excerpt, items}` for an earlier batch or a verified hashless save.
+   `result: {excerpt, items}` for an earlier batch or when the hash is unavailable.
    For the final batch use `operation: "complete"` with the checked `file: {path, sha256}`.
    For a note with no durable facts, complete it with `result: {noDurableFacts: "reason"}`.
 4. For file-only imports that expose `knowledge_remember`, use it for ordinary

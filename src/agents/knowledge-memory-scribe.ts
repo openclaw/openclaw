@@ -118,8 +118,11 @@ export class MemoryScribeWork {
         continue;
       }
       if (!file.sha256) {
-        const save = path === "DREAMS.md" ? "record_observation" : "save";
-        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the writer can read the source but no hash is available, use operation "${save}" without a checkpoint. Report any source that could not be verified.`;
+        const next =
+          path === "DREAMS.md"
+            ? 'If the writer can read the source but no hash is available, use operation "record_observation" without a checkpoint. Report any source that could not be verified.'
+            : "If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.";
+        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. ${next}`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
       if (path === "DREAMS.md") {
