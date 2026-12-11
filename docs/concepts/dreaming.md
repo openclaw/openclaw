@@ -22,7 +22,7 @@ automation jobs through the existing backed-up migration flow. User-created
 jobs and jobs whose generated payload was replaced with an authored prompt
 stay unchanged. Doctor reports those ambiguous jobs for manual review.
 
-Doctor removes `dreaming` settings from the bundled `memory-core` and
+Startup and Doctor remove `dreaming` settings from the bundled `memory-core` and
 `memory-lancedb` plugin configurations. It preserves other settings and does
 not modify separately installed plugins.
 
@@ -40,18 +40,31 @@ the generated output and offers one choice:
 No choice is made during an unattended update. Output remains untouched until
 you choose. Unaffected workspaces create no export. A completed choice is recorded
 in existing plugin state; later Doctor runs and upgrades do not create another
-archive or ask again.
+archive or ask again for that output. Older choices that covered only root files
+and daily notes do not suppress a first choice for newly recognized phase reports;
+previously settled or kept files are not offered again.
 
 Cleanup preserves text outside phase markers, entire diary sections, original
 transcripts, and `MEMORY.md`. Diary fences surround editable entries, so they do
 not prove ownership of annotations inside them. Unmarked phase reports also stay
 in place because they can contain user additions; a generated-looking heading
-does not make an entire file disposable. Interrupted exports reuse the same
+does not make an entire file disposable. Marked phase sections in
+`memory/dreaming/{light,rem,deep}/` follow the same rules; a report containing only
+those sections is removed after Export or Discard. Filenames retain their on-disk
+casing, and aliases of the same file are offered only once.
+
+Doctor also removes empty retired Dreaming directories, including `memory/.dreams/`
+and `.openclaw-repair/dreaming/`. Nonempty repair artifacts remain untouched because
+they may contain original user notes. Interrupted exports reuse the same
 destination; a conflicting existing export is reported rather than overwritten.
 
 ## What remains
 
 `openclaw memory status`, `index`, `reset`, `search`, `forget`, and
 `session-backfill` remain. Backfill keeps its existing stored progress and
-output; it does not start a Dreaming sweep. Historical generated-transcript
+output; it does not start a Dreaming sweep. Doctor removes only the unused
+`dreaming-daily-ingestion` and `dreaming-daily-provenance` state namespaces after a
+verified database backup. Session-ingestion progress, memory backups used by
+`memory forget`, host events, cron receipts, and archived transcripts remain.
+Historical generated-transcript
 filters remain so generated prose does not become ordinary recalled evidence.

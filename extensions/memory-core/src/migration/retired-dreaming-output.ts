@@ -19,24 +19,110 @@ type Store = (
 type Choice = "keep" | "export" | "discard";
 type Output = {
   path: string;
+  aliases: string[];
+  identity: string;
   original: string;
   remaining: string;
   output: string;
 };
-type Disposition = { choice: Choice; exportPath?: string };
+type Disposition = {
+  choice: Choice;
+  exportPath?: string;
+  phaseReports?: true;
+  legacyFilesCovered?: true;
+  pendingExports?: Record<string, string>;
+};
 
-async function directoryEntries(directory: string) {
+const reportDirectories = ["light", "rem", "deep"].map((phase) =>
+  path.join("memory", "dreaming", phase),
+);
+const retiredDirectories = [
+  path.join("memory", ".dreams"),
+  ...reportDirectories,
+  path.join("memory", "dreaming"),
+  path.join(".openclaw-repair", "dreaming"),
+];
+
+async function directoryEntries(workspaceDir: string, relativePath = "") {
+  assertNoSymlinkParentsSync({
+    rootDir: path.parse(path.resolve(workspaceDir)).root,
+    targetPath: path.dirname(workspaceDir),
+    allowMissing: true,
+    allowRootChildSymlink: true,
+    requireDirectories: true,
+    messagePrefix: "Refusing to inspect retired output under",
+  });
   try {
-    if (!(await fs.lstat(directory)).isDirectory()) {
-      return [];
+    let directory = workspaceDir;
+    for (const segment of ["", ...relativePath.split(path.sep).filter(Boolean)]) {
+      directory = path.join(directory, segment);
+      if (!(await fs.lstat(directory)).isDirectory()) {
+        return undefined;
+      }
     }
     return await fs.readdir(directory, { withFileTypes: true });
   } catch (error) {
     if (extractErrorCode(error) === "ENOENT") {
-      return [];
+      return undefined;
     }
     throw error;
   }
+}
+
+async function retiredDirectoryPaths(workspaceDir: string) {
+  const paths: string[] = [];
+  const visit = async (relativePath: string) => {
+    const entries = await directoryEntries(workspaceDir, relativePath);
+    if (!entries) {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        await visit(path.join(relativePath, entry.name));
+      }
+    }
+    paths.push(relativePath);
+  };
+  for (const relativePath of retiredDirectories) {
+    if (
+      relativePath === path.join("memory", ".dreams") ||
+      relativePath === path.join("memory", "dreaming")
+    ) {
+      paths.push(relativePath);
+    } else {
+      await visit(relativePath);
+    }
+  }
+  return paths;
+}
+
+export async function emptyRetiredDreamingDirectories(workspaceDir: string) {
+  const empty: string[] = [];
+  for (const relativePath of await retiredDirectoryPaths(workspaceDir)) {
+    if ((await directoryEntries(workspaceDir, relativePath))?.length === 0) {
+      empty.push(path.join(workspaceDir, relativePath));
+    }
+  }
+  return empty;
+}
+
+export async function removeEmptyRetiredDreamingDirectories(workspaceDir: string) {
+  const removed: string[] = [];
+  for (const relativePath of await retiredDirectoryPaths(workspaceDir)) {
+    if ((await directoryEntries(workspaceDir, relativePath))?.length !== 0) {
+      continue;
+    }
+    const directory = path.join(workspaceDir, relativePath);
+    try {
+      await fs.rmdir(directory);
+      removed.push(directory);
+    } catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(extractErrorCode(error) ?? "")) {
+        throw error;
+      }
+    }
+  }
+  return removed;
 }
 
 async function textFile(filePath: string) {
@@ -49,7 +135,8 @@ async function textFile(filePath: string) {
       requireDirectories: true,
       messagePrefix: "Refusing to inspect retired output under",
     });
-    return decodeUtf8Input((await readRegularFile({ filePath })).buffer, filePath);
+    const { buffer, exactIdentity } = await readRegularFile({ filePath });
+    return { text: decodeUtf8Input(buffer, filePath), identity: exactIdentity };
   } catch (error) {
     if (extractErrorCode(error) === "ENOENT") {
       return undefined;
@@ -77,33 +164,68 @@ function extractOutput(original: string) {
 export async function inspectRetiredDreamingOutput(
   workspaceDir: string,
   openStore: Store,
-): Promise<{ outputs: Output[]; exportPath: string }> {
+): Promise<{ outputs: Output[]; exportPath: string; previous?: Disposition }> {
   const receipt = openStore({ namespace: "retired-dreaming-output", maxEntries: 50_000 });
   const key = memoryCoreWorkspaceStateKey(workspaceDir);
-  if (await receipt.lookup(key)) {
+  const previous = await receipt.lookup(key);
+  if (previous?.phaseReports) {
     return {
       outputs: [],
       exportPath: path.join(workspaceDir, "retired-dreaming-output"),
     };
   }
   const outputs: Output[] = [];
-  const files = ["DREAMS.md", "dreams.md"];
-  for (const entry of await directoryEntries(path.join(workspaceDir, "memory"))) {
+  const files = ((await directoryEntries(workspaceDir)) ?? [])
+    .filter((entry) => entry.isFile() && /^dreams\.md$/i.test(entry.name))
+    .map((entry) => entry.name);
+  const seen = new Map<string, Output | null>();
+  for (const entry of (await directoryEntries(workspaceDir, "memory")) ?? []) {
     if (entry.isFile() && /^\d{4}-\d{2}-\d{2}(?:-[^/]+)?\.md$/i.test(entry.name)) {
       files.push(path.join("memory", entry.name));
     }
   }
-  for (const relativePath of files) {
-    const original = await textFile(path.join(workspaceDir, relativePath));
-    if (original === undefined) {
-      continue;
-    }
-    const extracted = extractOutput(original);
-    if (extracted.output) {
-      outputs.push({ path: relativePath, original, ...extracted });
+  for (const directory of reportDirectories) {
+    for (const entry of (await directoryEntries(workspaceDir, directory)) ?? []) {
+      if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        files.push(path.join(directory, entry.name));
+      }
     }
   }
-  return { outputs, exportPath: path.join(workspaceDir, "retired-dreaming-output") };
+  for (const relativePath of files) {
+    const filePath = path.join(workspaceDir, relativePath);
+    const file = await textFile(filePath);
+    if (!file) {
+      continue;
+    }
+    const { dev, ino } = file.identity;
+    const identity = ino === 0n ? await fs.realpath(filePath) : `${dev}:${ino}`;
+    const existing = seen.get(identity);
+    if (existing !== undefined) {
+      existing?.aliases.push(relativePath);
+      continue;
+    }
+    if (
+      previous &&
+      (!previous.pendingExports || previous.legacyFilesCovered) &&
+      !reportDirectories.includes(path.dirname(relativePath))
+    ) {
+      seen.set(identity, null);
+      continue;
+    }
+    const extracted = extractOutput(file.text);
+    if (extracted.output) {
+      const output = {
+        path: relativePath,
+        aliases: [],
+        identity,
+        original: file.text,
+        ...extracted,
+      };
+      seen.set(identity, output);
+      outputs.push(output);
+    }
+  }
+  return { outputs, exportPath: path.join(workspaceDir, "retired-dreaming-output"), previous };
 }
 
 export async function settleRetiredDreamingOutput(
@@ -111,22 +233,60 @@ export async function settleRetiredDreamingOutput(
   openStore: Store,
   choice: Choice,
 ) {
-  const { outputs, exportPath } = await inspectRetiredDreamingOutput(workspaceDir, openStore);
+  const { outputs, exportPath, previous } = await inspectRetiredDreamingOutput(
+    workspaceDir,
+    openStore,
+  );
   if (outputs.length === 0) {
+    if (choice !== "keep") {
+      await removeEmptyRetiredDreamingDirectories(workspaceDir);
+    }
     return undefined;
+  }
+  const exports = { ...previous?.pendingExports };
+  if (
+    choice === "export" &&
+    (previous?.pendingExports || outputs.some((output) => output.aliases.length))
+  ) {
+    for (const output of outputs) {
+      if (output.aliases.length) {
+        exports[output.identity] ??= output.path;
+      }
+    }
+    await openStore({ namespace: "retired-dreaming-output", maxEntries: 50_000 }).register(
+      memoryCoreWorkspaceStateKey(workspaceDir),
+      {
+        choice,
+        pendingExports: exports,
+        ...(previous && (!previous.pendingExports || previous.legacyFilesCovered)
+          ? { legacyFilesCovered: true as const }
+          : {}),
+      },
+    );
   }
   if (choice !== "keep") {
     for (const output of outputs) {
-      const source = path.join(workspaceDir, output.path);
-      if ((await textFile(source)) !== output.original) {
-        throw new Error(
-          `File changed during cleanup: ${source}. Rerun Doctor after finishing your edits.`,
-        );
+      const paths = [output.path, ...output.aliases];
+      for (const relativePath of paths) {
+        const source = path.join(workspaceDir, relativePath);
+        if ((await textFile(source))?.text !== output.original) {
+          throw new Error(
+            `File changed during cleanup: ${source}. Rerun Doctor after finishing your edits.`,
+          );
+        }
       }
       if (choice === "export") {
-        const destination = path.join(exportPath, output.path);
+        const destination = path.resolve(exportPath, exports[output.identity] ?? output.path);
+        const relative = path.relative(path.resolve(exportPath), destination);
+        if (
+          relative === ".." ||
+          relative.startsWith(`..${path.sep}`) ||
+          path.isAbsolute(relative)
+        ) {
+          throw new Error("Pending Dreaming export must stay inside its export directory.");
+        }
         const exported = await textFile(destination);
-        if (exported !== undefined && exported !== output.output) {
+        if (exported !== undefined && exported.text !== output.output) {
           throw new Error(
             `Existing export differs at ${destination}; keep it and resolve the conflict before retrying Doctor.`,
           );
@@ -136,15 +296,27 @@ export async function settleRetiredDreamingOutput(
           await replaceFileAtomic({ filePath: destination, content: output.output, mode: 0o600 });
         }
       }
-      await replaceFileAtomic({
-        filePath: source,
-        content: output.remaining,
-        mode: 0o600,
-        preserveExistingMode: true,
-      });
+      for (const relativePath of paths) {
+        const source = path.join(workspaceDir, relativePath);
+        if (output.remaining === "" && reportDirectories.includes(path.dirname(relativePath))) {
+          await fs.unlink(source);
+        } else {
+          await replaceFileAtomic({
+            filePath: source,
+            content: output.remaining,
+            mode: 0o600,
+            preserveExistingMode: true,
+          });
+        }
+      }
     }
+    await removeEmptyRetiredDreamingDirectories(workspaceDir);
   }
-  const disposition: Disposition = { choice, ...(choice === "export" ? { exportPath } : {}) };
+  const disposition: Disposition = {
+    choice,
+    phaseReports: true,
+    ...(choice === "export" ? { exportPath } : {}),
+  };
   await openStore({ namespace: "retired-dreaming-output", maxEntries: 50_000 }).register(
     memoryCoreWorkspaceStateKey(workspaceDir),
     disposition,

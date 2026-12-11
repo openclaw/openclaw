@@ -36,10 +36,7 @@ import {
   type OpenKeyedStoreOptions,
 } from "../plugin-state/plugin-state-store.js";
 import { getPluginStateKysely } from "../plugin-state/plugin-state-store.kernel.js";
-import {
-  observedPluginStateRow,
-  type PluginDoctorRawStateEntry,
-} from "../plugin-state/plugin-state-store.sqlite.js";
+import { observedPluginStateRow } from "../plugin-state/plugin-state-store.sqlite.js";
 import {
   prepareRegisterParams,
   validateNamespace,
@@ -313,16 +310,23 @@ export type PluginDoctorChannelIngressAccessOptions = {
 async function repairPluginStateEntriesForDoctor(params: {
   pluginId: string;
   namespace: string;
-  replacements: readonly { entry: PluginDoctorRawStateEntry; value: unknown }[];
+  replacements: Parameters<
+    NonNullable<PluginDoctorStateMigrationContext["repairPluginStateEntries"]>
+  >[1];
   authority: PluginDoctorRepairAuthority;
   env: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const { pluginId, authority } = params;
   const env = { ...params.env };
   const namespace = validateNamespace(params.namespace);
-  const rows = structuredClone(params.replacements).map(({ entry, value }) => {
-    const { key, valueJson } = prepareRegisterParams(entry.key, value);
-    return { entry, key, valueJson };
+  const rows = structuredClone(params.replacements).map((replacement) => {
+    const { entry } = replacement;
+    const remove = "remove" in replacement && replacement.remove === true;
+    const { key, valueJson } = prepareRegisterParams(
+      entry.key,
+      remove ? null : "value" in replacement ? replacement.value : undefined,
+    );
+    return { entry, key, valueJson, remove };
   });
   if (
     rows.length > MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES ||
@@ -375,7 +379,21 @@ async function repairPluginStateEntriesForDoctor(params: {
       assertCurrent();
       authority.assertOwnedInTransaction(db);
       validate(db);
-      for (const { entry, key, valueJson } of rows) {
+      for (const { entry, key, valueJson, remove } of rows) {
+        if (remove) {
+          executeSqliteQuerySync(
+            db,
+            getPluginStateKysely(db)
+              .deleteFrom("plugin_state_entries")
+              .where("plugin_id", "=", pluginId)
+              .where("namespace", "=", namespace)
+              .where("entry_key", "=", key),
+          );
+          pluginStatePublication.stageDeletions(db, [
+            { plugin_id: pluginId, namespace, entry_key: key },
+          ]);
+          continue;
+        }
         executeSqliteQuerySync(
           db,
           getPluginStateKysely(db)

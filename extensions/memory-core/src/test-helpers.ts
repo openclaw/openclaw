@@ -20,7 +20,7 @@ import {
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { afterAll, beforeAll, expect } from "vitest";
-import { readDailyIngestionState, readSessionIngestionState } from "./memory-ingestion-state.js";
+import { readSessionIngestionState } from "./memory-ingestion-state.js";
 import {
   ensureMemorySessionTombstones,
   recordMemorySessionTombstonesInDatabase,
@@ -222,7 +222,6 @@ export const shortTermTestState = {
 };
 
 export const dreamingTestState = {
-  readDailyIngestionState,
   readSessionIngestionState,
 };
 

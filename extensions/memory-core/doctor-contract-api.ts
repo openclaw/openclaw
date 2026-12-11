@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { dreamingCronMigration } from "./src/migration/doctor-dreaming-cron.js";
+import { dreamingStateMigration } from "./src/migration/doctor-dreaming-state.js";
 import { hostEventsStateMigration } from "./src/migration/doctor-host-events.js";
 import {
   memorySidecarStateMigration,
@@ -12,6 +13,7 @@ import {
 export const stateMigrations: PluginDoctorStateMigration[] = [
   hostEventsStateMigration,
   dreamingCronMigration,
+  dreamingStateMigration,
   memorySidecarStateMigration,
   qmdWorkspaceStateMigration,
   qmdLocksStateMigration,
