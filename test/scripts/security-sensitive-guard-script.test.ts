@@ -445,13 +445,6 @@ dependencies:
   release-manifests: ["package.json"]
   lockfiles: ["**/pnpm-lock.yaml"]
   other: ["custom/dependency-policy"]
-wording:
-  exclude: ["**/*.test.*"]
-  categories:
-    text:
-      description: Custom model-facing wording.
-      review: Read the wording.
-      paths: ["custom/wording.ts"]
 `;
 
     it.each([

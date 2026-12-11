@@ -467,31 +467,7 @@ describe("security review workflow trust boundaries", () => {
       { action: "created", body: "/allow-security-sensitive-change", allowed: true },
       { action: "created", body: "/allow-dependencies-change", allowed: true },
       { action: "created", body: "/approve-wording-change", allowed: true },
-      {
-        action: "edited",
-        body: "Command removed",
-        previousBody: "/approve-wording-change",
-        allowed: true,
-      },
-      {
-        action: "created",
-        commentUser: "clawsweeper[bot]",
-        body: `<!-- clawsweeper-wording:approval-required item=7 sha=${"a".repeat(40)} -->\n<!-- clawsweeper-review item=7 -->`,
-        allowed: true,
-      },
-      {
-        action: "edited",
-        commentUser: "clawsweeper[bot]",
-        body: "<!-- clawsweeper-review item=7 -->",
-        previousBody: `<!-- clawsweeper-wording:approval-required item=7 sha=${"a".repeat(40)} -->\n<!-- clawsweeper-review item=7 -->`,
-        allowed: true,
-      },
-      {
-        action: "created",
-        commentUser: "contributor",
-        body: `<!-- clawsweeper-wording:approval-required item=7 sha=${"a".repeat(40)} -->`,
-        allowed: false,
-      },
+      { action: "edited", body: "Removed", previousBody: "/approve-wording-change", allowed: true },
       { action: "created", body: `/refresh-security-review ${"a".repeat(40)}`, allowed: true },
       { action: "edited", body: `/refresh-security-review ${"a".repeat(40)}`, allowed: false },
       { action: "deleted", body: `/refresh-security-review ${"a".repeat(40)}`, allowed: false },
@@ -528,10 +504,7 @@ describe("security review workflow trust boundaries", () => {
           event: {
             repository: { default_branch: "main" },
             action: event.action,
-            comment: {
-              body: event.body ?? "",
-              user: { login: event.commentUser ?? "contributor" },
-            },
+            comment: { body: event.body ?? "" },
             changes:
               event.changes ??
               (event.eventName === "pull_request_target"

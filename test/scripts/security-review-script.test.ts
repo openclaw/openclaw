@@ -1543,10 +1543,31 @@ describe("combined security review entry point", () => {
   });
 
   it("keeps the combined gate closed for an admin-authored wording change until a maintainer posts /approve-wording-change", () => {
+    const filename = "test/fixtures/agents/prompt-snapshots/system-prompt/fresh.txt";
+    const contents = "GET /repos/openclaw/openclaw/contents/" + filename;
     const wordingRoutes = {
-      [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
-      [`GET ${pullPath}/files`]: [{ filename: "src/agents/system-prompt.ts", status: "modified" }],
+      ...lockfileRoutes,
+      [rolePath]: { role_name: "admin" },
+      [`GET ${pullPath}/files`]: [
+        { filename, status: "modified" },
+        { filename: "src/agents/system-prompt.ts", status: "modified" },
+      ],
+      [contents + "?ref=" + pr.base.sha]: {
+        encoding: "base64",
+        content: Buffer.from("Before").toString("base64"),
+      },
+      [contents + "?ref=" + head]: {
+        encoding: "base64",
+        content: Buffer.from("After").toString("base64"),
+      },
     };
+    expectReview(
+      evaluate({
+        ...wordingRoutes,
+        [contents + "?ref=" + head]: wordingRoutes[contents + "?ref=" + pr.base.sha],
+      }),
+      ["pending", "success"],
+    );
     const blocked = evaluate(wordingRoutes);
     expectReview(blocked, ["pending", "failure"]);
     expect(blocked.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);

@@ -884,35 +884,17 @@ dependency notice explains how to remove the remaining changes or request
 admin or SecOps approval. These expected access limitations do not fail the Actions
 job or satisfy dependency review. Unexpected cleanup errors remain failures.
 
-The **Wording Change Guard** publishes `openclaw/wording-change-review`. Any
-non-deterministic wording a model reads can shift agent behavior across channels
-and models, so a matching PR requires an explicit `/approve-wording-change`
-command from a user with `maintain` or `admin` access on the current head.
-Unlike the sensitive-change guard, a maintainer author is not exempt: the author
-may post the command on their own PR, but the command is always required. The
-guard activates on either of two triggers:
-
-- **Path inventory:** the `wording` section of `.github/security-review-policy.yml`
-  covers committed rendered prompt and tool-catalog snapshots under
-  `test/fixtures/agents/prompt-snapshots/`, core system/subagent/runtime prompt
-  owners, shared tool descriptions, model profile overlays, workspace bootstrap
-  templates in `docs/reference/templates/`, bundled `skills/*/SKILL.md` files,
-  and named bundled plugin prompt files. Tests, test support, pure type files,
-  telemetry/report files, and snapshot READMEs are excluded.
-- **ClawSweeper wording hold:** for any other file in the repository (inline tool
-  descriptions, tool error text, channel hints, docs pages, or other Markdown
-  files), when `clawsweeper[bot]` publishes a trailing
-  `<!-- clawsweeper-wording:approval-required item=<pr> sha=<head> ... -->`
-  marker before its canonical `<!-- clawsweeper-review item=<pr> -->` identity on
-  the current PR head, Security Review re-evaluates and requires
-  `/approve-wording-change` until the wording is fixed (clearing the marker on
-  re-review) or explicitly approved.
+The **Wording Change Guard** publishes `openclaw/wording-change-review`.
+It compares shared system prompts, rendered instruction blocks and tool descriptions in
+`test/fixtures/agents/prompt-snapshots/`, plus workspace template and bundled skill
+bodies. Source-only refactors, ordinary docs, front matter and schema metadata do not
+trigger it. Review feedback is advisory. Maintainer authors can approve their own
+revision but must still post the command.
 
 Edit `.github/security-review-policy.yml` to change path classification. Its
 `categories` group product paths with descriptions and review guidance;
-`exclude` names the product-only exclusions; `dependencies` lists manifests,
-release manifests, lockfiles, and other dependency files; and `wording` lists
-the wording-change categories with their own exclusions. Paths are quoted, repository-relative
+`exclude` names the product-only exclusions; and `dependencies` lists manifests,
+release manifests, lockfiles, and other dependency files. Paths are quoted, repository-relative
 globs: `*` stays within a path segment, `**` crosses directories, and `{a,b}`
 matches either alternative. Hidden paths are included. Matching is
 case-sensitive unless an exclusion explicitly sets `case-insensitive: true`.

@@ -5,13 +5,6 @@ Own agent assembly, run authority, focused tests.
 ## Guardrails
 
 - Prompts, tools, results: describe available capabilities accurately, with context for next useful action and no unnecessary model round trips. Inject cross-tool references from enabled tool set; drop stale model-facing arguments; give new optional features discovery paths.
-
-## Model-Facing Wording
-
-- Applies to any non-deterministic text an agent or model can read: system, runtime, and subagent prompts; tool and parameter descriptions; tool errors or runtime notices returned to models; channel/plugin hints; model profiles; bundled `SKILL.md` files; workspace templates; and docs pages agents consult.
-- Prefer deterministic code, tool policy, approval gates, or schema validation over prose band-aids.
-- Keep wording calm, lean, and necessary: avoid harsh prohibitions, stop-and-ask caveats, or duplicate text that fails the deletion test or causes models to freeze, pre-refuse, or ask twice on work the user already requested.
-- Changes matching `.github/security-review-policy.yml`'s `wording` inventory or carrying an active ClawSweeper wording hold require explicit `/approve-wording-change` maintainer approval on the current head.
 - Test performance work: follow [openclaw-test-performance](../../.agents/skills/openclaw-test-performance/SKILL.md).
 - Schema, capability, routing, static-discovery tests: lightweight typed artifacts, not cold-loaded plugin/channel/provider runtimes. Keep runtime fallbacks; isolate expensive bootstrap/runners behind injection/narrow helpers.
 - Do not add direct bundled-plugin imports to agent tool tests for schema or capability assertions. If the production path needs the same data, promote a small public artifact instead.
