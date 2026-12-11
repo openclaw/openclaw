@@ -4,7 +4,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
@@ -318,27 +321,22 @@ export function registerAuthModesSuite(): void {
         sessionId: "tailscale-media",
         storePath: testState.sessionStorePath ?? undefined,
       };
+      await upsertSessionEntryCore(session, {
+        sessionId: session.sessionId,
+        updatedAt: Date.now(),
+        createdActor: { type: "human", source: "profile", id: profileId },
+        visibility: "draft",
+      });
       const image = await saveMediaBuffer(
         createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }),
         "image/png",
       );
       const source = `media://inbound/${image.id}`;
-      const saved = await persistSessionTranscriptTurn(session, {
-        expectedSessionId: session.sessionId,
-        initialSessionEntry: {
-          sessionId: session.sessionId,
-          updatedAt: Date.now(),
-          createdActor: { type: "human", source: "profile", id: profileId },
-          visibility: "draft",
+      const { messageId } = await appendTranscriptMessage(session, {
+        message: {
+          role: "assistant",
+          content: [{ type: "attachment", attachment: { url: source } }],
         },
-        messages: [
-          {
-            message: {
-              role: "assistant",
-              content: [{ type: "attachment", attachment: { url: source } }],
-            },
-          },
-        ],
       });
       testTailscaleWhois.calls.length = 0;
 
@@ -349,7 +347,7 @@ export function registerAuthModesSuite(): void {
       mediaUrl.searchParams.set("meta", "1");
       mediaUrl.searchParams.set("source", source);
       mediaUrl.searchParams.set("sessionKey", session.sessionKey);
-      mediaUrl.searchParams.set("messageId", saved.messages[0]!.messageId);
+      mediaUrl.searchParams.set("messageId", messageId);
       const headers = {
         origin: tailscaleOrigin,
         "sec-fetch-site": "same-origin",
