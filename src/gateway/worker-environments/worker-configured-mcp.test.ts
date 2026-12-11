@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMcpStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { loadWorkerConfiguredMcpTools } from "./worker-configured-mcp.js";
+import { loadWorkerConfiguredMcpTools, selectWorkerMcpAppGrant } from "./worker-configured-mcp.js";
 
 const runtime = vi.hoisted(() => ({
   acquire: vi.fn(),
@@ -50,12 +50,100 @@ beforeEach(() => {
   runtime.dispose.mockClear();
 });
 
+describe("selectWorkerMcpAppGrant", () => {
+  it("leaves a turn-denied sibling out of the App grant", () => {
+    const open = createMcpStubTool("lab", "open");
+    const write = createMcpStubTool("lab", "write");
+
+    expect(selectWorkerMcpAppGrant([open, write], ["lab__open"]).map((tool) => tool.name)).toEqual([
+      "lab__open",
+    ]);
+  });
+});
+
 describe("loadWorkerConfiguredMcpTools", () => {
   it("does not connect when the turn has no configured MCP servers", async () => {
     const loaded = await loadWorkerConfiguredMcpTools({ ...turn, config: {} });
 
     expect(loaded).toBeUndefined();
     expect(runtime.acquire).not.toHaveBeenCalled();
+  });
+
+  it("still connects a fixed session when this turn's allowlist cannot name the server", async () => {
+    const loaded = await loadWorkerConfiguredMcpTools({
+      ...turn,
+      fixedListing: true,
+      toolsAllow: ["exec"],
+      config: {
+        mcp: { servers: { lab: { url: "http://mcp.example/mcp" } } },
+      } as OpenClawConfig,
+    });
+
+    expect(loaded).toBeDefined();
+    expect(runtime.acquire).toHaveBeenCalledOnce();
+  });
+
+  it("does not connect a server the session disabled", async () => {
+    const loaded = await loadWorkerConfiguredMcpTools({
+      ...turn,
+      toolOverrides: { mcpServers: { lab: false } },
+      config: {
+        mcp: { servers: { lab: { url: "http://mcp.example/mcp" } } },
+      } as OpenClawConfig,
+    });
+
+    expect(loaded).toBeUndefined();
+    expect(runtime.acquire).not.toHaveBeenCalled();
+  });
+
+  it("forwards session denials and the requester into acquisition", async () => {
+    const calendar = createMcpStubTool("lab", "gws_list_calendars");
+    const save = createMcpStubTool("lab", "gws_save");
+    runtime.materialize.mockResolvedValue({
+      tools: [calendar],
+      appTools: [calendar, save],
+      dispose: runtime.dispose,
+    });
+    const toolOverrides = { mcpToolsDeny: { lab: ["gws_save"] } };
+
+    const loaded = await loadWorkerConfiguredMcpTools({
+      ...turn,
+      toolOverrides,
+      toolDenylist: ["lab__gws_save"],
+      explicitToolDenylist: ["lab__gws_save"],
+      requesterSenderId: "user-1",
+      agentAccountId: "acct",
+      messageChannel: "slack",
+      senderIsOwner: true,
+      chatType: "direct",
+      config: {
+        mcp: { servers: { lab: { url: "http://mcp.example/mcp" } } },
+      } as OpenClawConfig,
+    });
+
+    expect(runtime.acquire).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolOverrides,
+        toolDenylist: ["lab__gws_save"],
+        requesterSenderId: "user-1",
+        agentAccountId: "acct",
+        messageChannel: "slack",
+      }),
+    );
+    expect(runtime.materialize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operatorConnect: expect.objectContaining({
+          toolOverrides,
+          toolDenylist: ["lab__gws_save"],
+          senderIsOwner: true,
+          chatType: "direct",
+        }),
+      }),
+    );
+    expect(loaded?.appTools.map((tool) => tool.name)).toEqual([
+      "lab__gws_list_calendars",
+      "lab__gws_save",
+    ]);
   });
 
   it("does not connect when the turn allowlist cannot reach a configured server", async () => {

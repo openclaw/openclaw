@@ -37,6 +37,7 @@ import {
 } from "./placement-turn-claim-events.js";
 import {
   loadWorkerConfiguredMcpTools,
+  selectWorkerMcpAppGrant,
   type WorkerConfiguredMcpTools,
 } from "./worker-configured-mcp.js";
 import { prepareWorkerDesktopLaunchPlan } from "./worker-desktop-launch-plan.js";
@@ -434,6 +435,17 @@ export async function executeWorkerTurn(
                   workspaceDir: turn.workspaceDir,
                   agentDir: turn.agentDir,
                   toolsAllow: turn.toolsAllow,
+                  fixedListing,
+                  toolOverrides: turn.toolOverrides,
+                  toolDenylist: fixedListing
+                    ? capabilityProfile.policy.sessionToolDenylist
+                    : capabilityProfile.policy.explicitToolDenylist,
+                  explicitToolDenylist: capabilityProfile.policy.explicitToolDenylist,
+                  requesterSenderId: turn.senderId,
+                  agentAccountId: turn.agentAccountId,
+                  messageChannel: turn.messageChannel ?? turn.messageProvider,
+                  senderIsOwner: turn.senderIsOwner,
+                  chatType: turn.chatType,
                   reservedToolNames: codingTools.map((tool) => tool.name),
                   signal,
                 });
@@ -457,7 +469,20 @@ export async function executeWorkerTurn(
                     warn: (message) => logWarn(message),
                     fixedListing,
                   });
-                  configuredMcp.restrictAppTools?.(listedMcpTools);
+                  // App calls use the runtime, not the gated model executor, so the
+                  // grant is the tools this turn may execute, not the stable listing.
+                  configuredMcp.restrictAppTools?.(
+                    applyFinalEffectiveToolPolicy({
+                      bundledTools: selectWorkerMcpAppGrant(
+                        configuredMcp.appTools,
+                        turn.toolsAllow,
+                      ),
+                      config: turn.config,
+                      workspaceDir: turn.workspaceDir,
+                      conversationCapabilityProfile: capabilityProfile,
+                      warn: (message) => logWarn(message),
+                    }),
+                  );
                 }
                 return filterWorkerPlacementTools(
                   [...listedCodingTools, ...listedMcpTools],
