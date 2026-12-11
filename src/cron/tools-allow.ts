@@ -1,7 +1,7 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { exactToolAllowlist, ordinaryRuntimeToolList } from "../agents/tool-policy-shared.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
-import { exactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
@@ -49,13 +49,9 @@ export function resolveCronRunToolsAllow(
     | "runtimeAuthority"
     | "runtimeAuthorityRecoveryRequired"
   >,
-): ToolGrant | undefined {
+): string[] | undefined {
   if (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true) {
-    return exactToolGrant(
-      (job.payload.toolsAllow ?? [])
-        .map((name) => name.trim().toLowerCase())
-        .filter((name) => name && !name.includes("*") && !name.startsWith("group:")),
-    );
+    return exactToolAllowlist(job.payload.toolsAllow ?? []);
   }
   if (
     job.payload.kind === "agentTurn" &&
@@ -71,7 +67,7 @@ export function resolveCronRunToolsAllow(
   ) {
     return ["*"];
   }
-  return job.payload.toolsAllow;
+  return ordinaryRuntimeToolList(job.payload.toolsAllow);
 }
 
 /** A script that never names `MCP` cannot reach it, so its evaluation starts no MCP server. */

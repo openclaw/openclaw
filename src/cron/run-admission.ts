@@ -29,7 +29,6 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
@@ -50,7 +49,7 @@ export function prepareCronRunAdmission(params: {
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   channelRequester?: CronAuthenticatedChannelRequester;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   executionIdentity?: CronExecutionIdentityAdmission;
   ingressBoundary?: "cron.isolated-agent" | "cron.session-agent" | "cron.script";

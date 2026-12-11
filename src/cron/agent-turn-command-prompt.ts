@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
+import { exactToolAllowlist, ordinaryRuntimeToolList } from "../shared/runtime-tool-allowlist.js";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -56,7 +57,11 @@ export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCo
 }
 
 /** Returns whether an agent-turn cap explicitly permits a shell/process tool. */
-export function hasCronShellToolAccess(toolsAllow: unknown): boolean {
+function allowsShell(cap: readonly string[] | undefined) {
+  return isRuntimeToolAllowed("exec", cap) || isRuntimeToolAllowed("process", cap);
+}
+
+export function hasCronShellToolAccess(toolsAllow: unknown, exact = false): boolean {
   if (toolsAllow === undefined) {
     return true;
   }
@@ -69,12 +74,14 @@ export function hasCronShellToolAccess(toolsAllow: unknown): boolean {
   if (toolsAllow.some((tool) => tool.trim().length === 0)) {
     return false;
   }
-  return isRuntimeToolAllowed("exec", toolsAllow) || isRuntimeToolAllowed("process", toolsAllow);
+  const cap = exact ? exactToolAllowlist(toolsAllow) : ordinaryRuntimeToolList(toolsAllow);
+  return allowsShell(cap);
 }
 
 /** Classifies only command-like agent turns that need cron operator attention. */
 export function classifyCronAgentTurnShellPrompt(
   payload: UnknownRecord,
+  resolvedTools?: readonly string[],
 ): CronAgentTurnShellPromptKind | null {
   if (payload.kind !== "agentTurn") {
     return null;
@@ -84,7 +91,10 @@ export function classifyCronAgentTurnShellPrompt(
     return null;
   }
   const parsed = parseCronAgentTurnCommandPrompt(message);
-  const shellToolAccess = hasCronShellToolAccess(payload.toolsAllow);
+  const shellToolAccess =
+    resolvedTools !== undefined
+      ? allowsShell(resolvedTools)
+      : hasCronShellToolAccess(payload.toolsAllow, payload.toolsAllowExact === true);
   if (parsed && !shellToolAccess) {
     return "commandPromptWithoutShellAccess";
   }

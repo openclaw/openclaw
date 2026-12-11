@@ -5,7 +5,8 @@ import {
   normalizeSessionColorValue,
   normalizeSessionIconValue,
 } from "../../../packages/gateway-protocol/src/session-agent-status.js";
-import { exactToolGrant } from "../../shared/tool-grant.js";
+import { exactToolAllowlist } from "../../agents/tool-policy-shared.js";
+import { ordinaryRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
 import { hasLegacySessionEntryState } from "./session-entry-state-format.js";
 import { assertSupportedSessionStoreEntry } from "./supported-session-store.js";
@@ -63,6 +64,9 @@ export function projectCanonicalSessionEntryShape(
     ...canonicalValue
   } = value;
   const marker = canonicalValue.cronRunContinuation;
+  if (isRecord(marker) && Object.hasOwn(marker, "exactToolGrant")) {
+    throw new Error("Invalid stored cron continuation grant");
+  }
   if (isRecord(marker) && isRecord(marker.exact)) {
     const { toolsAllow } = marker.exact;
     if (!isStringArray(toolsAllow)) {
@@ -71,8 +75,13 @@ export function projectCanonicalSessionEntryShape(
     canonicalValue.cronRunContinuation = {
       ...marker.exact,
       lifecycleRevision: marker.lifecycleRevision,
-      toolsAllow: exactToolGrant(toolsAllow),
+      toolsAllow: exactToolAllowlist(toolsAllow),
     };
+  } else if (isRecord(marker) && isStringArray(marker.toolsAllow)) {
+    const toolsAllow = ordinaryRuntimeToolList(marker.toolsAllow);
+    if (toolsAllow !== marker.toolsAllow) {
+      canonicalValue.cronRunContinuation = { ...marker, toolsAllow };
+    }
   }
   // Keep only the cycle for startup's upgrade bridge; never restore execution snapshots.
   // Remove once stable includes the graceful-restart redesign (#185730).

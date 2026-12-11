@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadMcpToolGrants } from "../../infra/exec-approvals-mcp.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../../plugins/bundle-mcp.types.js";
 import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
+import { harnessRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
@@ -195,7 +196,10 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   warn?: (message: string) => void;
 }): Promise<{ mcp_servers: CodexThreadConfigObject } | undefined> {
-  const run = params.run;
+  const run = {
+    ...params.run,
+    toolsAllow: harnessRuntimeToolList(params.run.toolsAllow, params.run.exactToolGrant),
+  };
   const agentId = params.agentId ?? run.agentId;
   const scopedToolOverrides = resolveCodexMcpToolOverridesForAgent(run.config, {
     agentId,

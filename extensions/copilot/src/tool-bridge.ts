@@ -125,12 +125,12 @@ export async function createCopilotToolBridge(
 
   const attemptParams = input.attemptParams;
   const toolPlan = resolveEmbeddedAttemptToolConstructionPlan({
+    exactToolGrant: attemptParams.exactToolGrant,
     disableTools: attemptParams.disableTools,
     forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
     isRawModelRun: isRawCopilotModelRun(attemptParams),
     toolsAllow: buildEmbeddedAttemptToolRunContext({
       ...attemptParams,
-      toolsAllow: attemptParams.exactToolGrant ?? attemptParams.toolsAllow,
       forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
     }).runtimeToolAllowlist,
   });
@@ -139,6 +139,7 @@ export async function createCopilotToolBridge(
   }
 
   const toolSurfaceRuntime = await createAgentHarnessToolSurfaceRuntimeAsync({
+    exactToolGrant: attemptParams.exactToolGrant,
     runtimePlan: attemptParams.runtimePlan,
     abortSignal: attemptParams.abortSignal,
     agentId: input.agentId,
@@ -166,7 +167,7 @@ export async function createCopilotToolBridge(
     sessionKey: attemptParams.sessionKey,
     scheduledToolPolicy: attemptParams.scheduledToolPolicy,
     sourceReplyDeliveryMode: attemptParams.sourceReplyDeliveryMode,
-    toolsAllow: attemptParams.exactToolGrant ?? attemptParams.toolsAllow,
+    toolsAllow: attemptParams.toolsAllow,
     trigger: attemptParams.trigger,
   });
   const toolOptions = await buildOpenClawCodingToolsOptions(
@@ -190,7 +191,7 @@ export async function createCopilotToolBridge(
   const allowedSourceTools = applyEmbeddedAttemptToolsAllow(
     sourceTools,
     toolSurfaceRuntime.runtimeToolAllowlist,
-    { toolMeta: getPluginToolMeta },
+    { toolMeta: getPluginToolMeta, exactToolGrant: attemptParams.exactToolGrant },
   );
   const boundSourceTools = new Set(allowedSourceTools);
   const compactedTools = toolSurfaceRuntime.compactTools(allowedSourceTools, {
@@ -261,6 +262,7 @@ export async function createCopilotToolBridge(
           toolsAllow: buildEmbeddedAttemptToolRunContext({
             ...attemptParams,
             toolsAllow: params.toolsAllow,
+            exactToolGrant: undefined,
             forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
           }).runtimeToolAllowlist,
         });
@@ -292,14 +294,7 @@ export async function createCopilotToolBridge(
 async function buildOpenClawCodingToolsOptions(
   input: CopilotToolBridgeInput,
   toolPlan: ReturnType<typeof resolveEmbeddedAttemptToolConstructionPlan>,
-  toolSurfaceRuntime?: Pick<
-    AgentHarnessToolSurfaceRuntime,
-    | "config"
-    | "includeToolSearchControls"
-    | "toolSearchConfig"
-    | "toolSearchCatalogRef"
-    | "toolSearchCatalogExecutor"
-  >,
+  toolSurfaceRuntime?: AgentHarnessToolSurfaceRuntime,
 ): Promise<OpenClawCodingToolsOptions> {
   const a = input.attemptParams;
 

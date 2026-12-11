@@ -22,6 +22,7 @@ import {
   recordOperationBackendRunId,
 } from "../../sessions/session-controller.state.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
+import { harnessRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -55,6 +56,7 @@ type ToolAuthorityAttempt = Pick<
   | "modelId"
   | "sandboxSessionKey"
   | "messageChannel"
+  | "toolsAllow"
   | "exactToolGrant"
   | "disableTools"
   | "runId"
@@ -62,10 +64,7 @@ type ToolAuthorityAttempt = Pick<
   | "sessionTarget"
   | "toolAuthorityFingerprint"
   | "userTurnTranscriptRecorder"
-> & {
-  toolsAllow?: ReplyToolAuthorityInput["toolsAllow"];
-  hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"];
-};
+> & { hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"] };
 
 /** Execution-only: policy preparation must finish before authority reaches a publisher. */
 export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends ToolAuthorityAttempt>(
@@ -188,7 +187,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     : prepareReplyToolAuthority(
         {
           originatingChannel: attempt.messageChannel,
-          toolsAllow: attempt.exactToolGrant ?? attempt.toolsAllow,
+          toolsAllow: harnessRuntimeToolList(attempt.toolsAllow, attempt.exactToolGrant),
           disableTools: attempt.disableTools,
           operatorAuthority,
           run: {

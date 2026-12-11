@@ -19,7 +19,6 @@ import type { CommandLaneConfiguration } from "../../process/lanes.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-approval-output.js";
 import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
@@ -130,7 +129,7 @@ export type AgentCommandOpts = {
   /** Whether this caller is authorized to use provider/model per-run overrides. */
   allowModelOverride?: boolean;
   /** Optional runtime tool allow-list; when set, only these tools are exposed for this run. */
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   /** The installer owns initial bootstrap until shared setup has completed. */
   deferWorkspaceBootstrap?: true;
   /** Trusted owner-scoped plugin tool grant; normal policy and deny rules still apply. */

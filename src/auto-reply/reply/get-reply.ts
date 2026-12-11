@@ -33,7 +33,6 @@ import {
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import {
   sessionDeliveryChannel,
@@ -957,7 +956,7 @@ async function resolveReplyFromConfig(
         modelProvider: runProvider,
         modelId: runModel,
         operatorProfileId: resolvedOpts?.operatorAuthority?.profileId,
-        toolsAllow: readToolGrant(resolvedOpts),
+        toolsAllow: resolvedOpts?.toolsAllow,
         sessionEntry,
       }))
     ) {

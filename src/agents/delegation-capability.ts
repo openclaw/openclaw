@@ -4,7 +4,6 @@ import {
   isCompletionReportInputProvenance,
   normalizeInputProvenance,
 } from "../sessions/input-provenance.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import type { ModelFallbackAttemptProvenance } from "./model-fallback.types.js";
 import { hasVerifiedRequesterCompletionHandoff } from "./requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
@@ -50,7 +49,7 @@ export function resolveDelegationCapability(params: {
   fallbackActive: boolean;
   inputProvenance: unknown;
   disableTools?: boolean;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   requesterContinuation?: Omit<
     Parameters<typeof hasVerifiedRequesterCompletionHandoff>[0],
     "inputProvenance"
@@ -98,7 +97,7 @@ export function prepareDelegationCapability(params: {
     "config" | "inputProvenance" | "trustedInternalHandoff"
   > & {
     disableTools?: boolean;
-    toolsAllow?: ToolGrant;
+    toolsAllow?: string[];
   };
   sessionKey: string;
   sessionId: string;

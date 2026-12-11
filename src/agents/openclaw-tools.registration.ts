@@ -5,7 +5,6 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
 import { wrapToolWorkspaceRootGuardWithOptions } from "./agent-tools.read.js";
 import { isPrimaryBootstrapRun } from "./bootstrap-routing.js";
@@ -74,7 +73,7 @@ type ProgressCardToolRegistrationParams = {
   modelId?: string;
   modelProvider?: string;
   pluginToolDenylist?: string[];
-  runtimeToolAllowlist?: ToolGrant;
+  runtimeToolAllowlist?: string[];
   fixedToolListing?: boolean;
 };
 

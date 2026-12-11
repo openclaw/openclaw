@@ -1,3 +1,7 @@
+import {
+  harnessRuntimeToolList,
+  projectHarnessToolGrant,
+} from "../../shared/runtime-tool-allowlist.js";
 import { clearAllCliSessions } from "./cli-session-binding.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { resolveSessionCreatorActor } from "./session-entry-provenance.js";
@@ -109,13 +113,37 @@ export function projectExecutionSessionEntry(entry: InternalSessionEntry): Sessi
 }
 
 export function projectPublicSessionEntry(entry: InternalSessionEntry): SessionEntry {
-  return stripPrivateSessionEntryFields(entry, "public");
+  const projected = stripPrivateSessionEntryFields(entry, "public");
+  const marker = projected.cronRunContinuation;
+  if (marker?.toolsAllow) {
+    const grant = projectHarnessToolGrant(marker.toolsAllow);
+    if (grant.toolsAllow !== marker.toolsAllow || grant.exactToolGrant) {
+      projected.cronRunContinuation = { ...marker, ...grant };
+    }
+  }
+  return projected;
 }
 
+export function projectPublicSessionEntryPatch(patch: InternalSessionEntry): SessionEntry;
+export function projectPublicSessionEntryPatch(
+  patch: Partial<InternalSessionEntry>,
+): Partial<SessionEntry>;
 export function projectPublicSessionEntryPatch(
   patch: Partial<InternalSessionEntry>,
 ): Partial<SessionEntry> {
-  return stripPrivateSessionEntryFields(patch, "public");
+  const projected = stripPrivateSessionEntryFields(patch, "public");
+  const marker = projected.cronRunContinuation;
+  if (marker && Object.hasOwn(marker, "exact")) {
+    throw new TypeError("Invalid public cron continuation");
+  }
+  if (marker?.toolsAllow || marker?.exactToolGrant) {
+    const { exactToolGrant, ...rest } = marker;
+    projected.cronRunContinuation = {
+      ...rest,
+      toolsAllow: harnessRuntimeToolList(marker.toolsAllow, exactToolGrant),
+    };
+  }
+  return projected;
 }
 
 // A completed context rewrite invalidates the previous run snapshot, not the transcript ledger.

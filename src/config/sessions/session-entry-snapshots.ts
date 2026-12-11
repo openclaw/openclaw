@@ -1,12 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, type InsertObject } from "kysely";
+import { exactToolAllowlistNames, isExactToolAllowlist } from "../../agents/tool-policy-shared.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { ordinaryToolPolicyNames } from "../../shared/runtime-tool-allowlist.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -67,17 +69,19 @@ export function splitSessionEntrySnapshots(
 } {
   const { sessionDiffBaseline, skillsSnapshot, systemPromptReport, ...hot } = entry;
   const marker = hot.cronRunContinuation;
-  if (
-    isRecord(marker) &&
-    isRecord(marker.toolsAllow) &&
-    marker.toolsAllow.mode === "exact" &&
-    isStringArray(marker.toolsAllow.allow)
-  ) {
-    const { lifecycleRevision, toolsAllow, ...continuation } = marker;
-    hot.cronRunContinuation = {
-      lifecycleRevision,
-      exact: { ...continuation, toolsAllow: toolsAllow.allow },
-    };
+  if (isRecord(marker) && isStringArray(marker.toolsAllow)) {
+    if (isExactToolAllowlist(marker.toolsAllow)) {
+      const { lifecycleRevision, toolsAllow, ...continuation } = marker;
+      hot.cronRunContinuation = {
+        lifecycleRevision,
+        exact: { ...continuation, toolsAllow: exactToolAllowlistNames(toolsAllow) },
+      };
+    } else {
+      const toolsAllow = ordinaryToolPolicyNames(marker.toolsAllow);
+      if (toolsAllow !== marker.toolsAllow) {
+        hot.cronRunContinuation = { ...marker, toolsAllow };
+      }
+    }
   }
   const values = { sessionDiffBaseline, skillsSnapshot, systemPromptReport };
   const previous = mode === "complete" ? undefined : mode;
