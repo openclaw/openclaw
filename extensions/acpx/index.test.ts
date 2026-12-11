@@ -390,19 +390,22 @@ export { sendReceipt };`,
           const input = image ? ["text", "image"] : ["text"];
           expect(result.models).toEqual({
             entries: [
-              { provider, id: "initial", name: "Initial", nativeRuntime: provider, input },
+              {
+                provider,
+                id: "initial",
+                name: "Initial",
+                nativeRuntime: provider,
+                input,
+                reasoning: false,
+              },
               {
                 provider,
                 id: "selected",
                 name: "Selected",
                 nativeRuntime: provider,
                 input,
-                ...(agent === "antigravity"
-                  ? {
-                      reasoning: true,
-                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
-                    }
-                  : {}),
+                reasoning: true,
+                compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
               },
             ],
             outcomes: [{ provider, status: "ready" }],

@@ -76,6 +76,7 @@ export const SessionSchema = z
           .strictObject({
             enabled: z.boolean().optional(),
             afterDays: z.number().int().positive().optional(),
+            detachArchivedAfterDays: z.number().int().positive().optional(),
           })
           .optional(),
         pruneAfter: PositiveDurationSchema.optional(),
