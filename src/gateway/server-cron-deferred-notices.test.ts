@@ -11,10 +11,11 @@ import {
   cronTestJob,
 } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
+import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
-import { resetSystemEventsForTest } from "../infra/system-events.js";
+import { prepareAutomationSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
@@ -135,6 +136,37 @@ it("retains the notice until adoption, not preparation, and never replays it aft
     expect(await occurrenceNotices(job, runningAtMs, start)).toEqual(expected);
   }
 });
+
+it.each([false, true])(
+  "retries an interrupted one-shot with only unhanded notices (handed off: %s)",
+  async (handedOff) => {
+    const due = Date.now();
+    const job = cronTestJob({
+      ...receiver,
+      id: "one-shot",
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      state: { nextRunAtMs: due },
+    });
+    await gateway().deferSessionEvent("Import finished", job, undefined, () => {}, due);
+    job.state.runningAtMs = due + 1;
+    if (handedOff) {
+      const notices = await prepareAutomationSystemEvents(SESSION, job.id, job.state.runningAtMs);
+      await notices.setHandoffState("handed-off");
+      notices.release();
+    }
+    resetSystemEventsForTest();
+    markInterruptedStartupRun({
+      state: createCronServiceState(cronTestDeps({ storePath: "unused" })),
+      job,
+      runningAtMs: job.state.runningAtMs,
+      nowMs: due + 2,
+      restartRetryAtMs: due + 3,
+    });
+    expect(await occurrenceNotices(job, job.state.nextRunAtMs!)).toEqual(
+      handedOff ? [] : ["Import finished"],
+    );
+  },
+);
 
 const scheduleEdits = [
   ["at", "at"],

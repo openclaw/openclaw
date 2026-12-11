@@ -69,7 +69,7 @@ type Notice = {
   conversation: string;
   // Missing custody identifies a pre-upgrade row whose requester cannot be recovered.
   custody?:
-    | { kind: "scheduled" }
+    | { kind: "scheduled"; handoffRunAtMs?: number | null }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
     | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
@@ -95,8 +95,9 @@ function conversationFor(
 function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
+    notice.custody.handoffRunAtMs !== null &&
     job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
-    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
+    (job.state.lastRunAtMs ?? -1) >= (notice.custody.handoffRunAtMs ?? notice.notBeforeRunAtMs)
   );
 }
 
@@ -471,6 +472,36 @@ export function createGatewayCronTargetResolver(
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
+              setHandoffState: (atMs, state, assertCurrent) => {
+                if (state === "handed-off") {
+                  return turns.enqueue(key, () =>
+                    store.register(
+                      id,
+                      { ...notice, custody: { kind: "scheduled", handoffRunAtMs: atMs } },
+                      { assertCurrent },
+                    ),
+                  );
+                }
+                return turns
+                  .enqueue(key, async () => {
+                    const current = await store.lookup(id);
+                    if (
+                      current?.custody?.kind === "scheduled" &&
+                      current.custody.handoffRunAtMs === atMs
+                    ) {
+                      await store.register(id, {
+                        ...current,
+                        custody: { kind: "scheduled", handoffRunAtMs: null },
+                      });
+                    }
+                  })
+                  .catch((error: unknown) => {
+                    log.warn(
+                      { jobId: job.id, noticeId: id, error: String(error) },
+                      "cron: could not return an unstarted notice to pending",
+                    );
+                  });
+              },
               coalescing:
                 notice.custody?.kind === "scheduled" &&
                 receiver &&
@@ -783,7 +814,7 @@ export function createGatewayCronTargetResolver(
           ? { kind: "requester", requester: scheduledRequester }
           : source
             ? { kind: "manual", source }
-            : { kind: "scheduled" },
+            : { kind: "scheduled", handoffRunAtMs: null },
       },
       liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,

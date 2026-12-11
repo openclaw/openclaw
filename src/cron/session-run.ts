@@ -83,6 +83,7 @@ export async function runCronSessionTurn(
     params.sessionPreparation?.notices ??
     (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs));
   let noticesStarted = false;
+  let handoff: Promise<void> | undefined;
   let operator: Awaited<
     ReturnType<typeof import("../gateway/cron-operator-source.js").restoreCronOperatorSource>
   >;
@@ -242,6 +243,9 @@ export async function runCronSessionTurn(
       source: "cron",
       contextKey: `cron:${job.id}`,
       expectedTarget,
+      onAdopted: notices.events.length
+        ? () => (handoff ??= notices.setHandoffState("handed-off"))
+        : undefined,
       createIfMissing: true,
       deliveryContext: route,
       abortSignal: params.abortSignal,
@@ -423,6 +427,9 @@ export async function runCronSessionTurn(
   } finally {
     if (!params.sessionPreparation) {
       notices.release();
+    }
+    if (handoff && !noticesStarted) {
+      await notices.setHandoffState("pending");
     }
   }
 }
