@@ -1,0 +1,3 @@
+Change: GitHub publication options shared-reader lifetime fix (#218114).
+Test-only growth: +148 lines at the completed reader-accounting fix.
+Purpose: cover one idempotent departure per caller across fulfillment and abort, retention of the shared view until its final reader leaves, a late settlement released exactly once, same-turn replacement flight selection, and a survivor that keeps using its session after another caller aborts. Reporter accounting counts prepared-session releases through a scoped mock of the shipped preparation and a worker-boundary settlement hold; no production code exports were added for the tests.
