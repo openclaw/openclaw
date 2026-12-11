@@ -130,7 +130,7 @@ export function createCodexSteeringQueue(params: {
     options: CodexSteeringQueueOptions,
     assertCurrent: () => void,
   ) => Promise<{
-    input: CodexUserInput[];
+    buildInput: () => CodexUserInput[];
     message: AgentMessage;
   }>;
   beforeSubmit?: (items: readonly CodexSteeringCommitItem[]) => Promise<void>;
@@ -145,6 +145,7 @@ export function createCodexSteeringQueue(params: {
   };
   type PreparedSteerMessage = PendingSteerMessage & {
     prepared: Awaited<ReturnType<typeof params.prepareMessage>>;
+    submittedInput: CodexUserInput[];
   };
   const acceptedMessages: AgentMessage[] = [];
   let batchedMessages: PendingSteerMessage[] = [];
@@ -302,6 +303,7 @@ export function createCodexSteeringQueue(params: {
         try {
           prepared.push(
             Object.assign(item, {
+              submittedInput: [],
               prepared: await params.prepareMessage(item.text, item, () => {
                 assertActive();
                 item.assertCurrent();
@@ -356,10 +358,13 @@ export function createCodexSteeringQueue(params: {
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
+      for (const item of liveItems) {
+        item.submittedInput = item.prepared.buildInput();
+      }
       const request = {
         threadId: params.threadId,
         expectedTurnId: params.turnId,
-        input: liveItems.flatMap((item) => item.prepared.input),
+        input: liveItems.flatMap((item) => item.submittedInput),
         clientUserMessageId,
       };
       // turn/steer is an ack, but nothing guarantees the app-server answers it.
@@ -376,7 +381,7 @@ export function createCodexSteeringQueue(params: {
           // A later preparation or overload retry can revoke earlier items.
           // Rebuild only surviving material immediately before each physical write.
           liveItems = liveItems.filter(isCurrent);
-          request.input = liveItems.flatMap((item) => item.prepared.input);
+          request.input = liveItems.flatMap((item) => item.submittedInput);
           dispatchedBatches.set(request.clientUserMessageId, liveItems);
           if (liveItems.length === 0) {
             skippedRevokedBatch = true;

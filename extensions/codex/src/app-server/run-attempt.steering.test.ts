@@ -58,6 +58,14 @@ async function waitForRegisteredRun(sessionId: string) {
 type SteeringHarness = ReturnType<typeof createStartedThreadHarness>;
 const steeringRequests = (harness: SteeringHarness) =>
   harness.requests.filter(({ method }) => method === "turn/steer");
+const serializedSteeringRequests = (harness: SteeringHarness) => {
+  if (!("writes" in harness)) {
+    throw new Error("Serialized steering proof requires the native client transport");
+  }
+  return harness.writes
+    .map((line) => JSON.parse(line))
+    .filter((frame) => frame.method === "turn/steer");
+};
 const complete = (harness: SteeringHarness) =>
   harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
 
@@ -638,3 +646,111 @@ it.each(["cancellation fails", "keep pending question"] as const)(
     }
   },
 );
+
+it.each(["attachments", "source", "transcript"] as const)(
+  "reads steering context after asynchronous %s preparation",
+  async (boundary) => {
+    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const params = createSteeringParams();
+    const context = { text: "The delivery is Thursday." };
+    const preparing = createDeferred<void>();
+    const release = createDeferred<void>();
+    const prepareAttachments = params.hostCapabilities.prepareInputAttachments;
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAttachments: async (request) => {
+        if (request.turn && boundary === "attachments") {
+          preparing.resolve();
+          await release.promise;
+        }
+        return await prepareAttachments?.(request);
+      },
+    };
+    const run = runCodexAppServerAttempt(params);
+    let delivery: Promise<unknown> | undefined;
+    try {
+      await run.waitForTurnAccepted();
+      delivery = registeredRun(params.sessionId)!.queueMessage("Which day is the delivery?", {
+        debounceMs: 0,
+        isInboundUserMessage: true,
+        currentInboundContext: context,
+        ...(boundary !== "attachments"
+          ? {
+              userTurnTranscriptRecorder: {
+                ...createSteeringRecorder(
+                  { role: "user", content: "Which day is the delivery?", timestamp: 1 },
+                  async () => {
+                    if (boundary === "transcript") {
+                      preparing.resolve();
+                      await release.promise;
+                    }
+                    return undefined;
+                  },
+                  () => true,
+                ),
+                resolveMessage: async () => {
+                  if (boundary === "source") {
+                    preparing.resolve();
+                    await release.promise;
+                  }
+                  return { role: "user", content: "Which day is the delivery?", timestamp: 1 };
+                },
+              },
+            }
+          : {}),
+      });
+      await preparing.promise;
+      context.text = "The delivery is Friday.";
+      release.resolve();
+      await harness.waitForMethod("turn/steer");
+      const request = serializedSteeringRequests(harness)[0]!;
+      const sent = JSON.stringify(request.params);
+      context.text = "The delivery is Saturday.";
+      await harness.notify(consumedUser(steerClientId(request)));
+      await delivery;
+      await complete(harness);
+      await run;
+      expect(sent).toContain("Which day is the delivery?");
+      expect(sent).toContain("The delivery is Friday.");
+      expect(sent).not.toContain("Thursday");
+    } finally {
+      release.resolve();
+      harness.close();
+      await Promise.allSettled([delivery, run]);
+    }
+  },
+);
+
+it("preserves attachment notes in a batched Unicode steering request", async () => {
+  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+  const params = createSteeringParams();
+  const note = "Attachment file: /fixture/managed/delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
+  };
+  const text = "🦞".repeat(262_145);
+  const run = runCodexAppServerAttempt(params);
+  const deliveries: Promise<unknown>[] = [];
+  try {
+    await run.waitForTurnAccepted();
+    const handle = registeredRun(params.sessionId)!;
+    for (const prompt of [text, text]) {
+      deliveries.push(handle.queueMessage(prompt, { debounceMs: 5, isInboundUserMessage: true }));
+    }
+    await harness.waitForMethod("turn/steer");
+    const request = serializedSteeringRequests(harness)[0]!;
+    const input = (request.params as { input: Array<{ type: string; text?: string }> }).input;
+    expect(input).toHaveLength(2);
+    expect(input.every((item) => item.type === "text" && item.text === `${text}\n\n${note}`)).toBe(
+      true,
+    );
+    await harness.notify(consumedUser(steerClientId(request)));
+    await Promise.all(deliveries);
+    await complete(harness);
+    await run;
+  } finally {
+    harness.close();
+    await Promise.allSettled([...deliveries, run]);
+  }
+});

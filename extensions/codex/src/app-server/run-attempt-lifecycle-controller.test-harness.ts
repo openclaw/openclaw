@@ -59,7 +59,7 @@ export function createTerminalReleaseHarness(options?: {
     signal: new AbortController().signal,
     assertActive: () => {},
     prepareMessage: async (text) => ({
-      input: [{ type: "text", text, text_elements: [] }],
+      buildInput: () => [{ type: "text", text, text_elements: [] }],
       message: { role: "user", content: text, timestamp: 1 },
     }),
   });
