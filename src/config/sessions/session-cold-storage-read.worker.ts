@@ -21,7 +21,7 @@ import {
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
-import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach.worker.js";
+import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
 import {
   readSessionColdMetadataInDatabase,
   readSessionColdStorageInventory,

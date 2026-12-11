@@ -3718,7 +3718,8 @@ const workerModules = new Set([
   "src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.ts",
   "src/config/sessions/session-accessor.sqlite-summary.ts", // Only session-transcript.worker.ts dispatches the summary kernel at runtime.
   "src/config/sessions/session-accessor.sqlite-transcript-binding.ts", // History worker transcript-binding reader only.
-  "src/config/sessions/session-cold-storage-detach.worker.ts", // Archive worker commits detachment; transcript worker previews it in a read snapshot. Both use the same eligibility and chunk reads.
+  "src/config/sessions/session-cold-storage-detach-prepare.worker.ts", // The archive writer and transcript read snapshot share eligibility and chunk metadata reads.
+  "src/config/sessions/session-cold-storage-detach.worker.ts", // Only the archive worker commits detachment and verifies the cold payloads.
   "src/config/sessions/session-cold-storage-selection.ts", // Archive worker selects cold work; transcript worker selects detachment preview candidates.
   "src/config/sessions/session-cold-storage-worker.ts", // Archive-worker cold-mutate dispatcher only.
   "src/config/sessions/session-cold-storage-read.worker.ts", // Transcript/history workers dispatch cold probes; verified-chunk reads stay in their read snapshots.
