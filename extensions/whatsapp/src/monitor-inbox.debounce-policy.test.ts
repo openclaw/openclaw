@@ -272,7 +272,9 @@ it("applies only admitted corrections from the author to pending and retained ro
         msg.payload.body === "Denied"
           ? { channels: { whatsapp: { groupPolicy: "disabled" } } }
           : cfg;
-      if (msg.payload.body === "Denied") expect(msg.admission.ingress.admission).toBe("dispatch");
+      if (msg.payload.body === "Denied") {
+        expect(msg.admission.ingress.admission).toBe("dispatch");
+      }
       await handler(msg);
       current = cfg;
     },

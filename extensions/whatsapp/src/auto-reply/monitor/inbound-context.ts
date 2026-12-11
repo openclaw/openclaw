@@ -41,7 +41,9 @@ function getGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): Grou
       cleanup: new FinalizationRegistry(({ scope, reference }) => {
         const entries = rows.get(scope);
         entries?.delete(reference);
-        if (!entries?.size) rows.delete(scope);
+        if (!entries?.size) {
+          rows.delete(scope);
+        }
       }),
     };
     historyOwners.set(histories, owner);
@@ -60,7 +62,9 @@ export function bindGroupHistoryRows(
   entries: HistoryEntry[],
   rows: GroupHistoryEntry[],
 ): void {
-  if (!entries.length) return;
+  if (!entries.length) {
+    return;
+  }
   const owner = getGroupHistoryOwner(histories);
   const scope = JSON.stringify([key, authDir]);
   const retained = owner.rows.get(scope) ?? new Set<HistoryRowReference>();
