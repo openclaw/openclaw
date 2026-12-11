@@ -380,7 +380,21 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
 
 export const AUTH_PROBE_TEMP_DIR_PREFIX = "openclaw-auth-probe-";
 
-function resolveTempRoots(env: NodeJS.ProcessEnv): string[] {
+export type AgentDatabasePersistenceScope = {
+  stateDir?: string;
+  tempRoots?: readonly string[];
+};
+
+function isPersistenceScope(
+  value: NodeJS.ProcessEnv | AgentDatabasePersistenceScope | undefined,
+): value is AgentDatabasePersistenceScope {
+  return (
+    typeof value === "object" && value !== null && ("stateDir" in value || "tempRoots" in value)
+  );
+}
+
+/** Pure lexical temp-root resolution for passing probe-boundary roots to worker threads. */
+export function resolveAuthProbeTempRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   const roots = new Set<string>([path.resolve(os.tmpdir())]);
   for (const key of ["TMPDIR", "TMP", "TEMP"] as const) {
     const value = env[key]?.trim();
@@ -402,10 +416,12 @@ function isDirectAuthProbeTempDatabasePath(candidate: string, tempRoot: string):
 /** Ephemeral auth-probe directories under tmpdir hold transient credentials, not durable agents. */
 export function isAuthProbeAgentDatabasePath(
   pathname: string,
-  env: NodeJS.ProcessEnv = process.env,
+  envOrRoots: NodeJS.ProcessEnv | readonly string[] = process.env,
 ): boolean {
   const lexicalCandidate = path.resolve(pathname);
-  const lexicalRoots = resolveTempRoots(env);
+  const lexicalRoots = Array.isArray(envOrRoots)
+    ? envOrRoots.map((root) => path.resolve(root))
+    : resolveAuthProbeTempRoots(envOrRoots as NodeJS.ProcessEnv);
   if (lexicalRoots.some((root) => isDirectAuthProbeTempDatabasePath(lexicalCandidate, root))) {
     return true;
   }
@@ -418,18 +434,21 @@ export function isAuthProbeAgentDatabasePath(
 /** Named import artifacts and ephemeral auth-probe DBs are not durable runtime discovery state. */
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
-  env: NodeJS.ProcessEnv = process.env,
+  envOrScope: NodeJS.ProcessEnv | AgentDatabasePersistenceScope = process.env,
 ): boolean {
-  if (isAuthProbeAgentDatabasePath(pathname, env)) {
+  const scope = isPersistenceScope(envOrScope) ? envOrScope : undefined;
+  const env = scope ? process.env : (envOrScope as NodeJS.ProcessEnv);
+  if (isAuthProbeAgentDatabasePath(pathname, scope?.tempRoots ?? env)) {
     return false;
   }
+  const resolvedStateDir = scope?.stateDir ?? resolveStateDir(env);
   const lexicalCandidate = path.resolve(pathname);
-  const lexicalImportsDir = path.join(path.resolve(resolveStateDir(env)), "imports");
+  const lexicalImportsDir = path.join(path.resolve(resolvedStateDir), "imports");
   if (isPathInside(lexicalImportsDir, lexicalCandidate)) {
     return false;
   }
   const candidate = canonicalPathForRegistryBoundary(pathname);
-  const stateDir = canonicalPathForRegistryBoundary(resolveStateDir(env));
+  const stateDir = canonicalPathForRegistryBoundary(resolvedStateDir);
   const importsDir = canonicalPathForRegistryBoundary(path.join(stateDir, "imports"));
   return !isPathInside(importsDir, candidate);
 }
