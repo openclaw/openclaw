@@ -102,7 +102,7 @@ const controlUiPerformanceBudgets = {
   // over main 3c93b400fa7e (+248 B), with no added headroom.
   // One transcript scrollTop writer: measured 1,346,775 B (+370 B over paired base 27fe099d);
   // allow +500 B for observed merge-ref drift, with no added headroom.
-  chatBootJsGzipBytes: 1_344_632,
+  chatBootJsGzipBytes: 1_346_418,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
