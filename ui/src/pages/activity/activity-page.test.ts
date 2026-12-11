@@ -41,7 +41,7 @@ const activeIdentities = new Map<
 >();
 const activeSelections = new Map<
   ApplicationContext["gateway"],
-  ApplicationContext["agentSelection"]
+  ReturnType<typeof createAgentSelectionCapability>
 >();
 
 function activityContext(source: ApplicationContext["gateway"], basePath = ""): ApplicationContext {

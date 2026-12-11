@@ -53,8 +53,10 @@ const controlUiPerformanceBudgets = {
   startupCssGzipBytes: 50 * KIB,
   largestJsGzipBytes: 577_243,
   largestCssGzipBytes: 58_315,
-  totalCssGzipBytes: 354_060,
-  totalCssRawBytes: 1_805_518,
+  // Vyctor approved the Activity home and person profile (2026-12-11): on main
+  // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
+  totalCssGzipBytes: 355_646,
+  totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
