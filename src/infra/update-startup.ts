@@ -16,6 +16,7 @@ import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../state/config-machine-state-async.js";
+import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { canWriteUpdatePackage } from "../update/package-write-access.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -62,6 +63,7 @@ type UpdateCheckState = {
   lastNotifiedTag?: string;
   lastAvailableVersion?: string;
   lastAvailableTag?: string;
+  lastAvailableSchemaVersions?: OpenClawSchemaVersions;
   autoInstallId?: string;
   autoFirstSeenVersion?: string;
   autoFirstSeenTag?: string;
@@ -161,6 +163,7 @@ function resolvePersistedUpdateAvailable(
 function clearAvailabilityState(nextState: UpdateCheckState): void {
   delete nextState.lastAvailableVersion;
   delete nextState.lastAvailableTag;
+  delete nextState.lastAvailableSchemaVersions;
 }
 
 function resolveUpdateCheckNowMs(valueMs: unknown): number {
@@ -528,8 +531,31 @@ async function runGatewayUpdateCheckOwned(
     (shouldRunAutoUpdate &&
       scheduledWindow !== undefined &&
       (!lastCheckedAt || lastCheckedAt < scheduledWindow));
-  setAvailable(persistedAvailable);
-  if (persistedAvailable) {
+  const canOfferPackage = async (version: string, schemas: OpenClawSchemaVersions) => {
+    const { checkTargetDatabaseSchemasForContexts, hasSchemaRefusal } =
+      await import("../cli/update-cli/schema-preflight.js");
+    const result = await checkTargetDatabaseSchemasForContexts(schemas, [
+      { config: cfg, env: process.env },
+    ]);
+    if (!hasSchemaRefusal(result)) {
+      return true;
+    }
+    params.log.info("skipping package update: database-schema-preflight", { version });
+    return false;
+  };
+  const cachedRefused =
+    persistedAvailable &&
+    state.lastAvailableSchemaVersions &&
+    !(await canOfferPackage(persistedAvailable.latestVersion, state.lastAvailableSchemaVersions));
+  if (!isCurrent()) {
+    return;
+  }
+  if (cachedRefused) {
+    retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
+  } else {
+    setAvailable(persistedAvailable);
+  }
+  if (persistedAvailable && !cachedRefused) {
     setSchedule({
       ...(getUpdateSchedule() ?? initialSchedule),
       target: { kind: "package", version: persistedAvailable.latestVersion },
@@ -633,7 +659,13 @@ async function runGatewayUpdateCheckOwned(
     return;
   }
   const cmp = compareSemverStrings(VERSION, resolved.version);
-  if (cmp != null && cmp < 0) {
+  const schemas = resolved.metadata?.schemaVersions;
+  const canOffer =
+    cmp != null && cmp < 0 && (!schemas || (await canOfferPackage(resolved.version, schemas)));
+  if (!isCurrent()) {
+    return;
+  }
+  if (canOffer) {
     const nextAvailable: UpdateAvailable = {
       currentVersion: VERSION,
       latestVersion: resolved.version,
@@ -650,6 +682,7 @@ async function runGatewayUpdateCheckOwned(
     setAvailable(nextAvailable);
     nextState.lastAvailableVersion = resolved.version;
     nextState.lastAvailableTag = tag;
+    nextState.lastAvailableSchemaVersions = schemas;
     const shouldNotify =
       state.lastNotifiedVersion !== resolved.version || state.lastNotifiedTag !== tag;
     if (shouldNotify) {

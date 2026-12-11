@@ -1,5 +1,9 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   closeUpdateFixtureDatabases,
@@ -62,7 +66,7 @@ afterEach(async () => {
 });
 afterAll(closeUpdateFixtureDatabases);
 
-function mockStablePackageInstall() {
+function mockPackageInstall() {
   vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue("/opt/openclaw");
   vi.mocked(checkUpdateStatus).mockResolvedValue({
     root: "/opt/openclaw",
@@ -71,7 +75,7 @@ function mockStablePackageInstall() {
   });
 }
 
-function runStableCheck(cfg: OpenClawConfig = { update: { channel: "stable" } }) {
+function runPackageCheck(cfg: OpenClawConfig = { update: { channel: "stable" } }) {
   return runGatewayUpdateCheck({
     getConfig: () => cfg,
     log: { info: vi.fn() },
@@ -92,10 +96,10 @@ it.each([
       lastNotifiedVersion: published ?? "1.0.0",
       ...(published ? { lastAvailableVersion: published, lastAvailableTag: "latest" } : {}),
     });
-    mockStablePackageInstall();
+    mockPackageInstall();
     checkTelemetryUpdateMock.mockResolvedValue({ version: telemetryVersion });
 
-    await runStableCheck();
+    await runPackageCheck();
 
     expect(getUpdateAvailable()).toEqual({
       currentVersion: "1.0.0",
@@ -126,10 +130,10 @@ it.each([
       : {}),
   };
   writeConfigMachineState("update.checkState", checkState);
-  mockStablePackageInstall();
+  mockPackageInstall();
   checkTelemetryUpdateMock.mockResolvedValue({ version: fixture.telemetryVersion });
 
-  await runStableCheck();
+  await runPackageCheck();
 
   expect(readConfigMachineState("update.checkState")).toEqual(checkState);
 });
@@ -140,10 +144,10 @@ it("keeps the auto-update throttle on its npm lookup", async () => {
     lastCheckedChannel: "stable",
   };
   writeConfigMachineState("update.checkState", checkState);
-  mockStablePackageInstall();
+  mockPackageInstall();
   checkTelemetryUpdateMock.mockResolvedValue({ version: "2.0.0" });
 
-  await runStableCheck({ update: { channel: "stable", auto: { enabled: true } } });
+  await runPackageCheck({ update: { channel: "stable", auto: { enabled: true } } });
 
   expect(getUpdateAvailable()).toBeNull();
   expect(resolveNpmChannelTag).not.toHaveBeenCalled();
@@ -155,7 +159,7 @@ it("re-reads a refreshed telemetry cache on the hourly stable schedule", async (
   const now = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
   vi.stubEnv("VITEST", "");
   vi.stubEnv("NODE_ENV", "production");
-  mockStablePackageInstall();
+  mockPackageInstall();
   const scheduled = createGatewayUpdateCheck({
     lifecycle: createGatewayUpdateLifecycle(createTestGatewayScheduler(clock.clock)),
     getConfig: () => ({ update: { channel: "stable" } }),
@@ -226,3 +230,128 @@ it.each([
     expect(resolveNpmChannelTag).not.toHaveBeenCalled();
   },
 );
+
+async function initializeWorkerDatabase() {
+  const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesForTest } =
+    await import("../state/openclaw-agent-db.js");
+  openOpenClawAgentDatabase({ agentId: "worker", env: state.env });
+  closeOpenClawAgentDatabasesForTest();
+  await closeUpdateFixtureDatabases();
+}
+
+const supported = { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION };
+const beta: OpenClawConfig = {
+  update: { channel: "beta" },
+  agents: { entries: { main: {}, worker: {} } },
+};
+
+it.each([
+  {
+    name: "newer agent database",
+    agent: supported.agent - 1,
+    agentDb: true,
+    version: "2.0.0",
+    available: false,
+    inspect: true,
+  },
+  {
+    name: "compatible agent database",
+    agent: supported.agent,
+    agentDb: true,
+    version: "2.0.0",
+    available: true,
+    inspect: true,
+  },
+  {
+    name: "uninitialized state directory",
+    agent: 1,
+    agentDb: false,
+    version: "2.0.0",
+    available: true,
+    inspect: true,
+  },
+  {
+    name: "missing schema metadata",
+    agent: undefined,
+    agentDb: true,
+    version: "2.0.0",
+    available: true,
+    inspect: false,
+  },
+  {
+    name: "current version",
+    agent: 1,
+    agentDb: true,
+    version: "1.0.0",
+    available: false,
+    inspect: false,
+  },
+])("filters package offers: $name", async ({ agent, agentDb, version, available, inspect }) => {
+  mockPackageInstall();
+  if (agentDb) {
+    await initializeWorkerDatabase();
+  }
+  const preflight = vi.spyOn(
+    await import("../cli/update-cli/schema-preflight.js"),
+    "checkTargetDatabaseSchemasForContexts",
+  );
+  vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+    tag: "beta",
+    version,
+    metadata: {
+      version,
+      nodeEngine: null,
+      ...(agent === undefined ? {} : { schemaVersions: { ...supported, agent } }),
+    },
+  });
+  const onUpdateAvailableChange = vi.fn();
+  await runGatewayUpdateCheck({
+    getConfig: () => beta,
+    isNixMode: false,
+    allowInTests: true,
+    log: { info: vi.fn() },
+    onUpdateAvailableChange,
+  });
+  const { refreshGatewayUpdateStatus } = await import("./update-status-schedule.js");
+  await refreshGatewayUpdateStatus(() => beta);
+  if (inspect) {
+    const observation = await preflight.mock.results[0]?.value;
+    expect(observation?.indeterminate).toEqual([]);
+    if (!available) {
+      expect(observation?.incompatible).toEqual([
+        expect.objectContaining({
+          kind: "agent",
+          foundVersion: supported.agent,
+          supportedVersion: agent,
+        }),
+      ]);
+    }
+  }
+  expect(getUpdateAvailable()?.latestVersion ?? null).toBe(available ? version : null);
+  expect(getGatewayUpdateSchedule(beta, "beta").target?.kind).toBe(
+    available ? "package" : undefined,
+  );
+  expect(onUpdateAvailableChange).toHaveBeenCalledTimes(available ? 1 : 0);
+  expect(preflight).toHaveBeenCalledTimes(inspect ? 1 : 0);
+});
+
+it("drops a cached package offer when a newly initialized agent exceeds its target schema", async () => {
+  mockPackageInstall();
+  const version = "2.0.0";
+  vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+    tag: "beta",
+    version,
+    metadata: {
+      version,
+      nodeEngine: null,
+      schemaVersions: { ...supported, agent: supported.agent - 1 },
+    },
+  });
+  await runPackageCheck(beta);
+  expect(getUpdateAvailable()?.latestVersion).toBe(version);
+  await initializeWorkerDatabase();
+  await runPackageCheck(beta);
+  expect(resolveNpmChannelTag).toHaveBeenCalledTimes(1);
+  expect(getUpdateAvailable()).toBeNull();
+  expect(getGatewayUpdateSchedule(beta, "beta").target).toBeUndefined();
+});

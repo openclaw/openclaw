@@ -98,6 +98,7 @@ type ExtendedStableResolutionResult =
       selector: "extended-stable";
       version: string;
       packageSpec: string;
+      metadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>>;
     }
   | {
       status: "failed";
@@ -209,6 +210,7 @@ export async function resolveExtendedStablePackage(params: {
     status: "resolved",
     selector: "extended-stable",
     version: selector.version,
+    metadata: exact,
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }
@@ -579,7 +581,7 @@ export async function resolveNpmChannelTag(
       signal: params.signal,
     });
     return resolved.status === "resolved"
-      ? { tag: resolved.selector, version: resolved.version }
+      ? { tag: resolved.selector, version: resolved.version, metadata: resolved.metadata }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
   const fetchTag = (tag: string) =>

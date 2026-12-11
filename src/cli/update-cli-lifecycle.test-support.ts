@@ -237,6 +237,7 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
       selector: "extended-stable",
       version: "2026.6.33",
       packageSpec: "openclaw@2026.6.33",
+      metadata: { version: "2026.6.33", nodeEngine: null },
     });
     fixture.primeNpmChannelTag("latest", "9999.0.0");
     mocks.nodeVersionSatisfiesEngine.mockReturnValue(true);
