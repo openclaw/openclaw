@@ -924,6 +924,108 @@ it("preserves a preceding input's answer while current delivery remains pending"
     precedingInputAnswer: true,
   });
 });
+it("finalizes an unanswered steered follow-up after settled tools while preserving the earlier answer", async () => {
+  backendMocks.finalize.mockResolvedValueOnce(
+    finalizationReply("answered", "Steered follow-up answer."),
+  );
+  const earlier = textAssistant("Earlier answer.");
+  const toolCall = callAssistant(["tool-exec", "exec"]);
+  const toolResult = makeTextToolResult("tool-exec", "exec", "done");
+  const thinkingOnly = {
+    ...textAssistant(""),
+    content: [{ type: "thinking", thinking: "Internal reasoning.", thinkingSignature: "sig-1" }],
+  };
+  const attempt = makeAttempt({
+    lastAssistant: thinkingOnly,
+    currentAttemptAssistant: thinkingOnly,
+    currentAttemptCompletedAssistant: thinkingOnly,
+    assistantTexts: ["Earlier answer."],
+    answerSegments: [
+      {
+        textEnd: 1,
+        messageEnd: 1,
+        finalMessageStart: 1,
+        lastAssistant: earlier,
+        sourceReplyDeliveryState: "missing",
+      },
+    ],
+    messagesSnapshot: [
+      { role: "user", content: "First question", timestamp: 1 },
+      earlier,
+      { role: "user", content: "Steered follow-up", timestamp: 2 },
+      toolCall,
+      toolResult,
+      thinkingOnly,
+    ],
+    toolMetas: [{ toolName: "exec", isError: false, replaySafe: false }],
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    sourceReplyDeliveryState: "missing",
+  });
+  const settled = await finalize(finalizationInput(attempt));
+  expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+  expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+  expect(settled.finalizationOutcome).toBe("answered");
+  expect(settled.prepared.payloadsWithToolMedia).toEqual([
+    expect.objectContaining({ text: "Earlier answer." }),
+    expect.objectContaining({ text: "Steered follow-up answer." }),
+  ]);
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)).toMatchObject({
+    precedingInputAnswer: true,
+  });
+  expect(
+    getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)
+      ?.deliverDespiteSourceReplySuppression,
+  ).toBeUndefined();
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![1]!)).toMatchObject({
+    deliverDespiteSourceReplySuppression: true,
+  });
+});
+it.each([
+  ["current-input answer", "Current answer.", ["Earlier answer.", "Current answer."]],
+  ["intentional NO_REPLY", SILENT_REPLY_TOKEN, ["Earlier answer.", SILENT_REPLY_TOKEN]],
+] as const)(
+  "skips finalization when a steered follow-up already has %s",
+  async (_label, currentText, assistantTexts) => {
+    const earlier = textAssistant("Earlier answer.");
+    const toolCall = callAssistant(["tool-exec", "exec"]);
+    const toolResult = makeTextToolResult("tool-exec", "exec", "done");
+    const current = textAssistant(currentText);
+    const attempt = makeAttempt({
+      lastAssistant: current,
+      currentAttemptAssistant: current,
+      currentAttemptCompletedAssistant: current,
+      assistantTexts: [...assistantTexts],
+      answerSegments: [
+        {
+          textEnd: 1,
+          messageEnd: 1,
+          finalMessageStart: 1,
+          lastAssistant: earlier,
+          sourceReplyDeliveryState: "missing",
+        },
+      ],
+      messagesSnapshot: [
+        { role: "user", content: "First question", timestamp: 1 },
+        earlier,
+        { role: "user", content: "Steered follow-up", timestamp: 2 },
+        toolCall,
+        toolResult,
+        current,
+      ],
+      toolMetas: [{ toolName: "exec", isError: false, replaySafe: false }],
+      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      sourceReplyDeliveryState: "missing",
+    });
+    const settled = await finalize(finalizationInput(attempt));
+    expect(backendMocks.finalize).not.toHaveBeenCalled();
+    expect(settled.finalizationOutcome).toBe("not-attempted");
+    expect(settled.prepared.payloadsWithToolMedia?.[0]).toMatchObject({ text: "Earlier answer." });
+  },
+);
 it.each([
   ["required", "missing", "phased"],
   ["result-required", "missing", "empty"],

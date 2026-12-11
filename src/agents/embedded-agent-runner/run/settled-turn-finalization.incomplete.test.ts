@@ -4,6 +4,7 @@ import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { Context } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -24,6 +25,7 @@ import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixt
 import { createQueuedAssistantStream } from "../../test-helpers/assistant-event-stream.test-support.js";
 import { ZERO_USAGE_FIXTURE } from "../../test-helpers/usage-fixtures.js";
 import { runEmbeddedAgent } from "../run.js";
+import { steerTestSessionTurn } from "../runs.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "../session-prompt-state.js";
 
 const providerPluginId = "scripted-finalization-provider";
@@ -65,11 +67,13 @@ it.each([
   {
     interrupted: true,
     screenshots: 0,
+    steered: false,
     label: "preserves a full-context length failure after recovering a summary",
   },
   {
     interrupted: false,
     screenshots: 0,
+    steered: false,
     label: "summarizes completed work when reasoning display is on",
   },
   // The summary reopens the session within contextWindow * 8 bytes; screenshots
@@ -77,10 +81,17 @@ it.each([
   {
     interrupted: true,
     screenshots: 10,
+    steered: false,
     label: "keeps the user's request in view after a screenshot-heavy cut-off",
   },
-])("$label", async ({ interrupted, screenshots }) => {
-  const sessionId = `finalization-${interrupted}-${screenshots}`;
+  {
+    interrupted: false,
+    screenshots: 0,
+    steered: true,
+    label: "finalizes an unanswered steered follow-up while preserving the earlier answer",
+  },
+])("$label", async ({ interrupted, screenshots, steered }) => {
+  const sessionId = `finalization-${interrupted}-${screenshots}-${steered}`;
   // A session lists its whole tool set, so the run starts the session MCP runtime.
   const scheduler = createTestGatewayScheduler();
   onTestFinished(() => scheduler.stop());
@@ -124,7 +135,29 @@ it.each([
           push({ type: "done", reason: "toolUse", message: read });
         });
       }
-      const file = toolResults === 0 ? "a" : !interrupted && toolResults === 1 ? "b" : undefined;
+      if (steered && hasTools && requests.length === 0) {
+        void steerTestSessionTurn(sessionId, "Now write b.txt containing beta and confirm.");
+        const earlier = makeAgentAssistantMessage({
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "stop",
+          content: [{ type: "text", text: "Earlier answer." }],
+        });
+        requests.push("earlier");
+        return createQueuedAssistantStream((push) => {
+          push({ type: "done", reason: "stop", message: earlier });
+        });
+      }
+      const file = steered
+        ? toolResults === 0
+          ? "b"
+          : undefined
+        : toolResults === 0
+          ? "a"
+          : !interrupted && toolResults === 1
+            ? "b"
+            : undefined;
       const message = makeAgentAssistantMessage({
         api: model.api,
         provider: model.provider,
@@ -273,22 +306,35 @@ it.each([
             });
             expect(network).not.toHaveBeenCalled();
             expect(requests).toEqual(
-              interrupted
-                ? ["write-a", ...Array<string>(screenshots).fill("read"), "length", "summary"]
-                : ["write-a", "write-b", "stop", "summary"],
+              steered
+                ? ["earlier", "write-b", "stop", "summary"]
+                : interrupted
+                  ? ["write-a", ...Array<string>(screenshots).fill("read"), "length", "summary"]
+                  : ["write-a", "write-b", "stop", "summary"],
             );
             expect(summaryRequestHasPrompt).toBe(true);
             if (screenshots) {
               // The request survives inside the replay byte bound, not by loading everything.
               expect(summaryRequestBytes).toBeLessThan(65_536 * 8);
             }
-            expect(await fs.readFile(path.join(state.workspaceDir, "a.txt"), "utf8")).toBe(
-              "alpha\n",
-            );
+            if (!steered) {
+              expect(await fs.readFile(path.join(state.workspaceDir, "a.txt"), "utf8")).toBe(
+                "alpha\n",
+              );
+            }
             const bContent = await fs
               .readFile(path.join(state.workspaceDir, "b.txt"), "utf8")
               .catch(() => undefined);
             expect(bContent).toBe(interrupted ? undefined : "beta\n");
+            if (steered) {
+              expect(result.payloads).toEqual([
+                expect.objectContaining({ text: "Earlier answer." }),
+                expect.objectContaining({ text: summary }),
+              ]);
+              expect(getReplyPayloadMetadata(result.payloads![0]!)).toMatchObject({
+                precedingInputAnswer: true,
+              });
+            }
             const deliveredText = result.payloads?.map((payload) => payload.text ?? "").join("\n");
             expect(deliveredText).toContain(summary);
             if (interrupted) {
