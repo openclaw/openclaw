@@ -54,7 +54,8 @@
         "timeoutSeconds",
         "nativeAgents",
         "agentProcessEnvAllow",
-        "agentProcessEnvBlock"
+        "agentProcessEnvBlock",
+        "refuseNativeShell"
       ]
     },
     {
@@ -104,6 +105,9 @@
         "type": "boolean"
       },
       "openClawToolsMcpBridge": {
+        "type": "boolean"
+      },
+      "refuseNativeShell": {
         "type": "boolean"
       },
       "timeoutSeconds": {
@@ -227,6 +231,11 @@
     "agentProcessEnvBlock": {
       "label": "Agent Environment Blocklist",
       "help": "Default unset. Gateway environment variable names that ACP agents, their command probes, and terminals do not inherit, for example OPENCLAW_GATEWAY_TOKEN. Applied after the allowlist; explicit grants such as ACPX_AUTH_* still apply.",
+      "advanced": true
+    },
+    "refuseNativeShell": {
+      "label": "Refuse Antigravity's Built-in Shell",
+      "help": "Default off. Native Antigravity chats (not /acp spawn sessions) refuse Antigravity's built-in shell tool (run_command) and get OpenClaw's exec and process tools instead, so commands follow OpenClaw's exec policy. MCP servers you add keep working. Chats fail to start if Antigravity's command has --dangerously-skip-permissions.",
       "advanced": true
     },
     "piSessionCatalog.enabled": {

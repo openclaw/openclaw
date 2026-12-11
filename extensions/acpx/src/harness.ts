@@ -338,6 +338,9 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        refuseNativeShell:
+          params.agent === "antigravity" &&
+          resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig }).refuseNativeShell,
       });
     },
     async reset(input) {
