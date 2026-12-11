@@ -681,14 +681,18 @@ describe("openclaw-board-view", () => {
   });
 
   it("does not downgrade snapshots that advertise the shared sandbox contract", async () => {
+    const frameLoadFailed = vi.fn(async () => undefined);
     const view = await mount({
       snapshot: widgetSnapshot({ viewTicket: "ticket" }),
+      callbacks: callbacks({ frameLoadFailed }),
     });
 
     expect(view.querySelector("iframe")).toBeNull();
     const error = testId(view, "board-widget-error");
     expect(error?.querySelector("strong")?.textContent).toBe("Couldn’t load this widget.");
     expectText(error, "Couldn’t open the sandbox to display this content.");
+    error?.querySelector<HTMLButtonElement>("button")?.click();
+    expect(frameLoadFailed).toHaveBeenCalledWith("alpha");
   });
 
   it("keeps cell focus order stable and exposes menu labels", async () => {

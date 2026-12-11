@@ -46,7 +46,11 @@ import {
   type BoardWidgetCellProps,
 } from "./board-widget-cell-options.ts";
 import { BoardWidgetError } from "./board-widget-error.tsx";
-import { createBoardWidgetFrame, BoardWidgetFrame } from "./board-widget-frame.tsx";
+import {
+  createBoardWidgetFrame,
+  BoardWidgetFrame,
+  BoardWidgetSandboxUnavailableError,
+} from "./board-widget-frame.tsx";
 import { BoardWidgetMenu } from "./board-widget-menu.tsx";
 import { CoreBoardWidget } from "./core-board-widget.tsx";
 
@@ -657,7 +661,16 @@ function BoardWidgetCellContent(
           ]}
         >
           <Show when={bodyError()} fallback={<BodyBoundary />}>
-            {(failure) => <BoardWidgetError error={failure().error} />}
+            {(failure) => (
+              <BoardWidgetError
+                error={failure().error}
+                onRetry={
+                  failure().error instanceof BoardWidgetSandboxUnavailableError
+                    ? () => void props.callbacks?.frameLoadFailed(props.widget!.name)
+                    : undefined
+                }
+              />
+            )}
           </Show>
           <Show when={actionFailed() && props.widget!.grantState !== "pending"}>
             <div class="board-widget__error-overlay">
