@@ -78,7 +78,6 @@ const syncSteeringGetterByCallback = new WeakMap<
 
 export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
-  /** The next steering drain would deliver input no live response has already taken. */
   hasPendingInput?: () => boolean;
   drainContext?: () => AgentMessage[];
   reserve: (messages: readonly AgentMessage[]) => () => void;
