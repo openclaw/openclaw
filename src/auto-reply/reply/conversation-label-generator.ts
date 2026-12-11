@@ -7,6 +7,7 @@ import {
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveSessionUtilityPrimary } from "../../agents/session-utility-primary.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
 import {
   runUtilityCompletion,
@@ -16,6 +17,7 @@ import {
   resolveAutomaticUtilityRuntimeOverride,
   resolveUtilityModelSelectionForAgent,
 } from "../../agents/utility-model.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -34,6 +36,7 @@ type ConversationLabelAttempt = {
 };
 
 export type ConversationLabelParams = {
+  sessionEntry?: Partial<SessionEntry>;
   userMessage: string;
   prompt: string;
   cfg: OpenClawConfig;
@@ -246,13 +249,24 @@ export async function generateConversationLabel(
   params: ConversationLabelParams,
 ): Promise<string | null> {
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
+  const primary =
+    params.sessionEntry && resolveSessionUtilityPrimary(params.cfg, agentId, params.sessionEntry);
   const utility = params.modelRef
     ? undefined
     : resolveUtilityModelSelectionForAgent({
         cfg: params.cfg,
         agentId,
+        ...primary,
         modelPolicy: params.operatorAuthority?.modelPolicy,
       });
+  if (primary && utility) {
+    return await generateConversationLabelWithFallback({
+      ...params,
+      agentId,
+      utilityModelRef: "modelRef" in utility ? utility.modelRef : undefined,
+      regularModelRef: primary.primaryModelRef,
+    });
+  }
   // A refusing role gets no utility attempt; the primary pass is its own permitted model.
   const roleRefusesUtility = utility && "disabled" in utility && utility.disabled === "role-policy";
   const attempts: ConversationLabelAttempt[] = params.modelRef

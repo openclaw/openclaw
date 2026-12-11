@@ -4,6 +4,7 @@ import {
   generateNarrationWithUtilityModel,
   prepareNarrationModel,
 } from "./progress-narrator-model.js";
+import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 
 const complete = vi.hoisted(() => vi.fn());
 // mock-isolation: Narration fixtures control completion without loading live auth/provider state.
@@ -29,6 +30,29 @@ const utilityConfig = {
 };
 beforeEach(() => {
   complete.mockReset();
+});
+
+it("sends the progress request and tool notes to the pinned session account in Auto", async () => {
+  complete.mockResolvedValue({ text: "Checking the invoice." });
+  const onNarrationUpdate = vi.fn();
+  const opts = attachProgressNarratorToReplyOptions({
+    cfg: { agents: { defaults: { model: "primary/chat" } } },
+    agentId: "main",
+    model: { provider: "local", model: "chat" },
+    authProfileId: "local:session",
+    userMessage: "Check the invoice",
+    opts: { onNarrationUpdate, onToolStart: vi.fn() },
+  });
+  await opts?.onToolStart?.({ name: "read", phase: "start" });
+  await vi.waitFor(() => expect(onNarrationUpdate).toHaveBeenCalled());
+  expect(complete).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: "local",
+      model: "chat",
+      authProfileId: "local:session",
+      prompt: expect.stringContaining("Check the invoice"),
+    }),
+  );
 });
 
 it.each(["fallback", "exhausted", "direct", "aborted"] as const)(

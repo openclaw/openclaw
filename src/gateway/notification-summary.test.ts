@@ -8,15 +8,14 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
 }));
 
-// The utility route, session entry, transcript and model I/O are fixtures; the real utility
-// completion runs the configured chain over them.
-// mock-isolation: the fixture utility route must not read the real model catalog.
-vi.mock("../agents/utility-model.js", () => ({
-  resolveUtilityModelRefForAgent: () => "fixture/small",
-}));
 // mock-isolation: session entries come from a fixture, not the session store.
 vi.mock("../config/sessions/session-accessor.entry.js", () => ({
-  loadSessionEntryReadOnly: () => ({ sessionId: "session-1" }),
+  loadSessionEntryReadOnly: () => ({
+    sessionId: "session-1",
+    providerOverride: "local",
+    modelOverride: "chat",
+    authProfileOverride: "local:session",
+  }),
 }));
 // mock-isolation: the transcript is a fixture, not a stored session file.
 vi.mock("../config/sessions/transcript.js", () => ({
@@ -28,12 +27,6 @@ vi.mock("./session-activity-summary-authority.js", () => ({
 }));
 vi.mock("../agents/utility-completion.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/utility-completion.js")>()),
-  prepareUtilityCompletionForAgent: async () => ({
-    provider: "fixture",
-    model: "first",
-    agentId: "research",
-    useUtilityModel: true,
-  }),
   hasAvailableUtilityCompletionAuth: async () => true,
 }));
 // mock-isolation: model I/O is a fixture so no provider is called.
@@ -50,6 +43,7 @@ const cfg = {} as OpenClawConfig;
 describe("notification summaries", () => {
   afterEach(() => {
     vi.useRealTimers();
+    mocks.run.mockClear();
   });
 
   it("returns the sanitized generated text", async () => {
@@ -93,6 +87,21 @@ describe("notification summaries", () => {
 
     await expect(summarize(source)).resolves.toBeUndefined();
     expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it("summarizes a pinned session on its own provider and account in Auto", async () => {
+    const summarize = createNotificationSummarizer({
+      getRuntimeConfig: () => ({ agents: { defaults: { model: "primary/chat" } } }),
+      timeoutMs: 60_000,
+    });
+    await expect(summarize(source)).resolves.toBe("Fixed it.");
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        provider: "local",
+        model: "chat",
+        authProfileId: "local:session",
+      }),
+    );
   });
 
   it("runs the configured utility chain when its primary model is unusable", async () => {

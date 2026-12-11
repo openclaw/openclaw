@@ -42,6 +42,19 @@ beforeEach(() => {
   route.mockReset().mockResolvedValue(runtime("openclaw"));
 });
 
+it("sends an Auto utility prediction to the pinned session model and account", async () => {
+  const params = input("utility", { model: "primary/chat" });
+  params.entry.providerOverride = "local";
+  await completeComposerPrediction(params);
+  expect(completion).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: "local",
+      model: "conversation",
+      authProfileId: "profile:chosen",
+    }),
+  );
+});
+
 it.each([
   ["utility", "small"],
   ["default", "default"],

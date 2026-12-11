@@ -346,9 +346,9 @@ it up. One agent listing call failed and is being retried.
 ```
 
 Utility narration is on by default (`streaming.progress.narration`, default
-`true`) and never falls back to the primary model: it runs only with an explicit
-`utilityModel` or a provider-declared default for the agent's primary
-provider. Set `utilityModel: ""` to disable utility routing entirely. When
+`true`) and uses the session’s [utility model route](/concepts/models). Auto stays on
+the session provider and account unless you configure a utility fallback. It
+does not retry an exhausted utility chain on the agent’s primary model. Set `utilityModel: ""` to disable utility routing entirely. When
 `progress.toolProgress` is enabled, tool lines keep accumulating underneath. Draft
 edits still wait for the normal activity gate and an actual
 text change, which avoids flashes on fast turns and reduces edit churn in busy

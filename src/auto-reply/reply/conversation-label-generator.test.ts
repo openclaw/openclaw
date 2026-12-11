@@ -82,6 +82,18 @@ beforeEach(() => {
 });
 
 describe("generateConversationLabel", () => {
+  it("keeps a topic label on the pinned session model and account in Auto", async () => {
+    await generate({
+      cfg: { agents: { defaults: { model: "primary/chat" } } },
+      sessionEntry: {
+        providerOverride: "local",
+        modelOverride: "chat",
+        authProfileOverride: "local:session",
+      },
+    });
+    expectCompletion({ provider: "local", model: "chat", authProfileId: "local:session" });
+  });
+
   it("uses utility backups for implicit thread and topic labels", async () => {
     runIsolatedCompletion
       .mockRejectedValueOnce(unavailable())

@@ -34,7 +34,6 @@ export type UtilityCompletionAttempt = Pick<
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
-    sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
   const selection = resolveSimpleCompletionSelectionForAgent(params);

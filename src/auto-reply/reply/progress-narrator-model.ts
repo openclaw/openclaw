@@ -38,12 +38,16 @@ function buildNarrationUserPrompt(input: ProgressNarrationInput): string {
   ].join("\n\n");
 }
 
-export async function prepareNarrationModel(params: { cfg: OpenClawConfig; agentId: string }) {
+export async function prepareNarrationModel(
+  params: Pick<
+    Parameters<typeof prepareUtilityCompletionForAgent>[0],
+    "cfg" | "agentId" | "modelRef" | "sessionPrimary"
+  >,
+) {
   try {
     return await prepareUtilityCompletionForAgent({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      useUtilityModel: true,
+      ...params,
+      useUtilityModel: "required",
     });
   } catch (err) {
     logVerbose(`progress-narrator: model preparation failed: ${String(err)}`);

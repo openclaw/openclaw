@@ -227,11 +227,22 @@ export function resolveAutomaticUtilityModel(
   if (roleRefused) {
     return { disabled: "role-policy" };
   }
-  if (
-    !routed &&
-    declaredRef &&
+  const primaryOffered =
+    primaryModelId && isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile);
+  const sessionProviderDiffers =
+    params.agentId &&
     primaryModelId &&
-    isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile) === true
+    primary &&
+    primaryOffered !== false &&
+    provider !==
+      resolveDefaultModelForAgent({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        manifestPlugins: snapshot?.plugins,
+      })?.provider;
+  if (
+    primaryModelId &&
+    ((!routed && declaredRef && primaryOffered === true) || sessionProviderDiffers)
   ) {
     return refused({ provider, model: primaryModelId })
       ? { disabled: "role-policy" }

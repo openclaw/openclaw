@@ -317,6 +317,7 @@ export const dispatchTelegramMessage = async (
   };
 
   let shouldLabelDmTopic = false;
+  let topicSessionEntry: Awaited<ReturnType<typeof loadFreshSessionEntry>>["entry"];
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
   let turnDispatched: boolean | undefined;
@@ -330,6 +331,7 @@ export const dispatchTelegramMessage = async (
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
         const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
+        topicSessionEntry = entry;
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
@@ -534,6 +536,7 @@ export const dispatchTelegramMessage = async (
       try {
         const label = await generateTopicLabel({
           userMessage,
+          sessionEntry: topicSessionEntry,
           prompt: autoTopicConfig.prompt,
           maxLength: 128,
           cfg,

@@ -265,6 +265,34 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    [undefined, "local", "chat", "local:session"],
+    ["chosen/small@chosen:operator", "chosen", "small", "chosen:operator"],
+  ] as const)(
+    "routes a pinned session's recap with utility setting %s",
+    async (utilityModel, provider, model, authProfileId) => {
+      cfg = { agents: { defaults: { model: "primary/chat", utilityModel } } };
+      setRuntimeConfigSnapshot(cfg);
+      prepare.mockImplementation(utilityCompletion.prepareUtilityCompletionForAgent);
+      await seedConversation(scope, "Synthetic recap content.", {
+        providerOverride: "local",
+        modelOverride: "chat",
+        authProfileOverride: "local:session",
+      });
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(target));
+      await work.drain();
+      expect(complete).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider,
+          model,
+          authProfileId,
+          prompt: expect.stringContaining("Synthetic recap content."),
+        }),
+      );
+    },
+  );
+
   it("finishes an admitted operator recap after model policy changes and refuses the next recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
     const alias = await ensureCanonicalUserProfileForEmail("recap-alias@example.test");

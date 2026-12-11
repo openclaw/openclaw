@@ -5,6 +5,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
+import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
@@ -35,7 +36,6 @@ import {
   sessionTitleRequests,
 } from "./session-title-state.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
-import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,

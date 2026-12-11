@@ -11,6 +11,7 @@ import {
   terminalHealthFor,
   type SessionActivityNoteState,
 } from "../agents/session-activity-notes.js";
+import type { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import type {
   runUtilityCompletion,
   prepareUtilityCompletionForAgent,
@@ -34,10 +35,7 @@ import type {
 } from "./server-chat-state.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
-import type {
-  projectSessionUtilitySelection,
-  resolveSessionUtilityPrimary,
-} from "./session-utility-route.js";
+import type { projectSessionUtilitySelection } from "./session-utility-route.js";
 
 const HEADLINE_MAX_CHARS = 120;
 const ASSESSMENT_MAX_CHARS = 320;

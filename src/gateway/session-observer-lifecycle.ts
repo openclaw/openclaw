@@ -1,6 +1,7 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { createSessionActivityNoteState } from "../agents/session-activity-notes.js";
+import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -28,7 +29,6 @@ import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 import {
   prepareSessionUtilityRoute,
   projectSessionUtilitySelection,
-  resolveSessionUtilityPrimary,
 } from "./session-utility-route.js";
 
 export function createSessionObserverLifecycle(params: {

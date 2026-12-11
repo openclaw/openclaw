@@ -6,6 +6,7 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type { AgentSimpleCompletionSelection } from "./simple-completion.types.js";
+import type { resolveAutomaticUtilityRuntimeOverride } from "./utility-model.js";
 import { resolveUtilityModelRefForAgent } from "./utility-model.js";
 
 export type SimpleCompletionSelectionParams = {
@@ -13,6 +14,7 @@ export type SimpleCompletionSelectionParams = {
   agentId: string;
   agentDir?: string;
   modelRef?: string;
+  sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   useUtilityModel?: boolean | "required";
   manifestPlugins?:
     | PluginMetadataSnapshot["plugins"]
@@ -40,6 +42,7 @@ export function resolveSimpleCompletionSelectionRequest(
           agentId: params.agentId,
           primaryProvider: fallbackRef?.provider,
           primaryModelId: fallbackRef?.model,
+          ...params.sessionPrimary,
           ...(params.manifestPlugins
             ? {
                 metadataSnapshot:
@@ -52,7 +55,8 @@ export function resolveSimpleCompletionSelectionRequest(
       : undefined) ||
     (params.useUtilityModel === "required"
       ? undefined
-      : resolveNativeModelPrimary(params.cfg, params.agentId));
+      : (params.sessionPrimary?.primaryModelRef ??
+        resolveNativeModelPrimary(params.cfg, params.agentId)));
   const split = modelRef ? splitTrailingAuthProfile(modelRef) : null;
   const resolved = split
     ? resolveModelRefWithConfiguredAliases({
