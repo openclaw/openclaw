@@ -607,6 +607,7 @@ export function streamOpenAICompletionsRequest(
                   beforeContentBlock: directEvents.beforeContentBlock,
                 }
               : { mode: "managed" as const }),
+            requestBaseUrl: client.baseURL,
             signal: discardCandidate ? undefined : options?.signal,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),

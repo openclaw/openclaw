@@ -36,7 +36,10 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  isNativeOpenAIEndpoint,
+} from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
 import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
@@ -147,6 +150,7 @@ export async function processCompletionsStream(
   options?: {
     signal?: AbortSignal;
     emitReasoning?: boolean;
+    requestBaseUrl?: string;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
   } & (
@@ -498,7 +502,11 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
-        serviceTier,
+        serviceTier:
+          serviceTier &&
+          isNativeOpenAIEndpoint({ baseUrl: options?.requestBaseUrl ?? model.baseUrl })
+            ? serviceTier
+            : undefined,
       });
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,

@@ -16,7 +16,6 @@ import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
 import { headersToRecord } from "../utils/headers.js";
-import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { notifyProviderHttpResponse } from "./transport-stream-shared.js";
 
 export { sortPromptCacheToolsByName as sortTransportToolsByName } from "../utils/prompt-cache-stability.js";
@@ -441,7 +440,7 @@ export function parseOpenAICompletionsUsage(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   calculateCost(model, usage);
-  if (options?.serviceTier && isNativeOpenAIEndpoint(model)) {
+  if (options?.serviceTier) {
     applyOpenAIServiceTierPricing(usage, options.serviceTier, model);
   }
   applyProviderReportedUsageCost(usage, resolveBilledUsageCost(rawUsage));
