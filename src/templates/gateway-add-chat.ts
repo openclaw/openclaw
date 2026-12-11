@@ -80,7 +80,7 @@ class KeptTemplateAgentError extends Error {
   constructor(
     readonly failure: { code: string; message: string },
     readonly configCommitted = false,
-    readonly runtimeActivationPending = false,
+    readonly runtimeActivationSucceeded = false,
   ) {
     super(failure.message);
     this.name = "KeptTemplateAgentError";
@@ -231,10 +231,10 @@ export async function createTemplateAgentFromChat(
         ) => {
           try {
             const outcome = await input.waitForAgentRuntime!(retainedAgent);
-            runtimeActivationPending = outcome !== "applied";
+            runtimeActivationSucceeded = outcome === "applied";
             return outcome;
           } catch (error) {
-            runtimeActivationPending = true;
+            runtimeActivationSucceeded = false;
             throw error;
           }
         }
@@ -273,7 +273,7 @@ export async function createTemplateAgentFromChat(
       throw new KeptTemplateAgentError(
         core.error ?? { code: "add_failed", message: "Template Add did not finish." },
         core.configCommitted,
-        runtimeActivationPending,
+        runtimeActivationSucceeded,
       );
     }
     return options;
@@ -282,7 +282,7 @@ export async function createTemplateAgentFromChat(
   let preparedSource: VerifiedTemplateSource | undefined;
   let configured = false;
   let finished = false;
-  let runtimeActivationPending = false;
+  let runtimeActivationSucceeded = false;
   const persistSetupContinuation = async (): Promise<boolean> => {
     try {
       await admitted.chat.complete?.({
@@ -356,7 +356,7 @@ export async function createTemplateAgentFromChat(
   } catch (error) {
     if (error instanceof KeptTemplateAgentError) {
       if (error.configCommitted) {
-        if (!error.runtimeActivationPending) {
+        if (error.runtimeActivationSucceeded) {
           await persistSetupContinuation();
         }
       } else if (admitted.createdByRequest) {

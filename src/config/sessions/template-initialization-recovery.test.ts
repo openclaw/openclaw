@@ -66,8 +66,10 @@ describe("orphaned Template initialization recovery", () => {
     markTemplateInitializationActive("fixture-agent").release();
   });
 
-  it("clears a pending row left by a previous process and lets work start", async () => {
-    const entry = pendingInitializationEntry(Date.now() - 5 * 60_000);
+  it("clears a malformed pending row left by a previous process and lets work start", async () => {
+    const entry = pendingInitializationEntry(Date.now() - 5 * 60_000, {
+      templateInitialization: {} as NonNullable<InternalSessionEntry["templateInitialization"]>,
+    });
     await withPendingSession(entry, async ({ agentId, cfg, scope }) => {
       expect(resolveSessionWorkStartError(scope.sessionKey, entry)).toBeUndefined();
       await expect(
@@ -148,6 +150,20 @@ describe("orphaned Template initialization recovery", () => {
       });
     },
   );
+
+  it("keeps an early admission checkpoint after its owner exits", async () => {
+    const entry = pendingInitializationEntry(Date.now() - 5 * 60_000);
+    await withPendingSession(entry, async ({ agentId, cfg, scope }) => {
+      expect(isRecoverableOrphanedTemplateInitialization(entry, agentId)).toBe(false);
+      await expect(assertAgentInitializationCompleteInWorker(cfg, agentId)).rejects.toBeInstanceOf(
+        SessionWorkStartError,
+      );
+      expect(await readSessionEntryReadOnlyInWorker(scope)).toMatchObject({
+        initializationPending: true,
+        templateInitialization: entry.templateInitialization,
+      });
+    });
+  });
 
   it("never treats a resumable setup continuation as orphaned", async () => {
     const entry = pendingInitializationEntry(Date.now() - 5 * 60_000, {

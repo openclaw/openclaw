@@ -63,9 +63,13 @@ type RecoverableInitializationEntry = Partial<
 >;
 
 function hasInitializationCheckpoint(entry: RecoverableInitializationEntry): boolean {
+  const initialization = entry.templateInitialization;
   return (
-    entry.templateInitialization?.preparing !== undefined ||
-    entry.templateInitialization?.configured !== undefined
+    initialization?.preparing !== undefined ||
+    initialization?.configured !== undefined ||
+    (typeof initialization?.source?.packageName === "string" &&
+      typeof initialization.workspaceIdentity === "string" &&
+      initialization.agentConfig !== undefined)
   );
 }
 
