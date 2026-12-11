@@ -20,18 +20,13 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import { readCronCallerScope } from "./cron-caller-scope.js";
 import { respondRefusedCronAgent } from "./cron-job-access.js";
 import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-export const cronWakeHandler: GatewayRequestHandler = async ({
-  params,
-  respond,
-  context,
-  client,
-  hasCurrentClientAuthority,
-  signal,
-  sessionMutationCommitGuard,
-}) => {
+export const cronWakeHandler: GatewayRequestHandler = async (request) => {
+  const { params, respond, context, client, hasCurrentClientAuthority } = request;
+  const requestAuthority = readGatewayRequestMutationAuthority(request);
   if (!assertValidParams(params, validateWakeParams, "wake", respond)) {
     return;
   }
@@ -85,7 +80,7 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
       cfg: context.getRuntimeConfig(),
       key: sessionKey,
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-      assertActive: sessionMutationCommitGuard,
+      assertActive: requestAuthority.assertCurrent,
     });
     const harnessSessionError = loaded.entry
       ? resolveAgentHarnessSessionStoreEntryError(loaded.canonicalKey, loaded.entry)
@@ -137,9 +132,7 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
     const result = await context.cron.wake({
       mode: p.mode,
       text: p.text,
-      commitGuard: () => {
-        sessionMutationCommitGuard?.();
-      },
+      commitGuard: requestAuthority.assertCurrent,
       ...(client?.internal?.operatorRunAuthority ||
       (client?.connId && !client.internal?.syntheticClient && !callerScope)
         ? {
@@ -147,18 +140,12 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
               ? { createIfMissing: true as const }
               : {}),
             captureWakeTarget: async (targetAgentId, targetSessionKey) => {
-              const requester = await captureManualWakeRequester({
-                client,
-                context,
-                agentId: targetAgentId,
-                hasCurrentClientAuthority,
-                signal,
-              });
+              const requester = await captureManualWakeRequester(request, targetAgentId);
               releaseRequester = requester.release;
               return captureSessionEventTargetForHost(targetAgentId, targetSessionKey, {
                 operatorAuthority: requester.authority,
                 requiredQueuedStartScope: "operator.write",
-                assertCaptureCurrent: sessionMutationCommitGuard,
+                assertCaptureCurrent: requestAuthority.assertCurrent,
                 assertCurrent: requester.assertCurrent,
               });
             },
