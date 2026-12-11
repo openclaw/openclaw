@@ -35,10 +35,7 @@ import type { SampleVault } from "./vault.js";
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
 /** One item's resolved subject plus, when it repeats saved knowledge, the claim it repeats. */
-export type PlannedItem = Resolution & {
-  duplicateOf?: string;
-  sameAs?: number;
-};
+export type PlannedItem = Resolution & { duplicateOf?: string; sameAs?: number };
 export type ClaimPayload = Omit<
   ClaimInput,
   "requestId" | "expectedVaultId" | "expectedOntologyFingerprint"
@@ -161,7 +158,7 @@ export function planDiaryBatch(
         if (!own && citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md") {
           continue;
         }
-        let assertion = (citation.quote || record.body).trim().replaceAll("\r\n", "\n");
+        const assertion = ((own && citation.quote) || record.body).trim().replaceAll("\r\n", "\n");
         let savedHeading: string, support: string;
         if (own) {
           savedHeading =
@@ -189,22 +186,26 @@ export function planDiaryBatch(
             );
             archives.set(citation.sha256, original);
           }
-          let hits = assertion ? passageHits(original, assertion, undefined, citation) : [];
-          if (!hits.length && !citation.quote) {
-            assertion = quote;
-            hits = passageHits(original, assertion, undefined, citation);
-            if (hits.length && (checked.excerptTruncated || checked.excerpt.trim() !== quote)) {
-              if (passageHits(original, quote, heading, citation).length) {
-                ambiguous = true;
-              }
-              continue;
+          const cited = citation.quote?.trim().replaceAll("\r\n", "\n");
+          const locator = cited?.includes(assertion) ? cited : assertion;
+          const hits =
+            locator && (!cited || locator.includes(cited))
+              ? passageHits(original, locator, undefined, citation)
+              : [];
+          if (!hits.length) {
+            if (
+              (!cited || cited.includes(quote) || quote.includes(cited)) &&
+              passageHits(original, quote, heading, citation).length
+            ) {
+              ambiguous = true;
             }
+            continue;
           }
-          if (!hits.length || (!assertion.includes(quote) && !quote.includes(assertion))) {
+          if (!assertion || (!assertion.includes(quote) && !quote.includes(assertion))) {
             continue;
           }
           if (hits.length > 1) {
-            if (passageHits(original, assertion, heading, citation).length) {
+            if (passageHits(original, locator, heading, citation).length) {
               ambiguous = true;
             }
             continue;
@@ -216,13 +217,9 @@ export function planDiaryBatch(
           }
           support = hit.support;
         }
-        let hits = passageHits(diary.entries, support || assertion, savedHeading);
-        let within = support.indexOf(assertion);
-        if (!hits.length || within < 0) {
-          hits = passageHits(diary.entries, assertion, savedHeading);
-          within = 0;
-        }
-        if (hits.length !== 1 || (within > -1 && support.includes(assertion, within + 1))) {
+        const hits = passageHits(diary.entries, support, savedHeading);
+        const within = support.indexOf(assertion);
+        if (hits.length !== 1 || within < 0 || support.includes(assertion, within + 1)) {
           ambiguous = true;
           continue;
         }

@@ -216,6 +216,9 @@ it("skips released file hashes and verifies changed or hashless selected diaries
     completed: [file.path],
   });
   writeFileSync(diaryPath, raw);
+  await expect(progress({ operation: "complete", file })).rejects.toThrow(
+    /entries.*noGroundedObservations/,
+  );
   expect(
     await progress({
       operation: "complete",
@@ -359,6 +362,53 @@ it("reads one sandbox snapshot for two separately cited identical quotes", async
     ),
   );
   expect(new Set(retained)).toEqual(new Set(passages));
+});
+
+it.each(["Birch: It seemed delayed.", "It seemed delayed. — Birch"])(
+  "leaves a changed diary subject pending when its distinguishing passage disappeared: %s",
+  async (passage) => {
+    const { diaryPath, progress } = selectDiary(await registered());
+    const quote = "It seemed delayed.";
+    const original = `*December 1, 2026*\n${passage}`;
+    writeFileSync(diaryPath, original);
+    expect(await progress(diaryReview(sha(original), review(1, quote)))).toMatchObject({
+      saved: 1,
+    });
+    const changed = original.replace("Birch", "Cedar");
+    writeFileSync(diaryPath, changed);
+    await expect(progress(diaryReview(sha(changed), review(1, quote)))).rejects.toThrow(
+      /retained diary citation/,
+    );
+    expect((await progress({ operation: "check" })).completed).toEqual([]);
+  },
+);
+
+it("saves a second assertion from a broader legacy diary citation", async () => {
+  const fixture = await registered();
+  const { write, attach, ui, tool } = fixture;
+  const pump = "The pump held.";
+  const gate = "The west gate jammed.";
+  const passage = `${pump} ${gate}`;
+  const original = `*December 1, 2026*\n${passage}`;
+  await write("knowledge_create_claim", {
+    title: pump,
+    body: pump,
+    claim_kind: "fact",
+    assertion_origin: "user_belief",
+    attribution: "Dream diary",
+    evidence: [{ ...(await attach(original, "Dream diary", "DREAMS.md")), quote: passage }],
+    expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
+  });
+  const { diaryPath, progress } = selectDiary(fixture);
+  writeFileSync(diaryPath, original);
+  expect(await progress(diaryReview(sha(original), review(1, pump, gate)))).toMatchObject({
+    saved: 1,
+    alreadyKnown: 1,
+    completed: ["DREAMS.md"],
+  });
+  expect((await tool("knowledge_grep", { kind: "claim", query: gate })).hits).toContainEqual(
+    expect.objectContaining({ title: gate }),
+  );
 });
 
 it.each([false, true])(

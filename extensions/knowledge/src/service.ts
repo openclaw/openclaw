@@ -462,9 +462,11 @@ export function createKnowledgeService(
                   !emptyDiary &&
                   hasMemorySourceSelection(selection)
                 ) {
-                  throw new Error(
-                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
-                  );
+                  const outcome =
+                    path === "DREAMS.md"
+                      ? "Submit result.entries with the observations for each entry, or result.noGroundedObservations with the reason it contains no grounded observations."
+                      : "Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.";
+                  throw new Error(`Cannot complete ${path} without a source outcome. ${outcome}`);
                 }
                 let counts;
                 const batch = diary
