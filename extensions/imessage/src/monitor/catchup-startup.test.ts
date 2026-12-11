@@ -79,6 +79,7 @@ describe("registered iMessage account startup", () => {
   function startAccount(
     overrides: IMessageAccountConfig = { dbPath },
     bridge?: (...args: Parameters<IMessageRpcClient["request"]>) => Promise<unknown>,
+    waitForClose?: () => Promise<void>,
   ) {
     const imessage: IMessageAccountConfig = {
       cliPath: path.join(stateDir, "synthetic-imsg"),
@@ -107,7 +108,9 @@ describe("registered iMessage account startup", () => {
         throw new Error(`unexpected exit ${code}`);
       }),
     };
-    vi.spyOn(client, "waitForClose").mockResolvedValue(undefined);
+    vi.spyOn(client, "waitForClose").mockImplementation(async () => {
+      await waitForClose?.();
+    });
     createClient.mockResolvedValue(client);
     const starting = imessagePlugin.gateway!.startAccount!({
       scheduler: createTestPluginServiceScheduler(),
@@ -282,7 +285,16 @@ describe("registered iMessage account startup", () => {
     using database = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"), {
       readOnly: true,
     });
+    const readAdmitted = database.prepare(
+      "SELECT event_id, status FROM channel_ingress_events WHERE channel_id = 'imessage' AND account_id = 'default' ORDER BY rowid",
+    );
     for (let end = 50; end <= total; end += 50) {
+      const expectedGuids = rows.slice(0, end).map((row) => row.guid);
+      const expectCompleted = () => {
+        const admitted = readAdmitted.all();
+        expect(admitted.map((row) => row.event_id)).toEqual(expectedGuids);
+        expect(admitted.every((row) => row.status === "completed")).toBe(true);
+      };
       const { runtime, starting } = startAccount(
         { catchup: { enabled: true, perRunLimit: 50, maxAgeMinutes: 60 } },
         async (method, params) => {
@@ -312,18 +324,12 @@ describe("registered iMessage account startup", () => {
           }
           throw new Error(`unexpected bridge method ${method}`);
         },
+        // Let admitted catch-up rows finish before simulating a transport close.
+        () => vi.waitFor(expectCompleted),
       );
       await starting;
 
-      const admitted = database
-        .prepare(
-          "SELECT event_id, status FROM channel_ingress_events WHERE channel_id = 'imessage' AND account_id = 'default' ORDER BY rowid",
-        )
-        .all();
-      expect(admitted.map((row) => row.event_id)).toEqual(
-        rows.slice(0, end).map((row) => row.guid),
-      );
-      expect(admitted.every((row) => row.status === "completed")).toBe(true);
+      expectCompleted();
       expect(cursorStore.lookup(cursorKey)).toMatchObject({
         lastSeenRowid: end,
         lastSeenMs: backlogStartMs + end * 1_000,

@@ -67,7 +67,7 @@ it("keeps a watched reaction on the runtime-bound global owner's queue", async (
     const client = new IMessageRpcClient(options);
     vi.spyOn(client, "request").mockResolvedValue({ subscription: 1 });
     vi.spyOn(client, "waitForClose").mockImplementation(async () => {
-      await options?.onNotification?.({ method: "message", params: { message } });
+      options?.onNotification?.({ method: "message", params: { message } });
       await vi.waitFor(() => {
         expect(peekSystemEventEntries("agent:research:global").length).toBeGreaterThan(0);
       });

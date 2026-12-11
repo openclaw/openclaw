@@ -22,7 +22,9 @@ export async function settleNotifiedDispatches(
   while (Date.now() < deadline) {
     const current = read();
     if (expected > 0 && current.calls < expected) {
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 15);
+      });
       continue;
     }
     await Promise.all(current.pending);

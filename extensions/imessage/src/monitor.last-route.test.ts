@@ -26,7 +26,6 @@ import {
   DEFAULT_SENDER,
   EMPTY_DISPATCH_RESULT,
   insertChatDbMessage,
-  readChatDbMessagesAfter,
   setAvailablePrivateApiMethods,
   withChatDb,
   createIMessageTestRequest,
