@@ -76,6 +76,11 @@ async function materializeRepositoryCheckpoint(params: {
     GIT_CONFIG_GLOBAL: gitNullConfigPath(),
     GIT_CONFIG_SYSTEM: gitNullConfigPath(),
     GIT_TERMINAL_PROMPT: "0",
+    // Only the throwaway checkpoint commit used as a merge input needs an identity.
+    GIT_AUTHOR_NAME: "OpenClaw",
+    GIT_AUTHOR_EMAIL: "openclaw@users.noreply.github.com",
+    GIT_COMMITTER_NAME: "OpenClaw",
+    GIT_COMMITTER_EMAIL: "openclaw@users.noreply.github.com",
   };
   const git = async (args: string[], options: { input?: Buffer | string; index?: string } = {}) => {
     const result = await runPublicationCommand([...GITHUB_CREDENTIAL_ARGS, ...args], {
@@ -146,7 +151,38 @@ async function materializeRepositoryCheckpoint(params: {
       ? published
       : snapshot.baseCommit;
   await git(["update-ref", "HEAD", parent]);
-  return { sourceHeadCommit: parent, workspaceTree };
+  // Earlier publishers merged a moved base into the branch: merge(accepted checkpoint, base).
+  // Keep that upstream content and apply only what changed since the accepted checkpoint.
+  const [, accepted, upstream] = (await git(["rev-list", "--parents", "-n", "1", parent])).split(
+    " ",
+  );
+  if (parent === snapshot.baseCommit || !upstream) {
+    return { sourceHeadCommit: parent, workspaceTree };
+  }
+  const checkpoint = await git(["commit-tree", workspaceTree, "-p", accepted!], {
+    input: "OpenClaw checkpoint\n",
+  });
+  const merged = await runPublicationCommand(
+    [
+      ...GITHUB_CREDENTIAL_ARGS,
+      "merge-tree",
+      "--write-tree",
+      `--merge-base=${accepted}`,
+      parent,
+      checkpoint,
+    ],
+    { cwd: dir, env, timeoutMs: 180_000 },
+  );
+  if (merged.code !== 0) {
+    throw new GitHubPublicationKnownFailure(
+      "The session branch has base changes that conflict with this checkpoint. Refresh the base, then retry the publication.",
+      { code: "workspace_changed" },
+    );
+  }
+  return {
+    sourceHeadCommit: parent,
+    workspaceTree: merged.stdout.toString("utf8").split("\n", 1)[0]!,
+  };
 }
 
 export function createRepositoryGitHubPublicationExecution(params: {
@@ -282,6 +318,8 @@ export function createRepositoryGitHubPublicationExecution(params: {
           const identity = bound
             ? await preparePersonalGitHubPublicationSelection(bound, assertExecution)
             : await prepareCurrentGitHubPublicationIdentity(row.agent_id);
+          // Identity preparation can wait; a request cancelled meanwhile writes nothing.
+          assertExecution();
           if (!matchesGitHubPublicationIdentityRow(row, identity)) {
             throw new GitHubPublicationKnownFailure(
               "The GitHub publisher changed. Retry the publication.",

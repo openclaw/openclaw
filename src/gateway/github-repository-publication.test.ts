@@ -1,4 +1,4 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { preparePersonalGitHubSessionReceiptDeletion } from "../state/github-personal-publication-lifecycle.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -13,7 +13,6 @@ import { claimRepositoryGitHubPublicationAsync } from "./github-publication-stor
 import {
   SESSION_ID,
   SESSION_KEY,
-  commandResult,
   createTestGitHubPublicationCoordinator,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
@@ -316,6 +315,33 @@ it("continues an unchanged published tree and publishes a complete revert to the
   expect(
     mocks.runCommand.mock.calls.slice(commandsBefore).some(([args]) => args.includes("POST")),
   ).toBe(false);
+});
+
+it("keeps upstream content an earlier publisher merged into the session branch", async () => {
+  const f = await repositoryFixture();
+  const first = await f.publish("before-integration");
+  expect(first.status).toBe("published");
+  const accepted = f.runtime.head!;
+  // The previous publisher merged the moved base into the branch: merge(accepted, base).
+  f.git(["fetch", "-q", f.remote, accepted]);
+  const upstream = f.git(["hash-object", "-w", "--stdin"], "upstream change\n");
+  f.git(["read-tree", f.git(["rev-parse", `${accepted}^{tree}`])]);
+  f.git(["update-index", "--add", "--cacheinfo", `100644,${upstream},upstream.txt`]);
+  const integrated = f.git(
+    ["commit-tree", f.git(["write-tree"]), "-p", accepted, "-p", f.baseCommit],
+    "integrated\n",
+  );
+  f.runtime.head = integrated;
+  openOpenClawStateDatabase()
+    .db.prepare(
+      "UPDATE github_repository_publication_requests SET pushed_head_commit = ?, head_commit = ? WHERE request_id = ?",
+    )
+    .run(integrated, integrated, first.requestId);
+  await f.capture("after integration\n", "after-integration");
+  expect((await f.publish("after-integration")).status).toBe("published");
+  expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(integrated);
+  expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
+  expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("after integration");
 });
 
 it("starts a deleted session branch again from the base", async () => {
