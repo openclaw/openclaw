@@ -91,8 +91,8 @@ const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
       notices: "79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64",
       page: "313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8",
       thirdParty: "35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747",
-      patchNotice: "c00e32b9aaae1d378ea5d2cf1696a735fba5c22a3b6e0da5e58b1262887efa7c",
-      input: "d6c79f98e3dee7c544961863ce75839796650cfcc9ed877d37238b1eccb23c82",
+      patchNotice: "8e3ef83b77d844a6f8e6276be784ba46841ef903c9a0db169427c6ca639786a5",
+      input: "b51f6196d23b4c3f64dc30d28302f809dfd3ea1587e348226a2813211a872e10",
     }),
   ],
 ]);

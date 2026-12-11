@@ -20,10 +20,11 @@ it.skipIf(process.platform === "win32")("settles real MCP upload descriptors and
   expect(proof.realToolHandler).toBe(true);
   expect(proof.realTaskRunner).toBe(true);
   expect(proof.closedDescriptors).toBe(proof.openedDescriptors);
-  expect(proof.queueReleases).toBe(8);
+  expect(proof.queueReleases).toBe(10);
   expect(proof.outcomes.map((item: { name: string }) => item.name)).toEqual([
     "fifo", "symlink", "regular", "absolute-deadline", "ordinary-filePaths",
     "late-real-descriptor", "read-transfer-deadline",
     "delayed-creation", "delayed-final", "committed-late-reply",
+    "chooser-timeout-before-click", "click-failure-before-chooser",
   ]);
 }, 15_000);

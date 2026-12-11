@@ -124,7 +124,7 @@ index 326ce51019807f60a9c5a7c6c348c2b9d994a0f5..4ada9990f6135e48fa0abd541b279040
          try {
 diff --git a/build/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..18b68ffd69a7c8c14e217af911078900fb3cda40
+index 0000000000000000000000000000000000000000..4f7a99138c4949e69d5bbbc2bf38dc99bdc101b3
 --- /dev/null
 +++ b/build/src/OPENCLAW_PATCH_NOTICE.md
 @@ -0,0 +1,42 @@
@@ -169,7 +169,7 @@ index 0000000000000000000000000000000000000000..18b68ffd69a7c8c14e217af911078900
 +contains both repairs and passes the snapshot/stdio and byte-upload regression
 +proof, including direct inputs and arbitrary chooser triggers.
 +
-+MCP-local upload opens descriptors with O_NONBLOCK and O_NOFOLLOW and rejects nonregular opened descriptors. One monotonic host deadline bounds acquisition and reads. A browser clock sample establishes a single nonextending transaction deadline; delayed creation, writes and final evaluation cannot renew it. Remote transaction work and cancellation settle before the owning queue releases. A confirmed file-input commit is reported as success even if its reply arrives after the host deadline. Owned descriptor acquisition and disposal settle before queue release; ordinary browser-local filePaths retain their existing semantics.
++MCP-local upload opens descriptors with O_NONBLOCK and O_NOFOLLOW and rejects nonregular opened descriptors. One monotonic host deadline bounds acquisition and reads. A browser clock sample establishes a single nonextending transaction deadline; delayed creation, writes and final evaluation cannot renew it. Remote transaction work and cancellation settle before the owning queue releases. A confirmed file-input commit is reported as success even if its reply arrives after the host deadline. Owned descriptor acquisition and disposal settle before queue release; ordinary browser-local filePaths retain their existing semantics. Chooser and click cancellation retain both supported operations and any dispatched element click; the first failure is preserved, late choosers are cancelled, and the page queue remains owned through settlement.
 diff --git a/build/src/TextSnapshot.js b/build/src/TextSnapshot.js
 index 26e64388bf5eb44d6a6699ace98c9bbe7aa25c67..2d505bbff196141bf042679087d16a184be83052 100644
 --- a/build/src/TextSnapshot.js
@@ -605,7 +605,7 @@ index cdb6730f38d6d089230ef87d5500c05916c77333..48ecd5d692ee480cf8bf11263638c4ec
      async cancel() {
          assert(!this.#handled, 'Cannot cancel FileChooser which is already handled!');
 diff --git a/build/src/tools/input.js b/build/src/tools/input.js
-index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5d678c89f 100644
+index fbc6ffefacca9ad99027b525b70a453d857b9ba4..11e56f5c90b696fa78b441662c584bc3773c4d6c 100644
 --- a/build/src/tools/input.js
 +++ b/build/src/tools/input.js
 @@ -55,7 +55,11 @@
@@ -621,7 +621,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5
  import { invalidKeyMessage, isValidKey, parseKey } from '../utils/keyboard.js';
  import { logger } from '../utils/logger.js';
  import { ToolCategory } from './categories.js';
-@@ -555,6 +559,63 @@
+@@ -555,6 +559,123 @@
          }
      },
  }));
@@ -682,10 +682,70 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5
 +        close: () => { finished = true; clearTimeout(timer); controller.abort(error); },
 +    };
 +}
++async function uploadWithFileChooser(page, handle, limit, upload) {
++    const controller = new AbortController();
++    const clicks = [];
++    let firstError;
++    let failed = false;
++    let chooser;
++    let accepted = false;
++    const fail = error => {
++        if (!failed) { failed = true; firstError = error; }
++        controller.abort(firstError);
++    };
++    const onTimeout = () => fail(limit.signal.reason);
++    limit.signal.addEventListener('abort', onTimeout, { once: true });
++    const retain = operation => Promise.resolve().then(operation).catch(error => {
++        fail(error);
++        throw error;
++    });
++    try {
++        if (limit.signal.aborted) onTimeout();
++        const waiting = retain(async () => {
++            controller.signal.throwIfAborted();
++            chooser = await page.waitForFileChooser({ timeout: limit.remaining(), signal: controller.signal });
++        });
++        const clicking = retain(async () => {
++            controller.signal.throwIfAborted();
++            // Locator cancellation can settle before a dispatched ElementHandle.click.
++            // Keep that real operation as well as the supported Locator promise.
++            const locator = handle.asLocator().setTimeout(limit.remaining()).mapHandle(element => new Proxy(element, {
++                get(target, property) {
++                    if (property === 'click') return options => {
++                        controller.signal.throwIfAborted();
++                        const pending = retain(() => {
++                            controller.signal.throwIfAborted();
++                            return target.click(options);
++                        });
++                        clicks.push(pending);
++                        return pending;
++                    };
++                    const value = Reflect.get(target, property, target);
++                    return typeof value === 'function' ? value.bind(target) : value;
++                },
++            }));
++            await locator.click({ signal: controller.signal });
++        });
++        await Promise.allSettled([waiting, clicking]);
++        await Promise.allSettled(clicks);
++        if (failed) throw firstError;
++        limit.remaining();
++        accepted = true;
++        await chooser.acceptWith(upload);
++    } catch (error) {
++        fail(error);
++        if (chooser && !accepted) {
++            try { await chooser.cancel(); } catch { /* Preserve the first transaction failure. */ }
++        }
++        throw firstError;
++    } finally {
++        limit.signal.removeEventListener('abort', onTimeout);
++    }
++}
  export const uploadFile = definePageTool(() => ({
      name: 'upload_file',
      description: 'Upload a file through a provided element.',
-@@ -569,7 +630,15 @@
+@@ -569,7 +690,15 @@
          filePaths: zod
              .array(zod.string())
              .min(1)
@@ -702,7 +762,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5
          includeSnapshot: includeSnapshotSchema,
      },
      blockedByDialog: true,
-@@ -581,12 +650,106 @@
+@@ -581,12 +710,102 @@
              local: true,
              remote: false,
          },
@@ -791,11 +851,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5
 +                    if (await limit.run(() => handle.evaluate(element => element instanceof HTMLInputElement && element.type === 'file'))) {
 +                        await upload(handle);
 +                    } else {
-+                        const [chooser] = await limit.runSettled(() => Promise.all([
-+                            request.page.pptrPage.waitForFileChooser({ timeout: limit.remaining() }),
-+                            handle.asLocator().click(),
-+                        ]));
-+                        await chooser.acceptWith(upload);
++                        await uploadWithFileChooser(request.page.pptrPage, handle, limit, upload);
 +                    }
 +                    if (request.params.includeSnapshot) response.includeSnapshot();
 +                    response.appendResponseLine(`File uploaded: ${sources.map(source => source.name).join(', ')}.`);
@@ -811,7 +867,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..8ad68653a3c90c50cf38bb3de74282f5
              try {
                  await handle.uploadFile(...filePaths);
              }
-@@ -615,8 +778,8 @@
+@@ -615,8 +834,8 @@
              }
              response.appendResponseLine(`File uploaded from ${filePaths.join(', ')}.`);
          }
