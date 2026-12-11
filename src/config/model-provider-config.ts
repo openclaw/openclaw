@@ -131,9 +131,10 @@ function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boo
         )
       );
     }
-    // Capability metadata is not an authored request override. Explicit temperature
-    // parameters still count as transport; native runtimes own their tool strategy.
-    if (key === "supportsTemperature") {
+    // Capability and channel-delivery metadata are not authored request overrides.
+    // Explicit temperature parameters still count as transport; native runtimes own
+    // their tool strategy; emitsReasoningInContent only shapes channel delivery.
+    if (key === "supportsTemperature" || key === "emitsReasoningInContent") {
       return typeof value !== "boolean";
     }
     if (key === "codeMode") {
