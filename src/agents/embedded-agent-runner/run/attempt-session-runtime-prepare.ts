@@ -63,6 +63,7 @@ import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
 import type { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { participationSplitsToolSeries } from "./participation-tool-series.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
 import type { EmbeddedAttemptExternalAbortController, EmbeddedRunAttemptResult } from "./types.js";
@@ -267,8 +268,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const toolPolicyDigest = resolveSessionToolPolicyDigest(
     attempt.config,
     sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
     attempt.toolBindings,
+    participationSplitsToolSeries(
+      {
+        ...attempt,
+        participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+      },
+      sessionAgentId,
+    ),
   );
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(

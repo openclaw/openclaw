@@ -7,6 +7,7 @@ import {
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
 } from "../session-tool-checkpoint.js";
+import { participationSplitsToolSeries } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 /** Use declarations from the admitted source branch, never its executors. Recovery needs the smaller request. */
@@ -39,8 +40,14 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
       resolveSessionToolPolicyDigest(
         attempt.config,
         agentId,
-        readRunOperatorAuthority(attempt)?.participationCeiling,
         attempt.toolBindings,
+        participationSplitsToolSeries(
+          {
+            ...attempt,
+            participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+          },
+          agentId,
+        ),
       )
   ) {
     return undefined;
