@@ -45,6 +45,7 @@ import {
   isBrowserCopilotClient,
   isBrowserOperatorUiClient,
   isOperatorUiClient,
+  isWebchatClient,
 } from "../../utils/message-channel.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
@@ -93,7 +94,7 @@ export type NormalizedChatSendRequest = {
   goalOperation?: SessionGoalOperation & { action: "start" | "resume" };
   chatSendReceivedAtMs: number;
   clientInfo?: GatewayClientInfo;
-  supportsTaskSuggestions: boolean;
+  supportsTaskSuggestions: boolean | undefined;
   p: ChatSendRequestParams;
   targetPrecondition?: ReturnType<typeof captureSessionWorkTarget>;
   explicitOrigin?: ChatSendExplicitOrigin;
@@ -187,11 +188,10 @@ export function normalizeChatSendRequest(params: {
     typeof params.params.idempotencyKey === "string"
       ? readQueuedChatInputAdmission(params.params.idempotencyKey)
       : undefined;
-  const clientInfo = client?.connect?.client;
-  const supportsTaskSuggestions =
-    (isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) &&
-    params.client?.connect?.scopes?.includes("operator.admin") === true &&
-    hasGatewayClientCap(params.client?.connect?.caps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
+  const { client: clientInfo, caps } = client?.connect ?? {};
+  const suggestionUi = isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo);
+  const hasUiSurface = suggestionUi || isWebchatClient(clientInfo) || clientInfo?.mode === "ui";
+  const advertisesSuggestions = hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
   const controlUiReconnectResume = resolveControlUiReconnectResumeParams(params.params, clientInfo);
   if (!validateChatSendParams(controlUiReconnectResume.params)) {
     return reject(
@@ -435,7 +435,9 @@ export function normalizeChatSendRequest(params: {
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
     clientInfo,
-    supportsTaskSuggestions,
+    supportsTaskSuggestions: hasUiSurface
+      ? suggestionUi && hasGatewayAdminScope(client) && advertisesSuggestions
+      : undefined,
     p: {
       ...p,
       ...(thinking !== undefined ? { thinking } : {}),

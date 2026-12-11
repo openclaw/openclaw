@@ -137,6 +137,23 @@ function humanClient(): NonNullable<Client> {
   return client;
 }
 
+it.each([
+  ["openclaw-control-ui", "ui", [], false],
+  ["openclaw-control-ui", "ui", ["task-suggestions"], true],
+  ["webchat-ui", "webchat", [], false],
+  ["gateway-client", "ui", [], false],
+  ["gateway-client", "backend", ["task-suggestions"], undefined],
+] as const)(
+  "negotiates the task-suggestion surface for %s/%s with %j",
+  async (id, mode, caps, expected) => {
+    const client = humanClient();
+    Object.assign(client.connect.client, { id, mode });
+    client.connect.scopes = ["operator.admin"];
+    client.connect.caps = [...caps];
+    expect((await normalizeValue({}, client)).supportsTaskSuggestions).toBe(expected);
+  },
+);
+
 it.each(["openclaw-control-ui", "openclaw-macos"] as const)(
   "accepts the embedded Control UI reconnect envelope from %s",
   async (id) => {
