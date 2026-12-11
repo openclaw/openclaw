@@ -235,6 +235,7 @@ describe("automation results after an ambiguous transport failure", () => {
             messageId: "1",
             target: { kind: "chat", id: chat },
             receipt: {
+              sourceResults: [{ channel, messageId: "1" }],
               primaryPlatformMessageId: "1",
               platformMessageIds: ["1"],
               parts: [
