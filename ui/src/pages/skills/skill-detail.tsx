@@ -24,7 +24,7 @@ import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import { computeSkillReasons, isSkillAvailable } from "../../lib/skills-shared.ts";
+import { computeSkillReasons } from "../../lib/skills-shared.ts";
 import {
   skillApiKeyReplaceable,
   storedSkillApiKeySource,
@@ -42,7 +42,13 @@ import {
   type SkillSecurityTone,
 } from "./skill-page-parts.tsx";
 import { SkillPageShell } from "./skill-page-shell.tsx";
-import { SkillTile, verdictForSkill, verdictStatus } from "./skill-status.tsx";
+import {
+  classifySkillInventoryStatus,
+  SKILL_INVENTORY_STATUS,
+  SkillTile,
+  verdictForSkill,
+  verdictStatus,
+} from "./skill-status.tsx";
 import type { SkillsProps } from "./view-types.ts";
 
 type BinRow = { kind: "bin"; names: string[]; missing: boolean; install: boolean };
@@ -212,6 +218,8 @@ export function InstalledSkillPage(props: {
   const rows = createMemo(() => requirementRows(props.skill, installOption()?.bins ?? []));
   const reasons = createMemo(() => computeSkillReasons(props.skill));
   const verdict = createMemo(() => verdictForSkill(props.skill, props.view.state.clawhubVerdicts));
+  const inventoryStatusKey = createMemo(() => classifySkillInventoryStatus(props.skill));
+  const inventoryStatus = createMemo(() => SKILL_INVENTORY_STATUS[inventoryStatusKey()]);
   const linkedOwner = () => {
     const link = props.skill.clawhub;
     return link?.status === "linked" && link.ownerHandle ? `@${link.ownerHandle}` : null;
@@ -257,15 +265,8 @@ export function InstalledSkillPage(props: {
       identity={
         <>
           <span>{linkedOwner() ?? props.skill.source}</span>
-          <Show when={!props.skill.disabled && !isSkillAvailable(props.skill)}>
-            <SettingsStatus kind="warn" label={t("skillsPage.tabs.needsSetup")} />
-          </Show>
-          <Show
-            when={
-              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
-            }
-          >
-            <SettingsStatus kind="warn" label={t("skillsPage.missingFiles")} />
+          <Show when={inventoryStatusKey() !== "disabled" && inventoryStatusKey() !== "ready"}>
+            <SettingsStatus kind={inventoryStatus().tone} label={t(inventoryStatus().labelKey)} />
           </Show>
         </>
       }
@@ -283,11 +284,7 @@ export function InstalledSkillPage(props: {
               </InlineAlert>
             )}
           </Show>
-          <Show
-            when={
-              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
-            }
-          >
+          <Show when={inventoryStatusKey() === "missing-files"}>
             <InlineAlert
               tone="warning"
               action={

@@ -35,7 +35,13 @@ export type ClawHubDetailReceipt = {
   completion: ReturnType<typeof loadClawHubDetail>;
 };
 
-export type SkillsStatusFilter = "all" | "ready" | "needs-setup" | "disabled" | "missing-files";
+export type SkillsStatusFilter =
+  | "all"
+  | "ready"
+  | "needs-setup"
+  | "excluded"
+  | "disabled"
+  | "missing-files";
 
 export type SkillsPresentation = {
   skillsFilter: string;
