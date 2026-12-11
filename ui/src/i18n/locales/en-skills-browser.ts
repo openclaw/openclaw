@@ -34,7 +34,6 @@ const catalog = {
     addNamed: "Add {name}",
     requirements: "Requirements",
     missingFiles: "Missing files",
-    missingFilesCount: "{count} with missing files",
     missingFileNotice: "Line {line} of {file} refers to {target}, which OpenClaw can’t find.",
     moreMissingFilesNotice:
       "Line {line} of {file} refers to {target}, which OpenClaw can’t find. Other unresolved references: {count}",
