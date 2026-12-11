@@ -335,6 +335,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                     void toolGrantRevoke.onRevoke?.(identityId, tool),
                 }
               : {}),
+            onMakeToolGrantsPermanent: this.openToolGrantsAsRole,
             cachedDetails: cached?.details,
             displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:

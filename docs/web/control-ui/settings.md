@@ -576,9 +576,13 @@ on invited turns, and Gateway permissions. Role edits save only when you select
 Reopen it to continue editing, save, or discard the changes. If someone else changed the role after you started editing, Save
 writes nothing and **Reload** shows their version. **New role** starts from a
 preset, **Duplicate** copies a role (optionally moving some of its people to the
-copy), **Assign people** changes each chosen person's role, and **Delete** first
+copy), **Make permanent…** in a session's People section opens the same kind of
+copy of a participant's role with their session-allowed tools added and that
+person selected for assignment, **Assign people** changes each chosen person's role, and **Delete** first
 moves the role's people and GitHub mappings to another role. The default role
-can't be deleted. People whose role changes reconnect. This is the only place
+can't be deleted. People whose role changes reconnect. If a copy is created but
+assigning it fails, the dialog says the role exists and retries only the
+assignment. This is the only place
 in the Control UI to change an existing person's role; Remote access shows each
 member's role and picks one only when inviting.
 

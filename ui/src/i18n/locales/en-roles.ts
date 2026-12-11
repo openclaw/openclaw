@@ -165,6 +165,23 @@ const enRoles = {
     assign: "Assign",
     assignCount: "Assign {count}",
     assignFailed: "Couldn’t confirm the role assignment for {name}.",
+    retryAssign: "Retry assignment",
+    createdNotAssigned:
+      "{role} was created, but not everyone you chose has it yet. Retry, or close and use Assign people on {role}.",
+    permanentTitle: "Make {name}’s tools permanent",
+    permanentDescription:
+      "Copies {role}, {name}’s current role, and adds the tools they were allowed in a session. Change other settings afterwards.",
+    permanentDescriptionNoRole:
+      "Copies {name}’s current role and adds the tools they were allowed in a session.",
+    permanentLoading: "Loading people…",
+    permanentUnknownPerson:
+      "This person isn’t in the people list anymore, so their role can’t be copied.",
+    permanentNoRole: "{name} has no role to copy. Turn on roles or assign them one first.",
+    permanentTools: "Tools added on their invited turns",
+    permanentAssign: "Assign the new role",
+    permanentSubmit: "Create and assign",
+    permanentGrantsHint:
+      "{name}’s session allowances stay until they’re revoked or the session resets. Once {name} has the new role they’re redundant, and you can revoke them in Session details.",
     deleteTitle: "Delete {role}?",
     deleteMoveTo: "Move its people to",
     deleteMappings: "{count} GitHub mappings point at this role. They move too.",

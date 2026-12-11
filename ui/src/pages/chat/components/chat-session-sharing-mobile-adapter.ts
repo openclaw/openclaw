@@ -148,6 +148,9 @@ export function createChatSessionSharingMobileAdapter(
     get personActivity() {
       return source()?.personActivity;
     },
+    get onToolGrantMakePermanent() {
+      return source()?.onToolGrantMakePermanent;
+    },
     get toolGrantRevokeDisabledReason() {
       return unavailable() ?? source()?.toolGrantRevokeDisabledReason;
     },

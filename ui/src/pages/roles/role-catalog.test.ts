@@ -8,12 +8,14 @@ import {
   buildRoleEdit,
   normalizeRoleDefinition,
   participantTools,
+  personalRoleName,
   planAdminRole,
   presetDefinition,
   profilesByRole,
   readRoleCatalog,
   roleIssues,
   type RoleDefinition,
+  withParticipantTools,
 } from "./role-catalog.ts";
 
 const collaborator: RoleDefinition = {
@@ -208,5 +210,36 @@ describe("role catalog", () => {
     ]);
     expect(grouped.get("operator")?.map((profile) => profile.id)).toEqual(["a", "c"]);
     expect(grouped.get("collaborator")?.map((profile) => profile.id)).toEqual(["b"]);
+  });
+
+  it("adds session-allowed tools to a copy of the role, keeping every other field", () => {
+    const explicit = { ...structuredClone(collaborator), workerProfiles: ["gpu"], custom: 1 };
+    const copy = withParticipantTools(explicit, ["exec", "browser", "browser"]);
+    expect(copy).toEqual({
+      ...explicit,
+      sessions: { ...explicit.sessions, invitedTools: ["read", "exec", "browser"] },
+    });
+    expect(explicit.sessions.invitedTools).toEqual(["read", "exec"]);
+
+    const guest = presetDefinition("guest");
+    guest.sessions.invitedAlsoAllow = ["browser"];
+    const defaultTool = participantTools(presetDefinition("guest"))[0]!;
+    const added = withParticipantTools(guest, ["browser", "canvas", defaultTool, "canvas"]);
+    expect(added.sessions).toEqual({
+      ...guest.sessions,
+      invitedAlsoAllow: ["browser", "canvas"],
+    });
+    expect(added.sessions).not.toHaveProperty("invitedTools");
+    expect(withParticipantTools(presetDefinition("guest"), [defaultTool])).toEqual(
+      presetDefinition("guest"),
+    );
+    expect(buildRoleCreate(config(), "collaborator-dana", copy)).not.toHaveProperty("error");
+  });
+
+  it("names a person's copy of a role after them", () => {
+    expect(personalRoleName("guest", "Dana Scully")).toBe("guest-dana-scully");
+    expect(personalRoleName("guest", "Zoë")).toBe("guest-zoe");
+    expect(personalRoleName("guest", "李雷")).toBe("guest-copy");
+    expect(personalRoleName("guest", "x".repeat(80))).toHaveLength(64);
   });
 });

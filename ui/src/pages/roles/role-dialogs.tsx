@@ -12,8 +12,10 @@ import {
   buildRoleDelete,
   isAdminRole,
   isValidRoleName,
+  personalRoleName,
   planAdminRole,
   presetDefinition,
+  withParticipantTools,
   type RoleDefinition,
   type RolePreset,
 } from "./role-catalog.ts";
@@ -25,7 +27,8 @@ export type RoleDialog =
   | { kind: "duplicate"; role: string }
   | { kind: "assign"; role: string }
   | { kind: "delete"; role: string }
-  | { kind: "enable-default"; role: string };
+  | { kind: "enable-default"; role: string }
+  | { kind: "make-permanent"; person: string; tools: readonly string[] };
 
 const PRESETS: readonly RolePreset[] = ["guest", "operator", "admin", "blank"];
 const PRESET_KEYS: Record<RolePreset, string> = {
@@ -102,6 +105,7 @@ function Frame(props: {
 function NameField(props: {
   value: string;
   error: string | null;
+  disabled?: boolean;
   onInput: (value: string) => void;
 }) {
   return (
@@ -112,6 +116,7 @@ function NameField(props: {
         autocomplete="off"
         spellcheck="false"
         value={props.value}
+        disabled={props.disabled}
         aria-invalid={props.error ? "true" : undefined}
         onInput={(event) => props.onInput(event.currentTarget.value.trim())}
       />
@@ -190,21 +195,43 @@ type DialogProps = {
 
 function useCreate(props: DialogProps) {
   const taken = (name: string) => props.roles.catalog().roles.some((role) => role.name === name);
+  const [created, setCreated] = createSignal<string | null>(null);
   return {
     taken,
+    created,
     async create(name: string, definition: RoleDefinition, move: readonly RoleProfile[]) {
-      const created = await props.roles.patch(
-        (base) => buildRoleCreate(base, name, definition),
-        "Create role " + name,
-        t("rolesPage.saved"),
-      );
-      if (!created || (move.length && !(await props.roles.assign(move, name)))) {
+      const role = created() ?? name;
+      if (!created()) {
+        if (
+          !(await props.roles.patch(
+            (base) => buildRoleCreate(base, role, definition),
+            "Create role " + role,
+            t("rolesPage.saved"),
+          ))
+        ) {
+          return;
+        }
+        setCreated(role);
+      }
+      if (move.length && !(await props.roles.assign(move, role))) {
         return;
       }
       props.onClose();
-      props.onOpen(name);
+      props.onOpen(role);
     },
   };
+}
+
+function CreatedNotAssigned(props: { role: string | null }) {
+  return (
+    <Show when={props.role}>
+      {(role) => (
+        <InlineAlert tone="warning" role="note">
+          {t("rolesPage.createdNotAssigned", { role: role() })}
+        </InlineAlert>
+      )}
+    </Show>
+  );
 }
 
 function ErrorAlert(props: { roles: RolesState }) {
@@ -256,7 +283,7 @@ function CreateRoleDialog(props: DialogProps) {
 function DuplicateRoleDialog(props: DialogProps) {
   const flow = useCreate(props);
   const [name, setName] = createSignal(() => props.role + "-copy");
-  const problem = createMemo(() => nameError(name(), flow.taken));
+  const problem = createMemo(() => (flow.created() ? null : nameError(name(), flow.taken)));
   const definition = () =>
     props.roles.catalog().roles.find((role) => role.name === props.role)?.definition;
   const people = () => props.roles.people().get(props.role) ?? [];
@@ -267,7 +294,7 @@ function DuplicateRoleDialog(props: DialogProps) {
       description={t("rolesPage.duplicateDescription")}
       busy={props.roles.busy()}
       onClose={props.onClose}
-      submitLabel={t("rolesPage.duplicate")}
+      submitLabel={flow.created() ? t("rolesPage.retryAssign") : t("rolesPage.duplicate")}
       submitDisabled={!name() || Boolean(problem()) || !definition()}
       onSubmit={() => {
         const source = definition();
@@ -280,7 +307,12 @@ function DuplicateRoleDialog(props: DialogProps) {
         }
       }}
     >
-      <NameField value={name()} error={problem()} onInput={setName} />
+      <NameField
+        value={flow.created() ?? name()}
+        error={problem()}
+        disabled={Boolean(flow.created())}
+        onInput={setName}
+      />
       <Show when={people().length}>
         <fieldset class="roles-fieldset">
           <legend>{t("rolesPage.moveToCopy")}</legend>
@@ -294,6 +326,101 @@ function DuplicateRoleDialog(props: DialogProps) {
           <p class="roles-hint">{t("rolesPage.moveHint")}</p>
         </fieldset>
       </Show>
+      <CreatedNotAssigned role={flow.created()} />
+      <ErrorAlert roles={props.roles} />
+    </Frame>
+  );
+}
+
+function MakePermanentDialog(props: DialogProps & { person: string; tools: readonly string[] }) {
+  const flow = useCreate(props);
+  const profile = () => props.roles.profiles().find((entry) => entry.id === props.person);
+  const source = () => profile()?.effectiveRole ?? "";
+  const definition = () =>
+    props.roles.catalog().roles.find((role) => role.name === source())?.definition;
+  const label = () => {
+    const current = profile();
+    return current ? profileLabel(current) : props.person;
+  };
+  const suggested = createMemo(() => (source() ? personalRoleName(source(), label()) : ""));
+  const [name, setName] = createSignal(() => suggested());
+  const problem = createMemo(() => (flow.created() ? null : nameError(name(), flow.taken)));
+  const blocked = () => {
+    if (!props.roles.peopleLoaded()) {
+      return null;
+    }
+    if (!profile()) {
+      return t("rolesPage.permanentUnknownPerson");
+    }
+    return definition() ? null : t("rolesPage.permanentNoRole", { name: label() });
+  };
+  return (
+    <Frame
+      title={t("rolesPage.permanentTitle", { name: label() })}
+      description={
+        source()
+          ? t("rolesPage.permanentDescription", { role: source(), name: label() })
+          : t("rolesPage.permanentDescriptionNoRole", { name: label() })
+      }
+      busy={props.roles.busy()}
+      wide
+      onClose={props.onClose}
+      submitLabel={flow.created() ? t("rolesPage.retryAssign") : t("rolesPage.permanentSubmit")}
+      submitDisabled={!name() || Boolean(problem()) || !definition()}
+      onSubmit={() => {
+        const base = definition();
+        const person = profile();
+        if (base && person) {
+          void flow.create(name(), withParticipantTools(base, props.tools), [person]);
+        }
+      }}
+    >
+      <Show when={!props.roles.peopleLoaded()}>
+        <p class="roles-hint" role="status">
+          {t("rolesPage.permanentLoading")}
+        </p>
+      </Show>
+      <Show when={blocked()}>
+        {(message) => (
+          <InlineAlert tone="warning" role="note">
+            {message()}
+          </InlineAlert>
+        )}
+      </Show>
+      <NameField
+        value={flow.created() ?? name()}
+        error={problem()}
+        disabled={Boolean(flow.created())}
+        onInput={setName}
+      />
+      <fieldset class="roles-fieldset">
+        <legend>{t("rolesPage.permanentTools")}</legend>
+        <ul class="roles-permanent-tools">
+          <For each={props.tools}>
+            {(tool) => (
+              <li>
+                <code>{tool}</code>
+              </li>
+            )}
+          </For>
+        </ul>
+      </fieldset>
+      <Show when={profile()}>
+        {(person) => (
+          <fieldset class="roles-fieldset">
+            <legend>{t("rolesPage.permanentAssign")}</legend>
+            <PeoplePicker
+              people={[person()]}
+              selected={new Set([person().id])}
+              disabled={() => true}
+              detail={() => source() + " → " + (flow.created() ?? name())}
+              onToggle={() => {}}
+            />
+          </fieldset>
+        )}
+      </Show>
+      <p class="roles-hint">{t("rolesPage.permanentGrantsHint", { name: label() })}</p>
+      <CreatedNotAssigned role={flow.created()} />
       <ErrorAlert roles={props.roles} />
     </Frame>
   );
@@ -611,6 +738,18 @@ export function RoleDialogs(props: {
           onClose={props.onClose}
           onOpen={props.onOpen}
         />
+      </Match>
+      <Match when={props.dialog.kind === "make-permanent" ? props.dialog : undefined}>
+        {(dialog) => (
+          <MakePermanentDialog
+            roles={props.roles}
+            role=""
+            person={dialog().person}
+            tools={dialog().tools}
+            onClose={props.onClose}
+            onOpen={props.onOpen}
+          />
+        )}
       </Match>
       <Match when={props.dialog.kind === "delete"}>
         <DeleteRoleDialog

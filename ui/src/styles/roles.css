@@ -331,6 +331,22 @@
   color: var(--muted);
 }
 
+.roles-permanent-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roles-permanent-tools code {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
 .roles-picker {
   display: grid;
   max-block-size: 300px;

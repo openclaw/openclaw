@@ -7,6 +7,7 @@ import type {
   SessionMembersListEvidenceResult as SessionSharingResult,
   SessionVisibility,
 } from "../../api/types.ts";
+import { rolesMakePermanentSearch } from "../../app-route-paths.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -182,11 +183,16 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
           : undefined,
         toolGrantRevokeDisabledReason: toolGrantRevoke.disabledReason,
         onToolGrantRevoke: toolGrantRevoke.onRevoke,
+        onToolGrantMakePermanent: this.openToolGrantsAsRole,
         onPublicShareChange: (enabled) => this.setSessionPublicShare(row, enabled),
         onCopyPublicLink: () => this.copySessionPublicLink(row),
       }),
     );
   }
+
+  protected readonly openToolGrantsAsRole = (identityId: string, tools: readonly string[]) => {
+    this.context.navigate("roles", { search: rolesMakePermanentSearch(identityId, tools) });
+  };
 
   protected sessionToolGrantRevoke(row: GatewaySessionRow): {
     disabledReason?: string;

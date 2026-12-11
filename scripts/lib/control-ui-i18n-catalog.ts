@@ -488,6 +488,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                       "toolGrantBy",
                       "revokeToolGrant",
                       "revokeToolGrantLabel",
+                      "makeToolGrantsPermanent",
+                      "makeToolGrantsPermanentLabel",
                     ]
                   : [];
     for (const name of coldKeys) {
