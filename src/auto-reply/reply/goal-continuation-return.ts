@@ -204,7 +204,6 @@ export function bindCreatedGoalContinuation(
   }
 }
 
-/** The goal revision this execution started on; a later edit or replacement makes it stale. */
 export function readGoalToolBinding(
   params: Omit<GoalToolContinuation, "goalId">,
 ): { id: string; objective: string } | undefined {
