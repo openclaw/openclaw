@@ -259,19 +259,23 @@ export async function resolveFollowupDeliveryDecision(params: {
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
-  let dedupedTerminalReply = false;
+  let dedupedText = false;
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
     sentMediaUrls: result.messagingToolSentMediaUrls,
     sentTargets: result.messagingToolSentTargets,
     sentTexts: result.messagingToolSentTexts,
-    onDeliveredTerminalDuplicate: () => {
-      dedupedTerminalReply = true;
-      if (canCompleteFromMessagingToolDuplicate && completion.outcome !== "blocked") {
-        completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-      }
+    onDedupedText: () => {
+      dedupedText = true;
     },
+    onDeliveredTerminalDuplicate: canCompleteFromMessagingToolDuplicate
+      ? () => {
+          if (completion.outcome !== "blocked") {
+            completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+          }
+        }
+      : undefined,
   });
   if (!completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
@@ -377,7 +381,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   });
   if (responseUsageLine) {
     payloads = appendUsageLine(payloads, responseUsageLine, {
-      dedupedTerminalReply,
+      dedupedText,
       completedSourceReply:
         sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" && completedSourceDelivery,
     });

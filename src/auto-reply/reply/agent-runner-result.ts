@@ -168,7 +168,7 @@ export async function finalizeReplyAgentRun(
       const sourceReplyPolicy = sessionKey ? resolveReplyPolicy(sessionKey) : undefined;
       if (responseUsageLine) {
         finalPayloads = appendUsageLine(finalPayloads, responseUsageLine, {
-          dedupedTerminalReply: prepared.dedupedTerminalReply,
+          dedupedText: prepared.dedupedText,
           completedSourceReply:
             sourceReplyPolicy?.sourceReplyDeliveryMode === "message_tool_only" &&
             completedSourceReplyDelivery &&

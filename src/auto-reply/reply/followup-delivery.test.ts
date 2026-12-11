@@ -224,18 +224,23 @@ describe("resolveFollowupDeliveryDecision", () => {
     },
   );
 
-  it("delivers remaining media without a usage message after deduping the final text", async () => {
-    const turn = createTurn({ config: { messages: { responseUsage: "tokens" } } });
-    const execution = createSettledExecution(finalTarget.text);
-    execution.outcome.result.messagingToolSentTargets = [finalTarget];
-    const media = { mediaUrl: "https://example.com/result.png" };
-    const decision = await decide(
-      turn,
-      execution,
-      createAccounting([{ text: finalTarget.text }, media], { usage: { total: 100 } }),
-    );
-    expect(decision).toMatchObject({ kind: "deliver", payloads: [media] });
-  });
+  it.each([false, true])(
+    "delivers remaining media without a usage message after deduping text (status=%s)",
+    async (isStatusNotice) => {
+      const turn = createTurn({ config: { messages: { responseUsage: "tokens" } } });
+      const execution = createSettledExecution(finalTarget.text);
+      execution.outcome.result.messagingToolSentTargets = [finalTarget];
+      const media = { mediaUrl: "https://example.com/result.png" };
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting([{ text: finalTarget.text, isStatusNotice }, media], {
+          usage: { total: 100 },
+        }),
+      );
+      expect(decision).toMatchObject({ kind: "deliver", payloads: [media] });
+    },
+  );
 
   it.each([
     {

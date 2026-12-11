@@ -189,7 +189,7 @@ export const resolveResponseUsageLine = async (params: {
 export const appendUsageLine = (
   payloads: ReplyPayload[],
   line: string,
-  options?: { completedSourceReply?: boolean; dedupedTerminalReply?: boolean },
+  options?: { completedSourceReply?: boolean; dedupedText?: boolean },
 ): ReplyPayload[] => {
   const index = options?.completedSourceReply
     ? payloads.findLastIndex((payload) => {
@@ -203,7 +203,7 @@ export const appendUsageLine = (
     : payloads.findLastIndex((payload) => payload?.text);
   if (index === -1) {
     // A footer can accompany a media-only reply, but must not replace a suppressed reply.
-    return options?.dedupedTerminalReply || options?.completedSourceReply
+    return payloads.length === 0 || options?.dedupedText || options?.completedSourceReply
       ? payloads
       : [...payloads, { text: line, isStatusNotice: true }];
   }

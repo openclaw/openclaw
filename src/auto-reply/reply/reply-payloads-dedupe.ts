@@ -282,6 +282,7 @@ type FilterMessagingToolReplyPayloadParams = Omit<
   payload: ReplyPayload;
   sentMediaUrls?: string[];
   sentTexts?: string[];
+  onDedupedText?: () => void;
   onDeliveredTerminalDuplicate?: () => void;
 };
 
@@ -335,6 +336,9 @@ export function filterMessagingToolReplyPayload(
                 { extraContent: hasEnabledDeliveryOperation(payload) || payload.location != null },
               ),
           );
+    if (remaining.length < payloads.length && params.payload.text) {
+      params.onDedupedText?.();
+    }
     if (
       params.onDeliveredTerminalDuplicate &&
       decision.matchingRoute &&

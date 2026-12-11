@@ -696,6 +696,34 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
 
 describe("runReplyAgent messaging tool dedupe", () => {
   it.each([
+    { isStatusNotice: false, withMedia: true },
+    { isStatusNotice: true, withMedia: true },
+    { isStatusNotice: true, withMedia: false },
+  ])(
+    "does not replace deduped text with usage (status=$isStatusNotice, media=$withMedia)",
+    async ({ isStatusNotice, withMedia }) => {
+      const text = "Already sent to the source.";
+      const media = { mediaUrl: "https://example.com/result.png" };
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text, isStatusNotice }, ...(withMedia ? [media] : [])],
+        sourceReplyDeliveryState: "delivered",
+        messagingToolSentTexts: [text],
+        messagingToolSentTargets: [{ tool: "message", provider: "slack", to: "channel:C1" }],
+        meta: { agentMeta: { usage: { input: 12, output: 3 } } },
+      });
+      const result = await channelRun("slack", "channel:C1", {
+        run: { config: { messages: { responseUsage: "tokens" } } },
+      }).run();
+      if (withMedia) {
+        expect(result).toMatchObject(media);
+        expect(result).not.toHaveProperty("text", expect.any(String));
+      } else {
+        expect(result).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([
     {
       state: undefined,
       routed: true,

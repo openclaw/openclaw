@@ -46,6 +46,7 @@ type FollowupDeliveryOptions = {
   sentMediaUrls?: string[];
   sentTargets?: MessagingToolSend[];
   sentTexts?: string[];
+  onDedupedText?: () => void;
   onDeliveredTerminalDuplicate?: () => void;
 };
 
@@ -146,6 +147,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         accountId,
         sentMediaUrls: options.sentMediaUrls,
         sentTexts: options.sentTexts,
+        onDedupedText: options.onDedupedText,
         onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
       };
       return filterMessagingToolReplyPayload(dedupeParams).flatMap((remainingPayload) => {
