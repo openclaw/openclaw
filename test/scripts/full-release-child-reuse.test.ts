@@ -343,7 +343,6 @@ describe("independent release child reuse", () => {
         ...job,
         name: data.jobs[index]!.name,
         conclusion: data.jobs[index]!.conclusion,
-        ...(index === 0 && conclusion === "failure" ? { firstIncompleteStep: "Run workload" } : {}),
       }));
       data.receipt.compositeJobsSha256 = jsonDigest({
         effectiveRunAttempt: 1,
@@ -491,6 +490,10 @@ else {
         policy.waivers = [grant];
         expect(await discoverReusableReleaseChild(request, deps)).toBeNull();
         policy.waivers = [grant, gateGrant];
+        const startedAt = data.jobs[0]!.started_at;
+        data.jobs[0]!.started_at = "2099-01-01T00:00:00Z";
+        expect(await discoverReusableReleaseChild(request, deps)).toBeNull();
+        data.jobs[0]!.started_at = startedAt;
         producerDiff.push({ filename: ".github/workflows/ci.yml", status: "modified" });
         expect(await discoverReusableReleaseChild(request, deps)).toBeNull();
       }

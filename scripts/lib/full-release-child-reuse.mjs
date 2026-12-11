@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
-  resolveReleaseAttemptJobs,
   evidenceReadRetryDelay,
   isReleaseGhServerError,
+  normalizeReleaseAttemptJob,
   readReleaseJobListing,
   releaseChildSpec,
+  resolveReleaseAttemptJobs,
   terminalPolicyPass,
   validateReleaseChildRunProvenance,
 } from "../full-release-validation-policy.mjs";
@@ -23,6 +25,7 @@ import { execGhRead, execGhReadAsync } from "./plain-gh.mjs";
 import { isRecord } from "./record-shared.mjs";
 import {
   decodeReleaseValidationSource,
+  isFailedReleaseJob,
   isWaived,
   readReleaseValidationWaiversAsync,
   RELEASE_VALIDATION_WAIVERS_PATH,
@@ -438,16 +441,66 @@ async function validateEvidence(selection, request, deps) {
       canonical(normalizedInputs(receipt.inputs)) === canonical(request.inputs),
     "receipt target, origin, or exact dispatch inputs changed",
   );
-  validatePublisher(await readAttemptJobs(deps, run, run.run_attempt), receipt);
+  requireEvidence(
+    Array.isArray(receipt.jobs) &&
+      receipt.jobs.length > 0 &&
+      (request.policyTargetVersion ||
+        receipt.jobs.every((job) => ["success", "neutral"].includes(job.conclusion))),
+    "sealed workload is empty or unsuccessful",
+  );
+  const currentJobs = await readAttemptJobs(deps, run, run.run_attempt);
+  validatePublisher(currentJobs, receipt);
+  const compositeJobs = receipt.jobs.slice();
   // P evaluates raw executions against the current admitted candidate and Q grants.
   if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
+    const attempts = new Map([[run.run_attempt, currentJobs]]);
+    for (const [index, job] of receipt.jobs.entries()) {
+      if (!isFailedReleaseJob(job) || job.firstIncompleteStep) {
+        continue;
+      }
+      const scope = {
+        targetVersion: request.policyTargetVersion,
+        targetSha: request.targetSha,
+        childRole: request.role,
+        jobName: job.name,
+      };
+      if (
+        isWaived({ ...scope, job }, request.waiverPolicy) ||
+        !request.waiverPolicy?.some((waiver) => {
+          const step = waiver.step ?? waiver.cancelledStep;
+          return (
+            step && isWaived({ ...scope, job: { ...job, firstIncompleteStep: step } }, [waiver])
+          );
+        })
+      ) {
+        continue;
+      }
+      const attempt = job.acceptedRunAttempt;
+      requireEvidence(
+        Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= run.run_attempt,
+        "sealed job attempt is invalid",
+      );
+      if (!attempts.has(attempt)) {
+        attempts.set(attempt, await readAttemptJobs(deps, run, attempt));
+      }
+      const exact = attempts.get(attempt).filter((live) => live.html_url === job.url);
+      if (exact.length === 1) {
+        const { firstIncompleteStep, ...projection } = normalizeReleaseAttemptJob(
+          exact[0],
+          attempt,
+        );
+        if (firstIncompleteStep && isDeepStrictEqual(projection, job)) {
+          compositeJobs[index] = { ...job, firstIncompleteStep };
+        }
+      }
+    }
     const child = {
       key: request.role,
       runId: String(run.id),
       runAttempt: run.run_attempt,
       status: run.status,
       conclusion: run.conclusion,
-      jobs: receipt.jobs,
+      jobs: compositeJobs,
     };
     requireEvidence(
       await readChildEvidence(() =>
@@ -487,7 +540,7 @@ async function validateEvidence(selection, request, deps) {
     selection: { ...selection, receiptSha256: sha256 },
     receipt,
     run: currentRun,
-    compositeJobs: receipt.jobs,
+    compositeJobs,
   };
 }
 
