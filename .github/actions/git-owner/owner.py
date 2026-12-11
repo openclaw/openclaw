@@ -529,6 +529,7 @@ def checkout_harness(sha):
     linux_node_scripts = (
         *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
+        "scripts/ci-docker-pull-retry.sh", "scripts/lib/host-timeout.sh",
     )
     if kind == "linux-node" and not os.path.isfile(os.path.join(workspace, action)):
         raise GitFailure(1)

@@ -3,6 +3,10 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  runPostgresHarnessFixture,
+  runPostgresServiceFixture,
+} from "./postgres-service-fixture.mjs";
 
 const SCRIPT_PATH = path.resolve("scripts/ci-docker-pull-retry.sh");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -88,5 +92,39 @@ describe("scripts/ci-docker-pull-retry.sh", () => {
     expect(readFileSync(dockerArgs, "utf8")).toBe(
       "pull registry.example/openclaw:test\npull registry.example/openclaw:test\n",
     );
+  });
+});
+
+describe("PostgreSQL conformance service", () => {
+  it("materializes both image-pull owners in each trusted harness route", () => {
+    const result = runPostgresHarnessFixture();
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("trusted harness complete: identical=True");
+    expect(result.stdout).toContain("trusted harness complete: identical=False");
+  });
+
+  it("starts only after the digest-pinned image pull recovers", () => {
+    const result = runPostgresServiceFixture({ pullFailures: 2 });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls.slice(0, 3)).toEqual(Array(3).fill(`pull ${result.image}`));
+    expect(result.calls.slice(3)).toEqual(["run", "exec readiness", "exec extensions"]);
+  });
+
+  it("refuses to start when the bounded pull attempts are exhausted", () => {
+    const result = runPostgresServiceFixture({ pullFailures: 3, attempts: 2 });
+
+    expect(result.status).toBe(125);
+    expect(result.calls).toEqual(Array(2).fill(`pull ${result.image}`));
+  });
+
+  it("does not retry a service failure after a successful pull", () => {
+    const result = runPostgresServiceFixture({ runStatus: 42 });
+
+    expect(result.status).toBe(42);
+    expect(result.calls[0]).toBe(`pull ${result.image}`);
+    expect(result.calls).toHaveLength(2);
+    expect(result.calls[1]).toBe("run");
   });
 });
