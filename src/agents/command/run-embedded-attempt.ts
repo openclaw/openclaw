@@ -47,6 +47,7 @@ import {
 import { resolveSessionSpeedModelRef } from "../session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { measureAgentStartup } from "../startup-timing.js";
+import { normalizeThinkingCatalogProviders } from "../thinking-runtime.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   createAgentAttemptLifecycleCallbacks,
@@ -311,14 +312,16 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             if (pluginsEnabled) {
               const { loadProviderScopedThinkingCatalog } =
                 await import("../model-catalog.runtime.js");
-              const runtimeCatalog = await loadProviderScopedThinkingCatalog({
-                config: cfg,
-                provider: candidateProvider,
-                model: candidateModel,
-                agentRuntime,
-                agentId: sessionAgentId,
-                workspaceDir,
-              });
+              const runtimeCatalog = normalizeThinkingCatalogProviders(
+                await loadProviderScopedThinkingCatalog({
+                  config: cfg,
+                  provider: candidateProvider,
+                  model: candidateModel,
+                  agentRuntime,
+                  agentId: sessionAgentId,
+                  workspaceDir,
+                }),
+              );
               if (findModelInCatalog(runtimeCatalog, candidateProvider, candidateModel)) {
                 return createModelVisibilityPolicy({
                   cfg,

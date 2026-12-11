@@ -89,9 +89,8 @@ export function createRunEntryCandidatePlanner(params: {
   thinking?: RunEntryThinkingInput;
 }) {
   const thinking = params.thinking;
-  let catalog = thinking?.catalog;
   let previousProfile = thinking?.preparedModelProfile;
-  const loaded = new Set<string>();
+  const loads = new Map<string, Promise<ModelCatalogEntry[]>>();
   return async (
     provider: string,
     model: string,
@@ -114,21 +113,23 @@ export function createRunEntryCandidatePlanner(params: {
         provider,
         model,
       });
-    const key = `${provider}/${model}\0${runtime}`;
+    let catalog = thinking?.catalog;
     if (
       thinking?.loadCatalog &&
       (configuredLevel !== "off" ||
         runtime !== "openclaw" ||
-        !findModelInCatalog(catalog ?? [], provider, model)) &&
-      !loaded.has(key)
+        !findModelInCatalog(catalog ?? [], provider, model))
     ) {
-      loaded.add(key);
-      const refreshed = await raceWithTimeout(
-        thinking.loadCatalog(provider, model, runtime),
-        CANDIDATE_CATALOG_WAIT_MS,
-        () => undefined,
-        { ref: false },
-      );
+      const key = `${provider}/${model}\0${runtime}`;
+      let load = loads.get(key);
+      if (!load) {
+        load = thinking.loadCatalog(provider, model, runtime);
+        load.catch(() => undefined);
+        loads.set(key, load);
+      }
+      const refreshed = await raceWithTimeout(load, CANDIDATE_CATALOG_WAIT_MS, () => undefined, {
+        ref: false,
+      });
       if (refreshed && findModelInCatalog(refreshed, provider, model)) {
         catalog = refreshed;
       }
