@@ -331,7 +331,7 @@ describe("buildAttemptSystemPrompt", () => {
               runId: `prefix-${kind}-run`,
               childSessionKey,
               childAgentId: "main",
-              spawnMode,
+              spawnMode: "session",
               endedAt: 2,
             });
           }
@@ -389,7 +389,8 @@ describe("buildAttemptSystemPrompt", () => {
             ]) {
               expect(system).toContain(rule);
             }
-            expect(system.includes("4. Ephemeral: termination after completion is normal.")).toBe(
+            expect(system).not.toContain("Ephemeral: termination after completion is normal.");
+            expect(JSON.stringify(payload.messages).includes("Ephemeral: termination")).toBe(
               spawnMode === "run",
             );
             expect(system).not.toContain("apply only to this turn");
