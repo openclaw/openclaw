@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import { createAutomationResultRecorder } from "../../infra/agent-run-registry.automation.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -88,6 +89,66 @@ describe("isolated automation result settlement", () => {
       expect(() => record?.({ outcome: "done", summary: "Late result." })).toThrow(
         "Automation invocation is no longer active",
       );
+    },
+  );
+
+  const quietOutcomeCases: Array<{
+    label: string;
+    recorded: boolean;
+    lastToolError?: Parameters<typeof buildEmbeddedRunPayloads>[0]["lastToolError"];
+    status: "ok" | "error";
+  }> = [
+    { label: "a completed no-match search", recorded: true, status: "ok" },
+    {
+      label: "a failed shell command",
+      recorded: true,
+      lastToolError: { toolName: "bash", error: "codex native tool failed", mutatingAction: true },
+      status: "error",
+    },
+    {
+      label: "a failed shell command with no recorded result",
+      recorded: false,
+      lastToolError: { toolName: "bash", error: "codex native tool failed", mutatingAction: true },
+      status: "error",
+    },
+    {
+      label: "a failed non-shell tool",
+      recorded: true,
+      lastToolError: { toolName: "message", error: "Send failed" },
+      status: "error",
+    },
+  ];
+
+  it.each(quietOutcomeCases)(
+    "settles a quiet run ending with $label as $status",
+    async ({ recorded, lastToolError, status }) => {
+      const { buildEmbeddedRunPayloads } =
+        await import("../../agents/embedded-agent-runner/run/payloads.js");
+      h.mockRunCronFallbackPassthrough();
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, mode: "announce" });
+      h.runEmbeddedAgentMock.mockImplementationOnce(async ({ runId }) => {
+        if (recorded) {
+          createAutomationResultRecorder(runId, "test-job")({ outcome: "no_change" });
+        }
+        return {
+          payloads: buildEmbeddedRunPayloads({
+            assistantTexts: ["NO_REPLY"],
+            lastAssistant: undefined,
+            isCronTrigger: true,
+            sessionKey: "cron:no-match-search",
+            verboseLevel: "off",
+            lastToolError,
+          }),
+          meta: { agentMeta: {}, terminalReply: { disposition: "silent" } },
+        };
+      });
+      const result = await runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),
+        }),
+      );
+      expect(result.status).toBe(status);
+      expect(result.result).toEqual(recorded ? { outcome: "no_change" } : undefined);
     },
   );
 

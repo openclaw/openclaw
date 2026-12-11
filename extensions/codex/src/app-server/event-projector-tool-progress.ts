@@ -26,6 +26,7 @@ import {
   isSideEffectingNativeToolItem,
   itemName,
   itemStatus,
+  itemTerminalStatus,
 } from "./event-projector-items.js";
 import {
   itemMeta,
@@ -387,7 +388,7 @@ export class CodexToolProgressProjection {
       itemId: item.id,
       text: formatNativeToolOutput(toolName, meta, output),
       finalOutput: true,
-      isError: isNonSuccessItemStatus(itemStatus(item)),
+      isError: isNonSuccessItemStatus(itemTerminalStatus(item)),
     });
   }
 

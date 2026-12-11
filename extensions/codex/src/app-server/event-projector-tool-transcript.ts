@@ -24,6 +24,7 @@ import {
   isProjectedNativeToolItem,
   itemName,
   itemStatus,
+  itemTerminalStatus,
 } from "./event-projector-items.js";
 import {
   isNativePostToolUseRelayItem,
@@ -215,7 +216,7 @@ export class CodexToolTranscriptProjection {
     if (!name) {
       return;
     }
-    const status = itemStatus(item);
+    const status = itemTerminalStatus(item);
     const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
     this.recordToolResult({
       id: item.id,
@@ -530,7 +531,7 @@ export class CodexToolTranscriptProjection {
       return;
     }
     const name = itemName(item);
-    const status = itemStatus(item);
+    const status = itemTerminalStatus(item);
     if (!name || status === "running") {
       return;
     }

@@ -81,6 +81,33 @@ export function unknownItemStatus(item: CodexThreadItem): string | undefined {
   return status === undefined || itemStatuses.has(status) ? undefined : status;
 }
 
+const CODEX_SHELL_SCRIPT =
+  /^[\t ]*(?:[^\s'"]*\/)?(?:bash|sh|zsh)[\t ]+-lc[\t ]+(?:'([^'\r\n]*)'|"([^"\r\n]*)")[\t ]*$/u;
+const PLAIN_SEARCH_SCRIPT =
+  /^[\t ]*(?:[^\s'"|&;<>()`$\\]*\/)?(?:rg|grep)(?:[\t ]+(?:'[^'\r\n]*'|"[^"$`\\\r\n]*"|[^\s'"|&;<>()`$\\]+))*[\t ]*$/u;
+
+function isPlainSearchCommand(command: string): boolean {
+  const wrapped = CODEX_SHELL_SCRIPT.exec(command);
+  const script = wrapped ? (wrapped[1] ?? wrapped[2]) : command;
+  return script !== undefined && PLAIN_SEARCH_SCRIPT.test(script);
+}
+
+export function isConfirmedNoMatchSearchItem(item: CodexThreadItem): boolean {
+  return (
+    item.type === "commandExecution" &&
+    itemStatus(item) === "failed" &&
+    item.exitCode === 1 &&
+    item.aggregatedOutput === "" &&
+    typeof item.command === "string" &&
+    isPlainSearchCommand(item.command)
+  );
+}
+
+export function itemTerminalStatus(item: CodexThreadItem): CodexItemStatus {
+  const status = itemStatus(item);
+  return status === "failed" && isConfirmedNoMatchSearchItem(item) ? "completed" : status;
+}
+
 export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativeToolAuditStatus {
   if (item.type === "imageView" || item.type === "sleep") {
     return "completed";
@@ -88,7 +115,7 @@ export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativ
   const status = itemStatuses.get(readItemString(item, "status") ?? "");
   // A completed notification with a missing, active, or new status does not
   // prove success. Preserve that ambiguity at the durable audit boundary.
-  return status === undefined || status === "running" ? "unknown" : status;
+  return status === undefined || status === "running" ? "unknown" : itemTerminalStatus(item);
 }
 
 export function auditNativeToolUnfinishedStatus(

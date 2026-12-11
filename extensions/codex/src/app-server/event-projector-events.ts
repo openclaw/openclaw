@@ -17,6 +17,7 @@ import {
   itemKind,
   itemName,
   itemStatus,
+  itemTerminalStatus,
   itemTitle,
   matchesCodexSnapshotTurn,
   unknownItemStatus,
@@ -114,7 +115,7 @@ export function projectNormalizedToolItem(params: {
   if (!name) {
     return undefined;
   }
-  const status = params.phase === "result" ? itemStatus(item) : "running";
+  const status = params.phase === "result" ? itemTerminalStatus(item) : "running";
   const args = itemToolArgs(item);
   const commandBearing = isCommandBearingToolItem(item, args);
   const meta = itemMeta(item, params.detailMode);
@@ -498,7 +499,7 @@ export class CodexEventProjection {
               ? "completed"
               : unknownItemStatus(item)
                 ? undefined
-                : itemStatus(item);
+                : itemTerminalStatus(item);
     const meta = subagent
       ? [
           reference,
