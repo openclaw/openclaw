@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -17,6 +17,8 @@ import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
+// Process-local, not lifecycle-local. Even an in-process restart recomputes
+// the authorized projection before accepting a receipt.
 const revisionKey = randomBytes(32);
 
 /** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
@@ -107,6 +109,8 @@ export async function publishConnectModelCatalog(
         knownRevision !== undefined && recoveryScope && (connect.device?.id || identity)
           ? createHmac("sha256", revisionKey)
               .update(
+                // Cooldown expiry is an absolute deadline, not a clock sample.
+                // Hash readiness and discovery state too: the UI consumes both.
                 stableStringify([
                   recoveryScope,
                   connect.device?.id,
@@ -122,7 +126,10 @@ export async function publishConnectModelCatalog(
               .digest("base64url")
           : undefined;
       const payload: ModelsSnapshotEvent =
-        revision && revision === knownRevision
+        revision &&
+        knownRevision &&
+        Buffer.byteLength(knownRevision) === revision.length &&
+        timingSafeEqual(Buffer.from(revision), Buffer.from(knownRevision))
           ? { target: requestedScope, scope, unchanged: true, revision }
           : { target: requestedScope, scope, catalog, ...(revision ? { revision } : {}) };
       return handler.send({ type: "event", event: "models.snapshot", payload });
