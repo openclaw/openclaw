@@ -9,8 +9,8 @@ const suite = createControlUiE2eSuite({ name: "Daybreak chat controls" });
 const key = "agent:main:main";
 const models = (
   [
-    { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", programs: ["standard", "daybreak_blue"] },
-    { id: "gpt-6-cyber", name: "GPT-6 Cyber", programs: ["daybreak_red"] },
+    { id: "sample-mainline", name: "Sample Mainline", programs: ["standard", "daybreak_blue"] },
+    { id: "sample-cyber", name: "Sample Cyber", programs: ["daybreak_red"] },
     { id: "sample-standard", name: "Sample Standard", programs: ["standard"] },
     { id: "sample-unknown", name: "Sample Unknown" },
   ] satisfies { id: string; name: string; programs?: CyberAccessProgram[] }[]
@@ -27,15 +27,16 @@ const models = (
 
 suite.define(() => {
   it.each([
-    { model: "gpt-6.2-sol", selected: "standard", scenario: "toggle" },
-    { model: "gpt-6-cyber", selected: "daybreak_red", scenario: "required" },
-    { model: "gpt-6-cyber", selected: "daybreak_blue", scenario: "repair" },
-    { model: "gpt-6.2-sol", selected: "daybreak_blue", scenario: "switch model" },
-    { model: "gpt-6.2-sol", selected: "daybreak_blue", scenario: "clear on switch" },
+    { model: "sample-mainline", selected: "standard", scenario: "toggle" },
+    { model: "sample-cyber", selected: "daybreak_red", scenario: "required" },
+    { model: "sample-cyber", selected: "daybreak_blue", scenario: "repair" },
+    { model: "sample-cyber", selected: "daybreak_red", scenario: "downgrade on switch" },
+    { model: "sample-mainline", selected: "daybreak_blue", scenario: "clear on switch" },
     { model: "sample-standard", selected: "standard", scenario: "hide" },
     { model: "sample-standard", selected: "daybreak_blue", scenario: "clear stale" },
     { model: "sample-unknown", selected: "daybreak_blue", scenario: "preserve unknown" },
-    { model: "gpt-6-cyber", selected: "daybreak_blue", scenario: "remap on send" },
+    { model: "sample-cyber", selected: "daybreak_blue", scenario: "no escalate Blue on send" },
+    { model: "sample-cyber", selected: "standard", scenario: "no escalate Standard on send" },
   ] satisfies { model: string; selected: CyberAccessProgram; scenario: string }[])(
     "Daybreak: $scenario",
     ({ model, selected, scenario }) =>
@@ -57,19 +58,19 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "chat");
         const composer = page.locator(".agent-chat__input");
-        if (scenario === "switch model") {
-          await selectChatModel(composer, "openai/gpt-6-cyber");
+        if (scenario === "downgrade on switch") {
+          await selectChatModel(composer, "openai/sample-mainline");
           await gateway.waitForRequest("sessions.patch");
           const modelLabel = composer.locator(
             "[data-chat-model-select] .chat-controls__inline-select-label",
           );
-          await expect.poll(() => modelLabel.textContent()).toBe("6 Cyber");
+          await expect.poll(() => modelLabel.textContent()).toBe("Sample Mainline");
           expect(await gateway.getRequests("sessions.patch")).toEqual([
             expect.objectContaining({
               params: expect.objectContaining({
                 key,
-                model: "openai/gpt-6-cyber",
-                cyberAccessProgram: "daybreak_red",
+                model: "openai/sample-mainline",
+                cyberAccessProgram: "daybreak_blue",
               }),
             }),
           ]);
@@ -96,12 +97,16 @@ suite.define(() => {
           await page.locator(".chat-group.assistant", { hasText: text }).waitFor();
         };
 
-        if (scenario === "preserve unknown" || scenario === "remap on send") {
+        if (
+          scenario === "preserve unknown" ||
+          scenario === "no escalate Blue on send" ||
+          scenario === "no escalate Standard on send"
+        ) {
           await menu.waitFor();
           const unknown = scenario === "preserve unknown";
           expect(await toggle.count()).toBe(unknown ? 0 : 1);
           await trigger.click();
-          await sendAndReceive(unknown ? "daybreak_blue" : "daybreak_red", !unknown);
+          await sendAndReceive(selected, false);
           return;
         }
 
@@ -113,16 +118,14 @@ suite.define(() => {
               animations: "disabled",
             });
           }
-          expect(await toggle.count()).toBe(scenario === "clear stale" ? 1 : 0);
+          expect(await toggle.count()).toBe(0);
           if (scenario === "clear stale") {
-            expect(await toggle.isChecked()).toBe(true);
-            expect(await toggle.isEnabled()).toBe(true);
             expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
             await trigger.click();
-            await sendAndReceive();
+            await sendAndReceive("standard");
             expect(
               (await gateway.getRequests("sessions.patch")).map(({ params }) => params),
-            ).toEqual([expect.objectContaining({ key, cyberAccessProgram: null })]);
+            ).toEqual([expect.objectContaining({ key, cyberAccessProgram: "standard" })]);
           }
           return;
         }
@@ -135,13 +138,13 @@ suite.define(() => {
           expect(patch.params).toMatchObject({
             key,
             model: "openai/sample-standard",
-            cyberAccessProgram: null,
+            cyberAccessProgram: "standard",
           });
           await trigger.click();
           await menu.waitFor();
           expect(await toggle.count()).toBe(0);
           await trigger.click();
-          await sendAndReceive();
+          await sendAndReceive("standard");
           return;
         }
 

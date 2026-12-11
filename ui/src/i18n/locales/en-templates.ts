@@ -92,8 +92,6 @@ const enTemplates = {
     content: "Content",
     trustReview: "ClawHub flagged this package for review. Read the warning before adding.",
     reviewTitle: "Review before adding",
-    reviewDescription:
-      "Review these changes and any requested plugin or skill permissions before adding.",
     version: "Version {version}",
     dependencyClawHub: "ClawHub · Version {version}",
     dependencyBundled: "Bundled with template",
