@@ -65,7 +65,7 @@ describe("Git prepared release iroh binding", () => {
   it.each(["checkout", "running", "both"] as const)(
     "copies compatible native bytes from %s without compiling",
     async (artifact) => {
-      const target = await irohRepository({ artifact });
+      const target = await irohRepository({ artifact, cargo: false });
       expect(await prepareGit(target)).toMatchObject({ ok: true });
       expect(await fs.readFile(path.join(target.release, irohCrate, irohBinary), "utf8")).toBe(
         artifact === "checkout" ? "checkout bytes" : "running bytes",

@@ -18,6 +18,7 @@ import {
   isSameSessionListQuery,
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
+  retainSessionPaginationWindow,
   sessionListReadNeedsEventRefresh,
   type ManagedSessionList,
   type ManagedSessionListRefresh,
@@ -66,7 +67,7 @@ export function getManagedSessionList(
     readRevision: 0,
     connectionEpoch: null,
     snapshot: { result: null, agentId: null, loading: false, error: null },
-    retainSnapshot: false,
+    retention: null,
     listeners: new Set(),
     coordinator: createSessionEventRefreshCoordinator({
       active: false,
@@ -138,10 +139,8 @@ export function createSessionManagedListRefresh(
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
   const managedIsCurrent = (read: SessionListRead) =>
     readIsCurrent(read) &&
-    (!read.params.pageSize ||
-      (read.generation === read.entry.readGeneration &&
-        isPageActive() &&
-        read.entry.listeners.size > 0));
+    read.generation === read.entry.readGeneration &&
+    (!read.params.pageSize || (isPageActive() && read.entry.listeners.size > 0));
 
   const acceptManaged = (
     read: SessionListRead,
@@ -199,7 +198,13 @@ export function createSessionManagedListRefresh(
     };
     const decorated = host.decorate(nextResult, entry);
     if (decorated) {
-      entry.retainedLimit = Math.max(entry.retainedLimit, decorated.sessions.length);
+      entry.retainedLimit = retainSessionPaginationWindow(
+        { ...entry.scope, limit: entry.retainedLimit },
+        requestParams.offset,
+        response,
+        decorated,
+        host.snapshot(),
+      ).limit;
     }
     const notifyObserved = observations.stageObservedRows(
       observed?.sessions ?? [],
@@ -275,7 +280,7 @@ export function createSessionManagedListRefresh(
       }
     } catch (error) {
       failure = { error };
-      if (readIsCurrent(read) && read.managed) {
+      if (read.managed && managedIsCurrent(read)) {
         if (!read.managed.refresh.append) {
           entry.failedReplacement = true;
         }
@@ -585,7 +590,7 @@ export function createSessionManagedListRefresh(
       refresh: ManagedSessionListRefresh,
       isCurrent: () => boolean = () => true,
     ): Promise<void> {
-      entry.retainSnapshot = true;
+      entry.retention = "snapshot";
       if (!refresh.background || entry.pending) {
         return refreshManaged(entry, refresh);
       }
@@ -612,7 +617,7 @@ export function createSessionManagedListRefresh(
       if (!scope) {
         return Promise.resolve();
       }
-      entry.retainSnapshot = true;
+      entry.retention = "snapshot";
       const appending = [...entry.reads].some((read) => read.managed?.refresh.append);
       const nextPage = Promise.resolve(entry.pending)
         .then(async () => {

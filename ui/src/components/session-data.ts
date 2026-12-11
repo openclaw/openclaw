@@ -100,24 +100,17 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (!connection) {
       return undefined;
     }
-    const held = !this.continuation && new Set(this.sessionsResult?.sessions.map((row) => row.key));
     const entry =
       this.continuation ?? this.observeSidebarContinuation(this.sidebarContinuationQuery());
-    for (;;) {
-      await sessions.refreshList({ ...entry.scope, append: true });
-      const { snapshot } = entry;
-      const more = (snapshot.pagination ?? snapshot.result)?.hasMore === true;
-      if (
-        this.continuation !== entry ||
-        !sessions.isConnectionScopeCurrent(connection) ||
-        snapshot.error
-      ) {
-        return undefined;
-      }
-      if (!more || !held || snapshot.result?.sessions.some((row) => !held.has(row.key))) {
-        return more;
-      }
+    await sessions.refreshList({ ...entry.scope, append: true });
+    if (
+      this.continuation !== entry ||
+      !sessions.isConnectionScopeCurrent(connection) ||
+      entry.snapshot.error
+    ) {
+      return undefined;
     }
+    return (entry.snapshot.pagination ?? entry.snapshot.result)?.hasMore === true;
   }
 
   private sidebarContinuationQuery(): SessionListOptions {
@@ -722,7 +715,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionListScopeKey = scopeKey;
     if (!hasSidebarListFilter(this.inputs)) {
       const scope = this.sidebarContinuationQuery();
-      if (sessions.listSnapshot(scope).result) {
+      if (sessions.listSnapshot(scope).readSucceeded !== undefined) {
         this.observeSidebarContinuation(scope);
         void sessions.refreshList({ ...scope, force: true });
       }

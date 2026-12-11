@@ -429,6 +429,8 @@ describe("filtered sidebar session event refresh", () => {
       );
 
       await controller.loadMoreSidebarSessions();
+      expectRows(pageSize);
+      await controller.loadMoreSidebarSessions();
       expectRows(pageSize * 2);
       expectQuery({ involvingMe: true, offset: pageSize });
       await controller.refreshSidebarSessions();
@@ -465,6 +467,8 @@ describe("filtered sidebar session event refresh", () => {
       controller.refreshPresentation();
       expect(list).toHaveBeenCalledTimes(readsAfterMutation);
       expect(controller.sessionsAgentId).toBe("research");
+      await controller.loadMoreSidebarSessions();
+      expectRows(pageSize);
       await controller.loadMoreSidebarSessions();
       expectQuery({ agentId: "research", involvingMe: true, offset: pageSize });
       expectRows(pageSize * 2);

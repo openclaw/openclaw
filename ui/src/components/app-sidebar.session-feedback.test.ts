@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsCatalogListResult } from "../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -7,6 +7,7 @@ import type { GatewaySessionRow } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { createSessionCapability } from "../lib/sessions/index.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -21,11 +22,14 @@ import {
 } from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import {
   catalogPage,
+  createContext,
   createGateway,
   createGatewayHarness,
   createSessionsHarness,
   createSessionState,
   mountSidebar,
+  mountSidebarContext,
+  TWO_AGENTS,
 } from "../test-helpers/app-sidebar.ts";
 import { registerSessionPluginAction } from "../test-helpers/control-ui-plugin-action.ts";
 import {
@@ -121,6 +125,128 @@ async function useSidebarMode(
 }
 
 describe("sidebar session feedback", () => {
+  it.each([false, true])(
+    "waits for fresh continued membership when returning to an agent (pending=%s)",
+    async (pendingAcrossDeparture) => {
+      const stale = "agent:main:old-paged",
+        fresh = "agent:main:new-paged";
+      let rows = Array.from({ length: 601 }, (_, index) => ({
+        key: index === 250 ? stale : `agent:main:row-${index}`,
+        kind: "direct" as const,
+        updatedAt: 1000 - index,
+      }));
+      const delayed = createDeferred();
+      const oldReply = createDeferred();
+      const oldStarted = createDeferred();
+      let holdOld = false;
+      let oldRead: Promise<void> | undefined;
+      let holdMain = false;
+      const request = createGatewayRequestMock(async (method, raw) => {
+        if (method === "sessions.subscribe") {
+          return { subscribed: true };
+        }
+        if (method === "sessions.groups.list") {
+          return { groups: [], sectionOrder: [] };
+        }
+        if (method !== "sessions.list") {
+          return {};
+        }
+        const query = raw as {
+          agentId?: string;
+          spawnedBy?: string;
+          limit?: number;
+          offset?: number;
+          excludeSubagentKeys?: boolean;
+        };
+        if (query.agentId === "research" || query.spawnedBy) {
+          return { ...sessionsResult([], 2), hasMore: false, nextOffset: null };
+        }
+        const admittedRows = rows;
+        if (holdOld && query.excludeSubagentKeys) {
+          oldStarted.resolve();
+          await oldReply.promise;
+        } else if (holdMain && query.excludeSubagentKeys) {
+          await delayed.promise;
+        }
+        const offset = query.offset ?? 0,
+          limit = query.limit ?? 200;
+        const page = admittedRows.slice(offset, offset + limit),
+          next = offset + page.length;
+        return {
+          ...sessionsResult(page, holdMain ? 3 : 1),
+          totalCount: rows.length,
+          limitApplied: limit,
+          offset,
+          nextOffset: next < rows.length ? next : null,
+          hasMore: next < rows.length,
+        };
+      });
+      const gateway = createGatewayHarness(createTestGatewayClient(request));
+      const initial = createContext(
+        gateway.gateway,
+        createTestSessionCapability(gateway.gateway),
+        TWO_AGENTS,
+      );
+      initial.sessions.dispose();
+      const sessions = createSessionCapability(gateway.gateway, initial.agentSelection);
+      onTestFinished(() => sessions.dispose());
+      const context = { ...initial, sessions };
+      const { sidebar } = await mountSidebarContext(context);
+      await sessions.refresh({ agentId: "main", force: true });
+      await sidebar.loadMoreSidebarSessions();
+      expect(sidebar.findSidebarMenuSessionByKey(stale)).toBeDefined();
+      const select = async (agentId: string) => {
+        context.agentSelection.set(agentId);
+        sidebar.invalidate();
+        await settleLitElement(sidebar);
+      };
+      if (pendingAcrossDeparture) {
+        holdOld = true;
+        oldRead = sessions.refreshList({
+          ...sidebar.sessionData.sidebarContinuation!.scope,
+          force: true,
+        });
+        await oldStarted.promise;
+        holdOld = false;
+      }
+      await select("research");
+      await sessions.refresh({ agentId: "research", force: true });
+      rows = rows.map((row) => (row.key === stale ? Object.assign({}, row, { key: fresh }) : row));
+      holdMain = true;
+      request.mockClear();
+      try {
+        await select("main");
+        oldReply.resolve();
+        await vi.waitFor(() =>
+          expect(
+            request.mock.calls.some(
+              ([method, value]) =>
+                method === "sessions.list" &&
+                (value as { excludeSubagentKeys?: boolean })?.excludeSubagentKeys,
+            ),
+          ).toBe(true),
+        );
+        expect(sidebar.findSidebarMenuSessionByKey(stale)).toBeUndefined();
+        expect(
+          sidebar.sessionData.sessionsResult?.sessions.some((row) => row.key === stale),
+        ).not.toBe(true);
+      } finally {
+        oldReply.resolve();
+        delayed.resolve();
+        await oldRead;
+        await vi.waitFor(() => expect(sidebar.sessionData.sessionsLoading).toBe(false));
+      }
+      await vi.waitFor(() => expect(sidebar.findSidebarMenuSessionByKey(fresh)).toBeDefined());
+      expect(sidebar.findSidebarMenuSessionByKey(stale)).toBeUndefined();
+      const continued = request.mock.calls.find(
+        ([method, value]) =>
+          method === "sessions.list" &&
+          (value as { excludeSubagentKeys?: boolean })?.excludeSubagentKeys,
+      );
+      expect(continued?.[1]).toMatchObject({ limit: 400 });
+    },
+  );
+
   it.each([false, true])(
     "uses only the roster membership read in roster mode (involvingMe=%s)",
     async (involvingMe) => {

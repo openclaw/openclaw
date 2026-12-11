@@ -574,8 +574,7 @@ export type ObservedSessionList = {
 };
 
 export type ManagedSessionList = ObservedSessionList & {
-  /** Managed refreshes retain their snapshot until a subscriber or warm lease retires it. */
-  retainSnapshot: boolean;
+  retention: "snapshot" | "depth" | null;
   /** A live primary window may be reused for selection until its next invalidation. */
   warmPrimary?: boolean;
   key: string;
@@ -768,13 +767,16 @@ export function retainSessionPaginationWindow(
   result: SessionsListResult | null,
   nextResult: SessionsListResult,
   snapshot: SessionGateway["snapshot"],
-): SessionListOptions {
+): SessionListOptions & { limit: number } {
   const ownerFirstPage =
     Boolean(snapshot.selfUser?.id.trim()) && isPrimarySessionListQuery(options);
   const retainedListLimit =
-    ownerFirstPage && result && offset !== undefined
-      ? offset + result.sessions.length
-      : nextResult.sessions.length;
+    result?.nextOffset ??
+    (result?.limitApplied !== undefined
+      ? (offset ?? result.offset ?? 0) + Math.min(result.count, result.limitApplied)
+      : ownerFirstPage && result && offset !== undefined
+        ? offset + result.sessions.length
+        : nextResult.sessions.length);
   // Retain the shared pagination window, excluding owner rows merged ahead of it.
   return {
     ...options,
