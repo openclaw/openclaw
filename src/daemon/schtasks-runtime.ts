@@ -56,6 +56,7 @@ import {
   ScheduledTaskInspectionError,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import {
   createServiceRuntimeInspectionFailure,
@@ -409,8 +410,14 @@ export async function resolveFallbackRuntime(
       : null;
   const processPid =
     supervisorPid ??
-    (snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+    (snapshot && command
+      ? findInstalledGatewayChildPid(
+          snapshot,
+          port,
+          mode === "terminate"
+            ? command.programArguments
+            : resolveServiceRuntimeArguments(command.programArguments),
+        )
       : null);
   if (processPid) {
     return {
