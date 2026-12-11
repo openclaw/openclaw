@@ -306,12 +306,19 @@ eight-request session. A 5-tool tracker (2.1 KB) or server-everything (7.8 KB)
 fits; filesystem (14 KB), GitHub (16 KB), and Playwright (19 KB) stay behind
 Tool Search. Later turns of the series keep exactly the MCP tools the session's
 tool listing already sends, so the provider tool list stays byte-stable; a tool
-a server adds mid-series joins the directory below instead. A name another tool
-already uses stays deferred, as do the tools of a server that advertises
+a server adds mid-series joins the directory below instead. A saved direct name
+calls its original operation or reports that it is unavailable. If a different
+operation lands on that name, use its exact catalog ID to dispatch it.
+
+A name another tool already uses starts deferred, as do tools of a server that advertises
 instructions, which `tool_describe` returns. Configured `include`/`exclude`
 selectors keep their own split. Runners that do not pin a session tool listing
 keep every MCP tool deferred, so their tool list never follows one run's MCP
 inventory.
+
+After an upgrade, a saved tool listing that predates operation identity is reset
+automatically on its next turn. Conversation history is unchanged and no action
+is required. The first turn may miss the provider's prompt cache once.
 
 When the catalog contains deferred MCP tools, the system prompt's deferred-tool
 section ends with a directory of them. The `tool_search` definition never

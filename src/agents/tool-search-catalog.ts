@@ -65,6 +65,7 @@ const catalogMetadata = new WeakMap<
     toolExecutionAllow?: readonly string[];
     directTools?: readonly AnyAgentTool[];
     directClientTools?: readonly CatalogTool[];
+    pinnedMcpAliases?: ReadonlySet<string>;
   }
 >();
 const MAX_SEARCH_MCP_INSTRUCTIONS_CHARS = 512;
@@ -290,8 +291,7 @@ const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
  * catalog's schema bytes, for a series' first request; with them it keeps exactly the MCP tools
  * the session pin already sends, so the provider tool list stays fixed while server inventory
  * changes reach the directory. A name another tool also uses stays deferred: a lookalike never
- * shadows a trusted direct tool. A server with instructions stays deferred too: tool_describe is
- * where the model reads them.
+ * shadows a trusted direct tool.
  */
 export function selectDirectMcpToolNames(
   tools: readonly AnyAgentTool[],
@@ -303,7 +303,11 @@ export function selectDirectMcpToolNames(
   }
   const mcpTools = tools.filter((tool) => {
     const { source, mcp } = classifyAgentToolSource(tool);
-    return source === "mcp" && !mcp?.instructions && nameCounts.get(tool.name) === 1;
+    return (
+      source === "mcp" &&
+      (!mcp?.instructions || pinnedToolNames?.has(tool.name)) &&
+      nameCounts.get(tool.name) === 1
+    );
   });
   if (pinnedToolNames) {
     return new Set(
@@ -361,11 +365,31 @@ export function collectUniqueCatalogToolNames(tools: readonly AnyAgentTool[]): S
   );
 }
 
+export function setToolSearchPinnedMcpAliases(
+  catalogRef: ToolSearchCatalogRef | undefined,
+  aliases: ReadonlySet<string> | undefined,
+): boolean {
+  const current = catalogRef?.current;
+  const metadata = current && catalogMetadata.get(current);
+  if (!current || !metadata) {
+    return false;
+  }
+  const previous = metadata.pinnedMcpAliases;
+  metadata.pinnedMcpAliases = aliases;
+  return Boolean(
+    (previous || aliases) &&
+    current.entries.some(
+      ({ name }) => Boolean(previous?.has(name)) !== Boolean(aliases?.has(name)),
+    ),
+  );
+}
+
 function finalizeCatalogAvailability(
   entries: ToolSearchCatalogEntry[],
   toolExecutionAllow?: readonly string[],
   directTools: readonly AnyAgentTool[] = [],
   directClientTools: readonly CatalogTool[] = [],
+  pinnedMcpAliases?: ReadonlySet<string>,
 ): ToolSearchCatalogEntry[] {
   const orderedEntries = entries.toSorted((a, b) => a.id.localeCompare(b.id));
   // Selected-out eligible tools still own their native names. Recording the collision
@@ -384,7 +408,8 @@ function finalizeCatalogAvailability(
   finalizeAgentToolAvailability(tools, { toolExecutionAllow });
   // The array is a fresh copy, but its descriptors may belong to retained snapshots.
   orderedEntries.forEach((entry, index) => {
-    const requiresExactId = directNames.has(entry.name);
+    const requiresExactId =
+      directNames.has(entry.name) || pinnedMcpAliases?.has(entry.name) === true;
     if (
       entry.parameters !== entry.tool.parameters ||
       entry.description !== entry.tool.description ||
@@ -411,8 +436,9 @@ function registerToolSearchCatalog(params: {
   directClientTools?: readonly CatalogTool[];
 }): boolean {
   const existing = params.catalogRef.current;
+  const metadata = existing && catalogMetadata.get(existing);
   const prior = params.mode === "append" ? existing : undefined;
-  const priorMetadata = prior && catalogMetadata.get(prior);
+  const priorMetadata = prior && metadata;
   // Appending client definitions cannot widen the current run's execution policy.
   const toolExecutionAllow = prior ? priorMetadata?.toolExecutionAllow : params.toolExecutionAllow;
   const directTools = params.directTools ?? priorMetadata?.directTools;
@@ -431,9 +457,9 @@ function registerToolSearchCatalog(params: {
     toolExecutionAllow,
     directTools,
     directClientTools,
+    metadata?.pinnedMcpAliases,
   );
   const publication = prepareToolSearchCatalogDescriptors(entries);
-  const metadata = existing && catalogMetadata.get(existing);
   const sameRunCatalog =
     params.mode === "reuse" &&
     existing &&
@@ -448,11 +474,17 @@ function registerToolSearchCatalog(params: {
   const directOnlyToolNames = new Set(
     [...(directTools ?? []), ...(directClientTools ?? [])].map((tool) => tool.name),
   );
+  const nextMetadata = {
+    toolExecutionAllow,
+    directTools,
+    directClientTools,
+    pinnedMcpAliases: metadata?.pinnedMcpAliases,
+  };
   params.catalogRef.directOnlyToolNames = directOnlyToolNames;
   params.catalogRef.baselineDirectOnlyToolNames = directOnlyToolNames;
   if (existing && sameRunCatalog) {
     existing.entries = entries;
-    catalogMetadata.set(existing, { toolExecutionAllow, directTools, directClientTools });
+    catalogMetadata.set(existing, nextMetadata);
     return true;
   }
   const next = {
@@ -465,11 +497,7 @@ function registerToolSearchCatalog(params: {
     describeCount: prior?.describeCount ?? 0,
     callCount: prior?.callCount ?? 0,
   };
-  catalogMetadata.set(next, {
-    toolExecutionAllow,
-    directTools,
-    directClientTools,
-  });
+  catalogMetadata.set(next, nextMetadata);
   params.catalogRef.current = next;
   if (!prior) {
     disposeCodeModeResults(params.catalogRef);
@@ -528,6 +556,7 @@ export function restrictToolSearchCatalog(params: {
     metadata?.toolExecutionAllow,
     metadata?.directTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
     metadata?.directClientTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
+    metadata?.pinnedMcpAliases,
   );
   if (
     entries.length === current.entries.length &&
@@ -702,6 +731,9 @@ export function applyToolCatalogCompaction(
     };
   }
 
+  const pinnedMcpToolNames = catalogRef.sessionPinnedToolNames
+    ? selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames)
+    : new Set<string>();
   const visible: AnyAgentTool[] = [];
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
@@ -728,12 +760,11 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
-      // MCP visibility follows the configured selectors in applyToolSearchCatalog.
       const directVisible =
         isDirectVisible(tool) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
           !controlToolNames.has(tool.name) &&
-          classifyAgentToolSource(tool).source !== "mcp");
+          (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         // Availability owners can mutate the catalog view. Keep it independent

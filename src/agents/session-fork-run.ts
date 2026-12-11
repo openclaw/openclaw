@@ -47,6 +47,7 @@ import {
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
+import { hasSessionToolIdentities } from "./embedded-agent-runner/session-tool-definition.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
@@ -336,6 +337,9 @@ export async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
+  if (!hasSessionToolIdentities(tools)) {
+    return undefined;
+  }
   return {
     prefix: data.prefix,
     tools,
@@ -411,8 +415,16 @@ export async function runSessionFork<T>(
       let outcome: SessionForkOutcome;
       try {
         const result = await runSessionForkInner(params, abortSignal);
-        assertSessionForkRunSucceeded(result);
-        outcome = { ok: true, result };
+        if (result) {
+          assertSessionForkRunSucceeded(result);
+          outcome = { ok: true, result };
+        } else {
+          outcome = {
+            ok: false,
+            error: "No eligible saved prompt for cache prewarm.",
+            cancelled: true,
+          };
+        }
       } catch (error) {
         outcome = {
           ok: false,
@@ -640,6 +652,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   // request carry the session's system prompt and tool definitions too.
   const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
   const cacheRead = params.cachePrewarm ?? params.cachedReply;
+  if (params.cachePrewarm && !pin && !live && params.tools.length === 0) {
+    return undefined;
+  }
   if (cacheRead && (live || !pin || params.tools.length > 0)) {
     throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
   }

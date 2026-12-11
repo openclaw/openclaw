@@ -40,7 +40,12 @@ const updateHeading =
 it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-change"] as const)(
   "keeps pure checkpoint definitions aligned with host restoration (%s)",
   (shape) => {
-    const definition = { name: "read", description: "Read a file", parameters: { type: "object" } };
+    const definition = {
+      name: "read",
+      description: "Read a file",
+      parameters: { type: "object" },
+      mcpIdentity: null,
+    };
     const marker = (id: string, data: unknown): SessionEntry => ({
       ...entryMetadata,
       type: "custom",
@@ -76,6 +81,12 @@ it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-cha
       projectAgentToolDefinition({ ...tool, label: tool.name }),
     );
     expect(worker).toEqual(host);
+    if (shape === "restored") {
+      const { mcpIdentity: _identity, ...legacy } = definition;
+      const legacyEntries = [marker("legacy", { tools: [legacy] })];
+      expect(readToolSurfaceCheckpoint(legacyEntries)).toBeUndefined();
+      expect(readSessionSentTools(legacyEntries)?.map(projectAgentToolDefinition)).toEqual(host);
+    }
   },
 );
 
@@ -717,7 +728,7 @@ describe("session tool surface", () => {
       expect(definitions(changed)).toEqual(definitions([bob]));
       expect(changed[0]!.execute).toBe(bob.execute);
       expect(fixture.state.pendingToolSurface).not.toBe(previous);
-      expect(previous.tools).toEqual(definitions([alice]));
+      expect(previous.tools).toEqual([{ ...definitions([alice])[0], mcpIdentity: null }]);
       expect(fixture.prepare("Base.", entries).restart).toBe(false);
       await persist(entries);
       fixture.reload();

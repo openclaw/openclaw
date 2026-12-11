@@ -148,6 +148,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    legacyPin?: true;
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -166,7 +167,9 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
-        tools: [],
+        tools: params.legacyPin
+          ? [{ name: "history_tool", description: "Recorded tool", parameters: { type: "object" } }]
+          : [],
       });
       await manager.appendMessageAsync({
         role: "user",
@@ -214,6 +217,11 @@ describe("settled fork cache identity and fastMode propagation", () => {
         },
         async (res) => res,
       );
+      if (params.legacyPin) {
+        expect(outcome).toMatchObject({ ok: false, cancelled: true });
+        expect(spy).not.toHaveBeenCalled();
+        return;
+      }
       if (!outcome.ok) {
         throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
       }
@@ -222,6 +230,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
     });
     return { capturedCall, sourceSessionId };
   }
+
+  it("classifies a legacy pin as ineligible without sending a prewarm", async () => {
+    await runSettledPrewarmFixture({ label: "legacy-pin", boundaryCount: 0, legacyPin: true });
+  });
 
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
     const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({

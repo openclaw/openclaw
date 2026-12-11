@@ -30,7 +30,7 @@ import {
 import {
   createToolResultPromptProjectionState,
   prepareSessionToolSurface,
-  readSessionPinnedToolNames,
+  readSessionPinnedTools,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
@@ -76,7 +76,9 @@ describe("catalog reuse across run lifetimes", () => {
           tools: [...h.tools, shell, { ...retained, catalogMode: "direct-only" }],
         }).tools,
       });
-      h.catalogRef.sessionPinnedToolNames = readSessionPinnedToolNames(pin);
+      const pinnedTools = readSessionPinnedTools(pin);
+      h.catalogRef.sessionPinnedToolNames =
+        pinnedTools && new Set(pinnedTools.map((tool) => tool.name));
       const restored = prepareSessionToolSurface({
         ...pin,
         tools: applyCodeModeCatalog({ ...h.ctx, tools: [...h.tools, shell, retained] }).tools,

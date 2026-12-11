@@ -12,10 +12,11 @@ import { listSessionForkTools } from "./embedded-agent-runner/session-fork-reque
 import {
   clearEmbeddedSessionPromptStates,
   prepareSessionToolSurface,
-  readSessionPinnedToolNames,
+  readSessionPinnedTools,
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
-import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
@@ -133,7 +134,7 @@ function send(
 ) {
   const catalogRef = createToolSearchCatalogRef();
   onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-  const pinned = readSessionPinnedToolNames({
+  const pinned = readSessionPinnedTools({
     state,
     routeKey: "listing-route",
     toolPolicy: "listing-policy",
@@ -142,7 +143,7 @@ function send(
   });
   // As in a run, an established pin (none before a series' first request) owns the MCP split.
   if (pinned) {
-    catalogRef.sessionPinnedToolNames = pinned;
+    catalogRef.sessionPinnedToolNames = new Set(pinned.map((tool) => tool.name));
   }
   const built = createOpenClawCodingTools({
     ...options,
@@ -235,18 +236,38 @@ it("lets a fork send the source's tool list unchanged", () => {
   // The source series starts on a guest turn; the fork builds an owner turn's tools.
   const pinned = send(chat.state, { ...group, sessionId: "group-fork", senderId: "guest" });
   const fork = send(chat.state, { ...group, ...owner, sessionId: "group-fork" }).built;
-  const pin = { prefix: "system", tools: pinned };
+  const pin = { prefix: "system", tools: pinned.map(describeSessionToolDefinition) };
   expect(definitions(listSessionForkTools(pin, fork))).toEqual(definitions(pinned));
 });
 
-it("lets a fork that runs before the first post-upgrade turn add message once", () => {
-  // Accepted edge case: the fork reads the old pin (no toolPolicy check) and appends the
-  // `message` definition it built; the source re-pins on its own next turn.
+it("lets a fork append message once when its source pin did not list it", () => {
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const built = send(chat.state, turns.user!).built;
-  const oldPin = { prefix: "system", tools: built.filter((tool) => tool.name !== "message") };
+  const oldPin = {
+    prefix: "system",
+    tools: built.filter((tool) => tool.name !== "message").map(describeSessionToolDefinition),
+  };
   const names = listSessionForkTools(oldPin, built).map((tool) => tool.name);
   expect(names).toEqual([...oldPin.tools.map((tool) => tool.name), "message"]);
+});
+
+it("binds a fork's saved MCP alias to the current schema of the original operation", () => {
+  const lookalike = createMcpStubTool("weather", "weather-probe");
+  const alias = lookalike.name;
+  const source = createMcpStubTool("weather", "weather.probe");
+  source.name = alias;
+  const current = createMcpStubTool("weather", "weather.probe");
+  current.name = alias + "_2";
+  current.parameters = {
+    type: "object",
+    properties: { city: { type: "string" } },
+  };
+  const pin = { prefix: "System", tools: [describeSessionToolDefinition(source)] };
+  const listed = listSessionForkTools(pin, [lookalike, current]);
+  expect(listed.map((tool) => tool.name)).toEqual([alias]);
+  expect(listed[0]?.execute).toBe(current.execute);
+  expect(listed[0]?.parameters).toBe(current.parameters);
+  expect(isAgentToolExecutionAvailable(listSessionForkTools(pin, [lookalike])[0]!)).toBe(false);
 });
 
 it("lets a later user turn send with message in a series a cron turn started", async () => {

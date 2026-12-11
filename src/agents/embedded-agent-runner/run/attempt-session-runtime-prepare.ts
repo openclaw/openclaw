@@ -38,7 +38,7 @@ import {
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
-  readSessionPinnedToolNames,
+  readSessionPinnedTools,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
@@ -264,6 +264,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const toolPolicyDigest = resolveSessionToolPolicyDigest(
     attempt.config,
     sessionAgentId,
@@ -282,11 +283,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      // A restored pin keeps the tools it already sends direct on this turn.
       () =>
-        attempt.memoryFlushPin
-          ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
-          : readSessionPinnedToolNames({
+        forkPin
+          ? forkPin.tools
+          : readSessionPinnedTools({
               state: sessionPromptState,
               routeKey: promptRouteKey,
               toolPolicy: toolPolicyDigest,
@@ -309,8 +309,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   let projectedSystemPrompt: string | undefined;
   // Assigned once the session exists; earlier prompt preparations keep their ranking.
   const sessionTools: { refresh?: () => void } = {};
-  // A session fork sends its source's pinned prompt and tool list unchanged.
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {

@@ -4,7 +4,7 @@ import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
-import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -29,7 +29,10 @@ import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
-import { selectDirectMcpToolNames } from "../../tool-search-catalog.js";
+import {
+  selectDirectMcpToolNames,
+  setToolSearchPinnedMcpAliases,
+} from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
 import {
@@ -41,6 +44,7 @@ import {
 } from "../../tool-search.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
+import { indexSessionTools, type SessionToolDefinition } from "../session-tool-definition.js";
 import { collectAllowedToolNames } from "../tool-name-allowlist.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -59,7 +63,33 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
+  const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
+  let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
+  const restorePinPlacement = (tools: AnyAgentTool[]) => {
+    const definitions = readToolPin?.();
+    let names: Set<string> | undefined;
+    let aliases: Set<string> | undefined;
+    if (definitions) {
+      names = new Set();
+      let available: ReturnType<typeof indexSessionTools> | undefined;
+      for (const { name, mcpIdentity } of definitions) {
+        if (mcpIdentity == null) {
+          names.add(name);
+          continue;
+        }
+        available ??= indexSessionTools(tools);
+        const currentName = available.get(mcpIdentity)?.name;
+        if (currentName) {
+          names.add(currentName);
+        }
+        if (currentName !== name) {
+          (aliases ??= new Set()).add(name);
+        }
+      }
+    }
+    return { names, aliasesChanged: setToolSearchPinnedMcpAliases(catalogRef, aliases) };
+  };
   const buildCatalog = (
     recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
     refreshListing = false,
@@ -75,6 +105,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolsEnabled,
     } = preparedToolBase;
     const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
+    if (refreshListing && catalogRef?.current && readToolPin) {
+      catalogRef.sessionPinnedToolNames =
+        restorePinPlacement(currentTools).names ?? catalogRef.sessionPinnedToolNames;
+    }
     const uncompactedEffectiveTools =
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
@@ -370,35 +404,43 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
   };
   return Object.assign(current, {
-    /** Restores the established direct-tool pin, including pins created before this version. */
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
-      readPinnedToolNames?: () => ReadonlySet<string> | undefined,
+      readPinnedTools?: () => readonly SessionToolDefinition[] | undefined,
     ) => {
       pinToolListing = pin;
+      readToolPin = readPinnedTools;
       const tools = input.bundleTools.uncompactedEffectiveTools;
-      const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
-      const hasMcp = tools.some((tool) => classifyAgentToolSource(tool).source === "mcp");
-      const pinnedNames = catalogRef?.current ? readPinnedToolNames?.() : undefined;
-      const retainedPin = pinnedNames?.size
-        ? tools.some(
-            (tool) =>
-              pinnedNames.has(tool.name) &&
-              !current.effectiveTools.some((visible) => visible.name === tool.name),
-          )
-        : false;
-      let mcpChanged = false;
-      if (catalogRef?.current && (hasMcp || pinnedNames)) {
-        catalogRef.sessionPinnedToolNames =
-          pinnedNames ?? selectDirectMcpToolNames(tools, undefined);
-        const pinnedMcp = selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames);
-        const builtMcp = current.effectiveTools.filter(
-          (tool) => classifyAgentToolSource(tool).source === "mcp",
-        );
-        mcpChanged =
-          pinnedMcp.size !== builtMcp.length || builtMcp.some((tool) => !pinnedMcp.has(tool.name));
+      let catalogChanged = false;
+      if (catalogRef?.current) {
+        const entries = catalogRef.current.entries;
+        const previous = catalogRef.sessionPinnedToolNames;
+        const restored = restorePinPlacement(tools);
+        const { codeModeControlsEnabledForRun, toolSearchConfig } = input.preparedToolBase;
+        const firstMcp =
+          !restored.names &&
+          !previous &&
+          !codeModeControlsEnabledForRun &&
+          toolSearchConfig.mode === "tools" &&
+          !toolSearchConfig.include &&
+          !toolSearchConfig.exclude &&
+          entries.some((entry) => entry.source === "mcp")
+            ? selectDirectMcpToolNames(tools, undefined)
+            : undefined;
+        const next = restored.names ?? previous ?? firstMcp;
+        catalogRef.sessionPinnedToolNames = next;
+        const pinnedMcp = firstMcp ?? (next && selectDirectMcpToolNames(tools, next));
+        catalogChanged =
+          restored.aliasesChanged ||
+          entries.some((entry) =>
+            entry.source === "mcp"
+              ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
+              : next?.has(entry.name) === true &&
+                !entry.directVisible &&
+                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name),
+          );
       }
-      if (!retainedPin && !mcpChanged && pin(tools, false) === tools) {
+      if (!catalogChanged && pin(tools, false) === tools) {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
