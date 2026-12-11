@@ -1,3 +1,4 @@
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -5,6 +6,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { preserveSessionInheritedToolPolicy } from "../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureChildToolAllowlist } from "./agent-tools.inheritance.js";
 import {
   prepareDelegatedToolDenyFloor as prepareFloor,
   resolveConversationCapabilityProfile as resolveProfile,
@@ -23,6 +25,111 @@ const requester = "agent:front:main";
 const child = "agent:worker:dashboard:task";
 const fullDeny = ["exec", "write", "edit", "apply_patch"];
 const parent = "agent:front:subagent:parent";
+
+function capture(profile: ReturnType<typeof resolveProfile>, names: string[]) {
+  const inheritedToolAllowlist: string[] = [];
+  const requesterToolAllowlist: string[] = [];
+  captureChildToolAllowlist({
+    capabilityProfile: profile,
+    tools: project(profile, names).map((name) => ({
+      name,
+      label: name,
+      description: name,
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    })),
+    inheritedToolAllowlist,
+    requesterToolAllowlist,
+    includeOpenClawTools: true,
+    isMemoryFlushRun: false,
+  });
+  return { inheritedToolAllowlist, requesterToolAllowlist };
+}
+
+function capturedChain(rootAllow: string[]) {
+  const cfg = config(undefined, rootAllow);
+  cfg.agents!.entries!.front!.tools = { allow: rootAllow };
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
+  cfg.agents!.entries!.worker = { tools: { allow: ["read", "sessions_spawn", "exec"] } };
+  const names = ["read", "sessions_create", "sessions_spawn", "exec"];
+  const root = profile(cfg);
+  const rootCapture = capture(root, names);
+  const stored = {
+    ...entry([]),
+    inheritedToolAllow: rootCapture.inheritedToolAllowlist,
+    delegatedToolPolicy: select({ config: cfg, floor: prepareFloor(root), ...rootCapture }),
+  };
+  const worker = profile(cfg, {
+    agentId: "worker",
+    sessionKey: child,
+    preparedSessionCapabilityStore: { [child]: stored },
+  });
+  const workerCapture = capture(worker, names);
+  const helper = "agent:worker:subagent:captured";
+  const helperEntry = {
+    sessionId: "helper-id",
+    spawnedBy: child,
+    spawnDepth: 2,
+    ...preserveSessionInheritedToolPolicy({
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: workerCapture.inheritedToolAllowlist,
+      delegatedToolPolicy: selectChild(cfg, prepareFloor(worker), {
+        targetAgentId: "worker",
+        ...workerCapture,
+      }),
+    }),
+  };
+  const store = { [child]: stored, [helper]: helperEntry };
+  const resumed = () =>
+    profile(cfg, { agentId: "worker", sessionKey: helper, preparedSessionCapabilityStore: store });
+  return { cfg, helper, store, resumed };
+}
+
+it("retains disjoint captured ancestor ceilings through persistence and revocation", () => {
+  const { cfg, helper, store, resumed } = capturedChain(["sessions_create"]);
+  expect(project(resumed(), ["exec"])).toEqual(["exec"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = false;
+  expect(project(resumed(), ["exec"])).toEqual([]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
+  expect(project(resumed(), ["exec"])).toEqual([]);
+  store[helper]!.delegatedToolPolicy = undefined;
+  expect(project(resumed(), ["exec"])).toEqual([]);
+});
+
+it("caps nested completion by the target's captured allow floor after revocation", () => {
+  const { cfg, helper, store } = capturedChain(["read", "sessions_spawn"]);
+  const completion = () => completionProfile(cfg, helper, child, "child-id", store);
+  expect(project(completion(), ["read", "exec"])).toEqual(["read", "exec"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
+  expect(project(completion(), ["read", "exec"])).toEqual(["read"]);
+});
+
+it("keeps a deny-only continuation when its worker enables local allowlist delegation", () => {
+  const cfg = config();
+  cfg.agents!.entries!.worker = {
+    tools: { allow: ["read", "exec", "sessions_spawn"] },
+    subagents: { delegateToolsWithoutOwnAllowlist: true },
+  };
+  const worker = childProfile(cfg);
+  const captured = capture(worker, ["read", "exec", "sessions_spawn"]);
+  const grant = selectChild(cfg, prepareFloor(worker), { targetAgentId: "worker", ...captured });
+  expect(grant).toBeDefined();
+  expect(grant?.allow).toBeUndefined();
+  expect(
+    project(
+      profile(cfg, {
+        agentId: "worker",
+        sessionKey: "agent:worker:subagent:continued",
+        preparedSessionCapabilityStore: descendantStore("agent:worker:subagent:continued", grant, {
+          spawnDepth: 2,
+          inheritedToolAllow: captured.inheritedToolAllowlist,
+        }),
+      }),
+      ["read", "exec", "write"],
+    ),
+  ).toEqual(["read", "exec"]);
+});
 it("preserves wildcard and empty intersections when extending delegated policies", () => {
   const match = (restrictions: string[][]) =>
     createToolPolicyMatcher(
