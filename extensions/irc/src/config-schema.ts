@@ -92,9 +92,9 @@ const IrcAccountSchemaBase = z
     password: z.string().optional(),
     passwordFile: z.string().optional(),
     nickserv: IrcNickServSchema.optional(),
-    dmPolicy: DmPolicySchema.optional().default("pairing"),
+    dmPolicy: DmPolicySchema.optional(),
     allowFrom: z.array(z.union([z.string(), z.number()])).optional(),
-    groupPolicy: GroupPolicySchema.optional().default("allowlist"),
+    groupPolicy: GroupPolicySchema.optional(),
     groupAllowFrom: z.array(z.union([z.string(), z.number()])).optional(),
     groups: z.record(z.string(), ChannelGroupEntrySchema.optional()).optional(),
     channels: z.array(z.string()).optional(),
@@ -105,18 +105,26 @@ const IrcAccountSchemaBase = z
 
 export type IrcAccountConfigInput = z.input<typeof IrcAccountSchemaBase>;
 
-const IrcConfigSchema = buildMultiAccountChannelSchema(IrcAccountSchemaBase, {
-  optionalAccount: true,
-  refine: (value, ctx) => {
-    requireOpenAllowFrom({
-      policy: value.dmPolicy,
-      allowFrom: value.allowFrom,
-      ctx,
-      path: ["allowFrom"],
-      message: 'channels.irc.dmPolicy="open" requires channels.irc.allowFrom to include "*"',
-    });
+function validateIrcDmPolicy(value: z.output<typeof IrcAccountSchemaBase>, ctx: z.RefinementCtx) {
+  requireOpenAllowFrom({
+    policy: value.dmPolicy,
+    allowFrom: value.allowFrom,
+    ctx,
+    path: ["allowFrom"],
+    message: 'channels.irc.dmPolicy="open" requires channels.irc.allowFrom to include "*"',
+  });
+}
+
+const IrcConfigSchema = buildMultiAccountChannelSchema(
+  IrcAccountSchemaBase.extend({
+    dmPolicy: IrcAccountSchemaBase.shape.dmPolicy.default("pairing"),
+    groupPolicy: IrcAccountSchemaBase.shape.groupPolicy.default("allowlist"),
+  }),
+  {
+    accountSchema: IrcAccountSchemaBase.superRefine(validateIrcDmPolicy),
+    optionalAccount: true,
   },
-});
+).superRefine(validateIrcDmPolicy);
 
 export const IrcChannelConfigSchema = buildChannelConfigSchema(IrcConfigSchema, {
   uiHints: ircChannelConfigUiHints,
