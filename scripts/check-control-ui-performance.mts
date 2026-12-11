@@ -98,9 +98,9 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
-  // Queued Steer: measured 1,345,392 B (-24 B against paired base 1,345,416 B at 53e1de68,
+  // Queued Steer: measured 1,345,358 B (-58 B against paired base 1,345,416 B at 53e1de68,
   // main already over this cap); cap set to the measured size plus 64 B headroom.
-  chatBootJsGzipBytes: 1_343_178,
+  chatBootJsGzipBytes: 1_343_144,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.

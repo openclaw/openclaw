@@ -227,7 +227,7 @@ describe("chat composer steering queue", () => {
     button?.click();
     await waitForSolid(() =>
       expect(buildPendingInputQueueItems(view.queuedInputs)[0]?.sendError).toContain(
-        "It will stay queued.",
+        "Message stays queued.",
       ),
     );
     expect(host.chatError).toBeNull();
@@ -240,7 +240,7 @@ describe("chat composer steering queue", () => {
     });
     renderQueue(props(), container);
     expect(view.queuedInputs).toEqual([refused]);
-    expect(text(container, "error")).toContain("It will stay queued.");
+    expect(text(container, "error")).toContain("Message stays queued.");
     expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
     expect(host.chatMessage).toBe("Unsent draft");
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
