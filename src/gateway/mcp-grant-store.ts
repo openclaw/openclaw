@@ -11,6 +11,7 @@ import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-de
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { PreparedSessionPermissionPolicy } from "../agents/tool-fs-policy.types.js";
@@ -200,6 +201,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   /** Host-minted memory audience for the admitted CLI turn; its owner releases it at run end. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
+  mediatedSandbox?: SandboxContext;
   /** Original native creator scope, kept outside all child-visible context. */
   cronRequesterGrantIssuer?: (
     authority: AgentRunDelegatedAuthority,
@@ -356,6 +358,7 @@ export function mintMcpLoopbackClientGrant(
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     observeMemoryImport: params.observeMemoryImport,
+    mediatedSandbox: params.mediatedSandbox,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
     withCronManagementToolConstruction: params.withCronManagementToolConstruction,
     abortSignal: params.abortSignal,
@@ -569,6 +572,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       observeMemoryImport?: MemoryScribeWork["observe"];
+      mediatedSandbox?: SandboxContext;
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
       abortSignal?: AbortSignal;
       withCronManagementToolConstruction?: <T>(run: () => T) => T;
@@ -629,6 +633,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
     observeMemoryImport: grant.observeMemoryImport,
+    mediatedSandbox: grant.mediatedSandbox,
     abortSignal: grant.abortSignal,
     withCronManagementToolConstruction: withCronManagementToolConstruction
       ? <T>(run: () => T): T => {

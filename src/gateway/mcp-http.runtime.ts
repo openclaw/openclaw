@@ -93,6 +93,7 @@ type McpLoopbackScopeParams = {
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
+  mediatedSandbox?: Parameters<typeof resolveGatewayScopedTools>[0]["mediatedSandbox"];
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -395,6 +396,7 @@ async function constructMcpLoopbackTools(
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
+    mediatedSandbox: params.mediatedSandbox,
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,

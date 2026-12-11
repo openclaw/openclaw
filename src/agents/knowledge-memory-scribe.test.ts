@@ -79,15 +79,15 @@ it.each(["host", "sandbox"] as const)(
     const root = tempDirs.make("memory-read-");
     const file = "MEMORY.md";
     const contents = "Opening.\r\nMiddle.\r\nEnd.\r\n";
-    const write = (text: string) => writeFile(join(root, file), text);
+    const cwd = join(root, "task");
+    await mkdir(cwd);
+    const write = (text: string) => writeFile(join(reader === "sandbox" ? cwd : root, file), text);
     const target = { path: file, sha256: createHash("sha256").update(contents).digest("hex") };
     await write(contents);
     const work = new MemoryScribeWork(["memory-md"]);
     const bridge = reader === "sandbox" ? createContainerWorkspaceSandboxFsBridge(root) : undefined;
-    const cwd = join(root, "task");
-    await mkdir(cwd);
-    const sourceRoot = bridge ? undefined : root;
-    const readPath = bridge ? file : join(root, file);
+    const sourceRoot = bridge ? "/workspace/task" : root;
+    const readPath = bridge ? "/workspace/task/" + file : join(root, file);
     const read = wrapReadSourceCapture(
       bridge
         ? createSandboxedReadTool({ root, bridge })

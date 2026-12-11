@@ -21,6 +21,7 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
+import { bindMemoryImportSandbox } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
@@ -28,6 +29,7 @@ import {
   resolveSwarmCollectorToolContext,
 } from "../agents/openclaw-tools.swarm.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import { createScheduledMessageInvocationAdmission } from "../agents/scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm-collector-capability.js";
@@ -123,6 +125,11 @@ export async function resolveGatewayScopedTools(
     excludeToolNames?: Iterable<string>;
     /** Server-minted coding tools that must be mediated through the loopback surface. */
     mediatedToolNames?: Iterable<string>;
+    mediatedSandbox?:
+      | SandboxContext
+      | ((
+          runtime: Awaited<ReturnType<typeof resolveSandboxRuntimeStatusAsync>>,
+        ) => Promise<SandboxContext | null>);
     /** Host-projected canonical authority for native CLI tools absent from this bridge. */
     nativeCronCreatorToolAllowlist?: readonly string[];
     disablePluginTools?: boolean;
@@ -209,8 +216,20 @@ export async function resolveGatewayScopedTools(
     classificationSessionKey: runtimePolicySessionKey,
     classificationAgentId: policyAgentId,
   });
-  const sandboxed = sandboxRuntime.sandboxed;
-  const preparedSandboxPolicy = sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined;
+  const mediatedToolNames = new Set(
+    Array.from(params.mediatedToolNames ?? [], (name) => normalizeToolPolicyName(name)).filter(
+      Boolean,
+    ),
+  );
+  const sandbox =
+    surface === "loopback" && mediatedToolNames.size > 0
+      ? typeof params.mediatedSandbox === "function"
+        ? await params.mediatedSandbox(sandboxRuntime)
+        : params.mediatedSandbox
+      : undefined;
+  const sandboxed = sandboxRuntime.sandboxed || sandbox?.enabled === true;
+  const preparedSandboxPolicy =
+    sandbox?.tools ?? (sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined);
   const sessionControlAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext);
   const { policy: sandboxPolicy, renameOnly: sandboxSessionRenameOnly } =
     prepareSandboxSessionTools({
@@ -220,11 +239,6 @@ export async function resolveGatewayScopedTools(
       authority: sessionControlAuthority,
     });
   const excludedToolNames = params.excludeToolNames ? Array.from(params.excludeToolNames) : [];
-  const mediatedToolNames = new Set(
-    Array.from(params.mediatedToolNames ?? [], (name) => normalizeToolPolicyName(name)).filter(
-      Boolean,
-    ),
-  );
   const gatewayToolsCfg = params.cfg.gateway?.tools;
   const sessionPortalTarget =
     surface === "loopback" && senderIsOwner === false && !sandboxed
@@ -363,7 +377,7 @@ export async function resolveGatewayScopedTools(
     currentInboundAudio: params.currentInboundAudio,
     sessionId: params.sessionId,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
-    toolBindings: params.toolBindings,
+    toolBindings: bindMemoryImportSandbox(params.toolBindings, sandbox),
     senderIsOwner,
     gitContributorProfileId: params.gitContributorProfileId,
     config: params.cfg,
@@ -523,9 +537,12 @@ export async function resolveGatewayScopedTools(
   const includeMediatedBaseCodingTools = mediatedToolFamilies.has("base-coding");
   const includeMediatedShellTools = mediatedToolFamilies.has("shell");
   const mediatedCodingTools =
-    surface === "loopback" && (includeMediatedBaseCodingTools || includeMediatedShellTools)
+    surface === "loopback" &&
+    (!sandboxed || sandbox?.fsBridge) &&
+    (includeMediatedBaseCodingTools || includeMediatedShellTools)
       ? await createOpenClawCodingToolsInternalAsync({
           ...commonToolOptions(),
+          sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           agentId: policyAgentId,
@@ -644,7 +661,10 @@ export async function resolveGatewayScopedTools(
       ]
     : toolsWithMediatedCoding;
 
-  const coreToolNames = new Set(allTools.map((tool) => normalizeToolPolicyName(tool.name)));
+  const coreToolNames = new Set([
+    ...mediatedToolNames,
+    ...allTools.map((tool) => normalizeToolPolicyName(tool.name)),
+  ]);
   const bundledTools = (params.bundledTools ?? []).filter(
     (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
   );

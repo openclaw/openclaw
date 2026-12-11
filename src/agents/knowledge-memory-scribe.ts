@@ -1,5 +1,6 @@
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import type { SandboxContext } from "./sandbox/types.js";
 import type { SourceReadPage } from "./sessions/tools/read.js";
 
 type ImportFile = { path: string; sha256?: string };
@@ -12,6 +13,20 @@ type ImportProgress = {
   readPage?: SourceReadPage;
   requireRead?: ImportFile;
 };
+
+export function bindMemoryImportSandbox(
+  bindings: Readonly<Record<string, unknown>> | undefined,
+  sandbox?: SandboxContext | null,
+) {
+  if (!sandbox?.fsBridge || typeof bindings?.knowledge_memory_import_progress !== "function") {
+    return bindings;
+  }
+  const sourceRoot = sandbox.fsBridge.resolvePath({
+    filePath: sandbox.workspaceCwd ?? ".",
+    cwd: sandbox.workspaceDir,
+  }).containerPath;
+  return { ...bindings, knowledge_memory_import_source_root: sourceRoot };
+}
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
   if (isMemoryScribeSelection(scribe)) {
@@ -133,7 +148,12 @@ export class MemoryScribeWork {
   };
 
   private sourcePath(path: string): string {
-    return this.sourceRoot ? resolve(this.sourceRoot, path) : path;
+    if (!this.sourceRoot) {
+      return path;
+    }
+    return this.sourceRoot.startsWith("/")
+      ? posix.resolve(this.sourceRoot, path)
+      : resolve(this.sourceRoot, path);
   }
 
   private remainingRead(file: ImportFile): string | undefined {

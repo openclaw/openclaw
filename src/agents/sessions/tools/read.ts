@@ -839,7 +839,7 @@ export function wrapReadSourceCapture(
         {
           record(readPath, version, sha256) {
             const file = bridge
-              ? bridge.resolvePath({ filePath: readPath, cwd }).relativePath
+              ? bridge.resolvePath({ filePath: readPath, cwd }).containerPath
               : resolvePath(cwd, readPath);
             changed ||=
               source !== undefined && (source.path !== file || source.version !== version);

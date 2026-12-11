@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -377,9 +378,16 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const sourceRoot =
-          tool.sandbox || tool.sandboxed ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
-        const workspaceReader = tool.sandbox || sourceRoot;
+        const hostRoot =
+          tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
+        const sandboxRoot =
+          tool.sandbox?.workspaceDir ?? tool.toolBindings?.knowledge_memory_import_source_root;
+        const sourceRoot = hostRoot
+          ? resolve(hostRoot)
+          : typeof sandboxRoot === "string"
+            ? sandboxRoot
+            : undefined;
+        const workspaceReader = tool.sandbox || hostRoot;
         const readThrough = async (file: { path: string; sha256?: string }): Promise<unknown> =>
           typeof observe === "function" &&
           (await observe({ completed: [], requireRead: file, sourceRoot }));

@@ -801,11 +801,12 @@ async function prepareCliRunContextWithinReadFence(
           ...(mcpToolAuth ? { authProfileStore: mcpToolAuth.store } : {}),
           ...(mcpToolAuth?.agentDir ? { authProfileStoreAgentDir: mcpToolAuth.agentDir } : {}),
         },
+        retainSandbox: (release) => callerToolAuthorityResources.defer(release),
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
         resolveScopedTools: resolveMcpLoopbackScopedTools,
       })
-    : { params, tools: [], grantAudience: undefined };
+    : { params, tools: [], grantAudience: undefined, mediatedSandbox: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
     mcpProjection.params,
     managedNativeTools,
@@ -983,6 +984,7 @@ async function prepareCliRunContextWithinReadFence(
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
         observeMemoryImport: memoryScribe?.observe,
+        mediatedSandbox: mcpProjection.mediatedSandbox,
         turnAudience: mcpProjection.grantAudience,
       },
     );
