@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
+import { discardIgnoredResponseBody } from "./ignored-response-body.js";
 
 const upstream =
   "https://raw.githubusercontent.com/letta-ai/letta-leaderboard/802a794263279839f9384bfd518ca9da3d059d37/leaderboard/";
@@ -35,11 +37,19 @@ type LettaRow = {
 
 export async function loadKnowledgeTrials() {
   async function read(file: string) {
-    const response = await fetch(upstream + file);
-    if (!response.ok) {
-      throw new Error(`Could not load Letta fixture ${file} (HTTP ${response.status}).`);
+    const { response, release } = await fetchWithSsrFGuard({
+      url: upstream + file,
+      auditContext: "qa-lab-knowledge-fixture",
+    });
+    try {
+      if (!response.ok) {
+        await discardIgnoredResponseBody(response);
+        throw new Error(`Could not load Letta fixture ${file} (HTTP ${response.status}).`);
+      }
+      return await response.text();
+    } finally {
+      await release();
     }
-    return response.text();
   }
   const [data, grader] = await Promise.all([
     read("letta_bench/letta_bench_gen_200.jsonl"),

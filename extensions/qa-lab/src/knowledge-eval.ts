@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
 import { resolveQaCommandOutputDir } from "./cli-report.js";
 import { captureQaEvidenceSourceIdentity } from "./evidence-environment.js";
 import { createQaGatewayChild } from "./gateway-child.js";
 import { startQaGatewayRpcClient } from "./gateway-rpc-client.js";
+import { readQaJsonResponse } from "./ignored-response-body.js";
 import {
   candidateModel,
   judgeModel,
@@ -25,14 +30,19 @@ async function complete(
   body: object,
   headers?: Record<string, string>,
 ) {
-  const response = await fetch(baseUrl + "/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...headers },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(500_000),
+  const { response, release } = await fetchWithSsrFGuard({
+    url: baseUrl + "/chat/completions",
+    init: {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    },
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
+    timeoutMs: 500_000,
+    auditContext: "qa-lab-knowledge-completion",
   });
-  assert.ok(response.ok, `Chat completion returned HTTP ${response.status}`);
-  return completion.parse(await response.json()).choices[0].message.content;
+  const result = await readQaJsonResponse<unknown>(response, release, "Chat completion failed");
+  return completion.parse(result).choices[0].message.content;
 }
 
 type Reader = Awaited<ReturnType<typeof startQaGatewayRpcClient>>;
