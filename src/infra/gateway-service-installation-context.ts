@@ -10,7 +10,7 @@ export type GatewayServiceInstallation = {
 
 export type GatewayServiceInstallationContext = {
   installation?: GatewayServiceInstallation;
-  start?: { deadlineAt?: number };
+  start?: { deadlineAt?: number; maintenancePid?: number };
 };
 
 const installations = resolveGlobalSingleton(
@@ -30,8 +30,12 @@ export function getGatewayServiceInstallation(): GatewayServiceInstallation | un
   return installations.getStore()?.installation;
 }
 
+export function getGatewayServiceStartContext() {
+  return installations.getStore()?.start;
+}
+
 export function resolveGatewayServiceStartDeadlineAt(timeoutMs: number): number {
-  const start = installations.getStore()?.start;
+  const start = getGatewayServiceStartContext();
   const deadlineAt = performance.now() + timeoutMs;
   return start ? (start.deadlineAt ??= deadlineAt) : deadlineAt;
 }

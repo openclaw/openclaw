@@ -82,7 +82,7 @@ export const StateDatabaseAdmissionPendingError = resolveGlobalSingleton(
         readonly databasePath: string,
         message: string,
         readonly holderPid?: number,
-        readonly localHolder = false,
+        readonly localHolder?: boolean,
       ) {
         super(message);
       }

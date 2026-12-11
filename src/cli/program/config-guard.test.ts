@@ -222,10 +222,14 @@ describe("ensureConfigReady", () => {
       const held = new StateDatabaseOfflineMaintenanceError(
         statePath,
         "offline maintenance",
-        42,
+        process.pid,
         true,
       );
-      const unknown = new StateDatabaseOfflineMaintenanceError(statePath, "unknown namespace", 42);
+      const unknown = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "unknown namespace",
+        process.pid,
+      );
       preflightMock
         .mockRejectedValueOnce(unknown)
         .mockRejectedValueOnce(held)
@@ -233,10 +237,10 @@ describe("ensureConfigReady", () => {
       await expect(guard("gateway start")).rejects.toBe(unknown);
       expect(readRuntime).not.toHaveBeenCalled();
       resetConfigGuardStateForTests();
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 41 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.ppid });
       await expect(guard("gateway start")).rejects.toBe(held);
       resetConfigGuardStateForTests();
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       const owners = await import("../../infra/gateway-state-owner.js");
       using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
       admission.mockImplementationOnce(() => {
@@ -259,7 +263,7 @@ describe("ensureConfigReady", () => {
         ),
       );
       preflightMock.mockResolvedValueOnce(preflightResult(failed));
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       await guard("gateway start");
       expect(preflightMock).toHaveBeenCalledTimes(6);
       expectNoCalls(readSnapshotMock, runtime.exit);
@@ -269,7 +273,7 @@ describe("ensureConfigReady", () => {
         .mockRejectedValueOnce(held)
         .mockRejectedValueOnce(held)
         .mockResolvedValueOnce(preflightResult(failed));
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       using clock = vi.spyOn(performance, "now");
       admission.mockImplementationOnce(() => {
         clock.mockReturnValue(performance.now() + 60_000);
@@ -282,34 +286,32 @@ describe("ensureConfigReady", () => {
     }
   });
 
-  it("retries a schema read held by a child of the starting service", async () => {
+  it.each([
+    { servicePid: process.ppid, holderPid: process.pid, local: true, waits: true },
+    { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false },
+    { servicePid: process.ppid, holderPid: process.pid, local: false, waits: false },
+  ])("checks the local schema holder before retrying a worker read: %o", async (testCase) => {
+    const { servicePid, holderPid, local, waits } = testCase;
     const services = await import("../../daemon/service.js");
     const service = services.resolveGatewayService();
-    let servicePid = process.pid;
     using resolve = vi.spyOn(services, "resolveGatewayService");
     resolve.mockReturnValue({
       ...service,
       readRuntime: async () => ({ status: "running", pid: servicePid }),
     });
-    const foreign = new StateDatabaseAdmissionPendingError(
-      statePath,
-      "other schema lock",
-      process.ppid,
-      true,
-    );
-    preflightMock.mockRejectedValueOnce(foreign);
-    await expect(guard("gateway start")).rejects.toBe(foreign);
-    resetConfigGuardStateForTests();
-    servicePid = process.ppid;
-    const held = new StateDatabaseAdmissionPendingError(
-      statePath,
-      "schema lock",
-      process.pid,
-      true,
-    );
-    preflightMock.mockRejectedValueOnce(held);
-    await guard("gateway start");
-    expect(publishConfigMock).toHaveBeenCalled();
+    const owners = await import("../../infra/gateway-state-owner.js");
+    using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    admission.mockImplementationOnce(() => {
+      throw new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid, local);
+    });
+    const refusal = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid);
+    preflightMock.mockRejectedValueOnce(refusal);
+    if (waits) {
+      await guard("gateway start");
+      expect(publishConfigMock).toHaveBeenCalled();
+    } else {
+      await expect(guard("gateway start")).rejects.toBe(refusal);
+    }
   });
 
   it("reports still-starting when the running service keeps its maintenance lock until the deadline", async () => {

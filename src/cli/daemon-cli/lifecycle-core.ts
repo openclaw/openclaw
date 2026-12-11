@@ -213,7 +213,7 @@ export async function runServiceStart(params: {
   ) => Promise<ServiceRecoveryResult<"started"> | null>;
   /** Verifies readiness before start reports success, including an already-running process. */
   postStartCheck?: (
-    ctx: StartPostCheckContext & { runningPid?: number },
+    ctx: StartPostCheckContext & { runningPid?: number; watchReplaced?: boolean },
   ) => Promise<void | { pid?: number } | { exitedPort: number }>;
   expectedPort?: number;
 }) {
@@ -225,9 +225,10 @@ export async function runServiceStart(params: {
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   let postCheckFailed = false;
-  const checkReadiness = (runningPid?: number) =>
+  const checkReadiness = (runningPid?: number, watchReplaced = false) =>
     params.postStartCheck?.({
       runningPid,
+      watchReplaced,
       json,
       stdout,
       warnings,
@@ -350,7 +351,7 @@ export async function runServiceStart(params: {
         process.platform === "darwin" && params.repairLoadedService
           ? startResult.issues.find((issue) => issue.missingEntrypoint)?.missingEntrypoint
           : undefined;
-      let health = entry ? await checkReadiness(startResult.state.runtime?.pid) : undefined;
+      let health = entry ? await checkReadiness(startResult.state.runtime?.pid, true) : undefined;
       if (entry && health && "exitedPort" in health) {
         if (await tryRepair(startResult, { entry, port: health.exitedPort })) {
           return;
@@ -368,7 +369,7 @@ export async function runServiceStart(params: {
         }
       }
       if (!entry) {
-        health = await checkReadiness();
+        health = await checkReadiness(startResult.state.runtime?.pid);
       }
       if (postCheckFailed) {
         return;

@@ -103,12 +103,7 @@ type ErrorVariant =
   | { type: "auth-profile-store-unreadable"; databasePath: string }
   | { type: "state-owner-contention"; databasePath: string }
   | { type: "ownership-metadata"; databasePath: string }
-  | {
-      type: "state-admission-pending";
-      databasePath: string;
-      holderPid: number | undefined;
-      localHolder?: boolean;
-    }
+  | { type: "state-admission-pending"; databasePath: string; holderPid: number | undefined }
   | {
       type: "state-offline-maintenance";
       databasePath: string;
@@ -313,7 +308,6 @@ export function identifyError(error: Error): ErrorIdentity {
       type: "state-admission-pending",
       databasePath: error.databasePath,
       holderPid: error.holderPid,
-      localHolder: error.localHolder,
     };
   }
   if (error instanceof StateDatabaseOfflineMaintenanceError) {
@@ -422,7 +416,6 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
         node.databasePath,
         node.message,
         node.holderPid,
-        node.localHolder,
       );
     case "state-offline-maintenance":
       return new StateDatabaseOfflineMaintenanceError(

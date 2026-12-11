@@ -321,6 +321,10 @@ if (workerNode.type === "state-admission-pending") {
   void narrowedPid;
 }
 void holderPid;
+if ("localHolder" in workerNode) {
+  const tag: "state-offline-maintenance" = workerNode.type;
+  void tag;
+}
 if ("refusal" in workerNode) {
   const tag: "session-transcript-writer-claim-rebound" = workerNode.type;
   void tag;

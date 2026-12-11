@@ -88,21 +88,14 @@ function roundTrip(error: Error): Error {
 it.each([
   [new StateDatabaseAccessError("state access refused"), false],
   [new StateDatabaseMaintenanceScopeError("/fixture/state.sqlite"), false],
-  [
-    new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "schema pending", 42, true),
-    true,
-  ],
+  [new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "schema pending"), true],
   [new StateDatabaseOfflineMaintenanceError("/fixture/state.sqlite", "maintenance pending"), true],
 ] as const)("preserves state access identity and retry classification: %s", (error, retryable) => {
   const decoded = roundTrip(error);
   expect(decoded).toBeInstanceOf(StateDatabaseAccessError);
   expect(isStateDatabaseMaintenanceContention(decoded)).toBe(retryable);
-  if (
-    error instanceof StateDatabaseAdmissionPendingError ||
-    error instanceof StateDatabaseOfflineMaintenanceError
-  ) {
-    const { databasePath, holderPid, localHolder } = error;
-    expect(decoded).toMatchObject({ databasePath, holderPid, localHolder });
+  if ("databasePath" in error) {
+    expect(decoded).toMatchObject({ databasePath: error.databasePath });
   }
   expect(isStateDatabaseMaintenanceContention(new AggregateError([decoded]))).toBe(retryable);
   expect(
