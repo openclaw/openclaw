@@ -92,6 +92,8 @@ const enApprovals = {
     cancelled: "Canceled",
     allowedOnceDescription: "The operation was approved for this request only.",
     allowedAlwaysDescription: "The operation was approved with the always-allow decision.",
+    allowedForSessionDescription:
+      "The call was allowed, and this participant can use the tool on their later messages in this session.",
     deniedDescription: "This request is closed. It didn’t approve the action.",
     expiredDescription: "This approval request expired without a recorded decision.",
     cancelledDescription: "This approval request was canceled and can no longer be used.",
@@ -152,6 +154,7 @@ const enApprovals = {
     decisions: {
       allowOnce: "Allow once",
       allowAlways: "Always allow",
+      allowForSession: "Allow for this session",
     },
     reasons: {
       user: "User decision",

@@ -19,6 +19,10 @@ export function approvalReviewPath(
   );
 }
 
+export function grantsForSession(scope: ApprovalScope | null | undefined): boolean {
+  return scope?.kind === "participant-session-grant";
+}
+
 export function summarizeApprovalScopeLabel(scope: ApprovalScope): string {
   switch (scope.kind) {
     case "standing-grant":
