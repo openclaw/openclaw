@@ -1,6 +1,7 @@
 import path from "node:path";
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
+import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { collectSessionControllerTargets } from "../../sessions/session-controller.lifecycle.js";
@@ -192,6 +193,15 @@ async function archiveSessionColdBatch(
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
+      }
+      if (batch.purgePending) {
+        await tryWithSessionColdFileUnlink(() =>
+          runColdMutation(
+            { kind: "cold-purge", databaseOptions: input.databaseOptions },
+            source,
+            assertCurrent,
+          ),
+        );
       }
       for (const sessionId of new Set([...included, ...batch.cleanupSessionIds])) {
         let afterSeq: number | undefined = -1;
