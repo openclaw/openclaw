@@ -423,4 +423,5 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   before(preflight, setup, build);
   // The pack skips prepack's build:package, so this build must run the package profile's checks.
   expect(build.run).toBe("pnpm build:package");
+  expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });
