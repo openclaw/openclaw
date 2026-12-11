@@ -33,6 +33,7 @@ const oneShot: CronJob["schedule"] = { kind: "at", at: new Date(60_000).toISOStr
 const restrictedHours = { start: "09:00", end: "17:00", timezone: "UTC" };
 const receiverJob = (overrides: Partial<CronStoredJob>): CronStoredJob =>
   makeCronJob({
+    createdAtMs: 60_000,
     sessionTarget: "main",
     state: { nextRunAtMs: 60_000 },
     ...overrides,
@@ -81,6 +82,38 @@ describe("wake (cron timer)", () => {
       state: { nextRunAtMs: 60_000, startupCatchupAtMs: 60_000 },
       activeHours: { start: "00:01", end: "00:04", timezone: "UTC" },
     },
+    {
+      schedule: { kind: "every", everyMs: 18_000_000, anchorMs: 60_000 },
+      activeHours: restrictedHours,
+    },
+    {
+      schedule: { kind: "every", everyMs: 43_200_000, anchorMs: 8 * 3_600_000 },
+      state: { nextRunAtMs: 21 * 3_600_000 },
+      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+    },
+    {
+      schedule: { kind: "every", everyMs: 43_200_000, anchorMs: 9 * 3_600_000 },
+      state: { nextRunAtMs: 8 * 3_600_000 },
+      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+    },
+    {
+      createdAtMs: 9 * 3_600_000,
+      schedule: { kind: "every", everyMs: 43_200_000 },
+      state: { nextRunAtMs: 8 * 3_600_000 },
+      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+    },
+    {
+      schedule: { kind: "cron", expr: "30 59 23 * * *", tz: "UTC", staggerMs: 60_000 },
+      activeHours: { start: "00:00", end: "00:01", timezone: "UTC" },
+    },
+    {
+      schedule: { kind: "cron", expr: "0 */6 * * *", tz: "America/New_York" },
+      activeHours: { ...restrictedHours, timezone: "America/New_York" },
+    },
+    {
+      schedule: { kind: "every", everyMs: 86_400_000, anchorMs: 60_000 },
+      activeHours: { ...restrictedHours, timezone: "America/New_York" },
+    },
     { schedule: oneShot },
     { schedule: oneShot, activeHours: restrictedHours },
     { schedule: oneShot, activeHours: { start: "00:00", end: "24:00", timezone: "UTC" } },
@@ -95,7 +128,7 @@ describe("wake (cron timer)", () => {
       job,
       undefined,
       expect.any(Function),
-      60_000,
+      job.state.nextRunAtMs,
       undefined,
       undefined,
     );
@@ -127,6 +160,12 @@ describe("wake (cron timer)", () => {
     [oneShot, "09:00", "09:00"],
     [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
     [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
+    [{ kind: "every", everyMs: 43_200_000, anchorMs: 60_000 }, "09:00", "10:00"],
+    [{ kind: "every", everyMs: 43_200_000.9, anchorMs: 60_000 }, "09:00", "10:00"],
+    [{ kind: "every", everyMs: 43_200_000 }, "09:00", "10:00"],
+    [{ kind: "cron", expr: "0 59 23 * * *", tz: "UTC", staggerMs: 60_000 }, "00:00", "00:01"],
+    [{ kind: "cron", expr: "0 */6 * * *", tz: "UTC" }, "09:00", "10:00"],
+    [{ kind: "cron", expr: "0 */6 * * *", tz: "UTC" }, "00:04", "00:05"],
     [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
   ])(
     "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",

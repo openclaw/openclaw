@@ -593,6 +593,118 @@ it("joins a running job before restarting after scheduler cleanup fails", async 
   }
 });
 
+it.for([
+  ["force", "cron"],
+  ["due", "cron"],
+  ["force", "at"],
+  ["due", "at"],
+] as const)(
+  "defers notices using the actual mode of a capacity-delayed %s/%s request",
+  async ([mode, kind], { signal }) => {
+    const queuedAt = Date.parse(mode === "force" ? "2026-12-11T09:30:00Z" : "2026-12-11T09:41:00Z");
+    const pendingAt = Date.parse("2026-12-11T09:40:00Z");
+    const startedAt = Date.parse("2026-12-11T09:45:00Z");
+    const clock = createGatewaySchedulerClock(queuedAt);
+    const blockers = Array.from({ length: 8 }, (_, i) =>
+      commandJob(`wake-blocker-${i}`, startedAt + 86_400_000),
+    );
+    const receiver: CronJob = {
+      ...commandJob("wake-receiver", pendingAt),
+      sessionTarget: "main",
+      schedule:
+        kind === "at"
+          ? { kind, at: new Date(pendingAt).toISOString() }
+          : { kind, expr: "0 */6 * * *", tz: "UTC", staggerMs: 0 },
+      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+      payload: { kind: "agentTurn", message: "Check the inbox" },
+      state: { nextRunAtMs: pendingAt, pacedNextRunAtMs: pendingAt },
+    };
+    const storePath = await storeJobs([...blockers, receiver]);
+    const capacityFilled = createDeferred();
+    const releaseBlockers = createDeferred();
+    let blockersStarted = 0;
+    const entered = createDeferred();
+    const release = createDeferred();
+    const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+    const deps: Partial<CronServiceDeps> = {
+      nowMs: clock.clock.now,
+      runCommandJob: async () => {
+        if (++blockersStarted === blockers.length) {
+          capacityFilled.resolve();
+        }
+        await releaseBlockers.promise;
+        return { status: "ok" };
+      },
+      runSessionEvent: async () => {
+        entered.resolve();
+        await release.promise;
+        return { status: "ok", executionStarted: true };
+      },
+      deferSessionEvent,
+      resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+    };
+    const { cron } = service(storePath, deps);
+    const { cron: sibling } = service(storePath, deps);
+    const runs: Array<Promise<unknown>> = [];
+    const queued = createDeferred();
+    const stopObserving = observeCronJobCommits(receiver.id, (runtime) => {
+      if (runtime.queuedAtMs !== undefined) {
+        queued.resolve();
+      }
+    });
+    try {
+      await cron.list({ includeDisabled: true });
+      await sibling.list({ includeDisabled: true });
+      runs.push(...blockers.map((job) => cron.run(job.id, "force")));
+      await withinTest(capacityFilled.promise, signal);
+      const request = cron.run(receiver.id, mode);
+      runs.push(request);
+      await withinTest(
+        awaitGateBeforeSettlement(queued.promise, request, "Receiver did not queue"),
+        signal,
+      );
+      expect(cron.getJob(receiver.id)?.state).toMatchObject({
+        queuedAtMs: queuedAt,
+        nextRunAtMs: pendingAt,
+      });
+      clock.setTime(startedAt);
+      releaseBlockers.resolve();
+      await withinTest(entered.promise, signal);
+      await sibling.list({ includeDisabled: true });
+      expect(sibling.getJob(receiver.id)?.state.runningAtMs).toBe(startedAt);
+      clock.setTime(startedAt + 60_000);
+      expect(await sibling.wake({ mode: "next-heartbeat", text: "new notice" })).toMatchObject({
+        ok: mode === "force",
+      });
+      expect(deferSessionEvent.mock.calls.map((call) => call[4])).toEqual(
+        mode === "force" ? [startedAt + 1] : [],
+      );
+      release.resolve();
+      await Promise.all(runs);
+      expect(cron.getJob(receiver.id)?.state.nextRunAtMs).toBe(
+        mode === "force"
+          ? pendingAt
+          : kind === "cron"
+            ? Date.parse("2026-12-11T12:00:00Z")
+            : undefined,
+      );
+      if (mode === "force") {
+        expect(await cron.run(receiver.id, "due")).toMatchObject({ ok: true, ran: true });
+        expect(cron.getJob(receiver.id)?.state.lastRunAtMs).toBe(startedAt + 60_000);
+        expect(cron.getJob(receiver.id)?.state.nextRunAtMs).toBe(
+          kind === "cron" ? Date.parse("2026-12-11T12:00:00Z") : undefined,
+        );
+      }
+    } finally {
+      releaseBlockers.resolve();
+      release.resolve();
+      stopObserving();
+      await Promise.allSettled(runs);
+      await stopServices(cron, sibling);
+    }
+  },
+);
+
 it("shares capacity across sibling services for timer, manual, stream, and consumed exit requests", async ({
   signal,
 }) => {

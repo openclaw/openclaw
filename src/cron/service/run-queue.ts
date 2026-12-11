@@ -319,6 +319,22 @@ async function cancelCronRunRequests(
   }
 }
 
+export function isCronRunPreservingCadence(
+  state: CronServiceState,
+  receiptId: string | undefined,
+): boolean {
+  if (!receiptId) {
+    return false;
+  }
+  for (const owner of listCronRunQueueOwners(state)) {
+    const pending = launchStates.get(owner)?.contexts.get(receiptId);
+    if (pending) {
+      return isImmediateCronRunMode(pending.options.mode);
+    }
+  }
+  return false;
+}
+
 export function getCronRunQueueRequests(
   state: CronServiceState,
   selection: { includePendingEvents?: boolean } = {},

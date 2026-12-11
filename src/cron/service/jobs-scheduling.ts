@@ -6,6 +6,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
 import {
@@ -184,6 +185,13 @@ export function normalizeConsecutiveErrors(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
+export function shouldPreserveEveryAnchor(job: CronJob): boolean {
+  return (
+    normalizeConsecutiveErrors(job.state.consecutiveErrors) > 0 ||
+    job.state.lastError === STARTUP_INTERRUPTED_ERROR
+  );
+}
+
 /** Returns the earliest retry timestamp after a failed cron run and its runtime duration. */
 export function resolveJobErrorBackoffUntilMs(
   job: CronJob,
@@ -200,7 +208,7 @@ export function resolveJobErrorBackoffUntilMs(
   return asDateTimestampMs(lastEndedAtMs + errorBackoffMs(consecutiveErrors, scheduleMs));
 }
 
-function resolveStableCronOffsetMs(jobId: string, staggerMs: number) {
+export function resolveStableCronOffsetMs(jobId: string, staggerMs: number) {
   if (staggerMs <= 1) {
     return 0;
   }

@@ -175,6 +175,7 @@ export async function persistUpdatedJob(params: {
   ) {
     const fromMs =
       resolveDeferredReceiverRunAt(
+        state,
         previousJob,
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,

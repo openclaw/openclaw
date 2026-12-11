@@ -68,7 +68,7 @@ async function service(overrides: Partial<CronServiceDeps> = {}, now = Date.now(
     clock.setTime(at);
     await onTimer(state);
   };
-  return { cron, storePath, scheduler, events, run, tick };
+  return { cron, storePath, scheduler, events, run, tick, clock };
 }
 
 const jobInput = (overrides: Partial<CronJobCreate> = {}) =>
@@ -262,6 +262,97 @@ describe("ordinary session agent turns", () => {
         });
       } finally {
         settlement.resolve({ status: "error", error: "fixture cleanup" });
+        await running;
+      }
+    },
+  );
+});
+
+describe("deferred wake during interval execution", () => {
+  it.each(["ordinary", "recovery", "unreachable-recovery"] as const)(
+    "defers notices only to reachable occurrences after delayed %s",
+    async (scenario) => {
+      const recovery = scenario !== "ordinary";
+      const unreachable = scenario === "unreachable-recovery";
+      const anchor = Date.parse(
+        unreachable
+          ? "2026-12-10T08:00:00Z"
+          : recovery
+            ? "2026-12-10T09:00:00Z"
+            : "2026-12-11T08:59:00Z",
+      );
+      const started = Date.parse(
+        unreachable
+          ? "2026-12-11T09:10:00Z"
+          : recovery
+            ? "2026-12-11T09:05:00Z"
+            : "2026-12-11T09:01:00Z",
+      );
+      const cutoff = Date.parse(recovery ? "2026-12-12T09:00:00Z" : "2026-12-11T20:59:00Z");
+      const next = Date.parse(
+        unreachable
+          ? "2026-12-12T08:00:00Z"
+          : recovery
+            ? "2026-12-12T09:00:00Z"
+            : "2026-12-11T21:01:00Z",
+      );
+      const entered = createDeferred();
+      const release = createDeferred();
+      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
+        entered.resolve();
+        await release.promise;
+        return { status: "ok", executionStarted: true };
+      });
+      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+      const { cron, tick, clock } = await service(
+        {
+          runSessionEvent,
+          deferSessionEvent,
+          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+        },
+        anchor - 60_000,
+      );
+      const job = await cron.add(
+        jobInput({
+          schedule: {
+            kind: "every",
+            everyMs: recovery ? 86_400_000 : 43_200_000,
+            anchorMs: anchor,
+          },
+          activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+          payload: { kind: "agentTurn", message: "Check the inbox" },
+        }),
+      );
+      let running: Promise<void> | undefined;
+      try {
+        await cron.start();
+        if (recovery) {
+          runSessionEvent.mockResolvedValueOnce({
+            status: "error",
+            error: unreachable ? "provider request timed out" : "provider unavailable",
+            errorClassification: unreachable ? { kind: "reason", reason: "timeout" } : undefined,
+            executionStarted: true,
+          });
+          await tick(Date.parse(unreachable ? "2026-12-11T09:05:00Z" : "2026-12-10T09:00:00Z"));
+          expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(1);
+          if (unreachable) {
+            expect(cron.getJob(job.id)?.state.nextRunAtMs).toBeLessThanOrEqual(started);
+          }
+        }
+        running = tick(started);
+        await awaitGateBeforeSettlement(entered.promise, running, "Interval did not start");
+        clock.setTime(started + 60_000);
+        expect(await cron.wake({ mode: "next-heartbeat", text: "new notice" })).toMatchObject({
+          ok: !unreachable,
+        });
+        expect(deferSessionEvent.mock.calls.map((call) => call[4])).toEqual(
+          unreachable ? [] : [cutoff],
+        );
+        release.resolve();
+        await running;
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
+      } finally {
+        release.resolve();
         await running;
       }
     },
