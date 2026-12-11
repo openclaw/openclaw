@@ -35,7 +35,7 @@ export class GatewayHelloFeatureCatalog {
       ) {
         this.cached = undefined;
         this.disabled = true;
-        throw new Error("Gateway returned an unknown hello feature catalog revision");
+        throw new Error("unknown hello feature catalog revision");
       }
       hello.features = structuredClone(this.cached.features);
       return;

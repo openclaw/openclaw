@@ -466,12 +466,12 @@ export class GatewayBrowserClient {
     if (hello.features?.catalogUnchanged) {
       if (this.helloCatalogUnavailable || this.helloFeatureCatalog?.disabled) {
         throw new UnexpectedCompactHelloError({
-          message: "Gateway omitted an unrequested hello catalog",
+          message: "Unsolicited compact hello",
         });
       }
       if (!this.helloFeatureCatalog) {
         this.helloCatalogUnavailable = true;
-        throw new Error("Gateway returned an unknown hello feature catalog revision");
+        throw new Error("unknown hello feature catalog revision");
       }
     }
     if (this.helloFeatureCatalog) {
