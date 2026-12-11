@@ -614,6 +614,72 @@ describe("runAcpHarnessAttempt native elicitation", () => {
   });
 });
 
+describe("runAcpHarnessAttempt thinking level", () => {
+  function effortRuntime(values?: string[]) {
+    const effort = (currentValue: string) => ({
+      configOptions: values
+        ? [
+            {
+              id: "effort",
+              category: "thought_level",
+              type: "select",
+              currentValue,
+              options: values.map((value) => ({ value })),
+            },
+          ]
+        : [],
+    });
+    return Object.assign(makeRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model" },
+        details: effort("low"),
+      })),
+      setConfigOption: vi.fn(async ({ value }: { value: string }) => effort(value)),
+    });
+  }
+
+  it("applies the requested level on any agent that advertises thought_level", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime(["low", "high"]);
+    const result = await runAttempt(makeInput({ requestedThinkLevel: "high" }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "effort", value: "high" }),
+    );
+  });
+
+  it.each([
+    ["a level the agent does not list", ["low"], "Choose one of: low."],
+    ["a listed level the session no longer offers", undefined, "Choose a supported"],
+  ])("fails visibly on %s", async (_label, values, choices) => {
+    const runtime = effortRuntime(values);
+    const result = await runAttempt(
+      makeInput({
+        requestedThinkLevel: "high",
+        model: {
+          api: "acp",
+          id: "test-model",
+          compat: { thinkingLevels: ["high"], defaultThinkingLevel: "high" },
+        },
+      }),
+      runtime,
+    );
+    assert.ok(result.terminal.kind === "failed");
+    expect(String(result.terminal.error)).toContain(
+      `does not offer thinking level high for this model. ${choices}`,
+    );
+    expect(streamMock.consume).not.toHaveBeenCalled();
+  });
+
+  it("runs a configured level unchanged on a model without thinking control", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime();
+    const result = await runAttempt(makeInput({ requestedThinkLevel: "medium" }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).not.toHaveBeenCalled();
+  });
+});
+
 describe("runAcpHarnessAttempt host liveness and continuations", () => {
   it("owns liveness only while its native turn shows ACP activity or waits on the user", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
