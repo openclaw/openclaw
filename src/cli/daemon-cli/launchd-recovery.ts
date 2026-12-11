@@ -21,26 +21,20 @@ export async function repairAppGatewayInstall(json?: boolean): Promise<boolean> 
   }
   const { resolveGatewayService, restoreAppGatewayLauncher } =
     await import("../../daemon/service.js");
-  const { stdout, warnings, emit, fail } = createDaemonInstallActionContext(json);
+  const { stdout, emit, fail } = createDaemonInstallActionContext(json);
   try {
-    if (!(await restoreAppGatewayLauncher(process.env, "install"))) {
+    if (!(await restoreAppGatewayLauncher(process.env, { stdout }))) {
       return false;
     }
   } catch (error) {
     fail(`Gateway launcher repair failed: ${String(error)}`);
     return true;
   }
-  const service = resolveGatewayService();
-  const { installDaemonServiceAndEmit } = await import("./response.js");
-  await installDaemonServiceAndEmit({
-    serviceNoun: "Gateway",
-    service,
-    warnings,
-    emit,
-    fail,
-    install: async () => {
-      await service.restart({ env: process.env, stdout, preserveDefinition: true });
-    },
+  const { buildDaemonServiceSnapshot } = await import("./response.js");
+  emit({
+    ok: true,
+    result: "installed",
+    service: buildDaemonServiceSnapshot(resolveGatewayService(), true),
   });
   return true;
 }

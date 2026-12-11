@@ -365,18 +365,14 @@ function guardGatewayServiceMutation<
 
 export async function restoreAppGatewayLauncher(
   env: GatewayServiceEnv,
-  action: "install" | "publish",
+  install?: Pick<GatewayServiceInstallArgs, "stdout">,
 ): Promise<boolean> {
-  const repair =
-    process.platform === "darwin" && (await prepareAppLauncherRepair(env, action === "install"));
+  const repair = process.platform === "darwin" && (await prepareAppLauncherRepair(env));
   if (!repair) {
     return false;
   }
-  await guardGatewayServiceMutation(
-    "gateway",
-    "restore the Gateway launcher",
-    true,
-    repair,
+  await guardGatewayServiceMutation("gateway", "restore the Gateway launcher", true, () =>
+    repair(install),
   )({ env });
   return true;
 }

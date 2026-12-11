@@ -388,6 +388,7 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
 
 export async function restartLaunchAgent(
   params: GatewayServiceControlArgs,
+  stageForInstall?: () => Promise<void>,
 ): Promise<GatewayServiceRestartResult> {
   const { preserveDefinition, stdout, warn, assertCurrent } = params;
   const activation = await prepareLaunchAgentActivation(params, "restart");
@@ -451,12 +452,14 @@ export async function restartLaunchAgent(
   } catch (error) {
     // Doctor owns this stop. Keep its job registered even when an unrelated
     // listener prevents restart; never adopt or signal that listener as recovery.
-    if (preserveDefinition) {
+    if (preserveDefinition && !stageForInstall) {
       await activation.rethrow(error);
     }
     throw error;
   }
+  await stageForInstall?.();
   const plistReloadNeeded =
+    Boolean(stageForInstall) ||
     (!preserveDefinition &&
       (await rewriteLaunchAgentPlistForRestart({
         env: serviceEnv,
@@ -514,6 +517,9 @@ export async function restartLaunchAgent(
       await activation.kickstart();
     }
   } catch (error) {
+    if (stageForInstall) {
+      throw error;
+    }
     await activation.rethrow(error, preserveDefinition || plistReloadNeeded);
   }
   await finishLaunchAgentActivation(params, "Restarted LaunchAgent", serviceTarget);

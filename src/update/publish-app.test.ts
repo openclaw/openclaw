@@ -3,11 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { repairAppGatewayInstall } from "../cli/daemon-cli/launchd-recovery.js";
 import { registerUpdateCli } from "../cli/update-cli.js";
+import * as launchdExec from "../daemon/launchd-exec.js";
 import {
   buildLaunchAgentPlist,
   readLaunchAgentProgramArgumentsFromFile,
 } from "../daemon/launchd-plist.js";
+import * as launchdRuntime from "../daemon/launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "../daemon/launchd-service-files.js";
 import * as launchdSystem from "../daemon/launchd-system.js";
 import {
@@ -55,6 +58,7 @@ import {
   readTrial,
   readUpdateLock,
   resolvePrefix,
+  switchLink,
   writeTrial,
   type Trial,
 } from "./store.js";
@@ -217,6 +221,33 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
         stderrPath: "/dev/null",
       }),
     );
+    vi.spyOn(supervision, "resolveGatewayServiceMutationError").mockReturnValue(null);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    vi.spyOn(launchdExec, "execLaunchctl").mockImplementation(async ([command]) => {
+      if (command === "enable") {
+        return { code: 0, stdout: "", stderr: "", termination: "exit" };
+      }
+      if (command === "bootstrap") {
+        return { code: 1, stdout: "", stderr: "fixture bootstrap refusal", termination: "exit" };
+      }
+      if (command === "print" || command === "bootout" || command === "kickstart") {
+        return { code: 113, stdout: "", stderr: "Could not find service", termination: "exit" };
+      }
+      throw new Error(`Unexpected launchctl command: ${command}`);
+    });
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "exit").mockImplementation(() => {});
+    const original = await fs.readFile(plistPath);
+    const previousPin = readDaemonRuntimePin(scope, { programArguments });
+    await expect(repairAppGatewayInstall(true)).resolves.toBe(true);
+    expect(output).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: false,
+        error: expect.stringContaining("fixture bootstrap refusal"),
+      }),
+    );
+    expect(await fs.readFile(plistPath)).toEqual(original);
+    expect(readDaemonRuntimePin(scope, { programArguments })).toEqual(previousPin);
     await expect(publishAppRelease(env)).resolves.toEqual(trial);
     expect(await readTrial(prefix)).toEqual(trial);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
@@ -228,9 +259,12 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     expect(
       readDaemonRuntimePin(scope, pinOwner === "service" ? saved : { programArguments }).pin,
     ).toEqual(pin);
+    await switchLink(trial.target, prefix);
+    await writeTrial({ ...trial, phase: "committed" }, prefix);
+    vi.spyOn(launchdRuntime, "isLaunchAgentLoaded").mockResolvedValue(true);
+    vi.spyOn(launchdRuntime, "launchAgentNeedsReloadSync").mockReturnValue(false);
     const staged = await fs.readFile(plistPath);
-    const { restoreAppGatewayLauncher } = await import("../daemon/service.js");
-    await expect(restoreAppGatewayLauncher(env, "install")).resolves.toBe(true);
+    await expect(repairAppGatewayInstall(true)).resolves.toBe(false);
     expect(await fs.readFile(plistPath)).toEqual(staged);
   },
 );

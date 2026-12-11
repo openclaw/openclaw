@@ -15,6 +15,7 @@ import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./laun
 import {
   bootstrapLaunchAgentOrThrow,
   isLaunchAgentEnabled,
+  isLaunchAgentLoaded,
   probeLaunchAgentState,
   resolveLaunchAgentGuiDomain,
 } from "./launchd-runtime.js";
@@ -133,6 +134,11 @@ async function bootoutLaunchAgent(serviceTarget: string): Promise<void> {
 
 export async function installLaunchAgent(
   args: GatewayServiceInstallArgs,
+  launcherRepair?: {
+    files: Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
+    stage: () => Promise<void>;
+    commitPin: () => void;
+  },
 ): Promise<{ plistPath: string }> {
   const targetPlistPath = resolveLaunchAgentPlistPath(args.env);
   const label = resolveLaunchAgentLabel(args.env);
@@ -144,7 +150,10 @@ export async function installLaunchAgent(
         await assertExternalLaunchAgentMutation(args.env, "install");
         const captured = args.definitionTransaction
           ? { kind: "transaction" as const, hooks: args.definitionTransaction }
-          : { kind: "local" as const, files: await captureLaunchAgentInstallFiles(args.env) };
+          : {
+              kind: "local" as const,
+              files: launcherRepair?.files ?? (await captureLaunchAgentInstallFiles(args.env)),
+            };
         const previous =
           captured.kind === "local"
             ? captured.files.originals.get(targetPlistPath)!.snapshot
@@ -219,18 +228,34 @@ export async function installLaunchAgent(
     }
   };
   let activationAttempted = false;
-  const install = async () => {
+  const beforeActivation = async () => {
+    await (publication.kind === "local"
+      ? publication.files.assertCurrent()
+      : publication.hooks.beforeWrite());
+    await assertNoSystemLaunchDaemonOwnership(label);
+    assertGatewayServiceUpdateCurrent();
+    activationAttempted = true;
+  };
+  const install = async (): Promise<{ plistPath: string; stdoutPath?: string }> => {
+    if (launcherRepair) {
+      const { restartLaunchAgent } = await import("./launchd-lifecycle.js");
+      await restartLaunchAgent(
+        { env: args.env, stdout: args.stdout, preserveDefinition: true },
+        async () => {
+          await launcherRepair.stage();
+          await beforeActivation();
+        },
+      );
+      if (!(await isLaunchAgentLoaded({ env: args.env }))) {
+        throw new Error("Gateway install verification failed: service is not loaded.");
+      }
+      return { plistPath: targetPlistPath };
+    }
     const published = await writeLaunchAgentPlist(
       args,
       publication.kind === "local" ? publication.files : undefined,
     );
-    await (publication.kind === "local"
-      ? publication.files.assertCurrent()
-      : publication.hooks.beforeWrite());
-    // Recheck immediately before activation; another supervisor can appear during publication.
-    await assertNoSystemLaunchDaemonOwnership(label);
-    assertGatewayServiceUpdateCurrent();
-    activationAttempted = true;
+    await beforeActivation();
     if (previousJob) {
       await bootoutLaunchAgent(serviceTarget);
     }
@@ -238,10 +263,11 @@ export async function installLaunchAgent(
     assertGatewayServiceUpdateCurrent();
     return published;
   };
-  const { plistPath, stdoutPath } =
-    publication.kind === "transaction"
-      ? await install()
-      : await withGatewayServiceInstallationRecovery(install, async () => {
+  const { plistPath, stdoutPath } = await (publication.kind === "transaction"
+    ? install()
+    : withGatewayServiceInstallationRecovery(
+        install,
+        async () => {
           const files = publication.files;
           // A booted-out process that never exits, or a failing hook, never skips restoring the
           // previous agent; its error is thrown once that recovery is done.
@@ -292,13 +318,17 @@ export async function installLaunchAgent(
             throw failure.error;
           }
           return restored || activationAttempted;
-        });
-  if (!args.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
-    await clearLaunchAgentOperatorDisable(args.env);
+        },
+        launcherRepair?.commitPin,
+      ));
+  if (stdoutPath !== undefined) {
+    if (!args.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
+      await clearLaunchAgentOperatorDisable(args.env);
+    }
+    writeFormattedLines(args.stdout, [
+      { label: "Installed LaunchAgent", value: plistPath },
+      { label: "Logs", value: stdoutPath },
+    ]);
   }
-  writeFormattedLines(args.stdout, [
-    { label: "Installed LaunchAgent", value: plistPath },
-    { label: "Logs", value: stdoutPath },
-  ]);
   return { plistPath };
 }
