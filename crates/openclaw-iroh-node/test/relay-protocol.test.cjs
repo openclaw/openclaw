@@ -31,6 +31,7 @@ test(
       const error = list.find((status) => status.lastError)?.lastError;
       if (error) {
         assert.match(error, /supports none of the offered protocol versions: iroh-relay-v3/);
+        assert.ok(list.some((status) => status.protocolIncompatible));
         return;
       }
     }

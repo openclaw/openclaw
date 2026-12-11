@@ -36,6 +36,9 @@ Rust API changes; never edit them by hand.
 Every endpoint requires relay protocol v3. Deploy iroh-relay 1.6.0 or newer
 with its public `relay_urls` configured before upgrading clients. This applies
 to peer-provided relay URLs as well as configured home relays.
+If a relay cannot connect, `openclaw id status` and the Gateway log show recovery
+guidance. A relay older than 1.6.0 cannot report a specific protocol mismatch,
+so its message also asks you to check connectivity.
 
 `bind({ secretKey, relayUrl })` still configures one relay. To configure several,
 pass a nonempty `relayUrls` array; it takes precedence over `relayUrl`. Omitting
