@@ -1,3 +1,4 @@
+import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -12,7 +13,7 @@ export function createSubagentRegistryRestorer(config: {
   ensureListener: () => void;
   warn: (message: string, meta?: Record<string, unknown>) => void;
 }) {
-  let loaded = false;
+  let loadedPath: string | undefined;
   let restored = false;
   let loadInFlight: Promise<void> | undefined;
   let restoreInFlight: Promise<void> | undefined;
@@ -34,7 +35,8 @@ export function createSubagentRegistryRestorer(config: {
   }
 
   function loadOnce(context = captureOpenClawStateWorkerContext()): Promise<void> {
-    if (loaded) {
+    const path = context.admission.databasePath;
+    if (loadedPath === path) {
       return Promise.resolve();
     }
     loadInFlight = join(
@@ -43,12 +45,12 @@ export function createSubagentRegistryRestorer(config: {
         const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(context);
         await restoreSubagentRunsFromDisk({
           runs: config.runs,
-          mergeOnly: true,
+          mergeOnly: loadedPath === undefined,
           context,
           assertCurrent,
         });
         assertCurrent();
-        loaded = true;
+        loadedPath = path;
       },
       () => {
         loadInFlight = undefined;
@@ -68,6 +70,7 @@ export function createSubagentRegistryRestorer(config: {
       restoreInFlight,
       async () => {
         const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(context);
+        loadedPath = undefined;
         await loadOnce(context);
         await restoreSubagentRunMetadata(config.runs, context, assertCurrent);
         assertCurrent();
@@ -87,9 +90,11 @@ export function createSubagentRegistryRestorer(config: {
       config.ensureListener();
       return restoreOnce(true);
     },
-    isLoaded: () => loaded,
-    reset() {
-      loaded = false;
+    isLoaded: () => loadedPath === resolveOpenClawStateSqlitePath(),
+    reset(retainLoaded = false) {
+      if (!retainLoaded) {
+        loadedPath = undefined;
+      }
       restored = false;
     },
   };

@@ -6,13 +6,16 @@ import {
   sqliteStringSet,
 } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../../infra/sql-connection.js";
+import { runSqliteReadSnapshotSync } from "../../../infra/sqlite-transaction.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { projectSubagentRunForMaintenance } from "./subagent-delivery-state.js";
+import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { hasParentStoreColumns } from "./subagent-registry.store.kernel.js";
 import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
+import { collectSubagentSessionReadKeys } from "./subagent-session-read-scope.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
 function parentStoreColumns(db: EngineConnection) {
@@ -46,6 +49,7 @@ export function readSubagentRun(
 }
 
 type SubagentRegistryReadScope =
+  | { kind: "session"; sessionKey: string }
   | { kind: "child"; sessionKey: string }
   | { kind: "runs"; runIds: readonly string[] };
 
@@ -73,6 +77,13 @@ function readSubagentRegistryRows(
     query = query.where("child_session_key", "=", scope.sessionKey);
   } else if (scope?.kind === "runs") {
     query = query.where("run_id", "in", sqliteStringSet(scope.runIds));
+  } else if (scope?.kind === "session") {
+    query = query.where((eb) =>
+      eb.or([
+        eb("controller_session_key", "=", scope.sessionKey),
+        eb("requester_session_key", "=", scope.sessionKey),
+      ]),
+    );
   }
   return executeSqliteQuerySync(db, query.orderBy("created_at", "asc").orderBy("run_id", "asc"))
     .rows;
@@ -124,7 +135,7 @@ const subagentMaintenancePayload = (db: EngineConnection) =>
   sql<string>`COALESCE(${subagentMetadataPayload(db)}, payload_json)`;
 
 function loadScopedSubagentRuns(
-  scope: Extract<SubagentRegistryReadScope, { kind: "child" }>,
+  scope: Extract<SubagentRegistryReadScope, { kind: "session" | "child" }>,
   database: Pick<OpenClawStateDatabase, "db">,
 ): SubagentRunRecord[] {
   const normalizedScope = { ...scope, sessionKey: scope.sessionKey.trim() };
@@ -135,6 +146,13 @@ function loadScopedSubagentRuns(
     const run = rowToSubagentRunRecord(row);
     return run ? [run] : [];
   });
+}
+
+export function loadSubagentRunsForSessionFromSqlite(
+  sessionKey: string,
+  database: Pick<OpenClawStateDatabase, "db">,
+): SubagentRunRecord[] {
+  return loadScopedSubagentRuns({ kind: "session", sessionKey }, database);
 }
 
 export function loadSubagentRunsForChildSessionFromSqlite(
@@ -176,4 +194,59 @@ export function loadSubagentMaintenanceRunsInDatabase(
     readSubagentRegistryRows(undefined, database, "maintenance"),
     projectSubagentRunForMaintenance,
   );
+}
+
+/** Select identities and physical records in one snapshot, before codec filtering. */
+export function loadSubagentRunsForSessionsInDatabase(
+  database: Pick<OpenClawStateDatabase, "db">,
+  sessionKeys: readonly string[],
+  inMemoryRuns: Iterable<Pick<SubagentRunReadRecord, "childSessionKey" | "requesterSessionKey">>,
+) {
+  const { db } = database;
+  const result = runSqliteReadSnapshotSync(db, () => {
+    const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
+    const identities = executeSqliteQuerySync(
+      db,
+      stateDb
+        .selectFrom("subagent_runs")
+        .select(["run_id", "child_session_key", "requester_session_key"])
+        .orderBy("run_id", "asc"),
+    ).rows;
+    const selected = collectSubagentSessionReadKeys(
+      sessionKeys,
+      identities.map((row) => ({
+        childSessionKey: row.child_session_key,
+        requesterSessionKey: row.requester_session_key,
+      })),
+      inMemoryRuns,
+    );
+    // Preserve duplicate physical identities, including rows outside the selected tree.
+    const selectedRunIds = new Set(
+      identities
+        .filter((row) => selected.has(row.child_session_key.trim()))
+        .map((row) => row.run_id.trim()),
+    );
+    const runIds = identities
+      .filter((row) => selectedRunIds.has(row.run_id.trim()))
+      .map((row) => row.run_id);
+    const runs = new Map<string, SubagentRunRecord>();
+    const complete = runIds.length === identities.length;
+    if (runIds.length) {
+      const query = stateDb.selectFrom("subagent_runs").selectAll();
+      const rows = executeSqliteQuerySync(
+        db,
+        (complete ? query : query.where("run_id", "in", sqliteStringSet(runIds)))
+          .orderBy("created_at", "asc")
+          .orderBy("run_id", "asc"),
+      ).rows;
+      for (const row of rows) {
+        const entry = rowToSubagentRunRecord(row);
+        if (entry) {
+          runs.set(entry.runId, entry);
+        }
+      }
+    }
+    return { sessionKeys: selected, runIds, runs, complete };
+  });
+  return result;
 }

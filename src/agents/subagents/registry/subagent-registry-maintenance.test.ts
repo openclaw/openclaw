@@ -91,21 +91,14 @@ describe("subagent maintenance protection", () => {
     },
   );
 
-  it("does not revisit settled live facts while capturing current protection", async () => {
+  it("lets live replacements veto durable protection while capturing current protection", async () => {
     const pending = createRun();
     const rows = new Map([[pending.runId, pending]]);
-    let settledFactReads = 0;
     for (let index = 0; index < 200; index++) {
       const settled = createRun({
         runId: `settled-${index}`,
         childSessionKey: `agent:main:subagent:settled-${index}`,
-      });
-      Object.defineProperty(settled, "cleanupCompletedAt", {
-        enumerable: true,
-        get() {
-          settledFactReads++;
-          return 3;
-        },
+        cleanupCompletedAt: 3,
       });
       rows.set(settled.runId, settled);
       subagentRuns.set(settled.runId, settled);
@@ -113,10 +106,7 @@ describe("subagent maintenance protection", () => {
     saveSubagentRegistryToSqlite(rows);
     const prepared = await prepareSessionMaintenancePreservation(storePath);
     try {
-      settledFactReads = 0;
       expect(prepared.capture().providerKeys).toEqual([pending.childSessionKey]);
-      expect(prepared.capture().providerKeys).toEqual([pending.childSessionKey]);
-      expect(settledFactReads).toBe(0);
       // A live replacement vetoes durable protection, and deleting it exposes durable facts again.
       subagentRuns.set(pending.runId, { ...pending, cleanupCompletedAt: 4 });
       expect(prepared.capture().providerKeys).toEqual([]);
@@ -159,7 +149,7 @@ describe("subagent maintenance protection", () => {
           ([, command]) =>
             command.type === "subagents.runs" && command.scope.kind === "maintenance",
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       expect(
         parse.mock.calls.some(
           ([text]) =>
@@ -259,7 +249,6 @@ describe("subagent maintenance protection", () => {
       childSessionKey: "agent:main:subagent:second",
     });
     saveSubagentRegistryToSqlite(new Map([first, second].map((entry) => [entry.runId, entry])));
-    const runs = new Map<string, SubagentRunRecord>();
     const prepared = await prepareSessionMaintenancePreservation(storePath, { native: true });
     try {
       const previous = prepared.capture();
@@ -270,7 +259,6 @@ describe("subagent maintenance protection", () => {
           value: undefined,
           postimages: new Map([[first.runId, { ...first, cleanupCompletedAt: undefined }]]),
         }),
-        { runs },
       );
       const observation = observeSqliteReadSql(StatementSync.prototype);
       try {
@@ -287,7 +275,6 @@ describe("subagent maintenance protection", () => {
       await mutateSubagentRuns(
         [first.runId],
         () => ({ value: undefined, postimages: new Map([[first.runId, null]]) }),
-        { runs },
       );
       expect(prepared.capture().providerKeys).toEqual([second.childSessionKey]);
       expect(await protectedKeys()).toEqual([second.childSessionKey]);

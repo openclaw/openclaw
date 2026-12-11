@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryToSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
@@ -22,10 +23,12 @@ function withPersistedCronRuns<Args extends unknown[]>(run: (...args: Args) => P
       { scenario: "minimal" },
       async () => {
         openOpenClawStateDatabase();
+        subagentRuns.clear();
         clearSubagentRunsReadCacheForTest();
         try {
           await run(...args);
         } finally {
+          subagentRuns.clear();
           clearSubagentRunsReadCacheForTest();
         }
       },
@@ -61,7 +64,7 @@ async function withPendingReply(
     .spyOn(stateReads, "executeExistingOpenClawStateRead")
     .mockImplementation(async (...args) => {
       const result = await execute(...args);
-      if (!held && args[1].type === "subagents.restore") {
+      if (!held && args[1].type === "subagents.runs") {
         held = true;
         entered.resolve();
         await release.promise;
@@ -114,7 +117,6 @@ it.each(["update", "delete", "successor", "other requester"] as const)(
       await mutateSubagentRuns(
         [child.runId, replacement.runId],
         () => ({ value: undefined, postimages }),
-        { runs: new Map([[child.runId, child]]) },
       );
       release();
       expect(await pending).toBe(

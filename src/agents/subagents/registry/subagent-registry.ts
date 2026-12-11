@@ -374,6 +374,7 @@ const subagentRestorer = createSubagentRegistryRestorer({
 bindSubagentRegistryRestore({
   restore: () => subagentRestorer.loadOnce(),
   restored: subagentRestorer.isLoaded,
+  reset: subagentRestorer.reset,
 });
 
 function retireSupersededSubagentRun(
@@ -540,7 +541,8 @@ async function resetSubagentRegistryForTests(opts?: { persist?: boolean }) {
   pendingLifecycle.clearAll();
   clearSubagentRunsReadCacheForTest();
   const sweeperRetirement = subagentSweeper.reset();
-  subagentRestorer.reset();
+  // A memory-only reset keeps durable leftovers out of lazy reads; explicit restore still reloads.
+  subagentRestorer.reset(opts?.persist === false);
   activeGatewayContextResolver = undefined;
   bindGatewayContextResolver(subagentRuns, undefined);
   subagentListener.reset();

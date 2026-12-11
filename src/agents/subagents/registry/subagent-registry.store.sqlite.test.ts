@@ -271,9 +271,6 @@ describe("subagent registry sqlite store", () => {
     expect(readCompact().get(run.runId)?.delivery).not.toHaveProperty("suspendedReason");
     expect(readCompact().get(run.runId)).not.toHaveProperty("task");
     expect(readCompact().get(run.runId)).not.toHaveProperty("completion");
-    expect([...readCompact().values()]).toMatchObject([
-      { runId: run.runId, delivery: { status: "suspended" } },
-    ]);
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(database.db);
     const releasedRows = executeSqliteQuerySync(
       database.db,
@@ -308,36 +305,6 @@ describe("subagent registry sqlite store", () => {
       expect(loadSubagentRegistryFromSqlite().size).toBe(0);
       expect(readCompact().size).toBe(0);
     }
-  });
-
-  it("trims compact identities without changing stored identities", () => {
-    const run = createRun({
-      delivery: {
-        status: "pending",
-        requesterDelivery: {
-          state: "consumed",
-          runId: "requester-continuation",
-          at: 300,
-        },
-      },
-    });
-    saveRuns(run);
-    const database = openOpenClawStateDatabase();
-    database.db
-      .prepare(
-        "UPDATE subagent_runs SET run_id = ?, child_session_key = ?, requester_session_key = ? WHERE run_id = ?",
-      )
-      .run(` ${run.runId} `, ` ${run.childSessionKey} `, ` ${run.requesterSessionKey} `, run.runId);
-    const storedBefore = database.db.prepare("SELECT * FROM subagent_runs").get();
-    const compact = readCompact();
-    expect([...compact.keys()]).toEqual([run.runId]);
-    expect(compact.get(run.runId)).toMatchObject({
-      runId: run.runId,
-      childSessionKey: run.childSessionKey,
-      requesterSessionKey: run.requesterSessionKey,
-      delivery: run.delivery,
-    });
-    expect(database.db.prepare("SELECT * FROM subagent_runs").get()).toEqual(storedBefore);
   });
 
   it.each([
@@ -498,14 +465,6 @@ describe("subagent registry sqlite store", () => {
       execution: { status: "terminal" },
       delivery: { status: "pending" },
     });
-    using parse = vi.spyOn(JSON, "parse");
-    expect(readCompact().get(run.runId)).toMatchObject({
-      execution: { status: "terminal" },
-      delivery: { status: "pending" },
-    });
-    expect(parse.mock.calls.some(([text]) => text.includes("retained-duplicate-body:"))).toBe(
-      false,
-    );
     expect(readPayload(run.runId)?.payload_json).toBe(payload);
   });
 

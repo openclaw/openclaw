@@ -24,11 +24,12 @@ import {
 import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { readFullSubagentRuns } from "./subagent-registry.store.read.js";
+import { assertSubagentReadContext, readFullSubagentRuns } from "./subagent-registry.store.read.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
 import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
+import { collectSubagentSessionReadKeys } from "./subagent-session-read-scope.js";
 
 // Notification facts advance only with acknowledged row publications.
 const committedSwarmNotifications = new Map<
@@ -126,11 +127,14 @@ export function rememberRestoredSubagentRunNotification(entry: SubagentRunRecord
   }
 }
 
+let registry:
+  | { restore: () => Promise<void>; restored: () => boolean; reset: () => void }
+  | undefined;
+
 export function clearSubagentRunsReadCacheForTest(): void {
   committedSwarmNotifications.clear();
+  registry?.reset();
 }
-
-let registry: { restore: () => Promise<void>; restored: () => boolean } | undefined;
 
 /** The registry owner installs its restore; readers outside the Gateway restore on demand. */
 export function bindSubagentRegistryRestore(owner: NonNullable<typeof registry>): void {
@@ -198,19 +202,16 @@ export async function prepareSubagentMaintenanceRunsSnapshotForRead(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   options?: { live?: true },
 ) {
-  let persisted = new Map<string, SubagentRunMaintenanceRecord>();
-  if (!registry?.restored()) {
-    const context = captureOpenClawStateWorkerContext();
-    const reply = await executeExistingOpenClawStateRead(
-      { path: context.admission.databasePath, env: context.environment },
-      { type: "subagents.runs", scope: { kind: "maintenance" } },
-      { context, current: true, live: options?.live },
-    );
-    if (reply && reply.projection !== "maintenance") {
-      throw new Error("Unexpected subagent maintenance read result");
-    }
-    persisted = reply?.runs ?? persisted;
+  const context = captureOpenClawStateWorkerContext();
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "subagents.runs", scope: { kind: "maintenance" } },
+    { context, current: true, live: options?.live },
+  );
+  if (reply && reply.projection !== "maintenance") {
+    throw new Error("Unexpected subagent maintenance read result");
   }
+  const persisted = reply?.runs ?? new Map<string, SubagentRunMaintenanceRecord>();
   return {
     *capture(): Iterable<SubagentRunMaintenanceRecord> {
       getAsyncWorkSignal()?.throwIfAborted();
@@ -291,7 +292,11 @@ async function withPayloads(
     { kind: "ids", runIds: evicted.map((entry) => entry.runId) },
     { current: true },
   );
-  getAsyncWorkSignal()?.throwIfAborted();
+  if (context) {
+    assertSubagentReadContext(context);
+  } else {
+    getAsyncWorkSignal()?.throwIfAborted();
+  }
   for (const resident of evicted) {
     const current = subagentRuns.get(resident.runId);
     const payload = payloads.get(resident.runId);
@@ -401,12 +406,72 @@ function selectionRows(
   const runIds = new Set(selection.runIds);
   const sessionKeys = new Set(selection.sessionKeys);
   return selectRows(
-    subagentRuns.size ? subagentRuns : rows,
+    rows,
     (entry) =>
       runIds.has(entry.runId) ||
       sessionKeys.has(entry.requesterSessionKey.trim()) ||
       Boolean(entry.controllerSessionKey && sessionKeys.has(entry.controllerSessionKey.trim())),
   );
+}
+
+/** Restored history yields to durable rows another writer committed; live-owned rows stay resident. */
+async function withDurableSessionRows(
+  inMemoryRuns: Map<string, SubagentRunRecord>,
+  sessionKeys: readonly string[],
+  descendants: boolean,
+  context = captureOpenClawStateWorkerContext(),
+): Promise<Map<string, SubagentRunRecord>> {
+  const keys = [...new Set(sessionKeys.map((key) => key.trim()).filter(Boolean))];
+  if (!keys.length) {
+    return new Map(inMemoryRuns);
+  }
+  const before = new Map(inMemoryRuns);
+  const durable = new Map<string, SubagentRunRecord>();
+  const scopes = descendants
+    ? [
+        {
+          kind: "descendants" as const,
+          sessionKeys: keys,
+          liveTopology: Array.from(inMemoryRuns.values(), (entry) => ({
+            childSessionKey: entry.childSessionKey,
+            requesterSessionKey: entry.requesterSessionKey,
+          })),
+        },
+      ]
+    : keys.map((sessionKey) => ({ kind: "session" as const, sessionKey }));
+  for (const scope of scopes) {
+    for (const [runId, entry] of await readFullSubagentRuns(context, scope, { current: true })) {
+      durable.set(runId, entry);
+    }
+  }
+  assertSubagentReadContext(context);
+  const merged = new Map(inMemoryRuns);
+  const history = (entry: SubagentRunRecord) =>
+    inMemoryRuns !== subagentRuns || subagentRuns.isCompletionAuthorityRetired(entry);
+  const selected = descendants
+    ? collectSubagentSessionReadKeys(
+        keys,
+        durable.values(),
+        [...inMemoryRuns.values()].filter((entry) => !history(entry)),
+      )
+    : undefined;
+  for (const [runId, entry] of inMemoryRuns) {
+    const inScope = selected
+      ? selected.has(entry.childSessionKey.trim())
+      : keys.includes(entry.requesterSessionKey) ||
+        keys.includes(entry.controllerSessionKey?.trim() ?? "");
+    if (inScope && !durable.has(runId) && history(entry) && before.get(runId) === entry) {
+      merged.delete(runId);
+    }
+  }
+  for (const [runId, entry] of durable) {
+    const resident = inMemoryRuns.get(runId);
+    const changedDuringRead = resident !== before.get(runId);
+    if (!changedDuringRead && (!resident || history(resident))) {
+      merged.set(runId, entry);
+    }
+  }
+  return merged;
 }
 
 /** Select from resident rows, hydrate the selected payloads, then consume synchronously. */
@@ -416,9 +481,13 @@ export async function withSubagentRunReadSnapshot<S extends SubagentRunReadSelec
   consume: (selection: S, runs: ReadonlyMap<string, SubagentRunRecord>) => T,
   readScope: SubagentRunReadScope,
 ): Promise<T> {
-  const scoped = scopeRows(inMemoryRuns, readScope);
-  const selection = select(projectRuns(scoped.values()));
-  const rows = await withPayloads(selectionRows(inMemoryRuns, selection));
+  await prepareSubagentSessionListReadCache();
+  const source =
+    readScope !== "all" && "sessionKeys" in readScope
+      ? await withDurableSessionRows(inMemoryRuns, readScope.sessionKeys, readScope.descendants)
+      : inMemoryRuns;
+  const selection = select(projectRuns(scopeRows(source, readScope).values()));
+  const rows = await withPayloads(selectionRows(source, selection));
   return consume(selection, rows);
 }
 
@@ -443,9 +512,11 @@ export async function prepareSubagentRunsSnapshotForSessions(
   sessionKeys: readonly string[],
   context?: OpenClawStateWorkerContext,
 ): Promise<PreparedSubagentRunsRead> {
+  await prepareSubagentSessionListReadCache();
+  const source = await withDurableSessionRows(inMemoryRuns, sessionKeys, true, context);
   const owners = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
   for (const owner of owners) {
-    for (const entry of inMemoryRuns.values()) {
+    for (const entry of source.values()) {
       if (entry.requesterSessionKey === owner && entry.childSessionKey.trim()) {
         owners.add(entry.childSessionKey.trim());
       }
@@ -453,7 +524,7 @@ export async function prepareSubagentRunsSnapshotForSessions(
   }
   return preparedRead(
     await withPayloads(
-      selectRows(inMemoryRuns, (entry) => owners.has(entry.childSessionKey.trim())),
+      selectRows(source, (entry) => owners.has(entry.childSessionKey.trim())),
       context,
     ),
   );
@@ -535,15 +606,16 @@ export function countActiveSubagentRunsForSession(
   return count;
 }
 
-export function getSubagentRunsSnapshotForChildSession(
+export async function getSubagentRunsSnapshotForChildSession(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   childSessionKey: string,
   childAgentId?: string,
 ): Promise<Map<string, SubagentRunRecord>> {
   const key = childSessionKey.trim();
   if (!key) {
-    return Promise.resolve(new Map());
+    return new Map();
   }
+  await prepareSubagentSessionListReadCache();
   return withPayloads(
     selectRows(inMemoryRuns, (entry) =>
       matchesSubagentChildSessionOwner(entry, key, childAgentId),

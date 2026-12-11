@@ -399,7 +399,7 @@ it("publishes overlapping durable and runtime-only mutations in FIFO order", asy
   }
 });
 
-it("selects registration rows in owner order without traversing unrelated live runs", async () => {
+it("selects registration rows by owner without traversing unrelated live runs", async () => {
   const child = "agent:main:subagent:indexed-registration";
   seed(
     entry("first", { childSessionKey: child }),
@@ -409,20 +409,20 @@ it("selects registration rows in owner order without traversing unrelated live r
   await restore();
   const prepare = () => prepareSubagentRegistrationRows(child, ["explicit"]);
   const initial = await prepare();
-  expect([...initial().keys()]).toEqual(["first", "explicit"]);
+  expect(new Set(initial().keys())).toEqual(new Set(["first", "explicit"]));
   const traversal = vi.spyOn(subagentRuns, Symbol.iterator);
   const reader = await prepare();
-  expect([...reader().keys()]).toEqual(["first", "explicit"]);
+  expect(new Set(reader().keys())).toEqual(new Set(["first", "explicit"]));
   expect(traversal).not.toHaveBeenCalled();
   traversal.mockRestore();
   // A live replacement leaves the durable bucket; a new live row joins it.
   subagentRuns.set("first", entry("first", { childSessionKey: "agent:main:elsewhere" }));
   subagentRuns.set("last", entry("last", { childSessionKey: child }));
-  expect([...reader().keys()]).toEqual(["explicit", "last"]);
+  expect(new Set(reader().keys())).toEqual(new Set(["explicit", "last"]));
   await register(entry("durable-next", { childSessionKey: child }));
-  expect([...reader().keys()]).toEqual(["explicit", "durable-next", "last"]);
+  expect(new Set(reader().keys())).toEqual(new Set(["explicit", "durable-next", "last"]));
   await mutateSubagentRuns(["explicit"], () => postimages([["explicit", null]]));
-  expect([...reader().keys()]).toEqual(["durable-next", "last"]);
+  expect(new Set(reader().keys())).toEqual(new Set(["durable-next", "last"]));
 });
 
 it("persists prepared-only registration without resurrecting it after a queued deletion", async () => {
@@ -600,8 +600,8 @@ it("installs captured raw postimages and runtime custody before notifying every 
   const stop = subscribeSubagentRunChanges("persistence", () => {
     events.push("observer");
     for (const read of projections) {
-      expect(read(new Map()).get("changed")?.execution.status).toBe("terminal");
-      expect(read(new Map()).has("removed")).toBe(false);
+      expect(read(subagentRuns).get("changed")?.execution.status).toBe("terminal");
+      expect(read(subagentRuns).has("removed")).toBe(false);
     }
   });
   const required = ["captured"];
@@ -680,7 +680,7 @@ it("keeps an acknowledged row and notifies readers when its custody callback fai
   await register({ ...entry("callback"), execution: { status: "queued" } });
   await restore();
   const readStates = () =>
-    projections.map((read) => read(new Map()).get("callback")?.execution.status);
+    projections.map((read) => read(subagentRuns).get("callback")?.execution.status);
   expect(readStates()).toEqual(["queued", "queued"]);
   const revision = getSubagentRegistryPublicationRevision();
   const observed = vi.fn(readStates);

@@ -5,6 +5,7 @@ import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "../../../state/openclaw-state-db.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import { publishSubagentRunsAfterAtomicStore } from "./subagent-registry-state.js";
 import { bindSubagentRunRecord, rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { writeSubagentRunValuesInDatabase } from "./subagent-registry.store.kernel.js";
@@ -123,7 +124,7 @@ export function saveSubagentRegistryChangesToSqlite(
   writeFixture(runs, changedRunIds);
 }
 
-/** Seed committed projection facts; row-owner behavior is exercised by the real-worker tests. */
+/** Seed committed rows into SQLite and the resident registry, as a committed owner write does. */
 export function persistRegistryFixture(
   runs: Map<string, SubagentRunRecord>,
   runIds?: readonly string[],
@@ -141,10 +142,21 @@ function publishRegistryFixture(
   runIds?: readonly string[],
 ): void {
   const published = new Map(runs);
+  if (!runIds) {
+    for (const id of [...subagentRuns.keys()]) {
+      if (!runs.has(id)) {
+        subagentRuns.delete(id);
+      }
+    }
+  }
   for (const id of runIds ?? runs.keys()) {
     const entry = runs.get(id);
     if (entry) {
-      published.set(id, copySubagentRunRuntimeOwner(entry, structuredClone(entry)));
+      const committed = copySubagentRunRuntimeOwner(entry, structuredClone(entry));
+      published.set(id, committed);
+      subagentRuns.set(id, committed);
+    } else {
+      subagentRuns.delete(id);
     }
   }
   publishSubagentRunsAfterAtomicStore(published, runIds)();
