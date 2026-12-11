@@ -470,7 +470,12 @@ export function createPluginsPage(options: {
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
     if (surface === "discovery" && !catalogId) {
-      discovery.setSelection(pluginDiscoverySelectionFromSearch(data.location.search));
+      const current = pluginsRouteLocation(context.router.getState().location);
+      discovery.setSelection(
+        pluginDiscoverySelectionFromSearch(
+          current.pathname === data.location.pathname ? current.search : data.location.search,
+        ),
+      );
     }
     // Navigation stays usable before Gateway reads settle, including deep links.
     if (surface === "settings" && !detailPluginId) {
