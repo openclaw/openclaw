@@ -508,7 +508,9 @@ vi.mock("../replies.js", async (importOriginal) => ({
       mockedReplyThreadTsSequence ? mockedReplyThreadTsSequence[0] : mockedReplyThreadTs,
     nextThreadTs: () =>
       mockedReplyThreadTsSequence ? mockedReplyThreadTsSequence.shift() : mockedReplyThreadTs,
-    markSent: () => {},
+    markSent: () => {
+      mockedReplyThreadTsSequence?.shift();
+    },
   }),
   deliverReplies: (params: Parameters<typeof import("../replies.js").deliverReplies>[0]) =>
     deliverRepliesMock({ ...params, replies: params.replies.map((prepared) => prepared.payload) }),
@@ -2252,8 +2254,6 @@ it.each(["interrupted", "already-visible", "chart"] as const)(
       draftStream.flush.mockImplementation(async () => {
         messageId = undefined;
       });
-    } else {
-      mockedReplyThreadTsSequence = [undefined];
     }
     if (scenario === "chart") {
       mockedSlackReplyBlocks = [
@@ -2324,7 +2324,7 @@ it("defers hooks and suppresses duplicate TTS finals when flush creates the prev
   draftStream.messageId = () => (flushed ? "171234.567" : undefined);
   finalizeSlackPreviewEditMock.mockResolvedValueOnce(undefined);
   mockedSlackIsThreadReply = false;
-  mockedReplyThreadTsSequence = [undefined, undefined];
+  mockedReplyThreadTsSequence = [THREAD_TS, undefined];
   const payload = { ...ttsPayload(), text: "Spoken answer" };
   mockedDispatchSequence = [finalReply(payload), finalReply(payload)];
 
