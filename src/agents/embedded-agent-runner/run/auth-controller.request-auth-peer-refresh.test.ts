@@ -152,25 +152,18 @@ it.each(["pending", "settled"] as const)(
         );
         const rejected = rejectRequest();
         try {
-          expect
-            .soft(
-              await Promise.race([
-                observing.promise.then(() => "waiting"),
-                rejected.then(() => "recorded"),
-              ]),
-            )
-            .toBe("waiting");
-          expect
-            .soft(
-              loadPersistedAuthProfileStore(fixture.agentDir)?.usageStats?.[profileId]
-                ?.cooldownReason,
-            )
-            .toBeUndefined();
+          expect(
+            await Promise.race([
+              rejected,
+              observing.promise.then(() => "waiting for peer refresh"),
+            ]),
+            "cooldown bookkeeping must finish while the peer still holds the refresh",
+          ).toBeUndefined();
         } finally {
           release();
           await peer;
+          await rejected;
         }
-        expect(await rejected).toBeUndefined();
       } else {
         release();
         await peer;

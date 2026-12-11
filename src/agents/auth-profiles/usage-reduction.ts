@@ -5,6 +5,7 @@ import {
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { hasUsableOAuthCredential } from "./credential-state.js";
+import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type {
   AuthProfileCooldownClassification,
   AuthProfileCredential,
@@ -168,14 +169,19 @@ export function reduceAuthProfileFailure(
     return undefined;
   }
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
-  if (
-    reason === "auth" &&
-    input.rejectedOAuthAccessHash &&
-    expectedProfile.type === "oauth" &&
-    hasUsableOAuthCredential(expectedProfile, { now, refreshMarginMs: 0 }) &&
-    sha256Hex(expectedProfile.access) !== input.rejectedOAuthAccessHash
-  ) {
-    return undefined;
+  if (reason === "auth") {
+    if (profile.type === "oauth" && isPendingOAuthRefreshFence(profile)) {
+      return undefined;
+    }
+    if (
+      input.rejectedOAuthAccessHash &&
+      expectedProfile.type === "oauth" &&
+      (isPendingOAuthRefreshFence(expectedProfile) ||
+        (hasUsableOAuthCredential(expectedProfile, { now, refreshMarginMs: 0 }) &&
+          sha256Hex(expectedProfile.access) !== input.rejectedOAuthAccessHash))
+    ) {
+      return undefined;
+    }
   }
   const currentWhamResult =
     whamResult &&

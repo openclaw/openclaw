@@ -18,11 +18,7 @@ import {
 } from "../../state/openclaw-state-worker-error.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { resolveProviderAuthAliasMap } from "../provider-auth-aliases.js";
-import {
-  AUTH_STORE_VERSION,
-  OAUTH_REFRESH_CALL_TIMEOUT_MS,
-  reportCommittedInlineAuthFailure,
-} from "./constants.js";
+import { AUTH_STORE_VERSION, reportCommittedInlineAuthFailure } from "./constants.js";
 import type { InlineAuthFailureOperations } from "./inline-usage-kernel.js";
 import { publishInlineAuthFailure } from "./inline-usage-publication.js";
 import {
@@ -30,8 +26,6 @@ import {
   assertAuthProfileMigrationStateAtDatabasePath,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
-import { observeOAuthRefreshFenceSettlement } from "./oauth-refresh-fence.js";
-import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { selectNewerMainOAuthCredential } from "./oauth-shared.js";
 import { withAuthProfileCleanup } from "./operation-cleanup.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "./ownership.js";
@@ -73,7 +67,6 @@ export async function withAuthProfileUsage<T>(
       providerKey?: string,
     ) => Promise<AuthProfileUsageReceipt | null>;
   }) => Promise<T>,
-  rejectedOAuthAccessHash?: string,
 ): Promise<T> {
   const mode = authProfileRuntimeMode.getStore();
   if (mode?.kind === "env-only") {
@@ -142,73 +135,34 @@ export async function withAuthProfileUsage<T>(
       databasePath === context.admission.databasePath
         ? readSharedAuthProfileRows(context)
         : readers.get(databasePath)!.read();
-    const readUsageScope = async () => {
-      const localRows = localPath ? await read(localPath) : undefined;
-      const sharedRows = mode
-        ? undefined
-        : localPath === sharedPath
-          ? localRows!
-          : await read(sharedPath);
-      const local = localRows ? loadPersistedAuthProfileStoreFromRows(localRows, localPath!) : null;
-      const shared = sharedRows
-        ? loadPersistedAuthProfileStoreFromRows(sharedRows, sharedPath)
-        : null;
-      const localProfile = local?.profiles[profileId];
-      const sharedProfile = shared?.profiles[profileId];
-      const useShared =
-        !mode &&
-        (main ||
-          !selectedDir ||
-          (localProfile
-            ? shouldUseMainOwnerForLocalOAuthCredential({
-                profileId,
-                local: localProfile,
-                main: sharedProfile,
-              })
-            : Boolean(sharedProfile)));
-      const selected = (useShared ? shared : local) ?? {
-        version: AUTH_STORE_VERSION,
-        profiles: {},
-      };
-      const observed = scopedSharedStore
-        ? mergeAuthProfileStores(scopedSharedStore, selected)
-        : selected;
-      const requested =
-        rejectedOAuthAccessHash && !main && local && shared
-          ? mergeAuthProfileStores(shared, local).profiles[profileId]
-          : observed.profiles[profileId];
-      const requestCredential =
-        rejectedOAuthAccessHash &&
-        requested?.type === "oauth" &&
-        sharedProfile?.type === "oauth" &&
-        requested !== sharedProfile
-          ? (selectNewerMainOAuthCredential(requested, sharedProfile) ?? requested)
-          : requested;
-      return { useShared, selected, observed, requestCredential };
-    };
-    let usageScope = await readUsageScope();
-    const isPending = ({ selected, requestCredential }: typeof usageScope) => {
-      const owner = selected.profiles[profileId];
-      return (
-        (requestCredential?.type === "oauth" && isPendingOAuthRefreshFence(requestCredential)) ||
-        (owner?.type === "oauth" && isPendingOAuthRefreshFence(owner))
-      );
-    };
-    if (rejectedOAuthAccessHash && isPending(usageScope)) {
-      preparation.release();
-      await observeOAuthRefreshFenceSettlement({
-        label: "auth profile usage",
-        timeoutMs: OAUTH_REFRESH_CALL_TIMEOUT_MS,
-        read: readUsageScope,
-        isPending,
-        resolve: async (settled) => {
-          usageScope = settled;
-          return null;
-        },
-      });
-    }
-    const { useShared, selected, observed, requestCredential } = usageScope;
+    const localRows = localPath ? await read(localPath) : undefined;
+    const sharedRows = mode
+      ? undefined
+      : localPath === sharedPath
+        ? localRows!
+        : await read(sharedPath);
+    const local = localRows ? loadPersistedAuthProfileStoreFromRows(localRows, localPath!) : null;
+    const shared = sharedRows
+      ? loadPersistedAuthProfileStoreFromRows(sharedRows, sharedPath)
+      : null;
+    const localProfile = local?.profiles[profileId];
+    const sharedProfile = shared?.profiles[profileId];
+    const useShared =
+      !mode &&
+      (main ||
+        !selectedDir ||
+        (localProfile
+          ? shouldUseMainOwnerForLocalOAuthCredential({
+              profileId,
+              local: localProfile,
+              main: sharedProfile,
+            })
+          : Boolean(sharedProfile)));
     const databasePath = useShared ? sharedPath : localPath!;
+    const selected = (useShared ? shared : local) ?? { version: AUTH_STORE_VERSION, profiles: {} };
+    const observed = scopedSharedStore
+      ? mergeAuthProfileStores(scopedSharedStore, selected)
+      : selected;
     const inherited = useShared && !main;
     const owner = {
       get databaseIdentity() {
@@ -265,14 +219,21 @@ export async function withAuthProfileUsage<T>(
           scopedSharedStore,
           expectedCredential: selected.profiles[profileId],
         };
-        if (reduction.kind === "failure" && rejectedOAuthAccessHash) {
-          if (!requestCredential) {
+        if (reduction.kind === "failure" && reduction.rejectedOAuthAccessHash) {
+          const requested = (
+            !main && local && shared ? mergeAuthProfileStores(shared, local) : observed
+          ).profiles[profileId];
+          if (!requested) {
             return createAuthProfileUsageReceipt(observed);
           }
           input.reduction = {
             ...reduction,
-            rejectedOAuthAccessHash,
-            expectedProfile: requestCredential,
+            expectedProfile:
+              requested.type === "oauth" &&
+              sharedProfile?.type === "oauth" &&
+              requested !== sharedProfile
+                ? (selectNewerMainOAuthCredential(requested, sharedProfile) ?? requested)
+                : requested,
           };
         }
         let receipt: AuthProfileUsageReceipt | undefined;
