@@ -8,7 +8,12 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
+import {
+  attachToolAllowlistIntersection,
+  expandToolGroups,
+  normalizeToolPolicyName,
+  readToolAllowlistIntersection,
+} from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -45,10 +50,20 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (params.cliToolAvailability !== undefined) {
       throw new Error(`CLI backend ${input.backendId} received conflicting runtime tool policies`);
     }
-    if (params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")) {
+    const restrictions = readToolAllowlistIntersection(params.toolsAllow);
+    if (
+      !restrictions &&
+      params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
+    ) {
       params = { ...params, toolsAllow: undefined };
     } else {
       runtimeToolsAllowPolicy = [...params.toolsAllow];
+      if (restrictions) {
+        attachToolAllowlistIntersection(
+          runtimeToolsAllowPolicy,
+          restrictions.map((list) => list.slice()),
+        );
+      }
       const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
       if (
         fallbackOpenClawTools.includes("write") &&
