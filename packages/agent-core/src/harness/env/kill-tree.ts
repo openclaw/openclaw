@@ -232,6 +232,10 @@ function isProcessAlive(pid: number): boolean {
     if (code !== "EPERM") {
       return false;
     }
+    if (pid < 0 && process.platform === "linux") {
+      const { members, complete } = readLinuxProcessGroupMembers(-pid);
+      return members.length > 0 || !complete;
+    }
   }
   // Negative targets represent process groups, not procfs process entries.
   if (pid < 0 || process.platform !== "linux") {
@@ -268,11 +272,12 @@ function readPsOutput(args: string[]): string | undefined {
   }
 }
 
-function readProcStatFields(pid: number): string[] | undefined {
+function readProcStatFields(pid: number, onUnreadable?: () => void): string[] | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const commEnd = stat.lastIndexOf(")");
     if (commEnd < 0) {
+      onUnreadable?.();
       return undefined;
     }
     // After comm: state, ppid, pgrp. The command name may contain spaces or ')'.
@@ -280,7 +285,12 @@ function readProcStatFields(pid: number): string[] | undefined {
       .slice(commEnd + 1)
       .trim()
       .split(/\s+/);
-  } catch {
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code !== "ENOENT" && code !== "ESRCH") {
+      onUnreadable?.();
+    }
     return undefined;
   }
 }
@@ -487,8 +497,10 @@ function signalProcessTreeUnix(
     if (!signalUnixGroup(pid, signal)) {
       // Some sandboxes refuse group and broadcast signals (EPERM) but deliver
       // signals to single pids. Signal the group's members one by one instead.
-      for (const member of readLinuxProcessGroupMembers(pid)) {
-        signalUnixTarget(member, signal);
+      for (const member of readLinuxProcessGroupMembers(pid).members) {
+        if (member !== process.pid) {
+          signalUnixTarget(member, signal);
+        }
       }
     }
     return;
@@ -523,44 +535,42 @@ function signalUnixGroup(pgid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
   }
 }
 
-/**
- * The live members of one process group, for when the group signal itself is denied.
- * Linux only: scans /proc for every pid whose stat still names `pgid` as its group, so
- * this reaches exactly the processes kill(-pgid) would have, also after the leader has
- * exited, and never a reused pid outside the group. The leader, while it exists, comes last.
- */
-function readLinuxProcessGroupMembers(pgid: number): number[] {
-  if (process.platform !== "linux") {
-    return [];
-  }
+function readLinuxProcessGroupMembers(pgid: number): { members: number[]; complete: boolean } {
   const members: number[] = [];
+  let complete = process.platform === "linux";
+  if (!complete) {
+    return { members, complete };
+  }
+  const readGroup = (pid: number) => {
+    const fields = readProcStatFields(pid, () => {
+      complete = false;
+    });
+    const group = parseProcessGroupId(fields?.[2]);
+    if (fields && group === undefined) {
+      complete = false;
+    }
+    return group;
+  };
   let proc: ReturnType<typeof opendirSync> | undefined;
   try {
     proc = opendirSync("/proc");
     for (let entry = proc.readSync(); entry; entry = proc.readSync()) {
       const pid = parseProcessGroupId(entry.name);
-      if (
-        pid &&
-        pid !== pgid &&
-        pid !== process.pid &&
-        parseProcessGroupId(readProcStatFields(pid)?.[2]) === pgid
-      ) {
+      if (pid && pid !== pgid && readGroup(pid) === pgid) {
         members.push(pid);
       }
     }
   } catch {
-    // An unreadable /proc leaves only the members found so far.
+    complete = false;
   } finally {
     try {
       proc?.closeSync();
-    } catch {
-      // Directory cleanup must not prevent signaling the members found.
-    }
+    } catch {}
   }
-  if (parseProcessGroupId(readProcStatFields(pgid)?.[2]) === pgid) {
+  if (readGroup(pgid) === pgid) {
     members.push(pgid);
   }
-  return members;
+  return { members, complete };
 }
 
 function runTaskkill(args: string[], onExit?: (code: number | null) => void): Promise<void> {

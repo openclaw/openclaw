@@ -99,8 +99,11 @@ function mockProcTree(nodes: Record<number, ProcFixture>) {
     const match = filePath.match(/^\/proc\/(\d+)\/(stat|status|task\/\d+\/children)$/);
     const pid = Number(match?.[1]);
     const node = nodes[pid];
-    if (!match || !node) {
+    if (!match) {
       throw new Error("unexpected proc path");
+    }
+    if (!node) {
+      throw Object.assign(new Error("process exited"), { code: "ENOENT" });
     }
     if (match[2] === "status") {
       if (!node.status) {
@@ -337,7 +340,7 @@ describe("killProcessTree", () => {
     ]);
   });
 
-  it("on Linux kills a SIGTERM-resistant group member after its leader exits", async () => {
+  it("on Linux settles a denied group after its SIGTERM-resistant member exits", async () => {
     denyGroupSignals();
     const nodes: Record<number, ProcFixture> = {
       [rootPid]: { starttime: "100", children: [childPid, foreignPid] },
@@ -345,10 +348,11 @@ describe("killProcessTree", () => {
       [foreignPid]: { starttime: "103", ppid: rootPid, pgid: foreignPid },
     };
     mockProcTree(nodes);
-    killProcessTree(rootPid, { graceMs: 10, detached: true });
+    const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
     // The leader exits on SIGTERM; its child ignores it, is reparented, and keeps the group.
     delete nodes[rootPid];
     nodes[childPid] = { ...nodes[childPid], ppid: 1 };
+    expect(termination?.exited()).toBe(false);
     await vi.advanceTimersByTimeAsync(10);
     expect(signalCalls(killSpy)).toEqual([
       [-rootPid, "SIGTERM"],
@@ -358,6 +362,21 @@ describe("killProcessTree", () => {
       [childPid, "SIGKILL"],
     ]);
     expect(killSpy).not.toHaveBeenCalledWith(foreignPid, expect.anything());
+    delete nodes[childPid];
+    expect(termination?.exited()).toBe(true);
+  });
+
+  it("does not confirm a denied group exited while procfs inspection is inconclusive", () => {
+    denyGroupSignals();
+    const nodes: Record<number, ProcFixture> = {
+      [foreignPid]: { pgid: foreignPid },
+    };
+    mockProcTree(nodes);
+    const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
+
+    expect(termination?.exited()).toBe(false);
+    nodes[foreignPid].starttime = "103";
+    expect(termination?.exited()).toBe(true);
   });
 
   it.each([
