@@ -199,18 +199,6 @@ export async function isRegisteredScheduledTask(env: GatewayServiceEnv): Promise
   }
 }
 
-/**
- * Read-only: a Startup-folder login item installed in place of the Scheduled Task.
- * Only confirmed task absence counts; an unknown probe keeps inspection failures visible.
- */
-export async function isConfirmedStartupEntryOnly(
-  env: GatewayServiceEnv,
-  timeoutMs?: number,
-): Promise<boolean> {
-  const probe = probeScheduledTaskState(resolveTaskName(env), timeoutMs);
-  return probe.status === "missing" && (await isStartupEntryInstalled(env));
-}
-
 export async function launchFallbackTaskScript(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
@@ -696,16 +684,19 @@ export async function readScheduledTaskRuntime(
   const deadlineMs = opts?.timeoutMs === undefined ? undefined : performance.now() + opts.timeoutMs;
   const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
   if (probe.status === "missing") {
-    if (!(await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))) {
-      return { status: "stopped", missingUnit: true };
-    }
-    const runtime = await resolveFallbackRuntime(
-      env,
-      opts?.commandInspection?.kind === "present" ? opts.commandInspection.command : undefined,
-      opts?.requireEffective ? "control" : "observe",
-      deadlineMs,
-    );
-    return { ...runtime, windowsStartupEntry: true };
+    return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
+      ? {
+          ...(await resolveFallbackRuntime(
+            env,
+            opts?.commandInspection?.kind === "present"
+              ? opts.commandInspection.command
+              : undefined,
+            opts?.requireEffective ? "control" : "observe",
+            deadlineMs,
+          )),
+          windowsStartupEntry: true,
+        }
+      : { status: "stopped", missingUnit: true };
   }
   if (probe.status === "unknown") {
     return {
