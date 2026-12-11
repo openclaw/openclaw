@@ -483,7 +483,7 @@ async function startPreparedPluginServices({
     const scheduling = runInServiceContext(() =>
       createPluginServiceScheduler(
         scheduler,
-        createPluginServiceSchedulerRunner({ registry, record, instance, lease }),
+        createPluginServiceSchedulerRunner({ registry, record, instance, lease, serviceId: id }),
       ),
     );
     const resolveGatewayContext = runtime ? getGatewayContextResolver(runtime) : undefined;

@@ -288,22 +288,27 @@ export class PluginInstance {
   /** Observe admitted work without closing callbacks or idle publication custody. */
   waitForRetainedWork(
     signal: AbortSignal,
-    { includeConsumers = true, includeCalls = false } = {},
+    { includeConsumers = true, includeCalls = false, includeOwnerJoined = true } = {},
   ): Promise<void> {
     return waitForPluginInstanceSettlement(
       this.pluginId,
       this.waiters,
       () =>
-        (!includeCalls || this.ordinaryCallCount === 0) &&
+        (!includeCalls ||
+          (includeOwnerJoined
+            ? this.ordinaryCallCount === 0
+            : this.admittedWorkCount === this.retainedWorkCount)) &&
         (includeConsumers ? this.retainedWorkCount : this.retainedWork.size) === 0,
       signal,
     );
   }
 
   /** Observe when a pre-stop replacement drain would pass: no retained work or calls, cleanup included. */
-  waitForIdle(signal: AbortSignal): Promise<void> {
+  waitForIdle(signal: AbortSignal, { includeOwnerJoined = true } = {}): Promise<void> {
     const settled = () =>
-      [...this.calls.values()].every((call) => call.ownerLifetime) && this.retainedWorkCount === 0;
+      [...this.calls.values()].every((call) =>
+        includeOwnerJoined ? call.ownerLifetime : call.ownerJoined,
+      ) && this.retainedWorkCount === 0;
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
