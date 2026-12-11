@@ -548,11 +548,14 @@ export async function resolveDreamingConfigPathSupport(
   }
   try {
     const lookup = asRecord(await config.lookupSchemaPath(`plugins.entries.${pluginId}.config`));
-    const children = Array.isArray(lookup?.children) ? lookup.children : [];
+    if (!lookup) {
+      return "unknown";
+    }
+    const children = Array.isArray(lookup.children) ? lookup.children : [];
     if (children.some((child) => normalizeTrimmedString(asRecord(child)?.key) === "dreaming")) {
       return "supported";
     }
-    return asRecord(lookup?.schema)?.additionalProperties === false ? "unsupported" : "supported";
+    return asRecord(lookup.schema)?.additionalProperties === false ? "unsupported" : "supported";
   } catch {
     return "unknown";
   }

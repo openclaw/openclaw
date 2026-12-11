@@ -92,9 +92,13 @@ export function createAgentMemory(
       { loadingValue: "pending" },
     );
   });
-  const showSwitch = createMemo(() => {
-    const support = schema()();
-    return support === "supported" || support === "unknown";
+  const showSwitch = () => schema()() === "supported";
+  const knowledgeConfirmation = createMemo(
+    () => schemaOwner() === "knowledge" && schema()() !== "unsupported",
+  );
+  const pendingToggle = createMemo<{ enabled: boolean | null }>(() => {
+    knowledgeConfirmation();
+    return { enabled: null };
   });
 
   let active = false;
@@ -103,11 +107,6 @@ export function createAgentMemory(
   let toggleRequest:
     | (ReturnType<typeof Promise.withResolvers<void>> & { pending: boolean })
     | undefined;
-  const confirmationScope = () => (schemaOwner() === "knowledge" ? schema() : null);
-  let pendingToggle: { enabled: boolean; scope: ReturnType<typeof confirmationScope> } | null =
-    null;
-  const pendingValue = () =>
-    pendingToggle && pendingToggle.scope === confirmationScope() ? pendingToggle.enabled : null;
   let wikiPreview: WikiPreviewRequest | null = null;
   let pendingWikiRead: { request: WikiPreviewRequest } | null = null;
   const [configOpenScope, setConfigOpenScope] = createOptimistic<DreamingState>();
@@ -193,7 +192,7 @@ export function createAgentMemory(
     wikiPreview = null;
     pendingWikiRead = null;
     retireToggle();
-    pendingToggle = null;
+    pendingToggle().enabled = null;
   }
 
   function retireDiaryPresentation() {
@@ -242,9 +241,21 @@ export function createAgentMemory(
     };
   }
 
-  function applyGatewaySnapshot({ snapshot, initial, identityChanged }: GatewayPageChange) {
+  function applyGatewaySnapshot({
+    snapshot,
+    initial,
+    identityChanged,
+    connectionChanged,
+  }: GatewayPageChange) {
     const nextGeneration = snapshot.pluginCapabilities?.generation;
-    if (initial || identityChanged || nextGeneration !== schemaGeneration) {
+    if (
+      initial ||
+      identityChanged ||
+      connectionChanged ||
+      hasOperatorReadAccess(snapshot.hello?.auth ?? null) !==
+        hasOperatorReadAccess(dreaming.hello?.auth ?? null) ||
+      nextGeneration !== schemaGeneration
+    ) {
       schemaGeneration = nextGeneration;
       setRetry((value) => value + 1);
     }
@@ -374,11 +385,11 @@ export function createAgentMemory(
       !canCallDreamingMethod(dreaming, "config.patch", "operator.admin") ||
       dreaming.dreamingModeSaving ||
       toggleRequest?.pending ||
-      pendingValue() !== null
+      pendingToggle().enabled !== null
     ) {
       return;
     }
-    pendingToggle = { enabled, scope: confirmationScope() };
+    pendingToggle().enabled = enabled;
     dreaming.dreamingStatusError = null;
     clearSettledDreamingRead(dreaming, "dreamingStatus");
     notify();
@@ -388,7 +399,7 @@ export function createAgentMemory(
     if (toggleRequest?.pending) {
       return;
     }
-    pendingToggle = null;
+    pendingToggle().enabled = null;
     retireToggle();
     dreaming.dreamingStatusError = null;
     clearSettledDreamingRead(dreaming, "dreamingStatus");
@@ -402,7 +413,7 @@ export function createAgentMemory(
   }
 
   function confirmToggle(): Promise<void> | undefined {
-    const enabled = showSwitch() ? pendingValue() : null;
+    const enabled = showSwitch() ? pendingToggle().enabled : null;
     if (
       enabled == null ||
       toggleRequest?.pending ||
@@ -462,7 +473,7 @@ export function createAgentMemory(
     if (!isTaskScopeCurrent(scope)) {
       return;
     }
-    pendingToggle = null;
+    pendingToggle().enabled = null;
   }
 
   async function openWikiPage(lookup: string): Promise<WikiPagePreview | null> {
@@ -801,8 +812,9 @@ export function createAgentMemory(
         ...model,
         toggle: {
           ...model.toggle,
-          open: showSwitch() && pendingValue() !== null,
-          enabling: pendingValue() === true,
+          open: pendingToggle().enabled !== null,
+          disabled: model.toggle.disabled || !showSwitch(),
+          enabling: pendingToggle().enabled === true,
         },
         dreaming: {
           ...model.dreaming,

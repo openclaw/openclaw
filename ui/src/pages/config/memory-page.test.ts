@@ -358,11 +358,11 @@ it("keeps Dreams empty when no configured agent is available", async () => {
 
 it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
   const saved = { plugins: { slots: { memory: "knowledge" } } };
-  const { element, context, publishPluginGeneration } = createPage(
+  const { element, context, publishPluginGeneration, setPhase } = createPage(
     {
       configObject: {},
       routeData: memoryTabRoute("dreams"),
-      methods: ["doctor.memory.status", "doctor.memory.dreamDiary"],
+      methods: ["doctor.memory.status", "doctor.memory.dreamDiary", "config.patch"],
       settingsRequest: async (method) =>
         method === "doctor.memory.status"
           ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
@@ -371,18 +371,38 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
     false,
   );
   let supported = false;
-  vi.spyOn(context.runtimeConfig, "lookupSchemaPath").mockImplementation(async (path) => ({
-    schema: { additionalProperties: false },
-    children: supported || path !== "plugins.entries.knowledge.config" ? [{ key: "dreaming" }] : [],
-  }));
+  const firstRead = deferred<null>();
+  vi.spyOn(context.runtimeConfig, "lookupSchemaPath")
+    .mockImplementationOnce(() => firstRead.promise)
+    .mockImplementation(async (path) => ({
+      schema: { additionalProperties: false },
+      children:
+        supported || path !== "plugins.entries.knowledge.config" ? [{ key: "dreaming" }] : [],
+    }));
   context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
   mountMemoryPage(element);
   await waitText(element, "Europe/Vienna");
   expect(element.querySelector("[role='switch']")).toBeNull();
   expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
+  firstRead.resolve(null);
+  await firstRead.promise;
+  flush();
+  expect(element.querySelector("[role='switch']")).toBeNull();
   supported = true;
+  setPhase("disconnected");
+  setPhase("connected");
+  const toggle = await waitForSolid(() => {
+    const control = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(control?.disabled).toBe(false);
+    return control!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
   publishPluginGeneration(2);
-  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  await waitForSolid(() => {
+    expect(element.querySelector("[role='switch']")).not.toBeNull();
+    expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
+  });
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {
