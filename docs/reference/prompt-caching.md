@@ -101,8 +101,8 @@ that tool. Tool search and `tool_describe` show the session's whole catalog, and
 calling a catalog tool outside the limit is refused the same way. The
 participant's turn message says which tools they can call. Under the QuickJS
 Code Mode executor, a participant turn reuses the owner's Code Mode list once an
-owner turn has started it, and calls a participant's cell makes are refused the
-same way. Under the default
+owner turn has started it and that list covers every tool the participant's turn
+built, and calls a participant's cell makes are refused the same way. Under the default
 `node` executor, or when QuickJS is unavailable, participant turns run without
 Code Mode, so a session that uses Code Mode lists different tools for the owner
 and a participant.
