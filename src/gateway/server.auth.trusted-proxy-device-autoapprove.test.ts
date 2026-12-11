@@ -507,7 +507,7 @@ describe("trusted-proxy operator device auto-approval", () => {
     const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
     const connected = await connectSharedUi(identityPath, { client, scopes: READ });
     const token = asOptionalRecord(connected.payload?.auth)?.deviceToken;
-    assert.isString(token);
+    assert(typeof token === "string", "Expected a device token from native sign-in");
     expect(
       await verifyHttpOperatorDeviceToken(token, undefined, READ, "operator@example.com"),
     ).toMatchObject({ scopes: READ });
