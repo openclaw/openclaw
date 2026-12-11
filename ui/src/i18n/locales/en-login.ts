@@ -84,9 +84,10 @@ const enLogin = {
       },
       profileUnavailable: {
         title: "Couldn’t verify your account",
-        summary: "Couldn’t verify your account. Try again shortly.",
-        stepRetry: "Retry shortly.",
-        stepAdmin: "If this continues, ask an admin to check your account access.",
+        summary: "OpenClaw can’t connect this browser until it verifies your account.",
+        stepRetry: "Wait a moment, then choose Connect.",
+        stepAdmin:
+          "If you still can’t connect, ask a Gateway admin to check what’s blocking account verification.",
       },
       verifiedUserRequired: {
         title: "Verified identity required",
@@ -212,16 +213,16 @@ const enLogin = {
         stepRestart: "Once the allowed origins change takes effect, choose Connect.",
       },
       protocol: {
-        title: "Protocol mismatch",
+        title: "Incompatible versions",
         summary:
-          "Couldn’t connect because this page and the Gateway use different versions. Reopen OpenClaw.",
+          "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
         refresh: "Refresh page",
         stepDashboard:
-          "Reopen OpenClaw with openclaw dashboard so the web app and Gateway come from the same install.",
+          "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
         stepDevUi:
-          "If using pnpm ui:dev, rebuild or restart the dev UI against the current checkout.",
+          "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
         stepRestart:
-          "Restart the Gateway after updating OpenClaw so it serves the current protocol.",
+          "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
       },
       network: {
         title: "Gateway connection failed",
