@@ -22,6 +22,7 @@ import { isNativeSessionEntryRead } from "../config/sessions/session-entry-read-
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -205,13 +206,14 @@ function buildSqliteTrajectoryRuntimeSink(
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
+  const postgres = getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres";
   const sharedStore = resolveUnsuffixedSqliteTargetFromSessionStorePath(marker.storePath).shared;
   const readRetentionPolicy = (): TrajectoryRuntimeRetentionPolicy => {
     const policy = params.readRetentionPolicy?.() ?? {};
-    if (!sharedStore || !policy.trajectoryArchiveGuard) {
+    if ((!sharedStore && !postgres) || !policy.trajectoryArchiveGuard) {
       return policy;
     }
-    if (!warnedSharedArchiveStore) {
+    if (sharedStore && !postgres && !warnedSharedArchiveStore) {
       warnedSharedArchiveStore = true;
       createSubsystemLogger("trajectory").warn(
         "Trajectory archive guard requires per-agent SQLite stores. The shared store keeps ordinary trajectory retention.",

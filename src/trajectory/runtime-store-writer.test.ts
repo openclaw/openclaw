@@ -11,6 +11,8 @@ import {
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import * as databaseEngineContext from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import type { SqliteWorkerOperationSettlement } from "../infra/sqlite-worker-operation-settlement.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -468,31 +470,45 @@ it("rolls back the successful attempt's diagnostic prefix with its terminal even
   );
 });
 
-it("uses a reloaded trajectory byte budget for an existing recorder’s durable sweep", async () => {
-  await withTrajectoryState("trajectory-budget", async ({ target }) => {
-    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
-    await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
-    appendSqliteTrajectoryRuntimeEvents(history, [
-      createTrajectoryEvent({
-        type: "historical",
-        sessionId: history.sessionId,
-        ts: new Date().toISOString(),
-        payloadSize: 2048,
-      }),
-    ]);
-    expect(await eventTypes(history)).toEqual(["historical"]);
+it.each(["sqlite", "postgres"] as const)(
+  "uses a reloaded trajectory byte budget for an existing recorder’s durable sweep (%s policy)",
+  async (engine) => {
+    await withTrajectoryState("trajectory-budget", async ({ target }) => {
+      const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+      await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+      appendSqliteTrajectoryRuntimeEvents(history, [
+        createTrajectoryEvent({
+          type: "historical",
+          sessionId: history.sessionId,
+          ts: new Date().toISOString(),
+          payloadSize: 2048,
+        }),
+      ]);
+      expect(await eventTypes(history)).toEqual(["historical"]);
 
-    const cfg = { session: { maintenance: { trajectoryMaxBytes: "1kb" } } };
-    const recorder = await createRecorder(target);
-    setRuntimeConfigSnapshot(cfg);
-    recorder.recordEvent("current");
-    await recorder.flush();
-    assert(retention.accepted);
-    await retention.accepted;
-    expect(await eventTypes(history)).toEqual([]);
-    expect(await eventTypes(target)).toEqual(["current"]);
-  });
-});
+      const selection = vi
+        .spyOn(databaseEngineContext, "getDatabaseEngineSelection")
+        .mockReturnValue({
+          effectiveEngines: resolveDatabaseFamilyEngines({
+            database: { families: { agent: { engine } } },
+          }),
+        });
+      const recorder = await createRecorder(target).finally(() => selection.mockRestore());
+      const cfg = {
+        session: {
+          maintenance: { trajectoryMaxBytes: "1kb", trajectoryArchiveGuard: engine === "postgres" },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      recorder.recordEvent("current");
+      await recorder.flush();
+      assert(retention.accepted);
+      await retention.accepted;
+      expect(await eventTypes(history)).toEqual([]);
+      expect(await eventTypes(target)).toEqual(["current"]);
+    });
+  },
+);
 
 it("protects old runs from rolling and global trim after enabling the guard on an existing recorder", async () => {
   await withTrajectoryState("trajectory-reload-guard", async ({ target }) => {
