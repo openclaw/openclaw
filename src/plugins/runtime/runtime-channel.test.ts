@@ -246,9 +246,9 @@ describe("inbound dispatch", () => {
         ? () => queued.replyOptions?.onModelSelected?.(model)
         : () => queued.replyOptions?.onQueuedFollowupReplyBatch?.(batch);
       if (!observerOnly) {
-        const source = queued.replyOptions?.onQueuedFollowupReplyBatch;
-        expect(source?.ownsCompletion?.("owned-channel")).toBe(true);
-        source?.onYielded?.(batch.runId);
+        const boundCallback = queued.replyOptions?.onQueuedFollowupReplyBatch;
+        expect(boundCallback?.ownsCompletion?.("owned-channel")).toBe(true);
+        boundCallback?.onYielded?.(batch.runId);
         expect(onYielded).toHaveBeenCalledExactlyOnceWith(batch.runId);
       }
       await callback();
