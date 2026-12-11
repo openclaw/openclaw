@@ -27,12 +27,18 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
     : undefined;
   const fastAllowed = tierPolicy?.tiers.includes("priority") ?? true;
   if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
+    const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     streamContext = {
       ...ctx,
       extraParams: {
         ...ctx.extraParams,
+        ...(tierPolicy.enforceDeclaredTiers && raw !== undefined
+          ? {
+              serviceTier:
+                ctx.extraParams?.serviceTier ?? ctx.extraParams?.service_tier ?? "default",
+            }
+          : {}),
         fastMode: () => {
-          const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
           if (tierPolicy.enforceDeclaredTiers) {
             return requested === true ? false : requested;

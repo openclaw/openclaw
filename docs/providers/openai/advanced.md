@@ -183,7 +183,7 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     for the direct Responses route without updating OpenClaw. If both the model
     and the selected API account declare tiers, only tiers in both lists are
     available. Standard remains available. If Fast is unavailable, a saved Fast
-    preference uses Standard without changing the saved choice. An unsupported
+    preference requests Standard (`service_tier: "default"`) without changing the saved choice. An unsupported
     explicit `service_tier` stops locally. If
     your saved Ultrafast speed is unavailable, the picker leaves the choices
     unselected. Choose Standard or an available Fast speed to update the chat,

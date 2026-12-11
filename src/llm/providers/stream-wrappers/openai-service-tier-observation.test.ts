@@ -206,8 +206,9 @@ it("does not hide a withdrawn tier from the provider guard during an active cool
 });
 
 it.each([
-  { tiers: ["default"], fastMode: true, expected: [undefined] },
-  { tiers: [], fastMode: true, expected: [undefined] },
+  { tiers: ["default"], fastMode: true, expected: ["default"] },
+  { tiers: [], fastMode: true, expected: ["default"] },
+  { tiers: ["default"], fastMode: () => true, expected: ["default"] },
   { tiers: ["default", "ultrafast"], fastMode: "ultrafast", expected: ["ultrafast", "default"] },
   { tiers: ["default", "priority", "ultrafast"], fastMode: "ultrafast", expected: retry },
 ])(
