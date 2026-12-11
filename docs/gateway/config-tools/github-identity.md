@@ -298,9 +298,18 @@ an explicit refresh with `prepare_pr` integrates that head and preserves subsequ
 guest work. Resolve returned `conflictPaths`, then repeat with
 `conflictsResolved: true` and `expectedHeadCommit` set to the returned `headCommit`.
 If a file has both staged and unstaged changes, commit its staged changes first;
-refresh refuses that case so its index-only version is not lost. The returned review base is the common ancestor of the accepted PR
+refresh refuses that case so its index-only version is not lost. Completing a
+conflicted integration restages the workspace, so a version staged only while
+resolving conflicts is replaced by its working file. The returned review base is the common ancestor of the accepted PR
 head and its base, so an older PR head does not make newer base work appear to be
 deleted.
+
+The Gateway fetches PR and base commits with the publisher's credentials and
+merges them in the host repository with object-level Git. It does not run
+repository hooks, fsmonitor, or the workspace's Git configuration, and it reads
+the sandbox's Git only to refuse unsafe work. The merged files are then applied to
+the host workspace and the sandbox; credentials never enter the sandbox.
+Empty directories are not tracked by Git and do not count as unpublished work.
 
 Content acquisition errors identify the failed Git stage and retain a bounded,
 redacted native reason. A fetch timeout, failed object inventory, and objects
