@@ -647,8 +647,10 @@ it.for([
               expect(routePreparedReply).not.toHaveBeenCalled();
             }
             if (overflow) {
-              expect(completedOutcome.error).toContain("use /compact");
-              expect(completedOutcome.error).toContain("use /new");
+              expect(completedOutcome.error).toContain(
+                "Switch to a model with a larger context window",
+              );
+              expect(completedOutcome.error).not.toMatch(/\/(?:compact|new)/);
             } else {
               expect(completedOutcome.automationResult).toMatchObject({
                 provider: "openai",
