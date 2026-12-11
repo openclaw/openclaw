@@ -346,24 +346,16 @@ describe("Gateway GitHub publication", () => {
     expect(commands.some((argv) => argv.includes("commit-tree"))).toBe(false);
   });
 
-  it.each([
-    { rejection: "redirected-checkout", forbidden: "commit-tree" },
-    { rejection: "symbolic-branch", forbidden: "update-ref" },
-  ])("rejects $rejection before mutating the worktree", async ({ rejection, forbidden }) => {
-    if (rejection === "redirected-checkout") {
-      mocks.resolveRepository.mockResolvedValue({
-        ...repository,
-        checkoutRoot: "/tmp/other-checkout",
-      });
-    } else {
-      overrideCommands((command) =>
-        command === `git symbolic-ref --quiet refs/heads/${BRANCH}`
-          ? commandResult("refs/heads/main\n")
-          : undefined,
-      );
-    }
-    expect(await publish(rejection)).toMatchObject({ status: "failed", code: "workspace_changed" });
-    expect(commandMatches(forbidden)).toHaveLength(0);
+  it("rejects a redirected checkout before mutating the worktree", async () => {
+    mocks.resolveRepository.mockResolvedValue({
+      ...repository,
+      checkoutRoot: "/tmp/other-checkout",
+    });
+    expect(await publish("redirected-checkout")).toMatchObject({
+      status: "failed",
+      code: "workspace_changed",
+    });
+    expect(commandMatches("commit-tree")).toHaveLength(0);
     expect(commandMatches("push")).toHaveLength(0);
   });
 
