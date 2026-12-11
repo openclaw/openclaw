@@ -568,3 +568,138 @@ it("preflights incognito compaction through the explicit memory adapter without 
     memory!.assertActive();
   });
 });
+
+it("preserves budgeted split-turn eligibility for large single-turn sessions in memory preflight", async () => {
+  const largeSingleTurn = await fixture("compaction-large-single", "main", [
+    message("u1", null, "user", "Analyze this huge output"),
+    {
+      type: "message" as const,
+      id: "a-call",
+      parentId: "u1",
+      timestamp: "2026-10-11T00:00:01.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "fixture",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "toolUse",
+        timestamp: 1_000,
+      },
+    },
+    {
+      type: "message" as const,
+      id: "t-res",
+      parentId: "a-call",
+      timestamp: "2026-10-11T00:00:02.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "call_1",
+        toolName: "read",
+        content: [{ type: "text", text: "x".repeat(120_000) }],
+        isError: false,
+        timestamp: 2_000,
+      },
+    },
+    {
+      type: "message" as const,
+      id: "a-final",
+      parentId: "t-res",
+      timestamp: "2026-10-11T00:00:03.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Done." }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "fixture",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 3_000,
+      },
+    },
+  ]);
+  const { prepareGatewaySessionCompaction } =
+    await import("../../gateway/server-methods/sessions-compaction-runner.js");
+  await runWithSessionActorStorage(largeSingleTurn.binding, async () => {
+    const entry = largeSingleTurn.actor.storage!.readCurrent(
+      { type: "session.entry.read", input: {} },
+      authority,
+    )!;
+    const prepared = await prepareGatewaySessionCompaction({
+      ...largeSingleTurn.scope,
+      cfg: {
+        agents: {
+          defaults: {
+            model: { primary: "fixture/model" },
+            compaction: { keepRecentTokens: 24_000 },
+          },
+        },
+      },
+      sessionStoreKey: largeSingleTurn.scope.sessionKey,
+      entry,
+    });
+    expect(prepared.reason).toBeUndefined();
+  });
+
+  const smallSingleTurn = await fixture("compaction-small-single", "main", [
+    message("u1", null, "user", "Short question"),
+    {
+      type: "message" as const,
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-10-11T00:00:01.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Short answer." }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "fixture",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 1_000,
+      },
+    },
+  ]);
+  await runWithSessionActorStorage(smallSingleTurn.binding, async () => {
+    const entry = smallSingleTurn.actor.storage!.readCurrent(
+      { type: "session.entry.read", input: {} },
+      authority,
+    )!;
+    const prepared = await prepareGatewaySessionCompaction({
+      ...smallSingleTurn.scope,
+      cfg: {
+        agents: {
+          defaults: {
+            model: { primary: "fixture/model" },
+            compaction: { keepRecentTokens: 24_000 },
+          },
+        },
+      },
+      sessionStoreKey: smallSingleTurn.scope.sessionKey,
+      entry,
+    });
+    expect(prepared.reason).toBe("Nothing to compact (session too small)");
+  });
+});

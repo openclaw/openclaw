@@ -1,4 +1,5 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { DEFAULT_COMPACTION_SETTINGS } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
@@ -66,6 +67,9 @@ export async function prepareGatewaySessionCompaction(
     const stats = await readTranscriptStatsAsync(transcriptTarget);
     return { entry, reason: stats.eventCount === 0 ? "no transcript" : undefined };
   }
+  const keepRecentTokens =
+    params.cfg.agents?.defaults?.compaction?.keepRecentTokens ??
+    DEFAULT_COMPACTION_SETTINGS.keepRecentTokens;
   const memory = captureSessionActorTranscriptRead(transcriptTarget, params.abortSignal);
   if (memory) {
     const sessionManager = await SessionManager.openAsync(
@@ -104,7 +108,7 @@ export async function prepareGatewaySessionCompaction(
         const preflight = preflightManualSessionCompaction(sessionManager.getBranch(), {
           enabled: true,
           reserveTokens: 0,
-          keepRecentTokens: 0,
+          keepRecentTokens,
         });
         if (!preflight.compactable) {
           reason = preflight.reason;
@@ -117,7 +121,7 @@ export async function prepareGatewaySessionCompaction(
   }
   const prepared = await readPreparedSessionCompactionInWorker(
     transcriptTarget,
-    { kind: "preflight" },
+    { kind: "preflight", keepRecentTokens },
     params.abortSignal,
     resolveCompactionTimeoutMs(params.cfg),
   );
