@@ -1,3 +1,9 @@
+import {
+  type ToolGrant,
+  isExactToolGrant,
+  exactToolGrant,
+  toolGrantNames,
+} from "../../../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
 import {
@@ -47,7 +53,7 @@ function hasWildcardToolAllowlist(toolsAllow: readonly string[]): boolean {
  */
 export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
   tools: T[],
-  toolsAllow?: string[],
+  toolsAllow?: ToolGrant,
   options?: {
     toolMeta?: (tool: T) => { pluginId: string } | undefined;
     toolAliases?: (tool: T) => readonly string[];
@@ -80,7 +86,7 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
 /** Keep the narrowed executable paired with its catalog identity (names can collide). */
 export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
   entries: E[],
-  toolsAllow: string[] | undefined,
+  toolsAllow: ToolGrant | undefined,
   toolOf: (entry: E) => T,
   withTool: (entry: E, tool: T) => E,
   options?: {
@@ -90,6 +96,9 @@ export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
 ): E[] {
   if (!toolsAllow) {
     return entries;
+  }
+  if (isExactToolGrant(toolsAllow)) {
+    return filterToolEntries(entries, toolOf, withTool, createRuntimeToolMatcher(toolsAllow));
   }
   const restrictions = readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow];
   return restrictions.reduce<E[]>((current, restriction) => {
@@ -110,14 +119,24 @@ export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
   }, entries);
 }
 
+type ForcedToolOptions = { forceMessageTool?: boolean; forceToolNames?: readonly string[] };
+
 /**
  * Adds host-required tools to a narrowed runtime allowlist. Wildcard and
  * undefined allowlists already cover every required tool.
  */
 export function mergeForcedEmbeddedAttemptToolsAllow(
   toolsAllow: readonly string[] | undefined,
-  params: { forceMessageTool?: boolean; forceToolNames?: readonly string[] },
-): string[] | undefined {
+  params: ForcedToolOptions,
+): string[] | undefined;
+export function mergeForcedEmbeddedAttemptToolsAllow(
+  toolsAllow: ToolGrant<readonly string[]> | undefined,
+  params: ForcedToolOptions,
+): ToolGrant | undefined;
+export function mergeForcedEmbeddedAttemptToolsAllow(
+  toolsAllow: ToolGrant<readonly string[]> | undefined,
+  params: ForcedToolOptions,
+): ToolGrant | undefined {
   if (toolsAllow === undefined) {
     return undefined;
   }
@@ -125,6 +144,9 @@ export function mergeForcedEmbeddedAttemptToolsAllow(
     ...(params.forceMessageTool ? ["message"] : []),
     ...(params.forceToolNames ?? []),
   ];
+  if (isExactToolGrant(toolsAllow)) {
+    return exactToolGrant([...toolsAllow.allow]);
+  }
   const merge = (allow: readonly string[]) => {
     const normalized = new Set(allow.map(normalizeToolPolicyName));
     return [
@@ -145,24 +167,28 @@ export function mergeForcedEmbeddedAttemptToolsAllow(
 }
 
 function resolveCodingToolConstructionPlanForAllowlist(
-  toolsAllow?: string[],
+  toolsAllow?: ToolGrant,
 ): OpenClawCodingToolConstructionPlan {
   if (!toolsAllow) {
     return createUniformCodingToolConstructionPlan(true);
   }
   const restrictions = readToolAllowlistIntersection(toolsAllow);
-  if (!restrictions && toolsAllow.length === 0) {
+  if (!restrictions && toolGrantNames(toolsAllow).length === 0) {
     return createUniformCodingToolConstructionPlan(false);
   }
-  if (!restrictions && hasWildcardToolAllowlist(toolsAllow)) {
+  if (!restrictions && !isExactToolGrant(toolsAllow) && hasWildcardToolAllowlist(toolsAllow)) {
     return createUniformCodingToolConstructionPlan(true);
   }
-  const constructionEntries = restrictions?.flat() ?? toolsAllow;
-  const expanded = expandToolGroups(expandShippedCoreToolPolicyNames(constructionEntries));
-  const normalized = normalizeToolList(expanded);
+  const constructionEntries = restrictions?.flat() ?? toolGrantNames(toolsAllow);
+  const normalized = isExactToolGrant(toolsAllow)
+    ? toolsAllow.allow
+    : normalizeToolList(expandToolGroups(expandShippedCoreToolPolicyNames(constructionEntries)));
   // Construction must not select a shell factory only through write -> apply_patch.
   const constructionMatchers = (restrictions ?? [toolsAllow]).map((restriction) =>
-    createRuntimeToolMatcher(expandShippedCoreToolPolicyNames(restriction), false),
+    createRuntimeToolMatcher(
+      isExactToolGrant(restriction) ? restriction : expandShippedCoreToolPolicyNames(restriction),
+      false,
+    ),
   );
   // Construct every family containing a tool that the final runtime policy can retain.
   // Otherwise a valid glob can survive filtering after its factory was never run.
@@ -191,18 +217,30 @@ function resolveCodingToolConstructionPlanForAllowlist(
  * This keeps allowlisted plugin/channel tools available without forcing every
  * local core tool factory to run for narrow plugin-only configurations.
  */
-export function resolveEmbeddedAttemptToolConstructionPlan(params: {
+type ConstructionOptions = {
   disableTools?: boolean;
   isRawModelRun?: boolean;
   toolsEnabled?: boolean;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   forceMessageTool?: boolean;
-}): {
+};
+
+type ConstructionPlan<Grant extends ToolGrant> = {
   constructTools: boolean;
   includeCoreTools: boolean;
-  runtimeToolAllowlist?: string[];
+  runtimeToolAllowlist?: Grant;
   codingToolConstructionPlan: OpenClawCodingToolConstructionPlan;
-} {
+};
+
+export function resolveEmbeddedAttemptToolConstructionPlan(
+  params: ConstructionOptions & { toolsAllow?: string[] },
+): ConstructionPlan<string[]>;
+export function resolveEmbeddedAttemptToolConstructionPlan(
+  params: ConstructionOptions,
+): ConstructionPlan<ToolGrant>;
+export function resolveEmbeddedAttemptToolConstructionPlan(
+  params: ConstructionOptions,
+): ConstructionPlan<ToolGrant> {
   // Model capability is authoritative: forced delivery cannot materialize a
   // tool the selected model cannot call.
   if (
@@ -240,7 +278,7 @@ export function resolveEmbeddedAttemptToolConstructionPlan(params: {
 type BundleRuntimeParams = {
   toolsEnabled: boolean;
   disableTools?: boolean;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
 };
 
 function shouldCreateBundleRuntimeForAttempt(
@@ -252,6 +290,9 @@ function shouldCreateBundleRuntimeForAttempt(
   }
   if (!params.toolsAllow) {
     return true;
+  }
+  if (isExactToolGrant(params.toolsAllow)) {
+    return matchesAllowlist(params.toolsAllow.allow);
   }
   const restrictions = readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow];
   return restrictions.every(
