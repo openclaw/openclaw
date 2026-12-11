@@ -427,6 +427,7 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
+        logger: params.api.logger,
       });
     },
     async compact(input: AgentHarnessCompactParams<2>) {
