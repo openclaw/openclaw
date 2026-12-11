@@ -21,6 +21,7 @@ import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { getToolParamsRecord } from "../../agent-tools.params.js";
+import { MEMORY_READ_RECEIPT_BYTES } from "../../knowledge-memory-scribe.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -824,6 +825,18 @@ const readSourceCapture = new AsyncContext<
   (readPath: string, version: string, sha256?: string) => void
 >(Symbol.for("openclaw.readSourceCapture"));
 
+function formatMemoryReadReceipt(receipt: string): string {
+  return `\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`;
+}
+
+const receiptFooterForBudget = formatMemoryReadReceipt(
+  Buffer.alloc(MEMORY_READ_RECEIPT_BYTES).toString("base64url"),
+);
+
+export function getMemoryReadFooterForBudget(): string {
+  return readSourceCapture.getStore() ? receiptFooterForBudget : "";
+}
+
 export function wrapReadSourceCapture(
   tool: AnyAgentTool<ReadToolDetails>,
   cwd: string,
@@ -861,7 +874,7 @@ export function wrapReadSourceCapture(
       if (typeof receipt !== "string" || last?.type !== "text") {
         return result;
       }
-      const footer = `\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`;
+      const footer = formatMemoryReadReceipt(receipt);
       return {
         ...result,
         content: result.content.with(lastIndex, { ...last, text: last.text + footer }),

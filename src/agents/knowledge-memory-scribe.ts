@@ -3,6 +3,8 @@ import { posix, resolve } from "node:path";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 import type { SourceReadPage } from "./sessions/tools/read.js";
 
+export const MEMORY_READ_RECEIPT_BYTES = 12;
+
 type ImportFile = { path: string; sha256?: string };
 type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
@@ -80,7 +82,7 @@ export class MemoryScribeWork {
       if (contiguous && advances) {
         const readReceipt = page.next
           ? undefined
-          : (previous?.readReceipt ?? randomBytes(12).toString("base64url"));
+          : (previous?.readReceipt ?? randomBytes(MEMORY_READ_RECEIPT_BYTES).toString("base64url"));
         this.reads.set(page.path, { ...page, readReceipt });
         return readReceipt;
       }

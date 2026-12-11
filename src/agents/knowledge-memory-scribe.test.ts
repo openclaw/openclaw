@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import { MemoryScribeWork } from "./knowledge-memory-scribe.js";
 import { createReadTool, wrapReadSourceCapture } from "./sessions/tools/read.js";
 import { createContainerWorkspaceSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -72,6 +73,36 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("delivers the complete source and its receipt across the model's result limit", async () => {
+  const root = tempDirs.make("memory-read-");
+  const source = "x".repeat(16_000);
+  const path = join(root, "MEMORY.md");
+  await writeFile(path, source);
+  const work = new MemoryScribeWork(["memory-md"]);
+  const contextWindow = 32_000;
+  const read = wrapReadSourceCapture(
+    createOpenClawReadTool(createReadTool(root), {
+      cwd: root,
+      modelContextWindowTokens: contextWindow,
+    }),
+    root,
+    (readPage) => work.observe({ completed: [], readPage }),
+  );
+  const first = await read.execute("start", { path });
+  expect(await boundToolResult(first, contextWindow, false)).toBe(first);
+  if (first.details.kind !== "truncated" || first.details.continuation.kind !== "cursor") {
+    throw new Error("Expected a continuation for the end of the note");
+  }
+  const { offset, cursor } = first.details.continuation;
+  const last = await read.execute("end", { path, offset, cursor });
+  expect(await boundToolResult(last, contextWindow, false)).toBe(last);
+  expect(last.content[0]).toMatchObject({ text: expect.stringContaining('"readReceipt":') });
+  expect(last.details).toMatchObject({
+    kind: "text",
+    content: source.slice(first.details.content.length),
+  });
+});
 
 it.each(["host", "sandbox"] as const)(
   "requires consecutive %s reads of the same source version through EOF",

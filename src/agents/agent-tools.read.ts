@@ -51,6 +51,7 @@ import {
   createBoundedReadTextPage,
   formatReadContinuationNotice,
 } from "./sessions/tools/read-page.js";
+import { getMemoryReadFooterForBudget } from "./sessions/tools/read.js";
 import type { ReadToolContinuation } from "./sessions/tools/tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./sessions/tools/truncate.js";
 import {
@@ -59,6 +60,7 @@ import {
 } from "./skill-instruction-result.js";
 import { sanitizeToolResultImages } from "./tool-images.js";
 import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
   toolResultFitsBudget,
   type ToolResultBudget,
@@ -223,6 +225,12 @@ async function executeReadWithAdaptivePaging(params: {
   maxBytes: number;
   modelBudget?: ToolResultBudget;
 }): Promise<AgentToolResult<ReadToolDetails>> {
+  const receiptFooter = getMemoryReadFooterForBudget();
+  const modelBudget =
+    params.modelBudget ??
+    (receiptFooter
+      ? { maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS, maxContextChars: Infinity }
+      : undefined);
   const userLimit = params.args.limit;
   // Presence owns the slice: the native reader clamps non-positive limits to
   // one line, which must not become permission to follow additional pages.
@@ -276,15 +284,15 @@ async function executeReadWithAdaptivePaging(params: {
     const candidateContent = `${aggregatedContent}${delimiter}${pageContent}`;
     const continuationNotice = pageContinuation
       ? formatReadContinuationNotice(pageContinuation, params.maxBytes)
-      : "";
+      : receiptFooter;
 
     if (
       candidateBytes + Buffer.byteLength(continuationNotice, "utf8") > params.maxBytes ||
       Buffer.byteLength(candidateContent, "utf8") > params.maxBytes ||
-      !toolResultFitsBudget(candidateContent, params.modelBudget) ||
+      !toolResultFitsBudget(candidateContent, modelBudget) ||
       !toolResultFitsBudget(
         `${aggregatedText}${delimiter}${pageText}${continuationNotice}`,
-        params.modelBudget,
+        modelBudget,
       )
     ) {
       if (page > 0) {
@@ -301,6 +309,7 @@ async function executeReadWithAdaptivePaging(params: {
         structuredContent === undefined || !pageText.endsWith(pageContent)
           ? ""
           : pageText.slice(0, pageText.length - pageContent.length);
+      const budgetPrefix = displayPrefix + (pageContinuation ? "" : receiptFooter);
       const bounded = createBoundedReadTextPage({
         content: pageContent,
         startLine: next.offset,
@@ -311,9 +320,9 @@ async function executeReadWithAdaptivePaging(params: {
         limit: next.limit,
         maxBytes: params.maxBytes,
         pageMaxBytes:
-          Math.min(DEFAULT_MAX_BYTES, params.maxBytes) - Buffer.byteLength(displayPrefix, "utf8"),
-        prefix: displayPrefix,
-        modelBudget: params.modelBudget,
+          Math.min(DEFAULT_MAX_BYTES, params.maxBytes) - Buffer.byteLength(budgetPrefix, "utf8"),
+        prefix: budgetPrefix,
+        modelBudget,
         adaptive: true,
       });
       if (bounded.details.kind === "text") {
