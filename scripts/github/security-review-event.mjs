@@ -3,6 +3,8 @@
 import { appendFile, readFile } from "node:fs/promises";
 import {
   createGitHubApi,
+  hasClawSweeperWordingHoldMarker,
+  isClawSweeperBotUser,
   parseApprovalCommands,
   publishGuardStatus,
   readSecurityReviewHistory,
@@ -265,13 +267,17 @@ async function resolvePullRequests(api, event, eventName, repository) {
       eventName === "issue_comment" && event.action === "created"
         ? /^\/refresh-security-review ([a-f0-9]{40})$/u.exec(event.comment?.body?.trim() ?? "")?.[1]
         : undefined;
+    const clawsweeperWordingEvent =
+      eventName === "issue_comment" &&
+      isClawSweeperBotUser(event.comment?.user) &&
+      (hasClawSweeperWordingHoldMarker(event.comment?.body) ||
+        (event.action === "edited" && hasClawSweeperWordingHoldMarker(event.changes?.body?.from)));
     if (
       eventName === "issue_comment" &&
       (!event.issue?.pull_request ||
         !["created", "edited", "deleted"].includes(event.action) ||
-        // An edit can remove the command entirely. Its previous body still
-        // identifies a revocation; authorization always uses live comments.
         (!refreshHead &&
+          !clawsweeperWordingEvent &&
           parseApprovalCommands(event.comment?.body).length === 0 &&
           (event.action !== "edited" ||
             parseApprovalCommands(event.changes?.body?.from).length === 0)))

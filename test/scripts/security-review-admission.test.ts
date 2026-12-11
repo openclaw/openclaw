@@ -42,15 +42,16 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
   });
   const approval = {
     user: { id: 2, login: "maintainer", type: "User" },
-    body: "/allow-dependencies-change\n/allow-security-sensitive-change",
+    body: "/allow-dependencies-change\n/allow-security-sensitive-change\n/approve-wording-change",
     created_at: "2026-09-27T11:30:00Z",
     updated_at: "2026-09-27T11:30:00Z",
     html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-11",
   };
-  const comments = needsApproval
+  const comments: Array<Record<string, unknown>> = needsApproval
     ? [
         notice("<!-- openclaw:dependency-graph-guard -->"),
         notice("<!-- openclaw:security-sensitive-guard -->"),
+        notice("<!-- openclaw:wording-change-guard -->"),
         approval,
       ]
     : [];
@@ -76,8 +77,15 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     "openclaw/security-sensitive-review",
     needsApproval ? "Sensitive changes have maintainer authority" : "No sensitive product changes",
   );
+  const wording = status(
+    4,
+    "openclaw/wording-change-review",
+    needsApproval
+      ? "Model-facing wording changes approved by a maintainer"
+      : "No model-facing wording changes require approval",
+  );
   const combined = status(3, "openclaw/ci-gate", projection, projectionState);
-  const statuses = [dependency, sensitive, combined];
+  const statuses = [dependency, sensitive, wording, combined];
   const prefix = "/repos/openclaw/openclaw";
   const pullPath = `${prefix}/pulls/7`;
   const issuePath = `${prefix}/issues/7`;
@@ -126,6 +134,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     routes,
     statuses,
     dependency,
+    wording,
     combined,
     comments,
     approval,
@@ -157,9 +166,13 @@ it.each<Projection>(
   const f = fixture(required, state, description);
   await expect(f.run()).resolves.toEqual({
     combinedStatusId: 3,
-    guardStatusIds: [1, 2],
+    guardStatusIds: [1, 2, 4],
     approvals: required
-      ? ["openclaw/dependency-review", "openclaw/security-sensitive-review"].map((context) => ({
+      ? [
+          "openclaw/dependency-review",
+          "openclaw/security-sensitive-review",
+          "openclaw/wording-change-review",
+        ].map((context) => ({
           context,
           kind: "comment",
           login: "maintainer",
@@ -261,3 +274,53 @@ it.each(["maintain", "write"])(
     }
   },
 );
+
+it("refuses published wording approval once its command is gone", async () => {
+  const f = fixture();
+  f.wording.description = "PR #7: Model-facing wording changes approved by a maintainer";
+  await expect(f.run()).rejects.toThrow(
+    "openclaw/wording-change-review approval is no longer current",
+  );
+});
+
+it("refuses a missing wording guard status after enforcement", async () => {
+  const f = fixture();
+  f.statuses.splice(f.statuses.indexOf(f.wording), 1);
+  await expect(f.run()).rejects.toThrow(
+    "untrusted, stale, or unsuccessful openclaw/wording-change-review status",
+  );
+});
+
+it("does not lend a maintain author's role to wording approval without an explicit command", async () => {
+  const f = fixture();
+  f.wording.description = "PR #7: Model-facing wording changes approved by a maintainer";
+  f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
+    role_name: "maintain",
+  });
+  await expect(f.run()).rejects.toThrow(
+    "openclaw/wording-change-review approval is no longer current",
+  );
+  f.comments.push(
+    {
+      user: { login: "github-actions[bot]", type: "Bot" },
+      body: `<!-- openclaw:wording-change-guard -->\n<!-- openclaw:approval-request ${JSON.stringify({ head, base: "main", requestedAt: "2026-09-27T11:00:00Z" })} -->`,
+      updated_at: "2026-09-27T11:00:00Z",
+    },
+    {
+      ...f.approval,
+      user: { id: 1, login: "contributor", type: "User" },
+      body: "/approve-wording-change",
+    },
+  );
+  await expect(f.run()).resolves.toMatchObject({
+    approvals: [
+      {
+        context: "openclaw/wording-change-review",
+        kind: "comment",
+        login: "contributor",
+        role: "maintain",
+        sha: head,
+      },
+    ],
+  });
+});

@@ -177,6 +177,27 @@ Normal project review and release-owner requirements still apply.
 The existing maintainer CI bypass can override a missing command approval, but
 does not bypass the separate code-owner review requirement.
 
+## Model-facing wording changes
+
+Model-facing wording (system, subagent, and runtime prompts, shared tool
+descriptions, model profile overlays, workspace templates, bundled `SKILL.md`
+files, rendered prompt snapshots, and any diff carrying an active ClawSweeper
+wording hold) changes agent behavior across models and channels. Prefer
+deterministic code over prose and avoid harsh, scary, or unnecessary wording.
+A PR that touches listed wording paths or receives a current-head ClawSweeper
+wording hold receives a wording-change notice and requires an explicit approval
+command on its current commit from a user with repository `maintain` or `admin`
+access, posted as its own line in a new PR comment:
+
+- `/approve-wording-change`
+
+This applies to maintainer-authored PRs too; a maintainer may approve their own
+PR. Wait for the notice to show the current commit, a later push needs a fresh
+comment, and editing an older comment does not grant approval. The `wording`
+section of the [security review policy](.github/security-review-policy.yml)
+lists the path-gated files; ClawSweeper reviews model-facing wording across all
+other files.
+
 See [security review checks](https://docs.openclaw.ai/ci/pipeline#security-review-checks)
 for check behavior and enforcement setup.
 

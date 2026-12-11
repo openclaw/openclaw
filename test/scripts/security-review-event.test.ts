@@ -824,4 +824,58 @@ describe("scheduled reconciliation", () => {
       selected.map((candidate) => get(statusesPath(candidate.head_sha))),
     );
   });
+
+  it("selects pull requests on /approve-wording-change and clawsweeper[bot] wording-hold comment events", () => {
+    const wordingMarkerBody = [
+      "Codex review: blocked before merge.",
+      `<!-- clawsweeper-wording:approval-required item=42 sha=${head} -->`,
+      "<!-- clawsweeper-review item=42 -->",
+    ].join("\n");
+    evaluate({
+      eventName: "issue_comment",
+      event: {
+        action: "created",
+        issue: { number: 42, pull_request: {} },
+        comment: {
+          body: "/approve-wording-change",
+          user: { id: 2, login: "maintainer", type: "User" },
+        },
+      },
+    });
+    evaluate({
+      eventName: "issue_comment",
+      event: {
+        action: "created",
+        issue: { number: 42, pull_request: {} },
+        comment: {
+          body: wordingMarkerBody,
+          user: { id: 274271284, login: "clawsweeper[bot]", type: "Bot" },
+        },
+      },
+    });
+    evaluate({
+      eventName: "issue_comment",
+      event: {
+        action: "edited",
+        issue: { number: 42, pull_request: {} },
+        comment: {
+          body: "Codex review: passed.\n<!-- clawsweeper-review item=42 -->",
+          user: { id: 274271284, login: "clawsweeper[bot]", type: "Bot" },
+        },
+        changes: { body: { from: wordingMarkerBody } },
+      },
+    });
+    evaluate({
+      eventName: "issue_comment",
+      event: {
+        action: "created",
+        issue: { number: 42, pull_request: {} },
+        comment: {
+          body: wordingMarkerBody,
+          user: { id: 99, login: "contributor", type: "User" },
+        },
+      },
+      expected: { include: [], posts: 0 },
+    });
+  });
 });

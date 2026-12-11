@@ -128,7 +128,98 @@ export async function withSecurityReviewRecovery(evaluate, { checkCurrent } = {}
 const approvalCommands = new Set([
   "/allow-security-sensitive-change",
   "/allow-dependencies-change",
+  "/approve-wording-change",
 ]);
+
+export const CLAWSWEEPER_BOT_ID = 274271284;
+export const CLAWSWEEPER_BOT_LOGIN = "clawsweeper[bot]";
+
+export function isClawSweeperBotUser(user) {
+  return (
+    user?.type === "Bot" &&
+    user.login === CLAWSWEEPER_BOT_LOGIN &&
+    (user.id === undefined || user.id === CLAWSWEEPER_BOT_ID)
+  );
+}
+
+function trailingHtmlComments(value) {
+  let end = value.length;
+  const trailing = [];
+  while (end > 0) {
+    while (end > 0 && /\s/u.test(value[end - 1] ?? "")) {
+      end -= 1;
+    }
+    if (end === 0 || !value.endsWith("-->", end)) {
+      break;
+    }
+    const commentStart = value.lastIndexOf("<!--", end - 3);
+    if (commentStart < 0 || value.indexOf("-->", commentStart + 4) !== end - 3) {
+      break;
+    }
+    trailing.push(value.slice(commentStart, end));
+    end = commentStart;
+  }
+  return trailing.toReversed();
+}
+
+export function hasClawSweeperWordingHoldMarker(body, { number, headSha } = {}) {
+  if (typeof body !== "string" || !body.includes("clawsweeper-wording:approval-required")) {
+    return false;
+  }
+  const trailing = trailingHtmlComments(body);
+  if (trailing.length === 0) {
+    return false;
+  }
+  const identityMatch = /^<!--\s*clawsweeper-review\s+item=([1-9]\d*)\s*-->$/u.exec(
+    trailing[trailing.length - 1],
+  );
+  if (!identityMatch) {
+    return false;
+  }
+  const identityItem = Number(identityMatch[1]);
+  if (number !== undefined && identityItem !== number) {
+    return false;
+  }
+  const expectedSha = typeof headSha === "string" ? headSha.toLowerCase() : null;
+  for (const marker of trailing.slice(0, -1)) {
+    const match = /^<!--\s*clawsweeper-wording:approval-required\b([^>]*)-->$/u.exec(marker);
+    if (!match) {
+      continue;
+    }
+    const attrs = match[1] ?? "";
+    const item = Number(/\bitem=([1-9]\d*)\b/u.exec(attrs)?.[1] ?? "");
+    const sha = /\bsha=([0-9a-f]{40})\b/iu.exec(attrs)?.[1]?.toLowerCase() ?? "";
+    if (item !== identityItem || !sha) {
+      continue;
+    }
+    if (expectedSha && sha !== expectedSha) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function findClawSweeperWordingHold(comments, pullRequest) {
+  const number = pullRequest?.number;
+  const headSha = pullRequest?.head?.sha;
+  if (!Number.isSafeInteger(number) || number <= 0 || typeof headSha !== "string") {
+    return null;
+  }
+  for (const comment of [...comments].toReversed()) {
+    if (
+      isClawSweeperBotUser(comment?.user) &&
+      hasClawSweeperWordingHoldMarker(comment.body, { number, headSha })
+    ) {
+      return {
+        id: comment.id,
+        url: comment.html_url ?? "",
+        updatedAt: comment.updated_at ?? comment.created_at ?? "",
+      };
+    }
+  }
+  return null;
+}
 
 export function parseApprovalCommands(body) {
   const lines = (body ?? "")
@@ -145,6 +236,7 @@ export async function readSecurityReviewHistory(api, owner, repo, head) {
     "openclaw/ci-gate",
     "openclaw/security-sensitive-review",
     "openclaw/dependency-review",
+    "openclaw/wording-change-review",
   ]);
   const statuses = await api.paginate(`/repos/${owner}/${repo}/commits/${head}/statuses`);
   const numbers = new Set();

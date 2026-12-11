@@ -147,7 +147,8 @@ const securityStatuses=()=>{
     created_at:"2026-09-20T00:00:30Z",updated_at:"2026-09-20T00:00:30Z"};
   const statuses=[combined,
     {...common,id:802,context:"openclaw/dependency-review",state:"success",description:"PR #123: "+(config.dependencyApproval?"Dependency review requirements satisfied.":"No dependency changes require review.")},
-    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")}];
+    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")},
+    {...common,id:804,context:"openclaw/wording-change-review",state:"success",description:"PR #123: No model-facing wording changes require approval"}];
   if(config.fault==="missing-guard") statuses.pop();
   if(config.fault==="missing-status") statuses.shift();
   if(config.fault==="foreign-publisher") combined.creator={id:999,login:"another-bot",type:"Bot"};

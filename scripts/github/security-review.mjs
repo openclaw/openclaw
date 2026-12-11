@@ -21,6 +21,7 @@ import {
   withSecurityReviewRecovery,
 } from "./guard-shared.mjs";
 import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
+import { reviewWordingChanges } from "./wording-change-guard.mjs";
 
 function ciRunState(run) {
   if (
@@ -220,7 +221,11 @@ async function main() {
     // Each guard must publish its own notice even when its sibling rejects a PR.
     const errors = [];
     let allowed = true;
-    for (const guard of [reviewDependencyChanges, reviewSecuritySensitiveChanges]) {
+    for (const guard of [
+      reviewDependencyChanges,
+      reviewSecuritySensitiveChanges,
+      reviewWordingChanges,
+    ]) {
       const guardIndex = review.guards.length;
       try {
         if (!(await guard(review, mode === "prepare" ? "prepare" : "enforce"))) {
