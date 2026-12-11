@@ -1095,7 +1095,7 @@ const startupEnglish = {
     title: "Assistant sidebar",
     home: "Home",
     toggle: "Talk to your Home agent",
-    openHome: "Open Home full page",
+    openSessionChat: "Open {title} chat",
     close: "Close assistant sidebar",
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",

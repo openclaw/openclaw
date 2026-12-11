@@ -56,14 +56,14 @@ const enLogin = {
         "Keep this page open while you approve the code. Browser codes don’t appear in the pending list in Devices.",
       failure: {
         identityRequired:
-          "This Gateway requires a verified identity. Use its normal identity-aware sign-in instead of browser code pairing.",
+          "This Gateway requires a sign-in that verifies who you are. Ask an admin how to sign in.",
         declined:
           "An OpenClaw administrator declined this pairing request. Check with them before choosing Retry.",
         expired: "This pairing code no longer works. Choose Retry to request another one.",
         busy: "Too many pairing requests right now. Wait before choosing Retry.",
-        unavailable: "This Gateway could not start pairing. Reload the page and try again.",
-        noIdentity:
-          "This browser could not create its device key. Open this Gateway over HTTPS or localhost.",
+        unavailable:
+          "Couldn’t get a pairing code. Choose Retry, or choose Back to sign-in to use a different method.",
+        noIdentity: "This browser couldn’t get ready for pairing. Choose Retry to try again.",
       },
     },
     connection: {
@@ -76,7 +76,7 @@ const enLogin = {
     failure: {
       rawError: "Show details",
       busy: {
-        title: "Gateway busy, retrying…",
+        title: "Gateway is busy",
         summary:
           "Couldn’t connect because the Gateway is busy. This page will retry automatically.",
         countdown: "Retrying in {seconds}s…",
@@ -84,9 +84,10 @@ const enLogin = {
       },
       profileUnavailable: {
         title: "Couldn’t verify your account",
-        summary: "Couldn’t verify your account. Try again shortly.",
-        stepRetry: "Retry shortly.",
-        stepAdmin: "If this continues, ask an admin to check your account access.",
+        summary: "OpenClaw can’t connect this browser until it verifies your account.",
+        stepRetry: "Wait a moment, then choose Connect.",
+        stepAdmin:
+          "If you still can’t connect, ask a Gateway admin to check what’s blocking account verification.",
       },
       verifiedUserRequired: {
         title: "Verified identity required",
