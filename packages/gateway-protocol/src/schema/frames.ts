@@ -97,6 +97,8 @@ export const ConnectParamsSchema = closedObject({
   userAgent: Type.Optional(Type.String()),
 });
 
+const HelloFeatureCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
+
 export const HelloOkSchema = closedObject({
   type: Type.Literal("hello-ok"),
   protocol: Type.Integer({ minimum: 1 }),
@@ -109,13 +111,22 @@ export const HelloOkSchema = closedObject({
     controlUiBuildSource: Type.Optional(stringLiteralUnion(["bundled", "configured"])),
     connId: NonEmptyString,
   }),
-  features: closedObject({
-    catalogRevision: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" })),
-    catalogUnchanged: Type.Optional(Type.Literal(true)),
-    methods: Type.Array(NonEmptyString),
-    events: Type.Array(NonEmptyString),
-    capabilities: Type.Optional(Type.Array(NonEmptyString)),
-  }),
+  features: Type.Union([
+    closedObject({
+      catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
+      catalogUnchanged: Type.Optional(Type.Never()),
+      methods: Type.Array(NonEmptyString),
+      events: Type.Array(NonEmptyString),
+      capabilities: Type.Optional(Type.Array(NonEmptyString)),
+    }),
+    closedObject({
+      catalogRevision: HelloFeatureCatalogRevisionSchema,
+      catalogUnchanged: Type.Literal(true),
+      methods: Type.Array(NonEmptyString, { maxItems: 0 }),
+      events: Type.Array(NonEmptyString, { maxItems: 0 }),
+      capabilities: Type.Optional(Type.Never()),
+    }),
+  ]),
   snapshot: SnapshotSchema,
   // Public Control UI origin and mount path, independent of local SSH tunnels.
   controlUiUrl: Type.Optional(NonEmptyString),
