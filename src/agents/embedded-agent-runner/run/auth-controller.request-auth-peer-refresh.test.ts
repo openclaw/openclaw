@@ -20,6 +20,17 @@ afterEach(() => {
 type Fixture = Parameters<Parameters<typeof withRequestFixture>[0]>[0];
 type Outcome = { auth: { apiKey: string; assertCurrent(): void } } | { error: unknown };
 
+function resolveCurrentProfile(fixture: Fixture) {
+  return modelAuth.getApiKeyForModelCore({
+    model: fixture.authState.models.effective,
+    cfg: { plugins: { enabled: false } },
+    profileId,
+    lockedProfile: true,
+    allowAuthProfileFallback: false,
+    agentDir: fixture.agentDir,
+  });
+}
+
 // A peer run sharing this account claims the refresh and holds its durable pending fence until
 // `release`; `settle` is the refresh result the peer then publishes.
 async function holdPeerRefresh(
@@ -36,16 +47,7 @@ async function holdPeerRefresh(
     return settle(credential);
   });
   vi.setSystemTime(fixture.credential.expires + 1);
-  const peer = modelAuth
-    .getApiKeyForModelCore({
-      model: fixture.authState.models.effective,
-      cfg: { plugins: { enabled: false } },
-      profileId,
-      lockedProfile: true,
-      allowAuthProfileFallback: false,
-      agentDir: fixture.agentDir,
-    })
-    .catch((error: unknown) => ({ error }));
+  const peer = resolveCurrentProfile(fixture).catch((error: unknown) => ({ error }));
   await entered.promise;
   return { peer, release: () => release.resolve() };
 }
@@ -75,16 +77,56 @@ it("waits for a peer run's in-flight OAuth refresh instead of failing the reques
   });
 });
 
+function createUsageRetry(fixture: Fixture) {
+  return createRetryController({
+    agentDir: fixture.agentDir,
+    runtime: {
+      provider,
+      profileFailureStore: fixture.authStore,
+      getApiKeyInfo: () => fixture.authState.apiKeyInfo,
+    },
+  });
+}
+
+it.each([false, true])(
+  "attributes a child OAuth rejection (newer shared credential: %s)",
+  async (newer) => {
+    await withRequestFixture(
+      async (fixture) => {
+        const writeShared = (expires: number) =>
+          fixture.state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              [profileId]: { ...fixture.credential, access: "synthetic-shared", expires },
+            },
+          });
+        await writeShared(fixture.credential.expires);
+        await fixture.controller.initializeAuthProfile();
+        await expect(requestAuth(fixture)).resolves.toMatchObject({
+          auth: { apiKey: fixture.credential.access },
+        });
+        const retry = createUsageRetry(fixture);
+        retry.observeAttempt({});
+        if (newer) {
+          await writeShared(fixture.credential.expires + 3_600_000);
+          await expect(resolveCurrentProfile(fixture)).resolves.toMatchObject({
+            apiKey: "synthetic-shared",
+          });
+        }
+        await retry.maybeMarkAuthProfileFailure({ profileId, reason: "auth" });
+        expect(
+          loadPersistedAuthProfileStore(fixture.state.agentDir())?.usageStats?.[profileId]
+            ?.cooldownReason,
+        ).toBe(newer ? undefined : "auth");
+      },
+      { agentId: "child" },
+    );
+  },
+);
+
 it("attributes a late OAuth rejection to the access token used by the request", async () => {
   await withRequestFixture(async (fixture) => {
-    const retry = createRetryController({
-      agentDir: fixture.agentDir,
-      runtime: {
-        provider,
-        profileFailureStore: fixture.authStore,
-        getApiKeyInfo: () => fixture.authState.apiKeyInfo,
-      },
-    });
+    const retry = createUsageRetry(fixture);
     const rejectRequest = async () => {
       retry.observeAttempt({});
       await retry.maybeMarkAuthProfileFailure({ profileId, reason: "auth" });

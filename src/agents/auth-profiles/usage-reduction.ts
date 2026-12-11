@@ -171,9 +171,9 @@ export function reduceAuthProfileFailure(
   if (
     reason === "auth" &&
     input.rejectedOAuthAccessHash &&
-    profile.type === "oauth" &&
-    hasUsableOAuthCredential(profile, { now, refreshMarginMs: 0 }) &&
-    sha256Hex(profile.access) !== input.rejectedOAuthAccessHash
+    expectedProfile.type === "oauth" &&
+    hasUsableOAuthCredential(expectedProfile, { now, refreshMarginMs: 0 }) &&
+    sha256Hex(expectedProfile.access) !== input.rejectedOAuthAccessHash
   ) {
     return undefined;
   }
