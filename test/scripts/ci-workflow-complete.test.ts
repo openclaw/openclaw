@@ -168,7 +168,7 @@ describe("complete CI failure reporting", () => {
         dist_build_cache: { outputs: {} },
       },
     };
-    const withInlineReadiness = (context: Parameters<typeof evaluateWorkflowExpression>[1]) => ({
+    const withInlineReadiness = (context: WorkflowContext) => ({
       ...context,
       steps: {
         ...context.steps,

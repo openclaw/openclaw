@@ -2068,7 +2068,7 @@ jobs:
       - name: Select in-job built artifact checks
         id: built_verification_ready
         if: ${{ !cancelled() && !(needs.preflight.outputs.split_built_verification == 'true') && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') }}
-        run: ':'
+        run: ":"
 
       - &verify_built_smoke_help
         name: Smoke test CLI launcher help
