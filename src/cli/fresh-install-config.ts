@@ -200,7 +200,7 @@ export function firstAgentMemoryPublication(
   return {
     commit: async () => {
       const { changeFirstAgentMemorySetup } = await import("../state/local-onboarding-state.js");
-      retired = Boolean(await changeFirstAgentMemorySetup(snapshot.path, null, id, env));
+      retired = await changeFirstAgentMemorySetup(snapshot.path, null, id, env);
     },
     restore: async () => {
       if (retired) {
