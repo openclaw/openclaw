@@ -12,6 +12,12 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  type ToolGrant,
+  readToolGrant,
+  toolGrantNames,
+  toolGrantPolicy,
+} from "../../shared/tool-grant.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -207,12 +213,12 @@ type ExecutionEnvironmentParams = Pick<
   | "permissionMode"
   | "requireWorkspaceOnly"
   | "execOverrides"
-  | "toolsAllow"
+  | "exactToolGrant"
   | "disableTools"
   | "swarmCollector"
   | "senderIsOwner"
   | "scheduledToolPolicy"
->;
+> & { toolsAllow?: ToolGrant };
 
 /** Revalidates execution policy and returns whether this run has native permission consent. */
 export async function assertAgentHarnessExecutionEnvironment(
@@ -305,6 +311,7 @@ function assertPreparedAgentHarnessExecutionEnvironment(
   nativeSource: boolean,
   runtime: ReturnType<typeof resolveSandboxRuntimeStatus>,
 ): boolean {
+  const grant = readToolGrant(params);
   const remembered = hasRememberedNativeRuntimeConsent(params.config, agentId, harness.id);
   // Per-chat consent belongs to this incarnation; agent consent authorizes the selected harness.
   // Only a live owner sender counts; a stored spawn receipt is not current authority.
@@ -318,8 +325,8 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     !params.sandbox?.enabled &&
     modes.sandboxMode === "off" &&
     !params.disableTools &&
-    (params.toolsAllow === undefined ||
-      (params.toolsAllow.length > 0 && !toolPolicyRestrictsTools({ allow: params.toolsAllow }))) &&
+    (grant === undefined ||
+      (toolGrantNames(grant).length > 0 && !toolPolicyRestrictsTools(toolGrantPolicy(grant)))) &&
     !params.scheduledToolPolicy?.execTarget?.ask &&
     !params.swarmCollector
       ? remembered
@@ -397,7 +404,7 @@ type PluginHarnessToolPolicyContext = Pick<
   | "trustedInternalHandoff"
   | "scheduledToolPolicy"
   | "runtimePluginToolGrant"
-  | "toolsAllow"
+  | "exactToolGrant"
   | "disableTools"
   | "swarmCollector"
 > &
@@ -405,6 +412,7 @@ type PluginHarnessToolPolicyContext = Pick<
     /** Absent before a session has a model; model-scoped policy then does not apply. */
     provider?: string;
     modelId?: string;
+    toolsAllow?: ToolGrant;
     sessionId?: string;
     preparedSessionEntry?: Pick<SessionEntry, "sandbox" | "sandboxMode" | "createdActor"> | null;
     preparedSessionCapabilityEntry?: PreparedSessionCapabilityEntry;
@@ -650,14 +658,12 @@ export function resolvePluginHarnessToolPolicies(
   };
   const { policy } = capabilityProfile;
   // Runtime allowlists treat [] as deny-all; config allow: [] means unrestricted.
-  const runtimeRestrictions =
-    params.toolsAllow && (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]);
+  const grant = readToolGrant(params);
+  const runtimeRestrictions = grant && (readToolAllowlistIntersection(grant) ?? [grant]);
   const requestedToolPolicy =
-    params.disableTools || runtimeRestrictions?.some((allow) => allow.length === 0)
+    params.disableTools || runtimeRestrictions?.some((allow) => toolGrantNames(allow).length === 0)
       ? { deny: ["*"] }
-      : params.toolsAllow
-        ? { allow: params.toolsAllow }
-        : undefined;
+      : toolGrantPolicy(grant);
   const explicitPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
@@ -734,7 +740,10 @@ export function resolvePluginHarnessToolPolicies(
   };
 }
 
-export function isSystemAgentOnlyAllowlist(toolsAllow: readonly string[] | undefined): boolean {
+export function isSystemAgentOnlyAllowlist(
+  grant: ToolGrant<readonly string[]> | undefined,
+): boolean {
+  const toolsAllow = toolGrantNames(grant);
   return toolsAllow?.length === 1 && normalizeToolPolicyName(toolsAllow[0] ?? "") === "openclaw";
 }
 

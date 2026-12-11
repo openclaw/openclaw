@@ -638,7 +638,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         if (
           sandbox?.enabled ||
           params.disableTools ||
-          params.toolsAllow?.length === 0 ||
+          (params.exactToolGrant?.allow ?? params.toolsAllow)?.length === 0 ||
           params.toolExecutionAllow?.length === 0 ||
           remoteExec ||
           appServer.start.transport !== "stdio" ||

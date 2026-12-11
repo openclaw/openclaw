@@ -10,6 +10,7 @@ import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-con
 import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
+import type { ToolGrantOptions } from "../../../shared/tool-grant.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { AgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -107,7 +108,9 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
   flush: () => Promise<void>;
 };
 
-export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
+type HarnessAttemptBase = Omit<EmbeddedRunAttemptBase, "toolsAllow"> & ToolGrantOptions;
+
+export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   /** The detached source prefix; unlike a side question this never replays a prepared transport. */
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
     dispatcher?: "tool-search" | "code-mode";

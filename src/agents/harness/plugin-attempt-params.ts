@@ -74,7 +74,7 @@ export async function preparePluginHarnessParams<
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
   setInputAttachmentReadAllowed(
-    isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
+    isRuntimeToolAllowed("read", effectiveParams.exactToolGrant ?? effectiveParams.toolsAllow) &&
       isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&
       isToolAllowedByPolicies("read", [
         policies.senderPolicy,
@@ -118,6 +118,7 @@ function applyPluginHarnessDenyAllToolPolicy<
   return {
     ...params,
     toolsAllow: [],
+    exactToolGrant: undefined,
     extraSystemPrompt: appendPluginHarnessToolPolicyPrompt(params.extraSystemPrompt, prompt),
   };
 }
