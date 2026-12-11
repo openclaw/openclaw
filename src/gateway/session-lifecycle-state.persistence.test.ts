@@ -14,6 +14,7 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   emitAgentEvent,
@@ -45,15 +46,19 @@ import { createAgentAdmissionController } from "./agent-turn/agent-admission-con
 import { createAgentDedupeLifecycle } from "./agent-turn/agent-dedupe-lifecycle.js";
 import { waitForChatAbortControllerRemoval } from "./chat-abort-lifecycle-internal.js";
 import { registerChatAbortController } from "./chat-abort.js";
+import { createGatewayBroadcaster } from "./server-broadcast.js";
+import { makeClient } from "./server-broadcast.test-helpers.js";
 import { createChatRunState, createSessionEventSubscriberRegistry } from "./server-chat-state.js";
 import { chatHistoryHandlers } from "./server-methods/chat-history-handler.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "./server-runtime-subscriptions.test-support.js";
+import { GatewayClientRegistry } from "./server/client-registry.js";
 import * as lifecycleState from "./session-lifecycle-state.js";
 import * as projection from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
+import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
 const tempDirs = useSessionStoreTempDirs(afterAll, "openclaw-restart-terminal-");
 
@@ -139,6 +144,75 @@ it("does not warn or broadcast an unowned terminal in a multi-agent gateway", as
   expect(fixture.warn).not.toHaveBeenCalled();
   expect(params.broadcast).not.toHaveBeenCalledWith("agent", expect.anything(), expect.anything());
 });
+
+it.each(["unowned", "scoped", "sole", "fixed"] as const)(
+  "routes run status with %s ownership",
+  async (owner) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: owner === "sole" ? { ops: {} } : { ops: {}, work: {} },
+        ...(owner === "fixed" ? { defaults: { sessionStore: { agentId: "ops" } } } : {}),
+      },
+      ...(owner === "fixed" ? { session: { store: "/synthetic/agent-events.sqlite" } } : {}),
+    };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    const runId = `status-${owner}`;
+    const key = "agent:ops:status";
+    const rows = createSessionRowProjectionFixture({
+      cfg,
+      modelCatalog: [],
+      store: { [key]: { sessionId: runId, updatedAt: 1 } },
+    });
+    const lookup = vi.spyOn(rows, "findBySessionId");
+    const fixture = createSubscriptionTestFixture();
+    const params = fixture.createParams();
+    const reader = makeClient("reader", "operator", ["operator.read"]);
+    const scoped = makeClient("scoped", "operator", ["operator.read"]);
+    scoped.client.connect.caps = ["session-scoped-events"];
+    params.sessionMessageSubscribers.subscribe(scoped.client.connId, key);
+    const { broadcast, broadcastToConnIds } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([reader.client, scoped.client]),
+      sessionMessageSubscribers: params.sessionMessageSubscribers,
+    });
+    const subscriptions = startGatewayEventSubscriptions({
+      ...params,
+      broadcast,
+      broadcastToConnIds,
+      getSessionRowProjection: () => rows,
+    });
+    const events = [1, 2];
+    try {
+      for (const seq of events) {
+        emitAgentEvent({
+          runId,
+          stream: "run_status",
+          data: { tick: seq },
+          ...(owner === "scoped" ? { agentId: "ops" } : {}),
+        });
+      }
+    } finally {
+      await stopSubscriptions(subscriptions);
+      rows.dispose();
+    }
+    const owned = owner !== "unowned";
+    expect.soft(fixture.warn).not.toHaveBeenCalled();
+    expect.soft(lookup).toHaveBeenCalledTimes(owned ? events.length : 0);
+    expect(reader.socket.send.mock.calls.map(([raw]) => JSON.parse(raw).payload)).toEqual(
+      events.map((seq) => ({
+        runId,
+        stream: "run_status",
+        seq,
+        ts: expect.any(Number),
+        data: { tick: seq },
+        ...(owned ? { sessionKey: key } : {}),
+        ...(owner === "scoped" ? { agentId: "ops" } : {}),
+      })),
+    );
+    expect(scoped.socket.events).toEqual(owned ? ["agent", "agent"] : []);
+    expect(params.nodeSendToSession).toHaveBeenCalledTimes(owned ? events.length : 0);
+  },
+);
 
 it("persists current-run timing after pre-start failure and clears it on the next run", async () => {
   const target = createTarget("agent:main:timing");
