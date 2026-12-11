@@ -331,7 +331,7 @@ test.each(["generator error", "delayed title"])(
       await waitForPreparation(dispatchStarted.promise);
       await waitForPreparation(titleStarted.promise);
       const branch = loadSessionEntry(target)?.worktree?.branch;
-      expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+-[0-9a-f]{6}$/);
+      expect(branch).toMatch(/^openclaw\/investigate-the-raw-fallback-title-[0-9a-f]{6}$/);
       expect(titleMocks.generate).toHaveBeenCalledOnce();
       dispatchFinished.resolve();
       await settleWorkspaceRuns(context, storePath, key);
@@ -390,6 +390,30 @@ test("creates a two-word worktree name before an initial turn can generate its t
     } finally {
       await cleanupWorktree(context, storePath, key);
     }
+  }
+});
+
+test("an incognito first message never names the worktree branch", async () => {
+  const { storePath } = await workspaceFixture("openclaw-session-worktree-incognito-");
+  const context = { dedupe: new Map() };
+  dispatchInboundMessageMock.mockResolvedValue({
+    queuedFinal: false,
+    counts: { block: 0, final: 0, tool: 0 },
+  });
+  let key: string | undefined;
+  try {
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      { agentId: "main", incognito: true, worktree: true, message: "Fix the private billing bug" },
+      { ...adminClient, context },
+    );
+    key = created.key;
+    await settleWorkspaceRuns(context, storePath, key);
+    const branch = (await managedWorktrees.findLiveByOwner("session", key))?.branch;
+    expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+-[0-9a-f]{6}$/);
+    expect(branch).not.toContain("billing");
+  } finally {
+    await cleanupWorktree(context, storePath, key);
   }
 });
 

@@ -50,6 +50,7 @@ import { listWorkspaceProjects } from "../projects/project-registry.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { generateWorktreeSessionTitle } from "./dashboard-session-title.js";
+import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   canRequesterUseRepositoryUrl,
@@ -77,6 +78,9 @@ import {
 } from "./session-worktree-binding.js";
 import type { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import { forkSessionRepositoryWorkspace } from "./worker-environments/session-repository-checkpoints.js";
+
+// Readable part of `openclaw/<slug>-<worktree id>`; the ID suffix keeps branches unique.
+const SESSION_BRANCH_SLUG_MAX_LENGTH = 40;
 
 /**
  * Resolve registered sources identically for dashboard and native child sessions.
@@ -138,6 +142,8 @@ export async function prepareSessionWorktree(params: {
   baseRef?: string;
   checkoutCommit?: string;
   label?: string;
+  /** First user message; names the branch only when no label is known yet. */
+  titleSource?: string;
   runSetupScript: boolean;
   signal?: AbortSignal;
   commitGuard?: () => void;
@@ -317,7 +323,14 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      suggestedName: slugifyWorktreeTitle(params.label ?? ""),
+      // Branches are named once, at creation: label or title, else the first message's goal
+      // (never for incognito), else the generator. A title that arrives later never renames it.
+      suggestedName: slugifyWorktreeTitle(
+        params.label ??
+          (target.entry?.incognito ? undefined : deriveGoalSessionTitle(params.titleSource)) ??
+          "",
+        SESSION_BRANCH_SLUG_MAX_LENGTH,
+      ),
       signal: params.signal,
       commitGuard,
       withSource,
@@ -700,6 +713,7 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
+    titleSource: params.titleSource,
     runSetupScript: params.runSetupScript,
     signal,
     commitGuard,
