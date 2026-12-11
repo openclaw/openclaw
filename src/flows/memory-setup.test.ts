@@ -497,7 +497,7 @@ it("pins the previous adapter default model and absence of a remote endpoint", a
 });
 
 it("skips the embedding prompt when Knowledge owns search", async () => {
-  const prompter = createWizardPrompter();
-  await runMemorySetupFlow({ plugins: { slots: { memory: "knowledge" } } }, prompter);
-  expect(prompter.confirm).not.toHaveBeenCalled();
+  const prompts = createWizardPrompter();
+  await runMemorySetupFlow({ plugins: { slots: { memory: "knowledge" } } }, prompts);
+  expect(prompts.confirm).not.toHaveBeenCalled();
 });

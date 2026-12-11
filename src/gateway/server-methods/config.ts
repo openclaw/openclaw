@@ -34,8 +34,7 @@ import { projectRuntimeChangesOntoSource } from "../../config/source-value-proje
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
-import { DEFAULT_AGENT_ID } from "../../routing/session-key.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { DEFAULT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
 import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
