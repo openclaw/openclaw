@@ -25,14 +25,14 @@ const cfg: OpenClawConfig = {
 
 describe("WhatsApp participant admission", () => {
   it("preserves an unmapped group LID through host context finalization", async () => {
-    const cfg: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
+    const openGroupConfig: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
     const conversationId = "120363000000000000@g.us";
     const senderJid = "88000000001@lid";
     await withRegisteredChannelIngress(
-      { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
+      { plugin: whatsappPlugin, config: openGroupConfig, setRuntime: setWhatsAppRuntime },
       async (runtime) => {
         const normalized = await normalizeTestWhatsAppMessage({
-          cfg,
+          cfg: openGroupConfig,
           from: conversationId,
           senderE164: null,
           senderJid,
