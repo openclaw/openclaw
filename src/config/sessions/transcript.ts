@@ -290,13 +290,10 @@ type SessionTranscriptAssistantAppendOptions = {
   /** Prepare display attachments in the writer queue; replays retain their accepted IDs. */
   prepareDisplayContent?: () => Promise<Array<Record<string, unknown>> | undefined>;
   contextFreeCommand?: true;
-  /** Terminal state of the delivered run; deferred command acks can carry `aborted`. */
   stopReason?: "stop" | "aborted";
-  /** Companion TTS marker for a reply whose audio attachment is persisted beside it. */
   ttsSupplement?: { textSha256: string };
   /** Delivered command exchanges are replayable conversation, not delivery bookkeeping. */
   command?: { text: string; idempotencyKey: string };
-  /** Records a command acknowledgement whose admitted user turn another owner persisted. */
   commandReplyOnly?: boolean;
 };
 

@@ -86,15 +86,12 @@ async function withActiveFixture(
   }
 }
 
-/** A deferred write must not touch the transcript until the owning turn settles. */
 async function expectTranscriptUntouchedWhileActive(fixture: Fixture, before: unknown[]) {
   await vi.waitFor(async () => expect(await readMessages(fixture)).toEqual(before), {
     timeout: 5_000,
   });
 }
 
-// The fixture stubs the Gateway's admitted user-turn persistence; production defers that
-// authenticated write through the recorder, so only the acknowledgement lands here.
 async function expectExchangeAfterSettle(
   fixture: Fixture,
   before: unknown[],
@@ -156,7 +153,6 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
     activeRun.complete();
     await expectExchangeAfterSettle(fixture, before, persistUserTurnTranscript, (ack) => {
       expect(ack.openclawTtsSupplement).toEqual({ textSha256: expect.any(String) });
-      // A text-only exchange would lose the audio attachment the reply delivered.
       expect(readAssistantDisplayContent(ack).some((block) => block.type !== "text")).toBe(true);
     });
   });
@@ -165,9 +161,6 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
 it("keeps the admitted user turn alive after command cleanup releases its admission", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
-    // Production releases the work admission when the command request returns, while the
-    // deferred write is still waiting for the running answer. Keep the same lifetime here:
-    // the admitted recorder rejects once its admission has ended.
     let admissionReleased = false;
     const work = createChatSendWorkAdmission({
       admission: {
@@ -199,7 +192,6 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
       persistUserTurnTranscript,
       { retainDeferredCommandPersistence: work.retain },
     );
-    // Command dispatch releases its own reference as soon as finalization returns.
     work.release();
     expect(admissionReleased).toBe(false);
     await expectTranscriptUntouchedWhileActive(fixture, before);
@@ -208,7 +200,6 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
       async () => {
         const messages = await readMessages(fixture);
         expect(messages.length).toBe(before.length + 2);
-        // The attributed command input commits before the acknowledgement it belongs to.
         expect(messages.at(-2)).toMatchObject({ role: "user", content: "/think ultra" });
         expect(messages.at(-1)).toMatchObject({ role: "assistant", model: "command" });
       },

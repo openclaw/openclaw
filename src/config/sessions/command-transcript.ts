@@ -130,23 +130,13 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     replyId: string;
     /** The command already committed its input as a user turn; record only the reply. */
     commandInputCommitted?: boolean;
-    /** Model content saved with the acknowledgement, derived from the prepared display content. */
     content?: Parameters<typeof appendAssistantMessageToSessionTranscript>[0]["content"];
-    /** Prepared display content, so history keeps the media the reply delivered. */
     displayContent?: Array<Record<string, unknown>>;
-    /** Companion TTS marker kept when the reply's audio attachment is persisted beside it. */
     ttsSupplement?: { textSha256: string };
     stopReason?: "stop" | "aborted";
-    /** Persists the admitted user turn once the deferred exchange is ready to commit. */
     persistDeferredInput?: () => Promise<unknown>;
-    /**
-     * Releases the caller's admission custody after the exchange (and its admitted input)
-     * has settled. Deferred persistence needs that custody alive past command cleanup.
-     */
     onDeferredSettled?: () => void;
-    /** Keeps the command row model when the admitted user turn is persisted separately. */
     commandReplyOnly?: boolean;
-    /** Retains committed reply media after the deferred append commits. */
     onMessageCommitted?: Parameters<
       typeof appendAssistantMessageToSessionTranscript
     >[0]["onMessageCommitted"];
@@ -234,11 +224,6 @@ async function recordAfterActiveTurnSettles(
   }
 }
 
-/**
- * Callers that own a separate recorder (Gateway chat.send finalization) ask the same policy
- * before deciding whether to defer. The physical target keeps the lookup unambiguous when one
- * logical key spans several stores.
- */
 export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {
   return shouldDeferUntilActiveTurnSettles(params, resolveExchangeTarget(params));
 }
@@ -257,8 +242,6 @@ export async function recordDeliveredCommandExchange(params: CommandExchangePara
     return { ok: false as const, reason: "deferred until the active turn settles" };
   }
   try {
-    // The caller chose to defer this exchange, so its admitted input still commits first
-    // when the turn settled between that check and this write.
     await params.persistDeferredInput?.();
     return await recordDeliveredCommandExchangeNow(params);
   } finally {

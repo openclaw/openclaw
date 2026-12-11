@@ -142,13 +142,8 @@ export async function finalizeChatSendDispatchedReplies(
     runtimeOwnsTranscript?: boolean;
     state: "final" | "aborted";
     stopReason?: string;
-    /** Delivered command input, retained so a deferred exchange records both rows. */
     commandText?: string;
     requesterConnId?: string;
-    /**
-     * Retains the caller's work admission until a deferred command exchange settles; the
-     * deferred admitted input must commit before command cleanup releases that admission.
-     */
     retainDeferredCommandPersistence?: () => () => void;
   },
 ): Promise<ReplyPayload | undefined> {
@@ -334,10 +329,6 @@ export async function finalizeChatSendDispatchedReplies(
       canAppendAssistantTranscript &&
       (transcriptReply || persistedContentForAppend?.length),
     );
-    // A command ack delivered while another turn is running must not move that turn's
-    // transcript fence; it is recorded after that physical session settles instead (#194451).
-    // Production chat.send always threads the command input, so an absent commandText means
-    // there is no exchange to defer.
     const commandText = params.commandText;
     const deferCommandTranscript =
       !runtimeOwnsTranscript &&
@@ -347,8 +338,6 @@ export async function finalizeChatSendDispatchedReplies(
       rawFinalPayloads.every(
         (payload) => getReplyPayloadMetadata(payload)?.commandReply === true,
       ) &&
-      // The shared recorder owns this policy; scoping through the receiving store keeps a
-      // logical key that spans several stores from making the active-run lookup ambiguous.
       shouldDeferDeliveredCommandExchange({
         sessionKey: transcriptSessionKey,
         agentId: transcriptAgentId,
@@ -356,16 +345,10 @@ export async function finalizeChatSendDispatchedReplies(
         config: cfg,
       });
     if (deferCommandTranscript && commandText !== undefined) {
-      // Reserve the assistant row identity now so the immediate response and the deferred
-      // append share it; connection-owned private display survives history refresh by id.
       const deferredReplyEventId = randomUUID();
       if (authorizeDelivery("transcript append")) {
-        // The admitted input commits after the command request returns and cleanup releases
-        // its admission, so retain that admission until the deferred exchange settles.
         const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
         try {
-          // Deferring through the recorder keeps the prepared content, TTS marker, and media
-          // retention callback: the acknowledgement persists exactly as it would have inline.
           await recordDeliveredCommandExchange({
             sessionKey: transcriptSessionKey,
             agentId: transcriptAgentId,
@@ -376,8 +359,6 @@ export async function finalizeChatSendDispatchedReplies(
             commandId: clientRunId,
             replyId: "gateway-ack",
             replyText: transcriptReply,
-            // The admitted user turn keeps its authenticated sender when it is committed
-            // after the active turn settles; the recorder writes only the acknowledgement.
             commandInputCommitted: true,
             commandReplyOnly: true,
             persistDeferredInput: () => persistUserTurnTranscript(),
