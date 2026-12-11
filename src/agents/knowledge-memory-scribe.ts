@@ -109,7 +109,7 @@ export class MemoryScribeWork {
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       if (path === "DREAMS.md") {
-        return `${read} Review the diary entries in order. Call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and result.entries. For each numbered entry, give observations as exact quotes, for example {"entry":1,"observations":[{"quote":"<observed passage>"}]}. Use an empty list for an entry with nothing further to save. If the entire diary has no grounded observations, use result.noGroundedObservations with a reason.`;
+        return `${read} Complete ${fileArg} with knowledge_memory_import_progress. Give each diary entry’s grounded quotes in result.entries, or give a reason in result.noGroundedObservations for an empty diary review. Follow the Learn from Memory guide.`;
       }
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }

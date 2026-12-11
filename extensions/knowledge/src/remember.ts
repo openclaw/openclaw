@@ -6,7 +6,13 @@ import {
   readClaimOccurrence,
   recordOccurrence,
 } from "./claim-occurrence.js";
-import { diaryEntries, diaryHeading, type DiaryBatch, type DiaryEntry } from "./diary-passage.js";
+import {
+  diaryEntries,
+  diaryHeading,
+  sameDiaryHeading,
+  type DiaryBatch,
+  type DiaryEntry,
+} from "./diary-passage.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
@@ -60,14 +66,16 @@ function matchesClaim(
 function passageHits(entries: DiaryEntry[], text: string, heading?: string, citation?: Evidence) {
   const hits: { entry: number; offset: number; support: string }[] = [];
   for (const [index, entry] of entries.entries()) {
-    if (heading && entry.heading !== heading) continue;
+    if (heading && !sameDiaryHeading(entry.heading, heading)) {
+      continue;
+    }
     for (let at = entry.text.indexOf(text); at >= 0; at = entry.text.indexOf(text, at + 1)) {
-      const line = entry.firstLine + entry.text.slice(0, at).split("\n").length - 1;
-      if (
-        citation?.start_line &&
-        (line < citation.start_line || line + text.split("\n").length - 1 > citation.end_line!)
-      )
-        continue;
+      if (citation?.start_line) {
+        const line = entry.firstLine + entry.text.slice(0, at).split("\n").length - 1;
+        if (line < citation.start_line || line + text.split("\n").length - 1 > citation.end_line!) {
+          continue;
+        }
+      }
       const end = entry.text.indexOf("\n", at + text.length);
       hits.push({
         entry: index + 1,
@@ -76,7 +84,9 @@ function passageHits(entries: DiaryEntry[], text: string, heading?: string, cita
           .slice(entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1, end < 0 ? undefined : end)
           .trim(),
       });
-      if (hits.length === 2) return hits;
+      if (hits.length === 2) {
+        return hits;
+      }
     }
   }
   return hits;
@@ -91,7 +101,16 @@ export function planDiaryBatch(
   createdHere: (id: string) => boolean,
 ): PlannedItem[] {
   const inspector = new EvidenceInspector(root);
-  const archives = new Map<string, DiaryEntry[]>();
+  const archives = new Map<string, DiaryEntry[]>([[diary.sha256, diary.entries]]);
+  const verified = new Map<Evidence, ReturnType<EvidenceInspector["inspect"]>>();
+  const retained = (citation: Evidence) => {
+    let result = verified.get(citation);
+    if (!result) {
+      result = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
+      verified.set(citation, result);
+    }
+    return result;
+  };
   const candidates = data.records.filter(
     (record) =>
       record.kind === "claim" &&
@@ -116,7 +135,23 @@ export function planDiaryBatch(
           earlier.offset <= offset &&
           earlier.offset + earlier.quote.length >= offset + quote.length,
       );
-    if (sameAs >= 0) return { ...subject, sameAs };
+    if (sameAs >= 0) {
+      return { ...subject, sameAs };
+    }
+    if (
+      diary.observations
+        .slice(0, index)
+        .some(
+          (earlier) =>
+            earlier.entry === entry &&
+            earlier.offset < offset + quote.length &&
+            offset < earlier.offset + earlier.quote.length,
+        )
+    ) {
+      throw new Error(
+        "Two diary observations overlap. Submit separate assertions or one exact quote for the same observation.",
+      );
+    }
     let withdrawnId: string | undefined,
       ambiguous = false;
     const heading = diary.entries[entry - 1]!.heading;
@@ -124,8 +159,9 @@ export function planDiaryBatch(
       for (const citation of record.metadata.evidence ?? []) {
         const own =
           citation.filename === "excerpt.txt" && record.metadata.attribution === input.attribution;
-        if (!own && citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md")
+        if (!own && citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md") {
           continue;
+        }
         let assertion = (citation.quote || record.body).trim().replaceAll("\r\n", "\n");
         let savedHeading = "",
           support: string;
@@ -134,12 +170,18 @@ export function planDiaryBatch(
             citation.attribution && citation.attribution !== input.attribution
               ? diaryHeading(citation.attribution)
               : "";
-          if (savedHeading === "DREAMS.md") savedHeading = "";
-          if (savedHeading && savedHeading !== heading) continue;
-          if (!assertion.includes(quote) && !quote.includes(assertion)) continue;
-          support = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES).excerpt.trim();
+          if (savedHeading === "DREAMS.md") {
+            savedHeading = "";
+          }
+          if (!sameDiaryHeading(savedHeading, heading)) {
+            continue;
+          }
+          if (!assertion.includes(quote) && !quote.includes(assertion)) {
+            continue;
+          }
+          support = retained(citation).excerpt.trim();
         } else {
-          const checked = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
+          const checked = retained(citation);
           let original = archives.get(citation.sha256);
           if (!original) {
             original = diaryEntries(
@@ -154,18 +196,26 @@ export function planDiaryBatch(
             assertion = quote;
             hits = passageHits(original, assertion, undefined, citation);
             if (hits.length && (checked.excerptTruncated || checked.excerpt.trim() !== quote)) {
-              if (passageHits(original, quote, heading, citation).length) ambiguous = true;
+              if (passageHits(original, quote, heading, citation).length) {
+                ambiguous = true;
+              }
               continue;
             }
           }
-          if (!hits.length || (!assertion.includes(quote) && !quote.includes(assertion))) continue;
+          if (!hits.length || (!assertion.includes(quote) && !quote.includes(assertion))) {
+            continue;
+          }
           if (hits.length > 1) {
-            if (passageHits(original, assertion, heading, citation).length) ambiguous = true;
+            if (passageHits(original, assertion, heading, citation).length) {
+              ambiguous = true;
+            }
             continue;
           }
           const hit = hits[0]!;
           savedHeading = original[hit.entry - 1]!.heading;
-          if (savedHeading && savedHeading !== heading) continue;
+          if (!sameDiaryHeading(savedHeading, heading)) {
+            continue;
+          }
           support = hit.support;
         }
         let hits = passageHits(diary.entries, support || assertion, savedHeading);
@@ -181,19 +231,24 @@ export function planDiaryBatch(
         const hit = hits[0]!,
           start = hit.offset + within,
           end = start + assertion.length;
-        if (hit.entry !== entry || end <= offset || offset + quote.length <= start) continue;
+        if (hit.entry !== entry || end <= offset || offset + quote.length <= start) {
+          continue;
+        }
         if (start > offset || end < offset + quote.length) {
           ambiguous = true;
           continue;
         }
-        if (!withdrawn.has(record.id)) return { ...subject, duplicateOf: record.id };
+        if (!withdrawn.has(record.id)) {
+          return { ...subject, duplicateOf: record.id };
+        }
         withdrawnId = record.id;
       }
     }
-    if (!withdrawnId && ambiguous)
+    if (!withdrawnId && ambiguous) {
       throw new Error(
         "The retained diary citation does not identify one observation. Review the passage before completing the diary.",
       );
+    }
     return { ...subject, duplicateOf: withdrawnId };
   });
 }

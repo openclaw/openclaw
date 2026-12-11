@@ -497,7 +497,7 @@ export class StorageIngestion extends StorageLifecycle {
       };
     });
   }
-  private resumeAcceptedPublication(access: VaultAccess) {
+  resumeAcceptedPublication(access: VaultAccess) {
     const pending = this.store.withDatabase((db) =>
       executeSqliteQueryTakeFirstSync(
         db,
@@ -508,9 +508,18 @@ export class StorageIngestion extends StorageLifecycle {
           .where("state", "!=", "published"),
       ),
     );
-    if (pending && this.resume(access, pending.request).state !== "published") {
+    if (!pending) {
+      return;
+    }
+    try {
+      const receipt = this.resume(access, pending.request);
+      if (receipt.state !== "published") {
+        throw new Error(receipt.message);
+      }
+    } catch (cause) {
       throw new Error(
         `Knowledge could not finish the accepted write. Check request ${pending.request}.`,
+        { cause },
       );
     }
   }

@@ -137,7 +137,7 @@ completed path with the same hash is already covered. Leave all originals intact
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
 4. For `DREAMS.md`, skip reflections, wishes, and imagined possibilities. Keep
-   observations grounded in recorded experience, with their qualifications.
+   what the writer observed about a specific subject, including any uncertainty.
    Use the same progress tool and file. Give one review per entry in order,
    for example `result: {"entries":[{"entry":1,"observations":[{"quote":"The west gate jammed."}]}]}`.
    Copy each quote exactly. Include an exact surrounding `excerpt` if the quote

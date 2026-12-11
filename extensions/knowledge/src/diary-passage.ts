@@ -7,27 +7,37 @@ export type DiaryObservation = {
   excerpt: string;
   offset: number;
 };
-export type DiaryBatch = { entries: DiaryEntry[]; observations: DiaryObservation[] };
+export type DiaryBatch = {
+  sha256: string;
+  entries: DiaryEntry[];
+  observations: DiaryObservation[];
+};
 
 const months =
   "January February March April May June July August September October November December".split(
     " ",
   );
 export function diaryHeading(label: string): string {
-  const date = label.trim().replace(/^\*|\*$/g, "");
+  const date = label
+    .trim()
+    .replace(/^\*|\*$/g, "")
+    .replace(/\s+/gu, " ");
   const named = /^(\w+) (\d{1,2}), (\d{4})(.*)$/.exec(date);
-  const month = named && months.indexOf(named[1]!);
-  if (named && month !== null && month >= 0) {
-    return (
-      named[3] +
-      "-" +
-      String(month + 1).padStart(2, "0") +
-      "-" +
-      named[2]!.padStart(2, "0") +
-      named[4]
-    );
-  }
-  return date;
+  const month = named ? months.indexOf(named[1]!) + 1 : 0;
+  const normalized =
+    named && month
+      ? `${named[3]}-${String(month).padStart(2, "0")}-${named[2]!.padStart(2, "0")}${named[4]}`
+      : date;
+  return normalized.replace(/^(\d{4}-\d{2}-\d{2})(?:,? at |, |T)/i, "$1 ").trim();
+}
+
+export function sameDiaryHeading(left: string, right: string) {
+  return (
+    !left ||
+    !right ||
+    left === right ||
+    (left.slice(0, 10) === right.slice(0, 10) && (left.length === 10 || right.length === 10))
+  );
 }
 
 export function diaryEntries(source: string): DiaryEntry[] {
@@ -36,8 +46,9 @@ export function diaryEntries(source: string): DiaryEntry[] {
     firstLine = 1;
   let lines: string[] = [];
   const finish = () => {
-    if (lines.some((line) => line.trim()))
+    if (lines.some((line) => line.trim())) {
       entries.push({ heading, text: lines.join("\n"), firstLine });
+    }
     lines = [];
   };
   for (const [index, line] of source
@@ -46,7 +57,7 @@ export function diaryEntries(source: string): DiaryEntry[] {
     .split("\n")
     .entries()) {
     const marker = line.trim();
-    const dated = /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:[,\s][^*]*)?\*$/.test(
+    const dated = /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:[,T\s][^*]*)?\*$/.test(
       marker,
     );
     if (
@@ -68,6 +79,7 @@ export function diaryEntries(source: string): DiaryEntry[] {
 
 export function verifyDiaryBatch(
   source: string,
+  sha256: string,
   reviews: readonly {
     entry: number;
     observations: readonly { quote: string; excerpt?: string }[];
@@ -79,8 +91,9 @@ export function verifyDiaryBatch(
   const observations: DiaryObservation[] = [];
   for (const review of reviews) {
     const entry = entries[review.entry - 1];
-    if (!entry || reviewed.has(review.entry))
+    if (!entry || reviewed.has(review.entry)) {
       throw new Error(`Review each diary entry once using its number from 1 to ${entries.length}.`);
+    }
     reviewed.add(review.entry);
     for (const item of review.observations) {
       const quote = item.quote.trim().replaceAll("\r\n", "\n");
@@ -110,8 +123,9 @@ export function verifyDiaryBatch(
         item.excerpt === undefined && Buffer.byteLength(line) <= REMEMBER_EXCERPT_MAX_BYTES
           ? line
           : locator;
-      if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES)
+      if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
         throw new Error(`Shorten the excerpt for entry ${review.entry}.`);
+      }
       observations.push({ entry: review.entry, quote, excerpt, offset });
     }
   }
@@ -125,5 +139,5 @@ export function verifyDiaryBatch(
       "Submit 1–20 observations per batch. For an empty diary review, give a noGroundedObservations reason.",
     );
   }
-  return { entries, observations };
+  return { sha256, entries, observations };
 }

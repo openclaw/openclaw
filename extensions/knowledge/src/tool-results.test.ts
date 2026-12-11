@@ -71,7 +71,7 @@ function diaryReview(
 ) {
   return {
     operation: sha256 ? "complete" : "save",
-    file: { path: "DREAMS.md", sha256 },
+    file: { path: "DREAMS.md", ...(sha256 && { sha256 }) },
     result: { entries },
   };
 }
@@ -258,35 +258,44 @@ it("reads one sandbox snapshot for two separately cited identical quotes", async
   expect(new Set(retained)).toEqual(new Set(passages));
 });
 
-it("recovers an accepted note only when a selected diary writes", async () => {
-  const { f, progress, diaryPath } = selectDiary(await registered());
-  const quote = "The west gate jammed.";
-  writeFileSync(diaryPath, quote);
-  const access = accessFor(toolContext(f.api), true);
-  const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
-    if (stage === "after-accept") throw new Error("Interrupted note");
-  });
-  const requestId = randomUUID();
-  await expect(
-    interrupted.remember(
-      {
-        requestId,
-        attribution: "MEMORY.md",
-        excerpt: "A note.",
-        items: [{ kind: "fact", text: "A note." }],
-      },
-      access,
-      "agent",
-    ),
-  ).rejects.toThrow("Interrupted note");
-  expect((await progress({ operation: "check" })).completed).toEqual([]);
-  expect(interrupted.mutation(access, requestId).receipt?.state).toBe("accepted");
-  expect(await progress(diaryReview(sha(quote), review(1, quote)))).toMatchObject({
-    saved: 1,
-    completed: ["DREAMS.md"],
-  });
-  expect(interrupted.mutation(access, requestId).receipt?.state).toBe("published");
-});
+it.each([false, true])(
+  "recovers an accepted note at the diary write boundary (empty: %s)",
+  async (empty) => {
+    const { f, progress, diaryPath } = selectDiary(await registered());
+    const quote = empty ? "Nothing new." : "The west gate jammed.";
+    writeFileSync(diaryPath, quote);
+    const access = accessFor(toolContext(f.api), true);
+    const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
+      if (stage === "after-accept") {
+        throw new Error("Interrupted note");
+      }
+    });
+    const requestId = randomUUID();
+    await expect(
+      interrupted.remember(
+        {
+          requestId,
+          attribution: "MEMORY.md",
+          excerpt: "A note.",
+          items: [{ kind: "fact", text: "A note." }],
+        },
+        access,
+        "agent",
+      ),
+    ).rejects.toThrow("Interrupted note");
+    expect((await progress({ operation: "check" })).completed).toEqual([]);
+    expect(interrupted.mutation(access, requestId).receipt?.state).toBe("accepted");
+    const outcome = empty
+      ? {
+          operation: "complete",
+          file: { path: "DREAMS.md", sha256: sha(quote) },
+          result: { noGroundedObservations: "No observations." },
+        }
+      : diaryReview(sha(quote), review(1, quote));
+    expect(await progress(outcome)).toMatchObject({ completed: ["DREAMS.md"] });
+    expect(interrupted.mutation(access, requestId).receipt?.state).toBe("published");
+  },
+);
 
 it("reports the resolved scope before a store is provisioned", async () => {
   const { f, context, tool } = await registered();

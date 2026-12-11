@@ -97,20 +97,18 @@ export async function resolveMemoryImportFile(
   signal?: AbortSignal,
   excerpt?: string,
   diary?: { review: DiaryReview; complete: boolean },
-): Promise<{ path: string; sha256?: string; batch?: DiaryBatch & { sha256: string } } | undefined> {
+): Promise<{ path: string; sha256?: string; batch?: DiaryBatch } | undefined> {
   const snapshot = (bytes: Buffer, selected: NonNullable<typeof diary>) => {
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     return {
       path: file.path,
       sha256,
-      batch: {
+      batch: verifyDiaryBatch(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
         sha256,
-        ...verifyDiaryBatch(
-          new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-          selected.review.entries,
-          selected.complete,
-        ),
-      },
+        selected.review.entries,
+        selected.complete,
+      ),
     };
   };
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
@@ -220,8 +218,9 @@ export async function verifyMemoryImportSource(
     (!tool.workspaceDir && !tool.fsPolicy?.root && !tool.sandbox) ||
     (tool.sandboxed && !tool.sandbox)
   ) {
-    if (file.path === "DREAMS.md")
+    if (file.path === "DREAMS.md") {
       throw new Error("The selected diary cannot be verified in this workspace.");
+    }
     if (
       file.sha256 &&
       createHash("sha256")

@@ -398,7 +398,7 @@ export function createKnowledgeService(
         );
         const result = await withStore(
           context,
-          learning || diaryReview ? "write" : "progress",
+          learning || diaryReview || emptyDiary ? "write" : "progress",
           async (runtime, access) => {
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
@@ -465,8 +465,8 @@ export function createKnowledgeService(
                     canonical([
                       "memory-import",
                       sourceKey,
-                      sha256,
-                      diary ? [diary.sha256, diary.observations] : batch,
+                      diary?.sha256 ?? sha256,
+                      diary?.observations ?? batch,
                     ]),
                   );
                   const saved = await runtime.client.call("remember", access, {
@@ -486,6 +486,9 @@ export function createKnowledgeService(
                 }
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
+                }
+                if (emptyDiary) {
+                  await runtime.client.call("resumeAcceptedPublication", access);
                 }
                 await progress.register(sourceKey, finishing.file.sha256);
                 return {
