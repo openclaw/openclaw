@@ -3,7 +3,6 @@ import { selectGitHubPublicationDeferralsInDatabase } from "../gateway/github-pu
 import { githubPublicationEffectFacts } from "../gateway/github-publication-execution-effects.js";
 import {
   claimGitHubPublicationExecutionInDatabase,
-  bindAcceptedGitHubPublicationClaimSnapshotInDatabase,
   markSharedGitHubPublicationReportedInDatabase,
   createGitHubPublicationExecutionStoreInDatabase,
   deferGitHubPublicationRequestsInDatabase,
@@ -266,9 +265,6 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
 
 function sharedMutation(database: OpenClawStateDatabase, input: SharedPublicationMutation) {
   switch (input.operation) {
-    case "bindAcceptedSnapshot":
-      return [bindAcceptedGitHubPublicationClaimSnapshotInDatabase(database, input.input)];
-
     case "report": {
       const row = markSharedGitHubPublicationReportedInDatabase(database, input.requestId);
       return row ? [row] : [];
