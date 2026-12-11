@@ -9,10 +9,13 @@ import {
   sendClickClackMedia,
   sendClickClackText,
 } from "./outbound.js";
-import type { CoreConfig } from "./types.js";
+import type { ClickClackMessage, CoreConfig } from "./types.js";
 
+type MockMsg = Partial<ClickClackMessage> & { id: string; attachments?: Array<{ id: string }> };
 const createChannelMessage = vi.hoisted(() => vi.fn(async () => ({ id: "msg_out" })));
-const createThreadReply = vi.hoisted(() => vi.fn(async () => ({ id: "msg_out" })));
+const createThreadReply = vi.hoisted(() =>
+  vi.fn(async (): Promise<MockMsg> => ({ id: "msg_out" })),
+);
 const createDirectMessage = vi.hoisted(() => vi.fn(async () => ({ id: "msg_out" })));
 const createDirectConversation = vi.hoisted(() => vi.fn(async () => ({ id: "dm_1" })));
 const createUpload = vi.hoisted(() => vi.fn(async () => ({ id: "upl_1" })));
@@ -24,7 +27,7 @@ const findMessageByNonce = vi.hoisted(() =>
 );
 const attachUpload = vi.hoisted(() => vi.fn(async () => undefined));
 const message = vi.hoisted(() =>
-  vi.fn(async () => ({ id: "msg_out", attachments: [] as Array<{ id: string }> })),
+  vi.fn(async (): Promise<MockMsg> => ({ id: "msg_out", attachments: [] })),
 );
 const createClientOptions = vi.hoisted(() => vi.fn());
 const loadOutboundMediaFromUrl = vi.hoisted(() => vi.fn());
@@ -395,25 +398,25 @@ describe("reconcileClickClackUnknownSend", () => {
 });
 
 it("recovers quote-scope 400 into same-conversation thread and auto-inherits thread", async () => {
-  const scopeErr = new ClickClackHttpError(
+  const err = new ClickClackHttpError(
     400,
     "quoted message is not in this channel, conversation, or thread",
+    new Headers(),
   );
   const dm = (replyToId: string) =>
     sendClickClackText({ cfg, to: "dm:usr_1", text: "T", replyToId });
-  const row = (id: string, extra: Record<string, string>) =>
-    ({
-      id,
-      workspace_id: "wsp_1",
-      parent_message_id: "r",
-      thread_root_id: "r",
-      ...extra,
-    }) as never;
-
+  const row = (id: string, extra: Partial<ClickClackMessage>): MockMsg => ({
+    id,
+    workspace_id: "wsp_1",
+    parent_message_id: "r",
+    thread_root_id: "r",
+    attachments: [],
+    ...extra,
+  });
   expect(await dm("dm_root")).toEqual({ messageId: "msg_out" });
   expect(message).not.toHaveBeenCalled();
 
-  createDirectMessage.mockRejectedValueOnce(scopeErr);
+  createDirectMessage.mockRejectedValueOnce(err);
   message.mockResolvedValueOnce(
     row("dm_r", { direct_conversation_id: "dm_1", thread_root_id: "dm_root" }),
   );
@@ -424,31 +427,25 @@ it("recovers quote-scope 400 into same-conversation thread and auto-inherits thr
     nonce: undefined,
   });
 
-  loadOutboundMediaFromUrl.mockResolvedValueOnce({
-    buffer: Buffer.from("b"),
-    fileName: "n.txt",
-    contentType: "text/plain",
-  });
-  createChannelMessage.mockRejectedValueOnce(scopeErr);
+  const img = { buffer: Buffer.from("b"), fileName: "n.txt", contentType: "text/plain" };
+  loadOutboundMediaFromUrl.mockResolvedValueOnce(img);
+  createChannelMessage.mockRejectedValueOnce(err);
   message.mockResolvedValueOnce(row("ch_r", { channel_id: "general", thread_root_id: "ch_root" }));
   createThreadReply.mockResolvedValueOnce(row("r2", { thread_root_id: "ch_root" }));
-  const receipts: Array<string | undefined> = [];
-  expect(
-    await sendTestMedia({
-      replyToId: "ch_r",
-      onDeliveryResult: ({ receipt }) => receipts.push(receipt.threadId),
-    }),
-  ).toBe("r2");
-  expect(receipts).toEqual(["ch_root"]);
+  const tids: Array<string | undefined> = [];
+  const sent = await sendTestMedia({
+    replyToId: "ch_r",
+    onDeliveryResult: ({ receipt }) => tids.push(receipt.threadId),
+  });
+  expect({ sent, tids }).toEqual({ sent: "r2", tids: ["ch_root"] });
   expect(attachUpload).toHaveBeenCalledWith("r2", "upl_1");
 
-  createDirectMessage.mockRejectedValueOnce(scopeErr);
+  createDirectMessage.mockRejectedValueOnce(err);
   message.mockResolvedValueOnce(row("other", { direct_conversation_id: "dm_other" }));
-  await expect(dm("other")).rejects.toThrow(scopeErr.message);
-
-  createDirectMessage.mockRejectedValueOnce(scopeErr);
-  message.mockRejectedValueOnce(new ClickClackHttpError(404, "not found"));
-  await expect(dm("miss")).rejects.toThrow(scopeErr.message);
+  await expect(dm("other")).rejects.toThrow(err.message);
+  createDirectMessage.mockRejectedValueOnce(err);
+  message.mockRejectedValueOnce(new ClickClackHttpError(404, "not found", new Headers()));
+  await expect(dm("miss")).rejects.toThrow(err.message);
 
   const auto = clickClackPlugin.threading!.resolveAutoThreadId!;
   const tc = {
@@ -457,12 +454,12 @@ it("recovers quote-scope 400 into same-conversation thread and auto-inherits thr
     currentChannelId: "dm_1",
     currentThreadTs: "dm_root",
   };
-  expect(auto({ cfg: {}, to: "dm:usr_1", toolContext: tc })).toBe("dm_root");
-  expect(auto({ cfg: {}, to: "dm:usr_1", toolContext: tc, replyToId: "m" })).toBeUndefined();
-  expect(auto({ cfg: {}, to: "dm:usr_2", toolContext: tc })).toBeUndefined();
-  expect(
+  expect([
+    auto({ cfg: {}, to: "dm:usr_1", toolContext: tc }),
+    auto({ cfg: {}, to: "dm:usr_1", toolContext: tc, replyToId: "m" }),
+    auto({ cfg: {}, to: "dm:usr_2", toolContext: tc }),
     auto({ cfg: {}, to: "dm:usr_1", toolContext: { ...tc, currentChannelProvider: "slack" } }),
-  ).toBeUndefined();
+  ]).toEqual(["dm_root", undefined, undefined, undefined]);
 });
 
 it("sends with current file credentials without synchronous filesystem reads", async () => {
