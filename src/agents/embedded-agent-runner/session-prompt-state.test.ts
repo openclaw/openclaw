@@ -1017,6 +1017,22 @@ describe("session tool surface", () => {
       expect(select(ceiling, ["read", "skills_read"])).toBe(participantPolicy);
       expect(select(ceiling, participant, true)).toBe(participantPolicy);
       expect(select(undefined, owner, true)).toBe(sharedPolicy);
+      const quickjs = { tools: { codeMode: { enabled: true, executor: "quickjs" as const } } };
+      const denied = { ...quickjs, plugins: { deny: ["code-mode-quickjs"] } };
+      const pinned = (config: typeof denied | typeof quickjs) =>
+        selectSessionToolPolicyDigest({ ...attempt, config }, "main", ceiling, () => true);
+      expect(pinned(quickjs)).toBe(resolveSessionToolPolicyDigest(quickjs, "main"));
+      expect(pinned(denied)).toBe(
+        resolveSessionToolPolicyDigest(denied, "main", undefined, ceiling),
+      );
+      expect(
+        selectSessionToolPolicyDigest(
+          { ...attempt, config: quickjs },
+          "main",
+          ceiling,
+          () => false,
+        ),
+      ).toBe(resolveSessionToolPolicyDigest(quickjs, "main", undefined, ceiling));
     },
   );
 
