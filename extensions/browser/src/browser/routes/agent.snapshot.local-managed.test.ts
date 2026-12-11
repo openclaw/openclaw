@@ -1,5 +1,6 @@
 import "./agent.snapshot-mocks.test-support.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveBrowserConfig } from "../config.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { expectResponse, expectResponseContaining, runRoute } from "./agent-route.test-support.js";
 import {
@@ -144,7 +145,7 @@ const changed = "Frame changed while its browser snapshot was being captured; re
 const roleQuery = { format: "ai", interactive: "true" };
 const snapshotState = () => ({
   profiles: browserRuntime.profiles,
-  resolved: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } },
+  resolved: resolveBrowserConfig({ ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } }),
 });
 const dialogState = (pending: { id: string; message: string }[] = []) => ({
   dialogs: { pending, recent: [] },
