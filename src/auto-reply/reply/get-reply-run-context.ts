@@ -41,7 +41,7 @@ import { resolveEnvelopeFormatOptions } from "../envelope.js";
 import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import { normalizeThinkLevel } from "../thinking.js";
-import { applySessionHints } from "./body.js";
+import { setAbortMemory } from "./abort-primitives.js";
 import { appendChannelPromptContext } from "./channel-prompt-context.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
 import {
@@ -631,6 +631,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         ),
       };
     }
+    if (abortedLastRun && !isBareSessionReset) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        {
+          kind: "runtime-instruction",
+          text: "The previous run was interrupted. Its request in the transcript is historical context, not queued work. Resume it only if the current request asks you to.",
+        },
+      ]);
+    }
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
         { kind: "runtime-instruction", text: requestGitCredit },
@@ -697,11 +705,9 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   };
 
   const promptEnvelopeBase = buildReplyPromptEnvelopeBase();
-  const prefixedBodyBase = applySessionHints({
-    baseBody: promptEnvelopeBase.effectiveBaseBody,
-    abortedLastRun,
-    abortKey: command.abortKey,
-  });
+  if (abortedLastRun && command.abortKey) {
+    setAbortMemory(command.abortKey, false);
+  }
   const isGroupSession = sessionEntry?.chatType === "group" || sessionEntry?.chatType === "channel";
   const isMainSession = !isGroupSession && sessionKey === normalizeMainKey(sessionCfg?.mainKey);
 
@@ -735,7 +741,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     hasUserBody,
     shouldInjectGroupIntro,
     typingMode,
-    prefixedBodyBase,
+    prefixedBodyBase: promptEnvelopeBase.effectiveBaseBody,
     sessionEntry,
     isMainSession,
     buildPromptBodies,

@@ -172,9 +172,9 @@ message returns an error instead of exhausting a transcript worker. If an anchor
 page exceeds this limit, request a smaller `limit`. The tool's text and response
 byte caps still apply.
 
-Durably admitted inputs from `sessions_send` or the Gateway `agent` method
-appear separately in `pendingInputs`, not in transcript `messages`. Each row
-records `queued`, `cancelled`, or `interrupted`.
+Inputs accepted for a session but not committed to its transcript (including
+channel messages, `sessions_send`, and the Gateway `agent` method) can appear separately
+in `pendingInputs`, not in transcript `messages`. Each row records `queued`, `cancelled`, or `interrupted`.
 Cancelled inputs never run automatically. For a cancelled input, `sessions_history`
 returns `id`, `state`, `acceptedAt`, and `endCause` when available. Its `message`
 is `null` instead of the original text or attachments. Visible cancelled inputs
@@ -182,14 +182,15 @@ still show their content in the Control UI.
 
 Interrupted inputs are retained for inspection; the Gateway can re-admit an
 unconsumed ordinary peer send that has durable delivery ownership, as described
-below. Other interrupted inputs do not
-run automatically. Built-in and CLI agent turns also receive bounded text previews of recent
-visible interrupted inputs as historical context, even when session-history tools
-are unavailable. These previews do not consume input, restore old permissions, or
-resume work without a current request. The preview tells the agent to resume them
-only when the user asks to continue them, and otherwise answer the current request.
-Queued, cancelled, hidden, and
-context-excluded inputs are not included. Use `pendingBefore` with the page's
+below. Other interrupted inputs do not run automatically. Pending inputs are not
+injected into later turns as historical previews.
+
+For an ordinary channel turn, OpenClaw commits the user message to the transcript
+before the embedded runner compacts for its next model request. Stopping during
+that compaction leaves the request in conversation history, not in the queue.
+The next turn can refer to it or continue it if the user asks.
+
+Use `pendingBefore` with the page's
 `nextBefore` to read older inputs; `limit` bounds both pages. Pending previews share a 4 KB budget within
 the overall 80 KB response budget, so use a smaller `limit` for richer previews.
 
