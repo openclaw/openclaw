@@ -5,6 +5,10 @@ on:
       source_sha:
         required: true
         type: string
+      source_trust:
+        description: Exact candidate classification from the calling CI preflight.
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -13,6 +17,44 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
+      - name: Admit released-writer source
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TRUST: ${{ inputs.source_trust }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          EVENT_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Disabling explicit cache steps does not remove the runner's cache
+          # token. Never execute an unclassified manual target in its scope.
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Released-writer proof requires a full source commit from CI preflight." >&2
+            exit 1
+          fi
+          admitted=false
+          case "$EVENT_NAME" in
+            pull_request)
+              if [[ "$SOURCE_TRUST" == pull-request && "$SOURCE_SHA" == "$PR_HEAD_SHA" ]]; then admitted=true; fi
+              ;;
+            push|schedule)
+              if [[ "$SOURCE_TRUST" == main && "$EVENT_REF" == refs/heads/main && "$SOURCE_SHA" == "$EVENT_SHA" ]]; then admitted=true; fi
+              ;;
+            workflow_dispatch)
+              case "$SOURCE_TRUST" in
+                # CI preflight authenticated these exact main/release revisions.
+                main|release) admitted=true ;;
+                workflow) if [[ "$SOURCE_SHA" == "$WORKFLOW_SHA" ]]; then admitted=true; fi ;;
+                pull-request) if [[ "$SOURCE_SHA" == "$EVENT_SHA" ]]; then admitted=true; fi ;;
+              esac
+              ;;
+          esac
+          if [[ "$admitted" != true ]]; then
+            echo "::error::Released-writer proof requires the event's exact PR head or an authenticated CI source." >&2
+            exit 1
+          fi
       - name: Start complete cell budget
         run: echo "RELEASED_WRITER_DEADLINE=$(( $(date +%s) + 17400 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,7 +75,7 @@ jobs:
           cache-mode: "off"
           dependency-cache: "false"
       - name: Check released-writer controller boundaries
-        run: node --test scripts/e2e/released-writer-compatibility.test.mjs
+        run: node --test scripts/e2e/released-writer-source-admission.test.mjs scripts/e2e/released-writer-compatibility.test.mjs
       - name: Run complete released-writer proof
         env:
           RELEASED_WRITER_SOURCE_SHA: ${{ inputs.source_sha }}

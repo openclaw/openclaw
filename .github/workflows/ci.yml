@@ -6927,6 +6927,7 @@ jobs:
     uses: ./.github/workflows/ci-released-writer-compatibility.yml
     with:
       source_sha: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || needs.preflight.outputs.checkout_revision }}
+      source_trust: ${{ needs.preflight.outputs.candidate_trust }}
 
   published-driver-update:
     permissions:
