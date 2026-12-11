@@ -5,6 +5,10 @@ import { validateChatSendParams } from "../../../packages/gateway-protocol/src/i
 import { ChatSendParamsSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
 import { applyChatSendParticipation, normalizeChatSendRequest } from "./chat-send-request.js";
+import {
+  compareChatSendSubmittedInput,
+  type ChatSendRetryComparison,
+} from "./chat-send-retry-comparison.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type Client = GatewayRequestHandlerOptions["client"];
@@ -204,29 +208,44 @@ it("keeps chat context out of authored text while preserving the model payload",
   expect(other.requestIdentity).not.toBe(value.requestIdentity);
 });
 
-it("binds confirmed completed-goal identity and revision into the goal start and retry identity", async () => {
+it("binds the confirmed completed goal into the goal start, not the request identity", async () => {
   const intent = { ...goalIntent(), expectedCompletedGoal: { id: "old-goal", updatedAt: 2 } };
   const first = await normalizeValue({ message: "Fresh objective", intent }, null);
   expect(first.goalStart).toEqual({
     objective: "Fresh objective",
     expectedCompletedGoal: intent.expectedCompletedGoal,
   });
-  for (const changed of [
-    { message: "Other objective", intent },
-    {
-      message: "Fresh objective",
-      intent: { ...intent, expectedCompletedGoal: { id: "other", updatedAt: 2 } },
-    },
-    {
-      message: "Fresh objective",
-      intent: { ...intent, expectedCompletedGoal: { id: "old-goal", updatedAt: 3 } },
-    },
-    { message: "Fresh objective", intent: goalIntent() },
-    { message: "Fresh objective" },
-  ]) {
-    const conflict = await normalizeValue(changed, null);
-    expect(conflict.requestIdentity).not.toBe(first.requestIdentity);
-  }
+  const other = await normalizeValue({ message: "Other objective", intent }, null);
+  expect(other.requestIdentity).not.toBe(first.requestIdentity);
+});
+
+it("replays a goal-mode send whose identity was persisted by the stable release", async () => {
+  const value = await normalizeValue({ message: "Fresh objective", intent: goalIntent() }, null);
+  const stableIdentity = createHmac("sha256", Buffer.alloc(32, 7))
+    .update(JSON.stringify(["Fresh objective", []]))
+    .digest("hex");
+  const session = {
+    agentId: "main",
+    storePath: "/state/sessions",
+    sessionKey: "agent:main:main",
+    clientRunId: "goal-send",
+    entry: { sessionId: "session", updatedAt: 1, lifecycleRevision: "lifecycle" },
+  };
+  const submitted = {
+    role: "user",
+    content: "Fresh objective",
+    timestamp: 1,
+    __openclaw: { chatRequestIdentity: stableIdentity },
+  } as unknown as ChatSendRetryComparison["submitted"];
+  expect(
+    compareChatSendSubmittedInput(value, session, {
+      ...session,
+      sessionId: "session",
+      lifecycleRevision: "lifecycle",
+      submitted,
+      source: "pending",
+    }),
+  ).toBe(false);
 });
 
 it.each([

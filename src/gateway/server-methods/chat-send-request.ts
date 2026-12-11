@@ -88,11 +88,9 @@ export type NormalizedChatSendRequest = {
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  /** Goal-mode send: the goal is created before this ordinary turn is dispatched. */
   goalStart?: Pick<SessionGoal, "objective"> & {
     expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
   };
-  /** Hidden continuation turn started by an explicit Resume. */
   goalContinuation?: true;
   chatSendReceivedAtMs: number;
   clientInfo?: GatewayClientInfo;
@@ -432,7 +430,6 @@ export function normalizeChatSendRequest(params: {
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
     ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
     ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
-    ...(p.intent ? [{ goalStart: p.intent.expectedCompletedGoal ?? true }] : []),
   ]);
 
   const value: NormalizedChatSendRequest = {
