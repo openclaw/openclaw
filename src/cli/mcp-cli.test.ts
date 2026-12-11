@@ -600,6 +600,58 @@ it("reports MCP doctor setup errors and sensitive literals", async () => {
   );
 });
 
+it("flags common secret names and URL credentials that MCP show redacts", async () => {
+  vi.stubEnv("MCP_DOCTOR_DB_PASSWORD", "test-password");
+  await setServer({
+    command: "node",
+    args: ["server.mjs"],
+    env: {
+      AWS_SECRET_ACCESS_KEY: "fake-secret",
+      PGPASSWORD: "fake-password",
+      DB_PASS: "fake-pass",
+      OPENAI_KEY: "fake-key",
+      DATABASE_URL: "postgres://user:fake-pass@db.example.com/app",
+      REFERENCED_DATABASE_URL: "postgres://user:${MCP_DOCTOR_DB_PASSWORD}@db.example.com/app",
+      SERVICE_URL: "https://api.example.com/v1?access_token=fake-token&page=1",
+      NODE_ENV: "production",
+      MAX_TOKENS: "4096",
+    },
+  });
+  await setServer(
+    {
+      url: "https://mcp.example.com/mcp",
+      headers: {
+        Cookie: "session=fake",
+        "Ocp-Apim-Subscription-Key": "fake-key",
+        "X-Auth": "fake-auth",
+        "Accept-Language": "en",
+      },
+    },
+    "remote",
+  );
+  const { servers } = await readJson("doctor");
+  const warnings = Object.fromEntries(
+    servers.map(({ name, issues }: { name: string; issues: Array<{ message: string }> }) => [
+      name,
+      issues
+        .map(({ message }) => /^(\S+) contains a literal sensitive value/u.exec(message)?.[1])
+        .filter(Boolean)
+        .toSorted(),
+    ]),
+  );
+  expect(warnings).toEqual({
+    docs: [
+      "env.AWS_SECRET_ACCESS_KEY",
+      "env.DATABASE_URL",
+      "env.DB_PASS",
+      "env.OPENAI_KEY",
+      "env.PGPASSWORD",
+      "env.SERVICE_URL",
+    ],
+    remote: ["headers.Cookie", "headers.Ocp-Apim-Subscription-Key", "headers.X-Auth"],
+  });
+});
+
 it("does not flag authored MCP header/env references after environment resolution", async () => {
   vi.stubEnv("MCP_DOCTOR_AUTHORED_TOKEN", "Bearer test-token");
   const stateDir = path.join(home, ".openclaw");

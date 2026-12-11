@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeStringifiedOptionalString,
@@ -17,6 +18,7 @@ import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { listConfiguredMcpServers, redactMcpServersForDisplay } from "../config/mcp-config.js";
+import { isSensitiveConfigPath } from "../config/sensitive-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { executableFileExists, safeStat } from "../infra/path-existence.js";
@@ -147,17 +149,41 @@ const SENSITIVE_HEADER_NAMES = new Set([
   "x-api-key",
   "api-key",
   "api_key",
+  "cookie",
 ]);
 
 const SENSITIVE_KEY_PATTERN =
-  /(?:^|[_-])(api[_-]?key|authorization|bearer|password|secret|token)$/i;
+  /(?:^|[_-])(api[_-]?key|key|auth|authorization|bearer|pass|passwd|pwd|password|secret|token|credentials?)$/i;
 
 function issue(level: McpDoctorIssue["level"], message: string): McpDoctorIssue {
   return { level, message };
 }
 
 function hasSensitiveKey(name: string): boolean {
-  return SENSITIVE_HEADER_NAMES.has(name.trim().toLowerCase()) || SENSITIVE_KEY_PATTERN.test(name);
+  return (
+    SENSITIVE_HEADER_NAMES.has(name.trim().toLowerCase()) ||
+    SENSITIVE_KEY_PATTERN.test(name) ||
+    isSensitiveConfigPath(name)
+  );
+}
+
+function hasLiteralUrlCredential(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) {
+    return false;
+  }
+  const literal = scanEnvTemplateTokens(value).reduce(
+    (text, token) =>
+      token.kind === "escaped" ? text : text.replaceAll(renderEnvTemplateToken(token), ""),
+    value,
+  );
+  const url = URL.parse(literal.trim());
+  if (!url) {
+    return false;
+  }
+  return (
+    url.password.length > 0 ||
+    [...url.searchParams].some(([name, param]) => param && isSensitiveUrlQueryParamName(name))
+  );
 }
 
 function hasLiteralSensitiveValue(value: unknown): boolean {
@@ -299,7 +325,10 @@ async function collectMcpDoctorIssues(params: {
     ["env", asRecord(params.authoredServer?.env)],
   ] as const) {
     for (const [key, value] of Object.entries(values ?? {})) {
-      if (hasSensitiveKey(key) && hasLiteralSensitiveValue(value)) {
+      if (
+        (hasSensitiveKey(key) && hasLiteralSensitiveValue(value)) ||
+        hasLiteralUrlCredential(value)
+      ) {
         issues.push(
           issue(
             "warning",
