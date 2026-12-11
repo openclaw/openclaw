@@ -617,7 +617,7 @@ defineDiscordVoiceTests(
             : await createJoinedBidiFixture(config);
 
         expect(resolveRealtimeVoiceAgentContextInstructionsMock).toHaveBeenCalledWith({
-          config: {},
+          config: { plugins: { enabled: false } },
           agentId: "main",
           sessionKey: "agent:main:discord:channel:1001",
           files,
