@@ -16,7 +16,7 @@ import {
 } from "./embedded-agent-error-observation.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
-  formatUserFacingAssistantErrorText,
+  formatUserFacingAssistantError,
   GENERIC_ASSISTANT_ERROR_TEXT,
 } from "./embedded-agent-helpers/error-text.js";
 import { classifyCompactionReason } from "./embedded-agent-runner/compact-reasons.js";
@@ -308,6 +308,7 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
+  let lifecycleErrorNotice: string | undefined;
   let errorObservation: ReturnType<typeof projectChatErrorDetail>;
   // Terminal delivery does not depend on streamed text alone: when the streamed
   // assistant texts are empty, payload building falls back to the completed
@@ -384,7 +385,7 @@ export function handleAgentEnd(
     const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,
     });
-    const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
+    const errorCopy = formatUserFacingAssistantError(lastAssistant, {
       cfg: ctx.params.config,
       sessionKey: ctx.params.sessionKey,
       agentId: ctx.params.agentId,
@@ -392,6 +393,7 @@ export function handleAgentEnd(
       model: lastAssistant.model,
       providerOwner: ctx.params.providerOwner,
     });
+    const errorText = errorCopy.text;
     const observedError = buildApiErrorObservationFields(rawError, {
       provider: lastAssistant.provider,
       providerOwner: ctx.params.providerOwner,
@@ -402,6 +404,11 @@ export function handleAgentEnd(
         provider: lastAssistant.provider,
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
+    // Only provider-authored display copy is approved for the saved notice. Diagnostics
+    // keep going through the failure recorder's default filtering.
+    if (errorCopy.providerAuthored) {
+      lifecycleErrorNotice = safeErrorText;
+    }
     // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
     errorObservation = projectChatErrorDetail({
       provider: lastAssistant.provider,
@@ -448,6 +455,9 @@ export function handleAgentEnd(
       phase:
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",
       ...(isError ? { error: lifecycleErrorText ?? GENERIC_ASSISTANT_ERROR_TEXT } : {}),
+      ...(isError && lifecycleErrorNotice
+        ? { errorNotice: lifecycleErrorNotice, providerAuthoredErrorNotice: true }
+        : {}),
       ...(errorObservation ? { errorObservation } : {}),
       ...(terminalStopReason ? { stopReason: terminalStopReason } : {}),
       ...(ctx.state.yielded === true ? { yielded: true } : {}),

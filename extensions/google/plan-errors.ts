@@ -2,6 +2,15 @@ import type { ProviderFailoverErrorContext } from "openclaw/plugin-sdk/plugin-en
 
 const UPGRADE_URL = "https://ai.dev/ultra";
 
+// The Interactions transport reports a malformed response under this error type and code.
+// Chat copy stays fixed: the provider message and any tool payload it names are not safe to replay.
+const GOOGLE_STREAM_FAILURE_COPY =
+  "The Google model stopped before returning an answer. Try again, or choose another Gemini model.";
+
+function isMalformedInteractionsStream({ code, errorType }: ProviderFailoverErrorContext): boolean {
+  return errorType === "google_interactions_stream_error" && code === "malformed_response";
+}
+
 type PlanError =
   | { kind: "allowance"; resetsIn?: string }
   | { kind: "not-entitled" }
@@ -120,6 +129,9 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
 }
 
 export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string | undefined {
+  if (isMalformedInteractionsStream(ctx)) {
+    return GOOGLE_STREAM_FAILURE_COPY;
+  }
   const error = readPlanError(ctx);
   if (error?.kind === "scope-missing") {
     return 'Google no longer grants OpenClaw the Gemini permission.\nSign in again and keep "Use your Google Account to access generative AI capabilities" checked.';
