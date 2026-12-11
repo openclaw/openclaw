@@ -107,6 +107,21 @@ function modelExecution(
   })(() => {}).modelExecution!;
 }
 
+it("binds a run's sandbox only to the named plugin tool", () => {
+  const { sandbox } = sandboxFixture();
+  const bind = preparePluginToolExecutionCapabilities(
+    {},
+    { pluginId: "knowledge", toolName: "knowledge_memory_import_progress", sandbox },
+  );
+  const context = (pluginId: string, name: string) =>
+    bind(() => {}, undefined, { pluginId, names: [name] });
+  expect(context("knowledge", "knowledge_memory_import_progress").sandbox?.workspaceDir).toBe(
+    sandbox.containerWorkdir,
+  );
+  expect(context("knowledge", "knowledge_lookup").sandbox).toBeUndefined();
+  expect(context("other", "knowledge_memory_import_progress").sandbox).toBeUndefined();
+});
+
 it("retains selected installation identity after sandbox prompt remapping and budgeting without synchronous filesystem work", async () => {
   const { sandbox, snapshot, installedRoots, capabilities } = sandboxFixture();
   sandbox.fsPreparation = await prepareSandboxFsContext(sandbox);

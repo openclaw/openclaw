@@ -139,6 +139,7 @@ export async function resolveGatewayScopedTools(
      * Gateway tools; core names always win collisions.
      */
     bundledTools?: readonly AnyAgentTool[];
+    runBoundPluginSandbox?: import("../agents/plugin-tool-execution.js").RunBoundPluginSandbox;
   },
   assertPreparationCurrent?: () => void,
 ) {
@@ -465,6 +466,7 @@ export async function resolveGatewayScopedTools(
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     sandboxed,
+    runBoundPluginSandbox: sandboxed ? params.runBoundPluginSandbox : undefined,
     pluginToolAllowlist: collectExplicitAllowlist(catalogPolicies),
     pluginToolDenylist: catalogDenylist,
     cronCreatorToolAllowlist,

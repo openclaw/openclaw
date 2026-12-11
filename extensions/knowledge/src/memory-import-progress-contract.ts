@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { REMEMBER_EXCERPT_MAX_BYTES, RememberInput } from "./remember-contract.js";
+import { REMEMBER_ITEMS_MAX, RememberInput, RememberItem } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
@@ -31,13 +31,32 @@ export const MemoryImportProgressInput = Type.Union([
       operation: Type.Literal("read"),
       file: checkedFile,
       offset: Type.Optional(offset),
-      text: Type.Optional(
-        Type.String({
-          maxLength: REMEMBER_EXCERPT_MAX_BYTES,
-          description:
-            "Exact consecutive text from the workspace file tool when the import cannot read the workspace directly.",
-        }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      operation: Type.Literal("review"),
+      page: Type.String({ pattern: "^[a-f0-9]{16}$" }),
+      items: Type.Array(
+        Type.Object(
+          {
+            ...RememberItem.properties,
+            kind: Type.Optional(RememberItem.properties.kind),
+            excerpt: Type.Optional(RememberInput.properties.excerpt),
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: REMEMBER_ITEMS_MAX },
       ),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      operation: Type.Literal("review"),
+      page: Type.String({ pattern: "^[a-f0-9]{16}$" }),
+      ...reviewed.properties,
     },
     { additionalProperties: false },
   ),
@@ -66,6 +85,9 @@ export const MemoryImportProgressOutput = Type.Object({
   completed: Type.Array(MemoryImportPath, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
   nextAction: Type.Optional(Type.String()),
   text: Type.Optional(Type.String()),
+  page: Type.Optional(Type.String()),
+  sourcePath: Type.Optional(MemoryImportPath),
+  offset: Type.Optional(offset),
   nextOffset: Type.Optional(offset),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),

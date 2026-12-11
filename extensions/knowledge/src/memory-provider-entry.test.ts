@@ -438,12 +438,12 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/not read all/);
-  await expect(read(first.nextOffset! + 1)).rejects.toThrow(/in order/);
+  await expect(read(contents.length - 1)).rejects.toThrow(/in order/);
   expect(checkpoints.size).toBe(0);
-  expect(activeRead?.()).toBe(first.nextAction);
+  expect(activeRead?.()).toContain(file.path);
   let restarted = first;
   for (const verify of [
-    () => read(first.nextOffset!),
+    () => read(),
     () => f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
   ]) {
     await writeFile(path.join(workspace, file.path), text);
@@ -452,12 +452,24 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     await writeFile(path.join(workspace, file.path), contents);
     restarted = await read();
   }
-  expect(restarted.text! + (await read(restarted.nextOffset!)).text).toBe(
-    contents.toString("utf8"),
-  );
   await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
+    f.service.memory_import_progress(
+      {
+        operation: "review",
+        page: restarted.page!,
+        items: [{ text }, { text: "From another note." }],
+      },
+      f.tool,
+    ),
+  ).resolves.toMatchObject({ page: restarted.page, saved: 1, completed: [] });
+  const advance = (page: string) =>
+    f.service.memory_import_progress(
+      { operation: "review", page, noDurableFacts: "Only calibration output remains." },
+      f.tool,
+    );
+  const last = await advance(restarted.page!);
+  expect(restarted.text! + last.text).toBe(contents.toString("utf8"));
+  await expect(advance(last.page!)).resolves.toMatchObject({ completed: [file.path] });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
   );
@@ -470,9 +482,6 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     completed: [],
   });
   f.tool.tool.sandboxed = true;
-  await expect(f.service.memory_import_progress({ ...complete, result }, f.tool)).rejects.toThrow(
-    /cannot verify/,
-  );
   await expect(
     f.service.memory_import_progress(
       {
@@ -482,20 +491,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       },
       f.tool,
     ),
-  ).resolves.toMatchObject({ completed: [file.path] });
-  f.tool.tool.toolBindings.knowledge_scribe = { kind: "memory", sources: ["dreams"] };
-  const diary = { path: "DREAMS.md", sha256: createHash("sha256").update(text).digest("hex") };
-  const checkDiary = () =>
-    f.service.memory_import_progress({ operation: "complete", file: diary }, f.tool);
-  const relay = (chunk: string, offset: number) =>
-    f.service.memory_import_progress(
-      { operation: "read", file: diary, offset, text: chunk },
-      f.tool,
-    );
-  const page = await relay(text.slice(0, 10), 0);
-  await expect(checkDiary()).rejects.toThrow(/not read all/);
-  await relay(text.slice(10), page.nextOffset!);
-  await expect(checkDiary()).resolves.toMatchObject({ completed: [diary.path] });
+  ).rejects.toThrow(/workspace reader is unavailable/);
 });
 
 it("continues a selected directory after the last returned filename", async () => {

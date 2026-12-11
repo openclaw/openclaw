@@ -43,6 +43,7 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import type { RememberInput } from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -390,19 +391,19 @@ export function createKnowledgeService(
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
+        let observedFile =
+          input.operation === "check" || input.operation === "review" ? undefined : input.file;
         let requestedFiles = check?.files;
         let readAction: (() => string | undefined) | undefined;
         let dailyInventory: Promise<string[] | undefined> | undefined;
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
           selection,
-          input.operation === "check"
-            ? (requestedFiles ?? []).map((file) => file.path)
-            : [input.file.path],
+          observedFile ? [observedFile.path] : (requestedFiles ?? []).map((file) => file.path),
         );
         const result = await withStore(
           context,
-          learning ? "write" : "progress",
+          learning || (input.operation === "review" && "items" in input) ? "write" : "progress",
           async (runtime, access) => {
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
@@ -449,13 +450,131 @@ export function createKnowledgeService(
                   reads,
                   sourceKey,
                   context.signal,
-                  input.text,
                 );
               }
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
+              const rememberFile = async (
+                sourceKey: string,
+                path: string,
+                sha256: string | undefined,
+                batch: Pick<RememberInput, "excerpt" | "items">,
+              ) => {
+                const requestId = publicationRequestId(
+                  canonical(["memory-import", sourceKey, sha256, batch]),
+                );
+                const saved = await runtime.client.call("remember", access, {
+                  value: { ...batch, attribution: path, requestId },
+                });
+                if (
+                  saved.items.length !== batch.items.length ||
+                  (saved.receipt && saved.receipt.state !== "published")
+                ) {
+                  throw new Error(
+                    `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                  );
+                }
+                const inserted = saved.items.filter((item) => item.status === "inserted").length;
+                return { saved: inserted, alreadyKnown: saved.items.length - inserted };
+              };
+              if (input.operation === "review") {
+                const reads = memoryReads.get(run);
+                const source =
+                  reads &&
+                  [...reads].find(
+                    ([sourceKey, state]) =>
+                      state.page?.id === input.page && sourceKey === key(state.page.path),
+                  );
+                if (!source || !reads || !source[1].page) {
+                  throw new Error(
+                    "This page is no longer pending. Check the selected files for the next page.",
+                  );
+                }
+                const [sourceKey, state] = source;
+                const page = source[1].page;
+                const file = { path: page.path, sha256: state.sha256 };
+                observedFile = file;
+                assertMemoryImportPathsSelected(selection, [file.path]);
+                const items = "items" in input ? input.items : [];
+                if (
+                  !items.length &&
+                  !("noDurableFacts" in input && input.noDurableFacts.trim()) &&
+                  state.nextOffset === null &&
+                  !state.savedFacts
+                ) {
+                  return {
+                    completed: [],
+                    page: page.id,
+                    sourcePath: file.path,
+                    offset: page.offset,
+                    text: page.text,
+                    nextAction: `If this file has no durable facts, review page ${page.id} with a specific noDurableFacts reason. Otherwise return the supported items.`,
+                  };
+                }
+                if (!items.length && state.nextOffset === null) {
+                  await verifyMemoryImportSource(tool, file, undefined, context.signal, (hash) =>
+                    invalidateChanged(file.path, hash),
+                  );
+                }
+                let saved = 0,
+                  alreadyKnown = 0;
+                const unmatched: number[] = [];
+                for (const [index, { excerpt, ...item }] of items.entries()) {
+                  const quote = excerpt ?? item.text;
+                  if (!quote.trim() || !page.text.includes(quote)) {
+                    unmatched.push(index + 1);
+                    continue;
+                  }
+                  await verifyMemoryImportSource(tool, file, quote, context.signal, (hash) =>
+                    invalidateChanged(file.path, hash),
+                  );
+                  const counts = await rememberFile(sourceKey, file.path, file.sha256, {
+                    excerpt: quote,
+                    items: [{ ...item, kind: item.kind ?? "fact" }],
+                  });
+                  saved += counts.saved;
+                  alreadyKnown += counts.alreadyKnown;
+                  state.savedFacts = true;
+                }
+                if (unmatched.length) {
+                  return {
+                    completed: [],
+                    saved,
+                    alreadyKnown,
+                    page: page.id,
+                    sourcePath: file.path,
+                    offset: page.offset,
+                    text: page.text,
+                    nextAction: `Statements ${unmatched.join(", ")} have no matching excerpt on this page. The matching statements were saved. Review page ${page.id} again with only supported statements, or a noDurableFacts reason to advance.`,
+                  };
+                }
+                if (state.nextOffset === null) {
+                  await progress.register(sourceKey, `read:${file.sha256}`);
+                  reads.delete(sourceKey);
+                  return {
+                    completed: [file.path],
+                    saved,
+                    alreadyKnown,
+                    ...(!state.savedFacts && "noDurableFacts" in input
+                      ? { noDurableFacts: input.noDurableFacts.trim() }
+                      : {}),
+                  };
+                }
+                const nextOffset = state.nextOffset;
+                state.page = undefined;
+                state.nextAction = nextMemoryImportRead(file, nextOffset);
+                const next = await readMemoryImportPage(
+                  tool,
+                  file,
+                  nextOffset,
+                  reads,
+                  sourceKey,
+                  context.signal,
+                );
+                return { ...next, saved, alreadyKnown };
+              }
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
@@ -464,12 +583,11 @@ export function createKnowledgeService(
                   priorRead && (!sha256 || priorRead.sha256 === sha256) ? priorRead : undefined;
                 const unchanged =
                   sha256 !== undefined && (await progress.lookup(sourceKey)) === `read:${sha256}`;
-                const sourceVerified = await verifyMemoryImportSource(
+                await verifyMemoryImportSource(
                   tool,
                   finishing.file,
                   unchanged ? undefined : learning?.excerpt,
                   context.signal,
-                  read,
                   (observedHash) => invalidateChanged(path, observedHash),
                 );
                 if (unchanged) {
@@ -487,34 +605,22 @@ export function createKnowledgeService(
                 }
                 const nextRead =
                   sha256 && read?.nextOffset !== null
-                    ? read?.native
+                    ? read?.page
                       ? read.nextAction
                       : nextMemoryImportRead(finishing.file, read?.nextOffset ?? 0)
                     : undefined;
-                if (finishing.operation === "complete" && nextRead && !sourceVerified) {
+                if (finishing.operation === "complete" && nextRead) {
                   throw new Error(`The scribe has not read all of ${path}. ${nextRead}`);
                 }
                 let counts;
                 if (learning) {
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
-                  });
-                  if (
-                    saved.items.length !== learning.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
-                  ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
-                    );
+                  counts = await rememberFile(sourceKey, path, sha256, learning);
+                  if (read) {
+                    read.savedFacts = true;
                   }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
                 if (finishing.operation === "save") {
-                  if (nextRead && read) {
+                  if (nextRead && read && !read.page) {
                     read.nextAction = nextRead;
                   }
                   return {
@@ -528,7 +634,7 @@ export function createKnowledgeService(
                 return {
                   completed: [path],
                   ...counts,
-                  ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
+                  ...(reviewReason && !read?.savedFacts ? { noDurableFacts: reviewReason } : {}),
                 };
               }
               const files: Array<{ path: string; sha256?: string }> = [];
@@ -566,7 +672,7 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
-            input.operation === "check" ? undefined : input.file,
+            observedFile,
             requestedFiles?.map((file) => file.path),
             listDaily,
             readAction,

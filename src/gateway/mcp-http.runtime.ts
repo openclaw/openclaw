@@ -21,6 +21,7 @@ import {
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
+import type { RunBoundPluginSandbox } from "../agents/plugin-tool-execution.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import {
@@ -92,6 +93,7 @@ type McpLoopbackScopeParams = {
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
+  runBoundPluginSandbox?: RunBoundPluginSandbox;
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -366,6 +368,7 @@ async function constructMcpLoopbackTools(
     ...context,
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
+    runBoundPluginSandbox: params.runBoundPluginSandbox,
     ...(params.observeMemoryImport
       ? {
           toolBindings: {

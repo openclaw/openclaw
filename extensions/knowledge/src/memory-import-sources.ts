@@ -11,6 +11,7 @@ import {
   toolResultFitsBudget,
 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
+import { hashPrefix } from "./hash-fence.js";
 import { MEMORY_IMPORT_CHECK_LIMIT, MemoryImportPath } from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
@@ -166,7 +167,7 @@ sha256sum < "$1"
     };
   }
   if (!workspace || tool.sandboxed) {
-    return file;
+    return { path: file.path };
   }
   const opened = await openMemoryFile(workspace, file.path);
   if (!opened) {
@@ -196,7 +197,6 @@ export async function verifyMemoryImportSource(
   file: { path: string; sha256?: string },
   excerpt: string | undefined,
   signal?: AbortSignal,
-  read?: MemoryImportRead,
   observeHash?: (hash: string | undefined) => void,
 ) {
   if (
@@ -209,30 +209,12 @@ export async function verifyMemoryImportSource(
     (!tool.workspaceDir && !tool.fsPolicy?.root && !tool.sandbox) ||
     (tool.sandboxed && !tool.sandbox)
   ) {
-    const quoteHash = createHash("sha256")
-      .update(excerpt ?? "")
-      .digest("hex");
-    const native = read?.native;
-    if (!file.sha256 && native && excerpt && native.page.includes(excerpt)) {
-      native.excerpts.add(quoteHash);
+    if (file.sha256 !== undefined) {
+      throw new Error(
+        "The workspace reader is unavailable. Save any facts without a hash and leave the file pending.",
+      );
     }
-    if (!file.sha256) {
-      return false;
-    }
-    if (
-      quoteHash === file.sha256 ||
-      (read?.nextOffset === null &&
-        native &&
-        (!excerpt || native.page.includes(excerpt) || native.excerpts.has(quoteHash)))
-    ) {
-      return true;
-    }
-    if (excerpt === undefined) {
-      return false;
-    }
-    throw new Error(
-      "This workspace cannot verify the source bytes. Save a passage without a hash, or verify its workspace text with read before completing the file.",
-    );
+    return;
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   observeHash?.(found?.sha256);
@@ -247,7 +229,6 @@ export async function verifyMemoryImportSource(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return false;
 }
 
 const PAGE_BYTES = 12_000;
@@ -257,10 +238,15 @@ export function nextMemoryImportRead(file: { path: string; sha256?: string }, of
 }
 
 export type MemoryImportRead = {
+  page?: { id: string; path: string; text: string; offset: number };
+  savedFacts: boolean;
   sha256: string;
   nextAction: string;
-  native?: { page: string; excerpts: Set<string> };
 } & ({ nextOffset: number; digest: ReturnType<typeof createHash> } | { nextOffset: null });
+
+function reviewPageAction(page: string) {
+  return `Review only this page with knowledge_memory_import_progress. Send {"operation":"review","page":"${page}","items":[{"text":"<copy a durable statement from this page>"}]}. You may add kind or supply a verbatim excerpt when paraphrasing. If there is nothing to retain, send {"operation":"review","page":"${page}","noDurableFacts":"<why>"}. The tool saves that outcome and advances.`;
+}
 
 export async function readMemoryImportPage(
   tool: OpenClawPluginToolContext,
@@ -269,9 +255,26 @@ export async function readMemoryImportPage(
   reads: Map<string, MemoryImportRead>,
   key: string,
   signal?: AbortSignal,
-  workspaceText?: string,
 ) {
   const previous = reads.get(key);
+  if (previous?.sha256 === file.sha256 && previous.page) {
+    if (offset !== 0 && offset !== previous.page.offset && offset !== previous.nextOffset) {
+      throw new Error(`Read ${file.path} in order. Review its pending page first.`);
+    }
+    await verifyMemoryImportSource(tool, file, undefined, signal, (hash) => {
+      if (hash !== file.sha256) {
+        reads.delete(key);
+      }
+    });
+    return {
+      completed: [],
+      page: previous.page.id,
+      sourcePath: file.path,
+      offset: previous.page.offset,
+      text: previous.page.text,
+      nextAction: reviewPageAction(previous.page.id),
+    };
+  }
   const digest =
     offset === 0
       ? createHash("sha256")
@@ -288,13 +291,8 @@ export async function readMemoryImportPage(
   const save =
     file.path === "DREAMS.md"
       ? "Save grounded inferences with knowledge_create_claim."
-      : selected
-        ? 'Save each durable passage with operation "save", file, and result {excerpt, items}.'
-        : "Save durable facts with knowledge_remember.";
-  const finish =
-    file.path === "DREAMS.md" || !selected
-      ? `End of file. ${save} Then call knowledge_memory_import_progress with operation "complete" and file ${wholeFile}.`
-      : `End of file. Call knowledge_memory_import_progress with {"operation":"complete","file":${wholeFile},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Include facts already saved. If the whole file has no durable facts, give result.noDurableFacts explaining why.`;
+      : "Save durable facts with knowledge_remember.";
+  const finish = `End of file. ${save} Then call knowledge_memory_import_progress with operation "complete" and file ${wholeFile}.`;
   let bytes: Buffer;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -310,6 +308,9 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
       ],
       signal,
     });
+    if (result.code === 3) {
+      reads.delete(key);
+    }
     if (result.code !== 0) {
       throw new Error(`Could not read ${file.path} in the sandbox.`);
     }
@@ -317,40 +318,13 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
   } else {
     const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
     if (!workspace || tool.sandboxed) {
-      const nextNativeRead = (at: number) =>
-        `Read ${file.path} with the workspace file tool. Pass the next exact text in knowledge_memory_import_progress with operation "read", file ${wholeFile}, offset ${at}, and text. Preserve its line endings. If the source ends without a matching hash, recheck the file and restart at offset 0.`;
-      if (workspaceText === undefined) {
-        return { completed: [], nextAction: nextNativeRead(offset) };
-      }
-      const length = Buffer.byteLength(workspaceText);
-      if (
-        length > REMEMBER_EXCERPT_MAX_BYTES ||
-        (!length && file.sha256 !== createHash("sha256").digest("hex"))
-      ) {
-        throw new Error(
-          "Pass a nonempty page of workspace text within the Knowledge excerpt limit.",
-        );
-      }
-      digest.update(workspaceText);
-      const eof = digest.copy().digest("hex") === file.sha256;
-      const nextOffset = offset + length;
-      const nextAction = eof
-        ? finish
-        : `${selected && file.path !== "DREAMS.md" ? "Save durable passages from this page without a hash." : save} ${nextNativeRead(nextOffset)}`;
-      const native = {
-        page: workspaceText,
-        excerpts: (offset ? previous?.native?.excerpts : undefined) ?? new Set<string>(),
-      };
-      reads.set(
-        key,
-        eof
-          ? { sha256: file.sha256, nextOffset: null, native, nextAction }
-          : { sha256: file.sha256, nextOffset, native, nextAction, digest },
+      throw new Error(
+        "The workspace reader is unavailable. Save any facts without a hash and leave the file pending.",
       );
-      return { completed: [], ...(eof ? {} : { nextOffset }), nextAction };
     }
     const opened = await openMemoryFile(workspace, file.path);
     if (!opened) {
+      reads.delete(key);
       throw new Error(`Could not read ${file.path} in this workspace.`);
     }
     bytes = await buffer(
@@ -380,8 +354,31 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
       } while ((bytes[delivered]! & 0xc0) === 0x80);
     }
     const nextOffset = offset + delivered;
-    const nextAction = more ? `${save} ${nextMemoryImportRead(file, nextOffset)}` : finish;
-    const result = { completed: [], text, ...(more ? { nextOffset } : {}), nextAction };
+    const page =
+      selected && file.path !== "DREAMS.md"
+        ? {
+            id: hashPrefix(
+              createHash("sha256")
+                .update(JSON.stringify([key, file.sha256, offset, delivered]))
+                .digest("hex"),
+            ),
+            path: file.path,
+            offset,
+            text,
+          }
+        : undefined;
+    const nextAction = page
+      ? reviewPageAction(page.id)
+      : more
+        ? `${save} ${nextMemoryImportRead(file, nextOffset)}`
+        : finish;
+    const result = {
+      completed: [],
+      text,
+      ...(page ? { page: page.id, sourcePath: file.path, offset } : {}),
+      ...(more && !page ? { nextOffset } : {}),
+      nextAction,
+    };
     if ((more && delivered === 0) || !toolResultFitsBudget(JSON.stringify(result), budget)) {
       if (length <= 4) {
         throw new Error("The Memory import page cannot fit in this session.");
@@ -394,12 +391,13 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
       reads.delete(key);
       throw new Error(`The selected source has changed. Check ${file.path} and read it again.`);
     }
-    reads.set(
-      key,
-      more
-        ? { sha256: file.sha256, nextOffset, digest, nextAction }
-        : { sha256: file.sha256, nextOffset: null, nextAction },
-    );
+    const shared = {
+      sha256: file.sha256,
+      nextAction: page ? nextMemoryImportRead(file, offset) : nextAction,
+      page,
+      savedFacts: (offset !== 0 && previous?.savedFacts) || false,
+    };
+    reads.set(key, more ? { ...shared, nextOffset, digest } : { ...shared, nextOffset: null });
     return result;
   }
 }
