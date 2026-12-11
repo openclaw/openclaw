@@ -53,9 +53,13 @@ function bindRequestMutationAuthority(
 }
 
 function captureDeviceSourceAssertion({
+  req,
   signal,
   hasCurrentClientAuthority,
 }: RequestMutationOptions): (() => void) | undefined {
+  if (req.method !== "wake") {
+    return undefined;
+  }
   const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
   if (!sourceCurrent) {
     return undefined;
