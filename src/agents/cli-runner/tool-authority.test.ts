@@ -207,6 +207,7 @@ describe("CLI question creator binding", () => {
       agentId: "main",
       workspaceDir: "/workspace",
       cwd: "/workspace",
+      agentDir: "/agent",
     });
     const hookCap = ["group:fs", "group:runtime", "message", "session_status", "WebSearch"];
     const openClaw = [
