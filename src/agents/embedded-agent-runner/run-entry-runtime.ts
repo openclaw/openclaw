@@ -2,6 +2,7 @@ import { raceWithTimeout } from "@openclaw/retry";
 import type { ThinkLevel } from "../../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
@@ -79,6 +80,7 @@ export type RunEntryCandidatePlan = {
 } & ReturnType<typeof prepareModelRunCapabilities>;
 
 const CANDIDATE_CATALOG_WAIT_MS = 5_000;
+const log = createSubsystemLogger("agents/run-entry");
 
 export function createRunEntryCandidatePlanner(params: {
   cfg: OpenClawConfig;
@@ -127,9 +129,17 @@ export function createRunEntryCandidatePlanner(params: {
         load.catch(() => undefined);
         loads.set(key, load);
       }
-      const refreshed = await raceWithTimeout(load, CANDIDATE_CATALOG_WAIT_MS, () => undefined, {
-        ref: false,
-      });
+      const refreshed = await raceWithTimeout(
+        load,
+        CANDIDATE_CATALOG_WAIT_MS,
+        () => {
+          log.warn(
+            `thinking catalog for ${provider}/${model} (${runtime}) is still loading after ${CANDIDATE_CATALOG_WAIT_MS} ms; planning with the admitted catalog`,
+          );
+          return undefined;
+        },
+        { ref: false },
+      );
       if (refreshed && findModelInCatalog(refreshed, provider, model)) {
         catalog = refreshed;
       }
