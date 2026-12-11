@@ -38,18 +38,14 @@ export type FsSafeStoreOperation = { rootDir: string } & (
 );
 export type FsSafeStoreCommand = FsSafeStoreOperation & { nativeMode: FsSafeNativeMode };
 
-export type FsSafeExecCommand =
-  | {
-      type: "exec-scratch";
-      workspaceDir: string;
-      stateDir: string;
-      preferredDir: string;
-      nativeMode: FsSafeNativeMode;
-    }
-  | { type: "exec-state-paths"; stateDir: string; targets: string[] };
-export type FsSafeExecReply =
-  | { type: "exec-scratch"; directory: string }
-  | { type: "exec-state-paths"; inside: boolean };
+export type FsSafeExecCommand = {
+  type: "exec-scratch";
+  workspaceDir: string;
+  stateDir: string;
+  preferredDir: string;
+  nativeMode: FsSafeNativeMode;
+};
+export type FsSafeExecReply = { type: "exec-scratch"; directory: string };
 
 export type FsSafeBundledIdentityCommand = {
   type: "bundled-plugin-identity";

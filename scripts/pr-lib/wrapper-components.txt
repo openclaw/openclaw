@@ -1430,6 +1430,7 @@ src/infra/sqlite-staging-token.ts
 src/infra/sqlite-store.worker.ts
 src/infra/sqlite-strict.ts
 src/infra/sqlite-terminal-open-latch.ts
+src/infra/sqlite-transaction-diagnostics.ts
 src/infra/sqlite-transaction.ts
 src/infra/sqlite-user-version.ts
 src/infra/sqlite-wal-checkpoint.ts
@@ -2633,6 +2634,7 @@ src/config/sessions/session-accessor.sqlite-entry-receipt.ts
 src/config/sessions/session-accessor.sqlite-entry-worker-publication.ts
 src/config/sessions/session-transcript-authority.ts
 src/config/sessions/session-transcript-context-facts.ts
+src/config/sessions/session-transcript-context-version.ts
 src/config/sessions/session-accessor.sqlite-maintenance-age-queries.ts
 src/config/sessions/session-accessor.sqlite-maintenance-age.ts
 src/config/sessions/session-accessor.sqlite-metadata-read.ts
@@ -2673,6 +2675,7 @@ src/config/sessions/session-accessor.sqlite-worker-coordination.ts
 src/config/sessions/session-accessor.sqlite-worker-transport.ts
 src/config/sessions/session-actor-replica.ts
 src/config/sessions/session-actor-replica-index.ts
+src/config/sessions/session-actor-replica-pool.ts
 src/config/sessions/session-actor-replica-receipts.ts
 src/config/sessions/session-actor-bounded-history.ts
 src/config/sessions/session-actor-transcript-anchors.ts

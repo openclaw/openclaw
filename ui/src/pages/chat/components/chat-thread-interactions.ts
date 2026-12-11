@@ -11,7 +11,10 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
-import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
+import {
+  selectedMathHtml,
+  selectedRenderedMathParts,
+} from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -581,7 +584,9 @@ export function handleTranscriptCopy(event: ClipboardEvent) {
   }
   const parts = selectedRenderedMathParts(selection);
   if (parts) {
-    event.clipboardData.setData("text/plain", parts.join(""));
+    const text = parts.join("");
+    event.clipboardData.setData("text/plain", text);
+    event.clipboardData.setData("text/html", selectedMathHtml(selection.getRangeAt(0), text));
     event.preventDefault();
   }
 }

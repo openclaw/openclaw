@@ -9,6 +9,7 @@ export type LinkReaderPanelProps = {
   readers: readonly ControlUiLinkReaderDescriptor[];
   suppressed: boolean;
   embedded: boolean;
+  mobile?: boolean;
   presented: boolean;
   tabsInHeader: boolean;
   sessionKey: string;
@@ -39,6 +40,7 @@ export function createLinkReaderPanelLifecycle(
         readers: props.readers,
         suppressed: props.suppressed,
         embedded: props.embedded,
+        mobile: props.mobile,
         presented: props.presented,
         tabsInHeader: props.tabsInHeader,
         sessionKey: props.sessionKey,
