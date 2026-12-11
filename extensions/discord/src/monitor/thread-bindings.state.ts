@@ -8,14 +8,13 @@ import { recordOutboundMessageIdentity } from "openclaw/plugin-sdk/outbound-echo
 import type { PluginStateEntry } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { normalizeAccountId, resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveThreadBindingExpiry } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
-import { getDiscordRuntime } from "../runtime.js";
+import { getDiscordRuntime, getOptionalDiscordRuntime } from "../runtime.js";
 import type {
   ThreadBindingManager,
   ThreadBindingRecord,
@@ -36,7 +35,7 @@ type ThreadBindingsGlobalState = {
   lastPersistedAtMs: number;
   mutationTail: Promise<void>;
   accountOperationTails: WeakMap<ThreadBindingManager, Promise<void>>;
-  runtimeByManager: WeakMap<ThreadBindingManager, PluginRuntime | null>;
+  ownerRuntime?: ReturnType<typeof getDiscordRuntime>;
 };
 
 // Plugin hooks can load this module through a separate runtime path while core
@@ -58,7 +57,6 @@ function createThreadBindingsGlobalState(): ThreadBindingsGlobalState {
     lastPersistedAtMs: 0,
     mutationTail: Promise.resolve(),
     accountOperationTails: new WeakMap(),
-    runtimeByManager: new WeakMap(),
   };
 }
 
@@ -99,33 +97,22 @@ export function shouldDefaultPersist(): boolean {
   return !(process.env.VITEST || process.env.NODE_ENV === "test");
 }
 
-export function getThreadBindingRuntime(manager: ThreadBindingManager | undefined) {
-  return manager ? THREAD_BINDINGS_STATE.runtimeByManager.get(manager) : undefined;
+export function getThreadBindingsRuntime() {
+  return getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime ?? getDiscordRuntime();
 }
 
-export function openThreadBindingsStore(runtime?: PluginRuntime | null) {
-  return (runtime ?? getDiscordRuntime()).state.openSyncKeyedStore<ThreadBindingRecord>({
+export function openThreadBindingsStore() {
+  return getThreadBindingsRuntime().state.openSyncKeyedStore<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
     maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
   });
 }
 
-export function openThreadBindingsStoreAsync(runtime?: PluginRuntime | null) {
-  return (runtime ?? getDiscordRuntime()).state.openKeyedStoreV2<ThreadBindingRecord>({
+export function openThreadBindingsStoreAsync() {
+  return getThreadBindingsRuntime().state.openKeyedStoreV2<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
     maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
   });
-}
-
-/**
- * Reject a retained runtime whose owning plugin instance was retired before a
- * binding mutation takes effect. Opening the V2 store revalidates the retained
- * runtime's live authority; the deprecated synchronous store does not.
- */
-export function assertThreadBindingRuntimeCurrent(runtime?: PluginRuntime | null): void {
-  if (runtime) {
-    openThreadBindingsStoreAsync(runtime);
-  }
 }
 
 export function normalizeTargetKind(

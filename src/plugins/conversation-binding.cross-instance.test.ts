@@ -198,7 +198,6 @@ it("rejects a queued Telegram write when its registry owner is retired", async (
 
 type StoredDiscordBinding = {
   targetSessionKey: string;
-  idleTimeoutMs?: number;
   metadata?: Record<string, unknown>;
 };
 
@@ -219,20 +218,8 @@ const { loadDiscordThreadBindingTestHarness, resetThreadBindingsForTests } =
     loadDiscordThreadBindingTestHarness: () => Promise<DiscordThreadBindingTestHarness>;
     resetThreadBindingsForTests: () => Promise<void>;
   }>({ pluginId: "discord", artifactBasename: "test-api.js" });
-const {
-  setDiscordRuntime,
-  setThreadBindingIdleTimeoutBySessionKey,
-  unbindThreadBindingsBySessionKey,
-} = await loadBundledPluginFacade<{
+const { setDiscordRuntime } = await loadBundledPluginFacade<{
   setDiscordRuntime: (runtime: PluginRuntime) => void;
-  setThreadBindingIdleTimeoutBySessionKey: (params: {
-    targetSessionKey: string;
-    idleTimeoutMs: number;
-  }) => unknown[];
-  unbindThreadBindingsBySessionKey: (params: {
-    targetSessionKey: string;
-    reason?: string;
-  }) => unknown[];
 }>({ pluginId: "discord", artifactBasename: "runtime-api.js" });
 const { createTestThreadBindingManager, installThreadBindingLifecycleTestHooks } =
   await loadDiscordThreadBindingTestHarness();
@@ -328,7 +315,7 @@ describe("Discord thread binding ownership across plugin instances", () => {
     };
     const resolveBinding = () =>
       getSessionBindingService().resolveByConversationAsync(discordConversation);
-    return { discord, foreign, manager, restart, resolveBinding, stored, retire };
+    return { discord, foreign, manager, restart, resolveBinding, stored };
   }
 
   it("persists a foreign-instance detach and keeps it gone after a restart", async () => {
@@ -396,60 +383,5 @@ describe("Discord thread binding ownership across plugin instances", () => {
     const restarted = await restart();
     expect(restarted.getByThreadId("user:456")?.metadata).toMatchObject({ summary: "second" });
     expect(restarted.getByThreadId("user:123")).toBeUndefined();
-  });
-
-  it("refuses a retired Discord owner without publishing memory or changing rows", async () => {
-    const { foreign, manager, retire, stored } = await setupDiscordBinding();
-    retire();
-
-    await expect(
-      foreign.run(() =>
-        detachPluginConversationBinding({
-          pluginRoot: discordIdentity.pluginRoot,
-          conversation: discordConversation,
-        }),
-      ),
-    ).rejects.toThrow(/no longer active/);
-
-    expect(manager.getByThreadId("user:123")?.metadata).toMatchObject({ summary: "original" });
-    expect(await stored()).toMatchObject([
-      { key: "default:user:123", value: { metadata: { summary: "original" } } },
-    ]);
-  });
-
-  it("refuses a retired owner through the synchronous compatibility path", async () => {
-    const { manager, retire, stored } = await setupDiscordBinding();
-    const binding = expectDefined(manager.getByThreadId("user:123"), "created Discord binding");
-    retire();
-
-    expect(() =>
-      unbindThreadBindingsBySessionKey({
-        targetSessionKey: binding.targetSessionKey,
-        reason: "plugin-detach",
-      }),
-    ).toThrow(/no longer active/);
-
-    expect(manager.getByThreadId("user:123")?.metadata).toMatchObject({ summary: "original" });
-    expect(await stored()).toMatchObject([
-      { key: "default:user:123", value: { metadata: { summary: "original" } } },
-    ]);
-  });
-
-  it("refuses a retired owner through the synchronous session idle-timeout path", async () => {
-    const { manager, retire, stored } = await setupDiscordBinding();
-    const binding = expectDefined(manager.getByThreadId("user:123"), "created Discord binding");
-    const originalIdleTimeoutMs = binding.idleTimeoutMs;
-    const originalRows = await stored();
-    retire();
-
-    expect(() =>
-      setThreadBindingIdleTimeoutBySessionKey({
-        targetSessionKey: binding.targetSessionKey,
-        idleTimeoutMs: (originalIdleTimeoutMs ?? 0) + 1,
-      }),
-    ).toThrow(/no longer active/);
-
-    expect(manager.getByThreadId("user:123")?.idleTimeoutMs).toBe(originalIdleTimeoutMs);
-    expect(await stored()).toEqual(originalRows);
   });
 });

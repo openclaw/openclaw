@@ -32,7 +32,6 @@ import {
   ensureBindingsLoaded,
   ensureBindingsLoadedAsync,
   MANAGERS_BY_ACCOUNT_ID,
-  getThreadBindingRuntime,
   getThreadBindingToken,
   refreshUnboundThreadWebhookIdentity,
 } from "./thread-bindings.state.js";
@@ -200,7 +199,7 @@ export function unbindThreadBindingsBySessionKey(params: {
     if (manager?.isStopping()) {
       throw new Error("Discord thread binding manager is stopping");
     }
-    const unbound = removeBindingRecordSync(bindingKey, getThreadBindingRuntime(manager));
+    const unbound = removeBindingRecordSync(bindingKey);
     if (unbound) {
       if (manager) {
         manager.notifyUnbound(unbound, params);

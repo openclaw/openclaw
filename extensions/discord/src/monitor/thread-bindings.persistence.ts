@@ -1,38 +1,19 @@
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripUndefinedFields } from "../internal/undefined-fields.js";
-import { getDiscordRuntime } from "../runtime.js";
 import {
   BINDINGS_BY_THREAD_ID,
   PERSIST_BY_ACCOUNT_ID,
   THREAD_BINDINGS_STATE,
-  assertThreadBindingRuntimeCurrent,
+  getThreadBindingsRuntime,
   openThreadBindingsStore,
   openThreadBindingsStoreAsync,
   removeBindingRecord,
   setBindingRecord,
 } from "./thread-bindings.state.js";
 import type { ThreadBindingManager, ThreadBindingRecord } from "./thread-bindings.types.js";
-
-/**
- * A retained runtime whose owning plugin instance retired must not fall back to
- * the memory projection: the durable write was refused, so publishing memory
- * would acknowledge a change that a restart silently reverts.
- */
-function isRetainedRuntimeRefused(runtime: PluginRuntime | null | undefined): boolean {
-  if (!runtime) {
-    return false;
-  }
-  try {
-    assertThreadBindingRuntimeCurrent(runtime);
-    return false;
-  } catch {
-    return true;
-  }
-}
 
 export function shouldPersistAnyBindingState(): boolean {
   return [...PERSIST_BY_ACCOUNT_ID.values()].some(Boolean);
@@ -83,7 +64,6 @@ export function drainThreadBindingMutations(): Promise<void> {
 }
 
 export async function commitBindingRecord(params: {
-  runtime?: PluginRuntime | null;
   bindingKey: string;
   previous: ThreadBindingRecord | undefined;
   next: ThreadBindingRecord | null;
@@ -120,7 +100,7 @@ export async function commitBindingRecord(params: {
       records.delete(params.bindingKey);
     }
     try {
-      const store = openThreadBindingsStoreAsync(params.runtime);
+      const store = openThreadBindingsStoreAsync();
       // Preserve the namespace's registration order and bounded eviction recency.
       for (const [key, record] of records) {
         assertCurrent();
@@ -149,17 +129,13 @@ export async function commitBindingRecord(params: {
       if (!authorityRefused) {
         try {
           assertCurrent();
-          // The V2 opener binds the plugin lifetime, so reopening through the
-          // retained runtime revalidates that lifetime.
-          assertThreadBindingRuntimeCurrent(params.runtime);
         } catch (interruption) {
           failure = interruption;
-          authorityRefused = true;
         }
       }
       if (authorityRefused) {
         createPluginStateErrorReporter(
-          getDiscordRuntime,
+          getThreadBindingsRuntime,
           "discord",
           "thread-bindings",
           "Discord thread binding save interrupted; acknowledged writes were retained.",
@@ -194,16 +170,11 @@ export async function commitBindingRecord(params: {
   }
 }
 
-function persistBindingsSync(
-  runtime: PluginRuntime | null | undefined,
-  update?: {
-    bindingKey: string;
-    transform: (record: ThreadBindingRecord) => ThreadBindingRecord;
-  },
-): ThreadBindingRecord | undefined {
-  // Refuse before any effect when the retained runtime's owner is retired.
-  assertThreadBindingRuntimeCurrent(runtime);
-  const store = openThreadBindingsStore(runtime);
+function persistBindingsSync(update?: {
+  bindingKey: string;
+  transform: (record: ThreadBindingRecord) => ThreadBindingRecord;
+}): ThreadBindingRecord | undefined {
+  const store = openThreadBindingsStore();
   let updatedRecord: ThreadBindingRecord | undefined;
   for (const [key, record] of BINDINGS_BY_THREAD_ID) {
     if (key === update?.bindingKey) {
@@ -232,7 +203,6 @@ function persistBindingsSync(
 
 /** Public SDK compatibility only; bundled callers await worker mutations. */
 export function updateBindingRecordSync(params: {
-  runtime?: PluginRuntime | null;
   bindingKey: string;
   transform: (record: ThreadBindingRecord) => ThreadBindingRecord;
   persist: boolean;
@@ -250,12 +220,9 @@ export function updateBindingRecordSync(params: {
       now - THREAD_BINDINGS_STATE.lastPersistedAtMs >= params.minIntervalMs);
   if (persist) {
     try {
-      const updated = persistBindingsSync(params.runtime, params);
+      const updated = persistBindingsSync(params);
       return updated ?? null;
-    } catch (error) {
-      if (isRetainedRuntimeRefused(params.runtime)) {
-        throw error;
-      }
+    } catch {
       THREAD_BINDINGS_STATE.persistenceAvailable = false;
       logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");
     }
@@ -270,34 +237,22 @@ export function updateBindingRecordSync(params: {
 }
 
 /** Public SDK compatibility only; bundled callers await worker mutations. */
-export function removeBindingRecordSync(
-  bindingKey: string,
-  runtime?: PluginRuntime | null,
-): ThreadBindingRecord | null {
+export function removeBindingRecordSync(bindingKey: string): ThreadBindingRecord | null {
   const record = BINDINGS_BY_THREAD_ID.get(bindingKey);
   if (!record) {
     return null;
   }
-  const persisting = shouldPersistBindingMutations();
-  // Refuse a retired owner's change before either branch can publish memory,
-  // including when persistence was already degraded to the memory projection.
-  if (runtime && persisting) {
-    assertThreadBindingRuntimeCurrent(runtime);
-  }
-  if (!persisting || !THREAD_BINDINGS_STATE.persistenceAvailable) {
+  if (!shouldPersistBindingMutations() || !THREAD_BINDINGS_STATE.persistenceAvailable) {
     return removeBindingRecord(bindingKey);
   }
   let removed: ThreadBindingRecord | null = null;
   try {
-    const store = openThreadBindingsStore(runtime);
+    const store = openThreadBindingsStore();
     store.delete(bindingKey);
     removed = removeBindingRecord(bindingKey);
-    persistBindingsSync(runtime);
+    persistBindingsSync();
     return removed;
-  } catch (error) {
-    if (isRetainedRuntimeRefused(runtime)) {
-      throw error;
-    }
+  } catch {
     THREAD_BINDINGS_STATE.persistenceAvailable = false;
     return removed ?? removeBindingRecord(bindingKey);
   }
