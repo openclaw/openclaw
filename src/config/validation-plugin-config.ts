@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import {
@@ -382,14 +381,7 @@ export function validateExplicitPluginConfig(params: {
         });
       }
     }
-    const sidecarOptOut =
-      pluginId === "memory-core" &&
-      typeof memorySlot === "string" &&
-      memorySlot !== pluginId &&
-      entries?.[memorySlot]?.config?.dreaming === undefined &&
-      isDeepStrictEqual(entry?.config, { dreaming: { enabled: false } });
     const suppressDisabledConfigWarning =
-      sidecarOptOut ||
       isNativeSessionCatalogOptOutOnly(pluginId, entries?.[entryId]) ||
       (ensureCompatPluginIds().has(pluginId) && !ensureOverriddenPluginIds().has(pluginId));
     if (!enabled && entryHasConfig && !suppressDisabledConfigWarning) {

@@ -285,7 +285,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
                   slots: { memory: "knowledge" },
                   entries: { "active-memory": { enabled: true } },
                 },
-                hooks: { internal: { entries: { "session-memory": { enabled: false } } } },
               }
             : {}),
         };
@@ -379,7 +378,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           );
           if (!existing || memoryOrigin === "setup") {
             expect(persisted.plugins.entries["active-memory"].config.agents).toEqual([agentId]);
-            expect(persisted.hooks.internal.entries["session-memory"].enabled).toBe(false);
           } else if (memoryOrigin !== "none") {
             expect(persisted.plugins.entries["active-memory"]).toEqual({ enabled: true });
           }

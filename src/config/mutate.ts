@@ -658,7 +658,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                       createMergePatch(snapshot.sourceConfig, nextConfig),
                     ),
                   ),
-                  previousRevision: snapshot.hash,
                   nextRevision: hashConfigRevision(
                     snapshot.raw,
                     {

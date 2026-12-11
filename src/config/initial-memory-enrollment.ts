@@ -1,7 +1,7 @@
 import { listAgentEntries } from "../agents/agent-roster.js";
 import { normalizeSlotValue } from "../plugins/slots.js";
 import { firstMemoryAgentReceiptKey } from "../state/local-onboarding-state-shared.js";
-import { resolveConfigSnapshotHash } from "./io.read-helpers.js";
+import { hashConfigRaw, resolveConfigSnapshotHash } from "./io.read-helpers.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 
 function hasUnassignedMemory(config: OpenClawConfig): boolean {
@@ -24,9 +24,9 @@ async function memoryPluginsEnabled(config: OpenClawConfig): Promise<boolean> {
 export async function enrollFirstMemoryAgent(
   config: OpenClawConfig,
   agentId: string,
-  source = config,
+  source: OpenClawConfig | undefined,
 ): Promise<OpenClawConfig> {
-  if (!hasUnassignedMemory(source) || !(await memoryPluginsEnabled(config))) {
+  if (!source || !hasUnassignedMemory(source) || !(await memoryPluginsEnabled(config))) {
     return config;
   }
   const plugins = config.plugins;
@@ -47,12 +47,9 @@ export function awaitsFirstMemoryAgent(config: OpenClawConfig): boolean {
   return hasUnassignedMemory(config) && listAgentEntries(config).length === 0;
 }
 
-function eligibleSnapshot(snapshot: ConfigFileSnapshot): boolean {
-  return (
-    snapshot.exists &&
-    snapshot.valid &&
-    awaitsFirstMemoryAgent(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig)
-  );
+function pendingMemorySource(snapshot: ConfigFileSnapshot): OpenClawConfig | undefined {
+  const source = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
+  return snapshot.exists && snapshot.valid && awaitsFirstMemoryAgent(source) ? source : undefined;
 }
 
 async function readReceipt(configPath: string, env?: NodeJS.ProcessEnv) {
@@ -64,31 +61,32 @@ async function readReceipt(configPath: string, env?: NodeJS.ProcessEnv) {
   );
 }
 
-export async function hasPendingFirstMemoryAgent(snapshot: ConfigFileSnapshot): Promise<boolean> {
+export async function readPendingFirstAgentMemory(snapshot: ConfigFileSnapshot) {
+  const source = pendingMemorySource(snapshot);
   const revision = resolveConfigSnapshotHash(snapshot);
-  if (!eligibleSnapshot(snapshot) || !revision) {
-    return false;
+  if (source && revision && (await readReceipt(snapshot.path))?.includes(revision)) {
+    return source;
   }
-  return (await readReceipt(snapshot.path))?.includes(revision) === true;
+  return undefined;
 }
 
 export async function prepareFirstMemoryAgentReceipt(params: {
   snapshot: ConfigFileSnapshot;
   nextConfig: OpenClawConfig;
-  previousRevision: string;
   nextRevision: string;
   initialize: boolean;
   env: NodeJS.ProcessEnv;
 }) {
   const configPath = params.snapshot.path;
-  const beforeEligible = eligibleSnapshot(params.snapshot);
+  const beforeEligible = pendingMemorySource(params.snapshot);
   const afterEligible = awaitsFirstMemoryAgent(params.nextConfig);
   if (!beforeEligible && !afterEligible) {
     return undefined;
   }
+  const previousRevision =
+    resolveConfigSnapshotHash(params.snapshot) ?? hashConfigRaw(params.snapshot.raw);
   const reservedRevisions = await readReceipt(configPath, params.env);
-  const pendingBefore =
-    beforeEligible && reservedRevisions?.includes(params.previousRevision) === true;
+  const pendingBefore = beforeEligible && reservedRevisions?.includes(previousRevision) === true;
   const pendingAfter =
     afterEligible &&
     (params.initialize || pendingBefore) &&
@@ -115,21 +113,18 @@ export async function prepareFirstMemoryAgentReceipt(params: {
     await write(null);
     return undefined;
   }
-  const advances = pendingAfter && pendingBefore && params.previousRevision !== params.nextRevision;
+  const advances = pendingAfter && pendingBefore && previousRevision !== params.nextRevision;
+  const reservation = advances ? [previousRevision, params.nextRevision] : [params.nextRevision];
+  const previous = pendingBefore ? [previousRevision] : null;
   if (pendingAfter) {
-    await write(advances ? [params.previousRevision, params.nextRevision] : [params.nextRevision]);
+    await write(reservation);
   }
   return {
     commit:
       !pendingAfter || advances
         ? () => write(pendingAfter ? [params.nextRevision] : null)
         : undefined,
-    prepareRollback: pendingBefore
-      ? () =>
-          write(
-            advances ? [params.previousRevision, params.nextRevision] : [params.previousRevision],
-          )
-      : undefined,
-    restore: () => write(pendingBefore ? [params.previousRevision] : null),
+    prepareRollback: pendingBefore ? () => write(advances ? reservation : previous) : undefined,
+    restore: () => write(previous),
   };
 }

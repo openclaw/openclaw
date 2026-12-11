@@ -121,28 +121,6 @@ describe("guided onboarding post-inference steps", () => {
     );
   });
 
-  it.each([true, false])(
-    "offers memory import and configures embeddings only for file memory (Knowledge enabled: %s)",
-    async (enabled) => {
-      localOnboarding.persisted.config = {
-        plugins: { slots: { memory: "knowledge" }, entries: { knowledge: { enabled } } },
-      };
-      const runMemorySetupFlow = vi.fn<NonNullable<GuidedOnboardingDeps["runMemorySetupFlow"]>>(
-        async (config) => config,
-      );
-      const runSetupMemoryImportStep =
-        vi.fn<NonNullable<GuidedOnboardingDeps["runSetupMemoryImportStep"]>>();
-      const deps = setupPostInferenceDeps({
-        prompter: createWizardPrompter(),
-        runMemorySetupFlow,
-        runSetupMemoryImportStep,
-      });
-      await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
-      expect(runSetupMemoryImportStep).toHaveBeenCalledOnce();
-      expect(runMemorySetupFlow).toHaveBeenCalledTimes(enabled ? 0 : 1);
-    },
-  );
-
   it("offers memory setup after inference and local setup, before handoff", async () => {
     const runMemorySetupFlow = vi.fn(async (config: OpenClawConfig) => ({
       ...config,

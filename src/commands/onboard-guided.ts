@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
-import { isUnconfiguredConfigSource, usesKnowledgeMemory } from "../cli/fresh-install-config.js";
+import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -632,21 +632,19 @@ async function runGuidedOnboardingFlow(
     await prompter.outro(t("wizard.guided.completeWithoutAi"));
     return null;
   }
-  if (!(await usesKnowledgeMemory(persistedConfig))) {
-    const { runMemorySetupFlow } = await import("../flows/memory-setup.js");
-    const memoryConfig = await runMemorySetupFlow(persistedConfig, prompter, {
-      agentDir: resolveOnboardingAgentTarget(persistedConfig, handoffAgentId).agentDir,
-      secretInputMode: opts.secretInputMode,
-    });
-    if (memoryConfig !== persistedConfig) {
-      const { writeWizardConfigFile } = await import("../wizard/setup.shared.js");
-      persistedConfig = (
-        await writeWizardConfigFile(memoryConfig, {
-          allowConfigSizeDrop: false,
-          mergeBase: persistedConfig,
-        })
-      ).nextConfig;
-    }
+  const { runMemorySetupFlow } = await import("../flows/memory-setup.js");
+  const memoryConfig = await runMemorySetupFlow(persistedConfig, prompter, {
+    agentDir: resolveOnboardingAgentTarget(persistedConfig, handoffAgentId).agentDir,
+    secretInputMode: opts.secretInputMode,
+  });
+  if (memoryConfig !== persistedConfig) {
+    const { writeWizardConfigFile } = await import("../wizard/setup.shared.js");
+    persistedConfig = (
+      await writeWizardConfigFile(memoryConfig, {
+        allowConfigSizeDrop: false,
+        mergeBase: persistedConfig,
+      })
+    ).nextConfig;
   }
   const { resolveConfiguredSetupModelForAgent } = await import("../agents/utility-model.js");
   const setupOnly =

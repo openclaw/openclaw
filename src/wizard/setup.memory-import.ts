@@ -1,6 +1,5 @@
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
-import { usesKnowledgeMemory } from "../cli/fresh-install-config.js";
 import {
   withMemoryMigrationOffers,
   type MemoryMigrationOffer,
@@ -76,9 +75,6 @@ export async function runSetupMemoryImportStep(params: {
           conflictSuffix,
         });
       });
-      if (await usesKnowledgeMemory(params.config)) {
-        offerLines.push(t("wizard.memoryImport.knowledgeHint"));
-      }
       await params.prompter.note(offerLines.join("\n"), t("wizard.memoryImport.title"));
 
       const confirmed = await params.prompter.confirm({

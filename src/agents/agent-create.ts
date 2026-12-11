@@ -14,7 +14,7 @@ import {
   withConfigMutationExclusive,
 } from "../config/config.js";
 import {
-  hasPendingFirstMemoryAgent,
+  readPendingFirstAgentMemory,
   enrollFirstMemoryAgent,
 } from "../config/initial-memory-enrollment.js";
 import type { ReadConfigFileSnapshotForWriteResult } from "../config/io.js";
@@ -546,15 +546,13 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             bootstrappingFirstAgent || !context.snapshot.exists
               ? await applyInitialMemoryDefaults(context.snapshot, nextConfig)
               : nextConfig;
-          if (withMemory !== nextConfig || (await hasPendingFirstMemoryAgent(context.snapshot))) {
-            nextConfig = await enrollFirstMemoryAgent(
-              withMemory,
-              agentId,
-              withMemory !== nextConfig
-                ? withMemory
-                : (context.snapshot.sourceConfigBeforeMigrations ?? context.snapshot.sourceConfig),
-            );
-          }
+          nextConfig = await enrollFirstMemoryAgent(
+            withMemory,
+            agentId,
+            withMemory !== nextConfig
+              ? withMemory
+              : await readPendingFirstAgentMemory(context.snapshot),
+          );
 
           await assertRetainedPostgresAgentStores({
             config: nextConfig,

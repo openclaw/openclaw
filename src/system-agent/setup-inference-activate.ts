@@ -24,7 +24,7 @@ import {
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { applyUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import {
-  hasPendingFirstMemoryAgent,
+  readPendingFirstAgentMemory,
   enrollFirstMemoryAgent,
 } from "../config/initial-memory-enrollment.js";
 import { hashConfigRaw, resolveConfigSnapshotHash } from "../config/io.read-helpers.js";
@@ -385,15 +385,14 @@ async function verifyAndActivateCandidate(
   const selectsAgent =
     params.agentId && params.selectModel !== false && params.kind !== "existing-model";
   const pendingEnrollment =
-    selectsAgent && !initializesMemory && (await hasPendingFirstMemoryAgent(snapshot));
-  const configured =
-    selectsAgent && (initializesMemory || pendingEnrollment)
-      ? await enrollFirstMemoryAgent(
-          withInitialMemory,
-          routeAgentId,
-          initializesMemory ? withInitialMemory : (snapshot.sourceConfigBeforeMigrations ?? source),
-        )
-      : withInitialMemory;
+    selectsAgent && !initializesMemory ? await readPendingFirstAgentMemory(snapshot) : undefined;
+  const configured = selectsAgent
+    ? await enrollFirstMemoryAgent(
+        withInitialMemory,
+        routeAgentId,
+        initializesMemory ? withInitialMemory : pendingEnrollment,
+      )
+    : withInitialMemory;
   const patchOptions = {
     mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
       ([id, provider]) =>
@@ -619,7 +618,7 @@ async function verifyAndActivateCandidate(
     const sourceConfig = currentSnapshot.sourceConfig;
     if (
       (resolveConfigSnapshotHash(currentSnapshot) !== resolveConfigSnapshotHash(snapshot) &&
-        ((pendingEnrollment && !(await hasPendingFirstMemoryAgent(currentSnapshot))) ||
+        ((pendingEnrollment && !(await readPendingFirstAgentMemory(currentSnapshot))) ||
           (initializesMemory &&
             currentSnapshot.exists &&
             !isUnconfiguredConfigSource(

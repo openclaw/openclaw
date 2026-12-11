@@ -32,10 +32,6 @@ const pluginMetadataSnapshot = {
   manifestRegistry: {
     plugins: [
       manifest("memory-fusion", "memory"),
-      {
-        ...manifest("memory-core", "memory"),
-        configSchema: { type: "object", properties: { dreaming: { type: "object" } } },
-      },
       manifest("memory-store", "memory"),
       manifest("notes"),
     ],
@@ -73,17 +69,6 @@ it("validates a memory backend's config as a loaded plugin", () => {
     entries: { "memory-store": { config: { dbPath: "store.db" } } },
   });
   expect(withoutOptIn.warnings).toContainEqual(expect.objectContaining(disabledWarning));
-});
-
-it("accepts the host’s Dreaming opt-out while another plugin owns memory", () => {
-  const result = validate({
-    slots: { memory: "memory-fusion" },
-    entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
-  });
-  expect(result.ok).toBe(true);
-  expect(result.warnings).not.toContainEqual(
-    expect.objectContaining({ path: "plugins.entries.memory-core" }),
-  );
 });
 
 it.each([

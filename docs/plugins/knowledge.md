@@ -16,12 +16,7 @@ automatic local Git checkpoints, and you can inspect everything in a read-only
 **Knowledge** explorer and project **Timeline** inside the Control UI.
 
 Fresh local setup selects Knowledge and enables Active Memory for the first
-agent. Dreaming and the hook that saves notes on chat reset start off. OpenClaw
-creates `USER.md` for your preferences. If you sign in before choosing your first
-agent, setup remembers the pending enrollment across a restart.
-
-Updating an existing installation preserves its memory provider and settings.
-You can switch to Knowledge when you choose and import your saved notes.
+agent. Existing installations keep their memory settings when they update.
 
 ## What Knowledge does
 
@@ -55,7 +50,7 @@ structured vault that your agent reads, updates, and cites automatically:
 
 ## Turn it on in one minute
 
-To switch an existing installation, set the memory slot in your OpenClaw configuration.
+Select Knowledge for the memory slot in your OpenClaw configuration:
 
 ```json5
 {

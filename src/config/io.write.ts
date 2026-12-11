@@ -68,7 +68,6 @@ import {
 import {
   containsConfigIncludeDirective,
   hashConfigRaw,
-  resolveConfigSnapshotHash,
   hashConfigRevision,
   hasConfigMeta,
   resolveConfigForRead,
@@ -553,7 +552,6 @@ export async function writeConfigFileFromContext(
       prepareFirstMemoryAgentReceipt({
         snapshot,
         nextConfig: publishedAuthoredConfig,
-        previousRevision: resolveConfigSnapshotHash(snapshot) ?? previousHash,
         nextRevision: committedRevision,
         initialize: initializeMemory,
         env: deps.env,

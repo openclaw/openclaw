@@ -14,7 +14,7 @@ import {
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
 import {
-  hasPendingFirstMemoryAgent,
+  readPendingFirstAgentMemory,
   enrollFirstMemoryAgent,
 } from "../config/initial-memory-enrollment.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
@@ -255,7 +255,7 @@ export async function applySystemAgentSetup(
 
   let expectedWriteHash = expectedConfigHash;
   if (startedWithoutAuthoredRoster) {
-    const enrollsFirstAgent = verifiedRoute && (await hasPendingFirstMemoryAgent(snapshot));
+    const pendingMemory = verifiedRoute && (await readPendingFirstAgentMemory(snapshot));
     const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
     beforePersistentApply?.();
     const created = await ensureOnboardingAgent({
@@ -287,14 +287,14 @@ export async function applySystemAgentSetup(
     }
     coordinatorId = params.firstAgent?.team ? created.agentId : undefined;
     const expectedRoute =
-      verifiedRoute && enrollsFirstAgent
+      verifiedRoute && pendingMemory
         ? {
             ...verifiedRoute,
             plugins: (
               await enrollFirstMemoryAgent(
                 { plugins: verifiedRoute.plugins },
                 created.agentId,
-                onboardingSourceConfig,
+                pendingMemory,
               )
             ).plugins,
           }

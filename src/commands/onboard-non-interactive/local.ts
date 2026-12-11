@@ -473,6 +473,10 @@ export async function runNonInteractiveLocalSetup(params: {
     nextConfig = nextConfigAfterAuth;
   }
 
+  if (!opts.skipHooks) {
+    nextConfig = enableDefaultOnboardingInternalHooks(nextConfig);
+  }
+
   const { ensureOnboardingAgent } = await import("../onboard-agent.js");
   const created = await ensureOnboardingAgent({
     config: nextConfig,
@@ -485,9 +489,6 @@ export async function runNonInteractiveLocalSetup(params: {
     runtime.log(`Warning: ${warning}`);
   }
   nextConfig = applyLocalSetupWorkspaceConfig(created.config, requestedWorkspaceDir);
-  if (!opts.skipHooks) {
-    nextConfig = enableDefaultOnboardingInternalHooks(nextConfig);
-  }
   // First-agent creation is the first permitted config mutation. Preserve its
   // resulting hash so the canonical wizard write still rejects foreign edits.
   const effectiveBaseHash = created.configHash ?? baseHash;
