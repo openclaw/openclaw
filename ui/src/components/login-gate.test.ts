@@ -55,6 +55,7 @@ describe("login gate failure recovery", () => {
     expect(pair).toBeDefined();
     pair!.click();
     await element.updateComplete;
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(element.textContent).toContain("Get a code"));
   });
 

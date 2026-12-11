@@ -38,11 +38,13 @@ const messageId = (message: unknown) =>
   asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
 let instance: OpenClawTestInstance;
 let client: Awaited<ReturnType<typeof connectChatGateway>>;
+let clientSignal: AbortSignal;
 const suite = createControlUiE2eSuite({
   name: "Completed assistant history through a real Gateway",
   startServerBeforeBrowser: true,
   resources: {
     async run(signal) {
+      clientSignal = signal;
       client = await connectChatGateway(instance, signal);
     },
     async close() {
@@ -183,7 +185,9 @@ suite.define(() => {
           await notice.getByRole("button", { name: "Dismiss error", exact: true }).click();
           await notice.waitFor({ state: "detached" });
         } finally {
+          await client.stopAndWait();
           await instance.startGateway();
+          client = await connectChatGateway(instance, clientSignal);
         }
       },
     );
