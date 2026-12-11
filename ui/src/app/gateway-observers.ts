@@ -145,20 +145,15 @@ export function createGatewayMetadataObserver(
       offered = held?.client === client && held.target === targetKey(target) ? held : undefined;
       return offered?.revision ?? "";
     },
-    synchronize(previous: ApplicationGatewaySnapshot, next: ApplicationGatewaySnapshot): boolean {
-      if (
-        held &&
-        (next.client !== held.client ||
-          !next.hello ||
-          (next.phase !== "connected" && next.phase !== "reconnecting") ||
-          (next.phase === "reconnecting" && offered !== undefined))
-      ) {
+    close(retain: boolean) {
+      if (!retain || offered) {
         held = undefined;
       }
-      if (next.phase !== "connected") {
-        offered = undefined;
-        target = undefined;
-        read = undefined;
+      offered = target = read = undefined;
+    },
+    synchronize(previous: ApplicationGatewaySnapshot, next: ApplicationGatewaySnapshot): boolean {
+      if (previous.client !== next.client) {
+        held = offered = target = read = undefined;
       }
       const connectionChanged = previous.client !== next.client || previous.hello !== next.hello;
       if (
@@ -211,20 +206,30 @@ export function createGatewayMetadataObserver(
       if (!currentRead) {
         return undefined;
       }
+      read = undefined;
+      const reject = () => {
+        held = offered = undefined;
+        const snapshot = currentRead.cache.snapshot;
+        if (snapshot && snapshot.signal === currentRead.signal) {
+          snapshot.release();
+        }
+        return undefined;
+      };
       // SAFETY: The negotiated authenticated snapshot carries ModelsSnapshotEvent.
       const publication = event.payload as ModelsSnapshotEvent;
       if (
         !target ||
         !publication?.target ||
         !publication.scope ||
+        typeof publication.scope !== "object" ||
+        (publication.scope.sessionKey !== undefined &&
+          typeof publication.scope.sessionKey !== "string") ||
+        (publication.scope.agentId !== undefined &&
+          typeof publication.scope.agentId !== "string") ||
         targetKey(target) !== targetKey(publication.target)
       ) {
-        held = offered = undefined;
-        currentRead.cache.snapshot?.release();
-        read = undefined;
-        return undefined;
+        return reject();
       }
-      read = undefined;
       const scope = publication.scope.sessionKey
         ? resolveUiConversationIdentity(
             host,
@@ -248,12 +253,11 @@ export function createGatewayMetadataObserver(
           : publication.catalog;
       held = undefined;
       if (!catalog || !Array.isArray(catalog.models)) {
-        currentRead.cache.snapshot?.release();
-        return undefined;
+        return reject();
       }
       const accepted = publishModelCatalogResult(currentRead, scope, catalog);
       if (!accepted) {
-        return undefined;
+        return reject();
       }
       if (host.client && publication.revision && /^[A-Za-z0-9_-]{43}$/.test(publication.revision)) {
         held = {
@@ -261,7 +265,7 @@ export function createGatewayMetadataObserver(
           target: targetKey(target),
           scope: scopeKey,
           revision: publication.revision,
-          catalog: structuredClone(catalog),
+          catalog: catalog === publication.catalog ? structuredClone(catalog) : receipt!.catalog,
         };
       }
       return { ...event, payload: { target: publication.target, scope, catalog } };

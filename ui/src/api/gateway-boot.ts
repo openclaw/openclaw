@@ -36,6 +36,7 @@ export class EarlyGateway {
     private history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
     private readonly location: string,
   ) {
+    let capturedByOwner = false;
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
@@ -43,6 +44,7 @@ export class EarlyGateway {
         return currentOptions().knownModelCatalogRevision;
       },
       get modelCatalog() {
+        capturedByOwner = !!this.owner;
         return currentOptions().modelCatalog;
       },
       get includeSessionMessageBodies() {
@@ -56,7 +58,9 @@ export class EarlyGateway {
         // Admit history from the live hello, including its approval scope.
         this.startHistory();
         if (this.owner) {
-          void this.owner.modelCatalog;
+          if (!capturedByOwner && this.active) {
+            void this.owner.modelCatalog;
+          }
           this.owner.onHello?.(hello);
         }
       },
@@ -75,6 +79,7 @@ export class EarlyGateway {
         this.events.push(event);
       },
       onClose: (info) => {
+        capturedByOwner = false;
         if (this.active && !this.owner && info.error && info.willRetry) {
           // Keep the protocol's retry and its error receipt. Replacing this
           // client would hide admission errors and restart its retry budget.

@@ -457,3 +457,47 @@ it("requests approval replay only for an authenticated profile, not a bare princ
   const profile = { id: "creator", identity: { type: "profile" as const, id: "creator" } };
   expect(canSubscribeSessionApprovals(hello, undefined, profile)).toBe(true);
 });
+
+it("keeps the offered catalog receipt through the adopted transport's reconnect hello", async () => {
+  const { socket, connect } = await handshake();
+  const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+  socket.emitMessage({ type: "res", id: connect.id, ok: true, payload: hello });
+  await vi.dynamicImportSettled();
+  const revision = "a".repeat(43);
+  const target = { sessionKey: key };
+  let offered: string | undefined;
+  const receive = vi.fn();
+  boot.adopt({
+    ...options,
+    get modelCatalog() {
+      offered = undefined;
+      return target;
+    },
+    get knownModelCatalogRevision() {
+      return (offered = revision);
+    },
+    onEvent(event) {
+      if (offered === (event.payload as { revision?: string }).revision) {
+        receive(event);
+      }
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  socket.emitClose(1006, "reconnect");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const next = wsInstances.at(-1)!;
+  next.emitOpen();
+  next.emitConnectChallenge({
+    nonce: "reconnect-nonce",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot", "model-catalog-revision"],
+  });
+  await boot.client.connectSent;
+  const request = JSON.parse(next.sent.at(-1)!);
+  expect(request.params.knownModelCatalogRevision).toBe(revision);
+  next.emitMessage({ type: "res", id: request.id, ok: true, payload: hello });
+  await vi.dynamicImportSettled();
+  const payload = { target, scope: target, revision, unchanged: true };
+  next.emitMessage({ type: "event", event: "models.snapshot", payload });
+  expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payload }));
+});

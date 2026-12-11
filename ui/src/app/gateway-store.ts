@@ -578,6 +578,7 @@ export function createApplicationGateway(
         // Transport loss and announced unavailability keep this client's presentation;
         // any connect rejection (auth, pairing, protocol, build) fails closed.
         const retainPresentation = transient && !nextClient.offlineRecoveryRetired;
+        metadataObserver.close(retainPresentation && willRetry);
         if (!retainPresentation) {
           deferredIntents.discard();
           // A queue-count observer may stop or replace this client during discard.
