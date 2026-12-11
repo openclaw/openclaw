@@ -256,7 +256,7 @@ jobs:
           fi
           node scripts/release-tooling-identity.mjs verify "${identity_args[@]}"
           was_draft=false
-          if [[ "$expected_prerelease" == true ]]; then
+          if [[ "$RELEASE_NPM_DIST_TAG" == beta && "$GITHUB_REPOSITORY" == openclaw/openclaw ]]; then
             was_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft || true)"
           fi
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
@@ -267,8 +267,8 @@ jobs:
             exit 1
           fi
           echo "Verified release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$was_draft" == true && "$RELEASE_NPM_DIST_TAG" == beta && "$GITHUB_REPOSITORY" == openclaw/openclaw ]]; then
-            TOKEN="$TOKEN" NOTIFICATION_KIND=beta NPM_DIST_TAG="$RELEASE_NPM_DIST_TAG" \
+          if [[ "$was_draft" == true ]]; then
+            TOKEN="${TOKEN:-}" NOTIFICATION_KIND=beta NPM_DIST_TAG="$RELEASE_NPM_DIST_TAG" \
               bash scripts/notify-discord-release.sh || echo "::warning::Beta Discord notification did not complete. Do not republish to retry it."
           fi
 

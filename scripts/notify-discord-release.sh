@@ -5,10 +5,10 @@ trap 'echo "::warning::Discord release notification failed or is unconfirmed. Ch
 sender="$(dirname -- "${BASH_SOURCE[0]}")/post-tideclaw-discord-message.sh"
 version="${RELEASE_TAG#v}"
 
-case "$NPM_DIST_TAG:$version" in
-  beta:*-beta.*) channel=beta ;;
-  latest:*) channel=stable ;;
-  extended-stable:*) channel='extended stable' ;;
+case "$NPM_DIST_TAG" in
+  beta) channel=beta ;;
+  latest) channel=stable ;;
+  extended-stable) channel='extended stable' ;;
   *) echo 'Unsupported release channel.' >&2; exit 1 ;;
 esac
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+|-[0-9]+)?$ ]]
