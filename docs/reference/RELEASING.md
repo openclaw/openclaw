@@ -256,7 +256,7 @@ fresh request/admission/successful parent for changed Q, deliberate Q repair or
 backport for missing contracts, new bound evidence for changed C. P-only repairs
 may retain C/Q/artifacts. No moving-main fallback or relabeling old requests.
 Historical requests retain recovery semantics; new publication requires admitted
-C/Q/P, not diagnostic cross-revision evidence.
+C/Q/P, not nonpublish cross-revision evidence.
 
 Stable `npm-stable-v1`/admitted stable/full include reusable mock-provider
 Telegram proof for exact FRV-qualified bytes; `npm-beta-v1` is deferred, not passed.

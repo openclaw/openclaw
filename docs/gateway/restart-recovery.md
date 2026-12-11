@@ -99,10 +99,9 @@ update times and arbitrary freshness timeouts do not authorize recovery. A succe
 completed shutdown adds no crash interval; its own work uses shutdown markers. A forced
 stop or incomplete shutdown also recovers unfinished runs from that predecessor, even
 when other stores have markers.
-Older orphaned runs are recorded as stopped for restart and are
-not resumed. Missing boot history also prevents unmarked recovery. Files, external
-actions, and tool effects may already have changed, so the agent checks them
-before repeating work.
+Older orphaned root runs and orphaned roots with missing boot history receive an
+interruption notice in their chat. Files, external actions, and tool effects may
+already have changed, so the agent checks them before repeating work.
 
 When an accepted queued input moves into the transcript for execution, the same
 transaction records its nonterminal run identity. A crash between that append and
@@ -121,10 +120,10 @@ next startup. A marker that names a successfully completed run is cleared withou
 starting a turn or adding a notice.
 
 The restart-loop breaker (three unclean boots within five minutes) is the crash
-resume budget. While it is tripped, crashed runs are recorded as stopped and their
-sub-agent parents are woken once with an interrupted outcome; graceful shutdown
-markers still resume. A run that crashes the Gateway at longer intervals keeps
-resuming, as root sessions always have.
+resume budget. While it is tripped, interrupted roots receive a chat notice and
+crashed sub-agents wake their parents once with an interrupted outcome. Graceful
+shutdown markers still resume. A run that crashes the Gateway at longer intervals
+uses ordinary crash recovery.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or
@@ -329,8 +328,10 @@ in the Control UI back off from 500 milliseconds to eight seconds.
 ## Graceful shutdown
 
 Once a stop or restart is committed, the Gateway fences new admission, snapshots
-running sessions, writes their markers across independent stores in parallel, and aborts active runs. Marker persistence and subagent settlement each receive at most ten seconds within
-the existing shutdown deadline. Root cancellation does not wait for subagent settlement.
+running sessions, writes their markers across independent stores in parallel, and
+aborts active runs. Marker persistence uses the remaining shutdown budget minus
+the cleanup reserve. Subagent settlement has a ten-second cap and starts after
+marker persistence alongside root cancellation.
 If marker persistence times out, each eligible root's restart cancellation records
 resume intent in its existing terminal write. Runs that never finish that write remain
 eligible through the predecessor's persisted nonterminal identity. It joins accepted
@@ -729,8 +730,9 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 Graceful shutdown marks each running child, then cancels it through the ordinary
 abort path. Its run record stays open. At startup the child resumes under its saved
-requester's current authority, and the resumed run takes over the record, so its parent
-receives one completion. A refused resume (for example, no saved requester source) or a
+requester's current authority. The record stays open while the accepted resume waits
+or starts, so the resumed run can take it over and its parent receives one completion.
+A refused resume (for example, no saved requester source) or a
 failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
 child whose open record still names its orphaned run resumes the same way, under the
 requester source saved at spawn. A child with a pending stop request is not resumed.
