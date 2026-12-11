@@ -67,12 +67,17 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
   );
   expect(jobs.length).toBeLessThanOrEqual(full ? 112 : mainValidation ? 90 : 69);
   if (full) {
-    const doctor = jobs.filter((job) =>
-      job.groups.some((group) => group.shard_name === "agentic-commands-doctor-sessions-cron"),
-    );
-    expect(doctor).toHaveLength(1);
-    expect(doctor[0]!.groups).toHaveLength(1);
-    expect(doctor[0]!.timeoutMinutes ?? 60).toBe(60);
+    for (const owner of [
+      "agentic-commands-doctor-sessions-cron",
+      "core-runtime-infra-system-runtime",
+    ]) {
+      const dedicated = jobs.filter((job) =>
+        job.groups.some((group) => group.shard_name === owner),
+      );
+      expect(dedicated, owner).toHaveLength(1);
+      expect(dedicated[0]!.groups, owner).toHaveLength(1);
+      expect(dedicated[0]!.timeoutMinutes ?? 60, owner).toBe(60);
+    }
   }
 
   const toolingOwners = owners.filter(
