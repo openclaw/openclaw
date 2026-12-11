@@ -63,6 +63,7 @@ export function deleteMaterializedSessionStatePlans(
   protectedSessionIds?: ReadonlySet<string>,
   excludedSessionKeys?: ReadonlySet<string>,
   diskBudget?: { preserveRecentMs?: number | null },
+  custody?: { coldFilesPending?: true; disposition?: never } | { disposition: "detach" },
 ): SessionLifecycleArchivedTranscript[] {
   if (plans.length === 0) {
     return [];
@@ -97,8 +98,11 @@ export function deleteMaterializedSessionStatePlans(
     if (plan.archive) {
       persistSessionTranscriptArchive(database, plan);
     }
-    if (cold) {
-      retainSessionColdFilesForReset(database, cold);
+    if (cold?.storage === "file" && custody?.disposition !== "detach") {
+      retainSessionColdFilesForReset(database, cold, undefined, custody ? "purge" : "reset");
+      if (custody) {
+        custody.coldFilesPending = true;
+      }
     }
     deleteSqliteSessionStateRows(database, plan.sessionId);
     if (plan.snapshot.lastSeq !== null && plan.archivedTranscript) {

@@ -111,7 +111,9 @@ function prepareSessionEntryDeletionInDatabase(
     throw new Error(MODEL_SELECTION_LOCK_REMOVAL_MESSAGE);
   }
   const deleteTranscriptState =
-    params.archiveTranscript || params.deleteTranscriptWithoutArchive === true;
+    params.archiveTranscript ||
+    params.deleteTranscriptWithoutArchive === true ||
+    params.reclaimColdWithoutArchive === true;
   const ownedGenerationIds = deleteTranscriptState
     ? readSessionGenerationIdsForKeys(database, [
         params.target.canonicalKey,
@@ -138,7 +140,7 @@ function prepareSessionEntryDeletionInDatabase(
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
           archiveTranscript: params.archiveTranscript,
-          reclaimCold: params.archiveTranscript,
+          reclaimCold: params.archiveTranscript || params.reclaimColdWithoutArchive,
           database,
           entry,
           referencedSessionIds: referencedAfterDelete,
@@ -220,7 +222,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
-    reclaimCold: input.archiveTranscript,
+    reclaimCold: input.archiveTranscript || validation.deleteParams.reclaimColdWithoutArchive,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,
