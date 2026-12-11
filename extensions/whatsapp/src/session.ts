@@ -47,7 +47,6 @@ export { newConnectionId } from "./reconnect.js";
 
 export {
   getWebAuthAgeMs,
-  logoutWeb,
   prepareWebAuthForLogin,
   readWebAuthExistsForDecision,
   readWebSelfId,
