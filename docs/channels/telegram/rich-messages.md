@@ -193,7 +193,9 @@ Rich Telegram surfaces: formatted messages, inline keyboards, agent message acti
     - `channels.telegram.execApprovals.target`: `dm` (default) | `channel` | `both`
     - `agentFilter`, `sessionFilter`
 
-    `channels.telegram.allowFrom`, `groupAllowFrom`, and `defaultTo` control who can talk to the bot and where it sends normal replies — they do not make someone an exec approver. The first approved DM pairing bootstraps `commands.ownerAllowFrom` when no command owner exists yet, so one-owner setups work without duplicating IDs under `execApprovals.approvers`.
+    `channels.telegram.allowFrom`, `groupAllowFrom`, and `defaultTo` control who can talk to the bot and where it sends normal replies — they do not make someone an exec approver. DM pairing approval bootstraps `commands.ownerAllowFrom` only with the CLI's `--owner` flag or the Control UI's explicit owner checkbox, and only when no command owner exists yet. One-owner setups can then use that owner without duplicating IDs under `execApprovals.approvers`.
+
+    For an already-approved sender, run [`openclaw doctor`](/cli/doctor) for the exact command to set `commands.ownerAllowFrom`; do not reuse the consumed pairing code.
 
     Channel delivery shows the command text in the chat; only enable `channel` or `both` in trusted groups/topics. When the prompt lands in a forum topic, OpenClaw preserves the topic for the approval prompt and follow-up. Exec approvals expire after 30 minutes by default.
 
