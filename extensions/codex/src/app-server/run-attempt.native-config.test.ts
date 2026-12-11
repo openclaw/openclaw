@@ -155,11 +155,11 @@ describe("Codex native configuration", () => {
         "empty-metadata",
       ].includes(outcome);
       const expectedProgram =
-        outcome === "missing-capability" || outcome === "empty-metadata"
+        outcome === "missing-capability" ||
+        outcome === "empty-metadata" ||
+        outcome === "different-program"
           ? "standard"
-          : ["different-program"].includes(outcome)
-            ? "daybreakRed"
-            : "daybreakBlue";
+          : "daybreakBlue";
       params.thinkLevel = "high";
       params.fastMode = true;
       setCodexTestToolFactory(params, () => []);
@@ -286,14 +286,9 @@ describe("Codex native configuration", () => {
                 ? undefined
                 : {
                     previous: "daybreak_blue",
-                    program: expectedProgram === "daybreakRed" ? "daybreak_red" : "standard",
+                    program: "standard",
                   },
-            cyberAccessProgram:
-              expectedProgram === "daybreakBlue"
-                ? "daybreak_blue"
-                : expectedProgram === "daybreakRed"
-                  ? "daybreak_red"
-                  : "standard",
+            cyberAccessProgram: expectedProgram === "daybreakBlue" ? "daybreak_blue" : "standard",
           });
         } else {
           await expect(run).rejects.toThrow(
@@ -517,7 +512,8 @@ describe("Codex native configuration", () => {
     configuredProvider?: string;
     modelPolicyAction?: "deny";
     access?:
-      | "standard-to-red"
+      | "red-to-blue"
+      | "no-escalate-to-red"
       | "permitted-standard"
       | "no-permitted-choice"
       | "changed-account"
@@ -530,7 +526,8 @@ describe("Codex native configuration", () => {
     // Earlier releases recorded disabled search for custom native providers.
     { transport: "stdio", hasAnswer: true, nativeProvider: "copilot" },
     { transport: "stdio", hasAnswer: true, nativeProvider: "openai", modelPolicyAction: "deny" },
-    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "standard-to-red" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "red-to-blue" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-escalate-to-red" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "permitted-standard" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-permitted-choice" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "changed-account" },
@@ -550,11 +547,7 @@ describe("Codex native configuration", () => {
         nativeProvider === "copilot" || configuredProvider !== nativeProvider;
       const runtimeSelection = { provider: nativeProvider, model: "synthetic-native-model" };
       const expectedAccess =
-        access === "standard-to-red"
-          ? "daybreak_red"
-          : access === "preserve-blue"
-            ? "daybreak_blue"
-            : "standard";
+        access === "red-to-blue" || access === "preserve-blue" ? "daybreak_blue" : "standard";
       const approvalsReviewer =
         nativeProvider === "openai" && configuredProvider === nativeProvider
           ? "auto_review"
@@ -643,7 +636,7 @@ describe("Codex native configuration", () => {
               supportedReasoningEfforts: [],
               availableAccessPrograms: {
                 cyber:
-                  access === "preserve-blue"
+                  access === "preserve-blue" || access === "red-to-blue"
                     ? ["standard", "daybreakBlue"]
                     : access === "permitted-standard"
                       ? ["standard", "daybreakRed"]
@@ -716,19 +709,21 @@ describe("Codex native configuration", () => {
         ...(access
           ? {
               cyberAccessPrograms:
-                access === "standard-to-red"
-                  ? (["standard", "daybreak_red"] as const)
+                access === "red-to-blue" || access === "no-escalate-to-red"
+                  ? (["standard", "daybreak_blue", "daybreak_red"] as const)
                   : (["standard", "daybreak_blue"] as const),
             }
           : {}),
       };
       if (access) {
         params.cyberAccessProgram =
-          access === "permitted-standard" ||
-          access === "preserve-blue" ||
-          access === "provider-standard"
-            ? "daybreak_blue"
-            : "standard";
+          access === "red-to-blue"
+            ? "daybreak_red"
+            : access === "permitted-standard" ||
+                access === "preserve-blue" ||
+                access === "provider-standard"
+              ? "daybreak_blue"
+              : "standard";
       }
       params.registerPluginRuntimeRefreshConsumer = vi.fn();
       params.agentDir = agentDir;
@@ -767,7 +762,7 @@ describe("Codex native configuration", () => {
           ).toBe(false);
           return;
         }
-        if (access === "no-permitted-choice") {
+        if (access === "no-permitted-choice" || access === "no-escalate-to-red") {
           await expect(run).rejects.toThrow("supports Daybreak Red only");
           expect(requests.some(({ method }) => method === "turn/start")).toBe(false);
           return;
@@ -801,11 +796,7 @@ describe("Codex native configuration", () => {
           expect(requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
           expect(requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
             cyberAccessProgram:
-              access === "standard-to-red"
-                ? "daybreakRed"
-                : access === "preserve-blue"
-                  ? "daybreakBlue"
-                  : "standard",
+              access === "red-to-blue" || access === "preserve-blue" ? "daybreakBlue" : "standard",
           });
         }
         expect(params.registerPluginRuntimeRefreshConsumer).not.toHaveBeenCalled();
