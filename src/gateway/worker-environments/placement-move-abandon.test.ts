@@ -275,6 +275,7 @@ describe("offline device placement abandonment", () => {
     const { harness, active, environments } = fixture;
     const respond = vi.fn();
     await environmentsHandlers["environments.destroy"]!({
+      req: { type: "req", id: "destroy-unreachable", method: "environments.destroy" },
       params: { environmentId: active.environmentId, force: true },
       respond,
       context: {

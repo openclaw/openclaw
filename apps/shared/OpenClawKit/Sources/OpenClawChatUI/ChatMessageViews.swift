@@ -353,6 +353,11 @@ extension EnvironmentValues {
 /// through the environment, so a health flip or a source-context refresh updates those leaves and
 /// never changes a row's inputs. Equal per owner: the getters read observable state when a leaf
 /// calls them from its body, so each leaf observes only what it reads.
+typealias ChatImageDisplay = @MainActor @Sendable (
+    String,
+    OpenClawChatImageVariant,
+    @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async -> Bool
+
 struct ChatGatewayResources: Equatable {
     let owner: ObjectIdentifier
     /// Media artifacts and widget resources resolve only over a healthy connection.
@@ -370,6 +375,8 @@ struct ChatGatewayResources: Equatable {
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
 
+    var displayImage: ChatImageDisplay?
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
     }
@@ -382,11 +389,7 @@ private struct ChatUserBubbleSurface: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let peer {
-            OpenClawChatParticipantColors.bubble(hue: peer.hue, scheme: self.colorScheme)
-        } else {
-            OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent)
-        }
+        OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent, author: self.peer)
     }
 }
 

@@ -181,19 +181,19 @@ describe("sendCronAnnouncePayloadStrict", () => {
         return [delivered];
       },
     );
-    const onDeliveryAttempt = vi.fn();
+    const onDeliveryState = vi.fn();
     const delivery = send({
-      onDeliveryAttempt,
+      onDeliveryState,
     });
 
     await firstResult;
     try {
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
     } finally {
       releaseDelivery();
       await delivery;
     }
-    expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
   });
 
   it.each([
@@ -211,15 +211,17 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       const result = await send({
         payload: { text: "Scheduled result" },
-        onDeliveryAttempt,
+        onDeliveryState,
       });
 
       expect(result).toEqual({ status: "suppressed", reason });
-      expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(recipientReached);
+      expect(onDeliveryState).toHaveBeenCalledExactlyOnceWith(
+        recipientReached ? "unknown" : "not-delivered",
+      );
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );
@@ -260,15 +262,15 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return failureKind === "raw-partial" ? [firstChunk] : [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       await expect(
         send({
-          onDeliveryAttempt,
+          onDeliveryState,
         }),
       ).rejects.toThrow(deliveryError.message);
 
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );

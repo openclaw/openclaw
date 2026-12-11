@@ -267,7 +267,9 @@ it("leaves composing input untouched until the operator confirms the completed v
   expect(props.onChange).not.toHaveBeenCalled();
   expect(input(element).value).toBe("local/模型");
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith([sonnet, "local/模型"]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith([sonnet, "local/模型"]),
+  );
 });
 it("stays inert while disabled", async () => {
   const { element, props } = await createMultiSelect({ disabled: true });

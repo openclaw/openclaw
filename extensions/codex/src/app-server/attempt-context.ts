@@ -80,7 +80,12 @@ export async function readMirroredSessionHistoryMessages(
   },
 ): Promise<AgentMessage[] | undefined> {
   const { admission, signal, ...target } = params;
-  const messages = await readCodexMirroredSessionHistoryMessages(target, admission, signal);
+  const messages = await readCodexMirroredSessionHistoryMessages(
+    target,
+    admission,
+    signal,
+    "prompt",
+  );
   if (!messages) {
     embeddedAgentLog.warn("failed to read mirrored session history for codex harness hooks", {
       sessionFile: params.sessionFile,

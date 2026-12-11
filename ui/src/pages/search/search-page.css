@@ -5,6 +5,15 @@
   white-space: normal;
 }
 
+.settings-row__control > .btn.search-test-button {
+  height: auto;
+  min-height: var(--settings-control-height);
+  max-width: 100%;
+  padding-block: var(--space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* On phones, Agent and Model are stacked fields in the same group. */
 @media (max-width: 640px) {
   openclaw-search-page .settings-row__control > .model-picker {

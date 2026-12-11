@@ -287,6 +287,10 @@ function createFixture() {
     toolBase: {
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+      runtimeCapabilityProfile: resolveConversationCapabilityProfile({
+        config: {},
+        agentId: "main",
+      }),
     },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
@@ -506,11 +510,13 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await refreshNativeGitHubConfiguration();
       expect(await render("event")).toEqual(initial);
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(await render("user")).toEqual(initial);
       native.mockImplementation(async (argv) =>
         commandResult(argv[2] === "status" ? '{"hosts":{}}' : "", argv[2] === "status" ? 0 : 1),
       );
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       const sandboxed = await render("event", true);
       expect(sandboxed).toEqual(initial);
@@ -537,6 +543,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         properties: { action: { enum: ["readiness"] } },
       });
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(await render("event")).toEqual(refreshed);
       expect(await render("user")).toEqual(refreshed);

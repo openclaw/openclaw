@@ -187,7 +187,6 @@ export function createPageState(
     chatGoalDraftMode: null,
     chatSessionApprovalQueue: [],
     chatNewMessagesBelow: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     sidebarLayout: normalizeSidebarLayout(settings.sidebarSessionLayouts?.[sidebarSessionKey]),
