@@ -17,6 +17,7 @@ export type FloorSide = {
   version: number;
   sql: string;
   agentReaderFloors?: { strict: number; fresh: number };
+  stateReaderFloors?: { layout: number; fresh: number };
   /** Floor a fresh PostgreSQL agent store publishes (`agentEngineSchema.minReader`). */
   freshPostgresFloor?: number;
   migrationSchema?: (version: number) => string;
@@ -54,7 +55,7 @@ const LIST_KEYS = {
 } as const;
 const LANDING = "If the raise is intended, a maintainer lands this PR by hand.";
 const STATE_GREEN_PATH =
-  "The shared-state store raises its floor on every version bump, even an additive one, so keep the version and add a table that its owner creates on first use, or a nullable column through the startup-additive owner (`CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS` in `src/state/openclaw-state-db-additive-columns.ts`).";
+  "Keep the shared-state ordinary physical layout and default reader floor unchanged. Add a table that its owner creates on first use, or a nullable column through the startup-additive owner (`CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS` in `src/state/openclaw-state-db-additive-columns.ts`).";
 
 type Catalog = {
   db: DatabaseSync;
@@ -272,6 +273,14 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const store = STORES[family];
     const before = input.base[family];
     const after = input.head[family];
+    const beforeSqliteVersion =
+      family === "state" ? (before.stateReaderFloors?.layout ?? before.version) : before.version;
+    const afterSqliteVersion =
+      family === "state" ? (after.stateReaderFloors?.layout ?? after.version) : after.version;
+    const beforeSqliteFloor =
+      family === "state" ? (before.stateReaderFloors?.fresh ?? before.version) : before.version;
+    const afterSqliteFloor =
+      family === "state" ? (after.stateReaderFloors?.fresh ?? after.version) : after.version;
     const stateGreenPath = family === "state" ? ` ${STATE_GREEN_PATH}` : "";
     // Readers at the old floor run the base classifier, so the base allowlists decide.
     const compatibility = before.compatibility[store.compatibility];
@@ -290,16 +299,42 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
             compatibility,
           );
     const causes = describeIssues(issues, baseCatalog, headCatalog);
-    if (after.version > before.version) {
+    if (
+      family === "state" &&
+      afterSqliteVersion > beforeSqliteVersion &&
+      afterSqliteFloor <= beforeSqliteFloor
+    ) {
+      messages.push(
+        `schema-reader-floor: the ${store.sqlite} changes its ordinary physical layout from ${beforeSqliteVersion} to ${afterSqliteVersion} while declaring reader floor ${afterSqliteFloor}. Compatibility with the old layout is unverified. Cause: ${issues.length > 0 ? causes : "the layout version change itself; the tables change additively"}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
+      );
+    } else if (afterSqliteVersion > beforeSqliteVersion || afterSqliteFloor > beforeSqliteFloor) {
       // Per-agent SQLite keeps the old floor only for a step the classifier accepts.
       if (family === "state" || issues.length > 0) {
         messages.push(
-          `schema-reader-floor: the ${store.sqlite} moves from schema ${before.version} to ${after.version}, and its floor rises from ${before.version} to ${after.version}, so OpenClaw builds older than schema ${after.version} can no longer open it. Cause: ${issues.length > 0 ? causes : "the version bump itself; the tables change additively"}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
+          `schema-reader-floor: the ${store.sqlite} moves from schema ${beforeSqliteVersion} to ${afterSqliteVersion}, and its floor rises from ${beforeSqliteFloor} to ${afterSqliteFloor}, so OpenClaw builds older than schema ${afterSqliteFloor} can no longer open it. Cause: ${issues.length > 0 ? causes : "the version bump itself; the tables change additively"}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
         );
       }
     } else if (issues.length > 0) {
       messages.push(
-        `schema-reader-floor: the ${store.sqlite} changes its tables without a version bump, so its floor stays at ${before.version} (old floor ${before.version}, new floor ${before.version}) while OpenClaw builds at schema ${before.version} still expect the old tables and refuse or rewrite the store. Cause: ${causes}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
+        `schema-reader-floor: the ${store.sqlite} changes its tables without a version bump, so its floor stays at ${afterSqliteFloor} (old floor ${beforeSqliteFloor}, new floor ${afterSqliteFloor}) while OpenClaw builds at schema ${beforeSqliteFloor} still expect the old tables and refuse or rewrite the store. Cause: ${causes}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
+      );
+    }
+    if (
+      family === "state" &&
+      (afterSqliteVersion < beforeSqliteVersion || afterSqliteFloor < beforeSqliteFloor)
+    ) {
+      messages.push(
+        `schema-reader-floor: the ${store.sqlite} lowers its ordinary physical layout or default reader floor (layout ${beforeSqliteVersion} to ${afterSqliteVersion}, floor ${beforeSqliteFloor} to ${afterSqliteFloor}). Previously committed stores must retain their higher reader requirements. ${LANDING}`,
+      );
+    }
+    if (
+      family === "state" &&
+      after.version > before.version &&
+      afterSqliteVersion === beforeSqliteVersion &&
+      afterSqliteFloor === beforeSqliteFloor
+    ) {
+      messages.push(
+        `schema-reader-floor: the ${store.sqlite} adds support through schema ${after.version} while its ordinary physical layout stays at ${after.stateReaderFloors?.layout ?? after.version} and its default reader floor stays at ${after.stateReaderFloors?.fresh ?? after.version}. An opt-in write can still commit a higher per-store floor, so the new capability requires manual review. ${LANDING}`,
       );
     }
     const bypasses = findAllowlistBypasses(before.compatibility, after.compatibility, baseCatalog);
@@ -356,7 +391,7 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
       } else if (minReader > oldFloor) {
         reason = `declares floor ${minReader}, above the old floor ${oldFloor}, so its floor rises from ${oldFloor} to ${minReader}`;
       } else if (family === "state") {
-        reason = `declares floor ${minReader}, but the shared-state store has no check that a step is additive, so its floor counts as ${version} (old floor ${oldFloor})`;
+        reason = `declares floor ${minReader}, but the shared-state store has no check that a step is additive, so that declaration is unverified (old floor ${oldFloor})`;
       } else if (issues.length > 0) {
         reason = `declares floor ${minReader}, but the same per-agent SQLite step is not additive (${causes}), so its floor counts as ${version} (old floor ${oldFloor})`;
       }

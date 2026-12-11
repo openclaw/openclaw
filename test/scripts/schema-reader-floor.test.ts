@@ -47,6 +47,7 @@ function evaluate(
     postgresSteps?: PostgresStep[];
     compatibility?: Sides[SchemaFamily]["compatibility"];
     freshPostgresFloor?: number;
+    stateReaderFloors?: Sides["state"]["stateReaderFloors"];
     migrationSchema?: (version: number) => string;
   } = {},
   changedGuardFiles: string[] = [],
@@ -73,7 +74,12 @@ function evaluate(
             change.migrationSchema ??
             ((target: number) => (target === version ? sql : before.migrationSchema!(target))),
         }
-      : {}),
+      : {
+          stateReaderFloors: change.stateReaderFloors ?? {
+            layout: (before.stateReaderFloors?.layout ?? before.version) + (change.bump ?? 0),
+            fresh: (before.stateReaderFloors?.fresh ?? before.version) + (change.bump ?? 0),
+          },
+        }),
   };
   return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
 }
@@ -107,7 +113,8 @@ describe.each(["agent", "state"] as const)("%s store", (family) => {
   });
 
   it("fails a non-null column with a version bump and names the floors", () => {
-    const version = current[family].version;
+    const version =
+      family === "state" ? current.state.stateReaderFloors!.layout : current[family].version;
     const [message] = evaluate(family, {
       bump: 1,
       sql: (sql) => addColumn(sql, table, "floor_probe INTEGER NOT NULL DEFAULT 0"),
@@ -145,8 +152,54 @@ it("keeps the per-agent floor for a nullable column step and fails the shared-st
     bump: 1,
     sql: (sql) => addColumn(sql, "cron_jobs", "floor_probe TEXT"),
   });
-  expect(message).toContain("raises its floor on every version bump");
+  expect(message).toContain("ordinary physical layout and default reader floor unchanged");
   expect(message).toContain("CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS");
+});
+
+it("distinguishes ordinary shared-state layout from an opt-in reader capability", () => {
+  expect(current.state.stateReaderFloors).toEqual({ layout: 42, fresh: 42 });
+  const base: FloorInput["base"] = {
+    agent: current.agent,
+    state: {
+      ...current.state,
+      version: 42,
+      stateReaderFloors: undefined,
+      postgresSteps: current.state.postgresSteps.filter((step) => step.version <= 42),
+    },
+  };
+  const messages = evaluateSchemaReaderFloor({
+    base,
+    head: current,
+    changedGuardFiles: ["src/state/openclaw-state-schema-publication.ts"],
+  });
+  expect(messages).toHaveLength(3);
+  expect(messages[0]).toContain("edits the schema classifier or this check");
+  expect(messages[1]).toContain("ordinary physical layout stays at 42");
+  expect(messages[1]).toContain("default reader floor stays at 42");
+  expect(messages[1]).toContain("opt-in write can still commit a higher per-store floor");
+  expect(messages[2]).toContain("declares floor 42");
+  expect(messages[2]).toContain("declaration is unverified");
+  expect(messages.every((message) => message.includes("a maintainer lands this PR by hand"))).toBe(
+    true,
+  );
+  expect(messages.join("\n")).not.toContain("floor rises from 42 to 43");
+});
+
+it.each([
+  { stateReaderFloors: { layout: 44, fresh: 42 }, message: "physical layout from 42 to 44" },
+  { stateReaderFloors: { layout: 42, fresh: 44 }, message: "floor rises from 42 to 44" },
+])("refuses a raised ordinary shared-state boundary %j", ({ stateReaderFloors, message }) => {
+  const messages = evaluate("state", { bump: 1, stateReaderFloors });
+  expect(messages[0]).toContain(message);
+  expect(messages[0]).toContain("a maintainer lands this PR by hand");
+});
+
+it("refuses to lower the ordinary shared-state reader requirement", () => {
+  const messages = evaluate("state", { stateReaderFloors: { layout: 42, fresh: 41 } });
+  expect(messages[0]).toContain("floor 42 to 41");
+  expect(messages[0]).toContain(
+    "Previously committed stores must retain their higher reader requirements",
+  );
 });
 
 /** The maximum floor retained by the base's PostgreSQL publishers. */

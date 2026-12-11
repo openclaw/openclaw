@@ -131,7 +131,15 @@ function floorSide(
           migrationSchema: modules.get("src/state/openclaw-agent-schema-history.ts")
             ?.getOpenClawAgentMigrationSchema as ((version: number) => string) | undefined,
         }
-      : {}),
+      : {
+          stateReaderFloors: {
+            layout:
+              readConstant(versions, "STATE_SQLITE_LAYOUT_VERSION") ??
+              readVersion(versions, family),
+            fresh:
+              readConstant(versions, "STATE_DEFAULT_READER_FLOOR") ?? readVersion(versions, family),
+          },
+        }),
     compatibility: pickCompatibilityExports(
       SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family].map((file) => modules.get(file)),
     ),
