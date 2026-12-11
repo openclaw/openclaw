@@ -80,3 +80,13 @@ it("keeps a user title saved while automatic title inference is running", async 
     await settled;
   }
 });
+
+it("never derives a title for a private session", async () => {
+  const target = await fixture();
+  await entries.patchSessionEntryCore(target.scope, () => ({ privateSession: true }));
+  generate.mockReset();
+  generate.mockResolvedValue("Leaked topic");
+  expect(await target.generate()).toBe(false);
+  expect(generate).not.toHaveBeenCalled();
+  expect(target.title()).toBeUndefined();
+});
