@@ -26,6 +26,7 @@ import { responsesRequestLifecycle } from "../transports/openai-responses-reques
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
 import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
 import {
+  applyOpenAIServiceTierPricing,
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
 } from "../transports/openai-transport-shared.js";
@@ -101,7 +102,6 @@ import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.js";
 import { readOpenAIMisalignmentReview } from "./openai-provider-refusal.js";
 import { resolveOpenAISimpleReasoningEffort } from "./openai-request-reasoning.js";
 import {
-  applyResponsesServiceTierPricing,
   convertResponsesMessages,
   createResponsesAssistantOutput,
 } from "./openai-responses-shared.js";
@@ -258,7 +258,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           }),
           resolveServiceTier: resolveCodexServiceTier,
           applyServiceTierPricing: (usage, serviceTier) =>
-            applyResponsesServiceTierPricing(usage, serviceTier, model),
+            applyOpenAIServiceTierPricing(usage, serviceTier, model),
         });
       const completeStream = (ErrorType: new (message: string) => Error) => {
         if (activeSignal?.aborted) {

@@ -1,9 +1,6 @@
-// Service-tier pricing has exactly one owner. A transport-local copy of this
-// table previously drifted (flat 2x priority while gpt-5.5 priority is 2.5x),
-// silently understating UI cost for managed-transport turns.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyOpenAIServiceTierPricing } from "../transports/openai-transport-shared.js";
 import type { Usage } from "../types.js";
-import { applyResponsesServiceTierPricing } from "./openai-responses-shared.js";
 
 function usage(): Usage {
   return {
@@ -18,7 +15,7 @@ function usage(): Usage {
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("applyResponsesServiceTierPricing", () => {
+describe("applyOpenAIServiceTierPricing", () => {
   it.each([
     ["default tier keeps base pricing", undefined, "gpt-5.5", 3.75],
     ["flex halves cost", "flex", "gpt-5.5", 1.875],
@@ -30,7 +27,7 @@ describe("applyResponsesServiceTierPricing", () => {
     ["served Fast keeps the GPT-5.5 rate", "fast", "gpt-5.5", 9.375],
   ] as const)("%s", (_name, tier, modelId, expectedTotal) => {
     const value = usage();
-    applyResponsesServiceTierPricing(value, tier, { id: modelId });
+    applyOpenAIServiceTierPricing(value, tier, { id: modelId });
     expect(value.cost.total).toBeCloseTo(expectedTotal, 10);
   });
 
@@ -43,7 +40,7 @@ describe("applyResponsesServiceTierPricing", () => {
       ] as const) {
         vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
         const value = usage();
-        applyResponsesServiceTierPricing(value, "ultrafast", { id });
+        applyOpenAIServiceTierPricing(value, "ultrafast", { id });
         expect(value.cost.total).toBe(expected);
         expect(value.cost.cacheWrite).toBe(expectedWrite);
       }

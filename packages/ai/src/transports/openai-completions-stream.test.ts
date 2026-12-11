@@ -49,6 +49,33 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 
 describe("openai completions stream", () => {
   it.each([
+    { tier: "fast", baseUrl: "https://api.openai.com/v1", expected: 4.3992 },
+    { tier: "fast", baseUrl: "https://proxy.example/v1", expected: 2.1996 },
+  ])("prices reported $tier usage on $baseUrl", async ({ tier, baseUrl, expected }) => {
+    const { output, run } = streamFixture(
+      makeCompletionsModel({
+        id: "gpt-6.3-astra",
+        baseUrl,
+        contextWindow: 1_050_000,
+        cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+      }),
+    );
+    await run([
+      makeCompletionsChunk({ content: "ok" }, "stop", { service_tier: tier }),
+      makeCompletionsChunk({}, null, {
+        choices: [],
+        usage: {
+          prompt_tokens: 272_000,
+          prompt_tokens_details: { cached_tokens: 4_000, cache_write_tokens: 7_000 },
+          completion_tokens: 1_000,
+          total_tokens: 273_000,
+        },
+      }),
+    ]);
+    expect(output.usage.cost.total).toBeCloseTo(expected, 10);
+  });
+
+  it.each([
     { name: "reasoning field", reasoning: true, delta: { reasoning_content: "private thought" } },
     { name: "inline tags", reasoning: true, delta: { content: "<think>private thought</think>" } },
     {

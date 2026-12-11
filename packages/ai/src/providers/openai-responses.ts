@@ -4,6 +4,7 @@ import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
 import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
+import { applyOpenAIServiceTierPricing } from "../transports/openai-transport-shared.js";
 import { resolveProviderSimpleCompletionHeaders } from "../transports/provider-transport-turn-state.js";
 import type { SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
@@ -20,7 +21,6 @@ import {
 } from "./openai-request-reasoning.js";
 import {
   applyCommonResponsesParams,
-  applyResponsesServiceTierPricing,
   convertResponsesMessages,
   createResponsesAssistantOutput,
   runResponsesStreamLifecycle,
@@ -131,7 +131,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
     processStreamOptions: {
       serviceTier: options?.serviceTier,
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
+        applyOpenAIServiceTierPricing(usage, serviceTier, model),
     },
   });
 

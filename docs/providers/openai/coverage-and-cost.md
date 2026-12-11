@@ -10,6 +10,8 @@ sidebarTitle: "Coverage and cost"
 
 ## Usage and cost tracking
 
+For direct OpenAI Chat Completions, session cost estimates use the service tier OpenAI reports, including Fast mode enabled at the project level. OpenAI-compatible proxies keep their own pricing.
+
 OpenClaw keeps subscription quota and Platform API billing distinct:
 
 - ChatGPT/Codex OAuth shows the subscription plan, quota windows, and credit balance.

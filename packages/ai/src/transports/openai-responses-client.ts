@@ -6,7 +6,6 @@ import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
-import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
   createFirstStreamEventAbortController,
@@ -78,6 +77,7 @@ import {
   resolveCodeModeResponsesVisibleToolNames,
 } from "./openai-transport-params.js";
 import {
+  applyOpenAIServiceTierPricing,
   createResponseModelTracker,
   createOpenAIProviderAcceptanceHook,
   log,
@@ -584,7 +584,7 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
       // One canonical service-tier pricing table; a transport-local copy drifted
       // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
+        applyOpenAIServiceTierPricing(usage, serviceTier, model),
     }),
   });
 }

@@ -423,6 +423,7 @@ export async function processCompletionsStream(
     }
   };
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
+  let serviceTier: ChatCompletionChunk["service_tier"];
   let maxReasoningTokens = 0;
   let reasoningOpaque: string | undefined;
   let providerProcessingMs: number | undefined;
@@ -434,6 +435,7 @@ export async function processCompletionsStream(
       continue;
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
+    serviceTier = chunk.service_tier ?? serviceTier;
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
     let usage = chunk.usage || choice?.usage;
     if (
@@ -496,6 +498,7 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
+        serviceTier,
       });
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,

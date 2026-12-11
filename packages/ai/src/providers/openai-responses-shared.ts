@@ -36,7 +36,7 @@ import {
   finalizeTransportStream,
   prepareProviderResponseStream,
 } from "../transports/transport-stream-shared.js";
-import type { Api, AssistantMessage, Context, Model, StreamOptions, Usage } from "../types.js";
+import type { Api, AssistantMessage, Context, Model, StreamOptions } from "../types.js";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
 import {
@@ -67,36 +67,6 @@ export {
   convertProviderResponsesMessages as convertResponsesMessages,
   createOpenAIResponsesAssistantOutput as createResponsesAssistantOutput,
 } from "../transports/openai-responses-replay-internal.js";
-
-export function applyResponsesServiceTierPricing(
-  usage: Usage,
-  serviceTier: ResponseCreateParamsStreaming["service_tier"] | "fast" | undefined,
-  model: Pick<Model, "id">,
-): void {
-  let multiplier = 1;
-  if (serviceTier === "flex") {
-    multiplier = 0.5;
-  } else if (serviceTier === "priority" || serviceTier === "fast") {
-    multiplier = model.id === "gpt-5.5" ? 2.5 : 2;
-  } else if (
-    serviceTier === "ultrafast" &&
-    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
-  ) {
-    // GPT-6.2 launch pricing: 3x through February 28, then 6x March 1 Pacific.
-    // https://developers.openai.com/api/docs/models/gpt-6.2-sol (2026-11-17)
-    multiplier = Date.now() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
-  }
-  if (multiplier === 1) {
-    return;
-  }
-
-  usage.cost.input *= multiplier;
-  usage.cost.output *= multiplier;
-  usage.cost.cacheRead *= multiplier;
-  usage.cost.cacheWrite *= multiplier;
-  usage.cost.total =
-    usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
-}
 
 export function applyCommonResponsesParams<TApi extends Api>(
   params: Omit<ResponseCreateParamsStreaming, "prompt_cache_options"> &
