@@ -6,8 +6,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
-import { MemoryScribeWork } from "./knowledge-memory-scribe.js";
-import { createReadTool, wrapReadSourceCapture } from "./sessions/tools/read.js";
+import { MemoryScribeWork, wrapReadSourceCapture } from "./knowledge-memory-scribe.js";
+import { createReadTool } from "./sessions/tools/read.js";
 import { createContainerWorkspaceSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {

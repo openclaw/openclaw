@@ -30,6 +30,7 @@ import {
   type HostWorkspaceMutationOptions,
 } from "./host-mutation-operations.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
+import { getMemoryReadFooterForBudget } from "./knowledge-memory-scribe.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   mapContainerPathToWorkspaceRoot,
@@ -51,7 +52,6 @@ import {
   createBoundedReadTextPage,
   formatReadContinuationNotice,
 } from "./sessions/tools/read-page.js";
-import { getMemoryReadFooterForBudget } from "./sessions/tools/read.js";
 import type { ReadToolContinuation } from "./sessions/tools/tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./sessions/tools/truncate.js";
 import {

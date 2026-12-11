@@ -64,7 +64,11 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
-import { bindMemoryImportWorkspace } from "./knowledge-memory-scribe.js";
+import {
+  bindMemoryImportWorkspace,
+  isWorkspaceReadTool,
+  wrapReadSourceCapture,
+} from "./knowledge-memory-scribe.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -254,10 +258,6 @@ export function* assembleOpenClawCodingTools(
       ? yield {
           coreTools: {
             abortSignal: options?.abortSignal,
-            observeFileRead:
-              typeof observe === "function"
-                ? (readPage) => observe({ completed: [], readPage })
-                : undefined,
             spillOwner: options?.spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
             attachmentReadRoot,
@@ -439,13 +439,25 @@ export function* assembleOpenClawCodingTools(
           executeTool: options?.toolSearchCatalogExecutor,
         })
       : [];
-  const scheduledCoreTools = scheduledExecTarget
-    ? coreTools.map((tool) =>
-        tool.name === "exec"
-          ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
-          : tool,
-      )
-    : coreTools;
+  const scheduledCoreTools =
+    scheduledExecTarget || typeof observe === "function"
+      ? coreTools.map((tool) => {
+          if (typeof observe === "function" && isWorkspaceReadTool(tool)) {
+            return copyAgentToolMetadata(
+              tool,
+              wrapReadSourceCapture(
+                tool,
+                codingRoot,
+                (readPage) => observe({ completed: [], readPage }),
+                sandboxFsBridge,
+              ),
+            );
+          }
+          return scheduledExecTarget && tool.name === "exec"
+            ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
+            : tool;
+        })
+      : coreTools;
   const channelTools =
     !skipOrdinaryToolConstruction && includeChannelTools
       ? yield { channelTools: { cfg: options?.config } }

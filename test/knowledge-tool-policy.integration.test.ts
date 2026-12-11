@@ -29,10 +29,11 @@ import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-run
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
-import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
+import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
-import { createReadTool, wrapReadSourceCapture } from "../src/agents/sessions/tools/read.js";
+import { createReadTool } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
 import { createHostSandboxFsBridge } from "../src/agents/test-helpers/host-sandbox-fs-bridge.js";
@@ -44,6 +45,7 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
+import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -102,7 +104,22 @@ it("keeps a completion authored alongside the last page pending until a later re
     f.registeredTools().find((t) => t.name === progress),
     "Memory import tool",
   );
-  const { agent, requests } = captureAgent([read, tool], { toolExecution: "sequential" }, [
+  const runtime = createPreparedAgentHarnessToolSurfaceRuntime({
+    presentation: prepareAgentToolSurfacePresentation({
+      config: { tools: { codeMode: true } },
+      model: { compat: { codeMode: "capable" } },
+      modelProvider: "test",
+      modelId: "model",
+      toolsEnabled: true,
+      isRawModelRun: false,
+      forceDirectMessageTool: false,
+    }),
+    modelToolsEnabled: true,
+  });
+  onTestFinished(() => runtime.cleanup());
+  const { tools } = runtime.compactTools([read, tool], { prepared: { preserveToolNames: [] } });
+  expect(tools.map((entry) => entry.name)).toContain("exec");
+  const { agent, requests } = captureAgent(tools, { toolExecution: "sequential" }, [
     [
       { ...makeCall("read", "last-page"), arguments: { path: file.path, offset: 2 } },
       { ...makeCall(progress, "prewritten"), arguments: complete },

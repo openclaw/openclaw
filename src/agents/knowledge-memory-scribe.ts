@@ -1,11 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { posix, resolve } from "node:path";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { AsyncContext } from "../shared/async-context.js";
+import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
+import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
+import { readToolOutputSchema } from "./sessions/tools/tool-schemas.js";
 
-export const MEMORY_READ_RECEIPT_BYTES = 12;
+const MEMORY_READ_RECEIPT_BYTES = 12;
 
-export type SourceReadPage = {
+type SourceReadPage = {
   path: string;
   version: string;
   sha256?: string;
@@ -259,7 +265,7 @@ export class MemoryScribeWork {
       .findLast((line) =>
         /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
       );
-    return /^Scribe status:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
+    return /^Scribe status\s*:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
   };
 
   report(): string {
@@ -305,4 +311,73 @@ export class MemoryScribeWork {
       ? `Scribe status: needs attention — ${summary} Start the import again.`
       : `Scribe status: done — ${summary}`;
   }
+}
+
+type Source = Pick<SourceReadPage, "path" | "version" | "sha256">;
+
+export const memoryReadSourceCapture = new AsyncContext<
+  (readPath: string, version: string, sha256?: string) => void
+>(Symbol.for("openclaw.readSourceCapture"));
+
+function formatMemoryReadReceipt(receipt: string): string {
+  return `\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`;
+}
+
+const receiptFooterForBudget = formatMemoryReadReceipt(
+  Buffer.alloc(MEMORY_READ_RECEIPT_BYTES).toString("base64url"),
+);
+
+export function getMemoryReadFooterForBudget(): string {
+  return memoryReadSourceCapture.getStore() ? receiptFooterForBudget : "";
+}
+
+export function isWorkspaceReadTool(tool: AnyAgentTool): tool is AnyAgentTool<ReadToolDetails> {
+  return tool.name === "read" && tool.outputSchema === readToolOutputSchema;
+}
+
+export function wrapReadSourceCapture(
+  tool: AnyAgentTool<ReadToolDetails>,
+  cwd: string,
+  observe: (page: SourceReadPage) => Promise<unknown>,
+  bridge?: Pick<SandboxFsBridge, "resolvePath">,
+): AnyAgentTool<ReadToolDetails> {
+  return {
+    ...tool,
+    catalogMode: "direct-only",
+    async execute(...args) {
+      let source: Source | undefined;
+      let changed = false;
+      const result = await memoryReadSourceCapture.run(
+        (readPath, version, sha256) => {
+          const file = bridge
+            ? bridge.resolvePath({ filePath: readPath, cwd }).containerPath
+            : resolve(cwd, readPath);
+          changed ||= source !== undefined && (source.path !== file || source.version !== version);
+          source = { path: file, version, sha256 };
+        },
+        () => tool.execute(...args),
+      );
+      const details = result.details;
+      if (changed || !source || (details.kind !== "text" && details.kind !== "truncated")) {
+        return result;
+      }
+      const params = asOptionalObjectRecord(args[1]);
+      const receipt = await observe({
+        ...source,
+        offset: typeof params?.offset === "number" ? params.offset : 1,
+        cursor: typeof params?.cursor === "number" ? params.cursor : 0,
+        next: details.kind === "truncated" ? details.continuation : undefined,
+      });
+      const lastIndex = result.content.length - 1;
+      const last = result.content[lastIndex];
+      if (typeof receipt !== "string" || last?.type !== "text") {
+        return result;
+      }
+      const footer = formatMemoryReadReceipt(receipt);
+      return {
+        ...result,
+        content: result.content.with(lastIndex, { ...last, text: last.text + footer }),
+      };
+    },
+  };
 }

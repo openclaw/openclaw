@@ -15,13 +15,11 @@ import {
   normalizeMediaReferenceSource,
   resolveMediaReferenceLocalPath,
 } from "../../../media/media-reference.js";
-import { AsyncContext } from "../../../shared/async-context.js";
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
-import { getToolParamsRecord } from "../../agent-tools.params.js";
-import { MEMORY_READ_RECEIPT_BYTES, type SourceReadPage } from "../../knowledge-memory-scribe.js";
+import { memoryReadSourceCapture } from "../../knowledge-memory-scribe.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -31,11 +29,9 @@ import {
 import { loadTuiRuntime } from "../../modes/interactive/tui-runtime.js";
 import { getReadmePath } from "../../package-metadata.js";
 import type { AgentTool } from "../../runtime/index.js";
-import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { sanitizeBinaryOutput } from "../../shell-utils.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import type { ToolResultBudget } from "../../tool-result-limits.js";
-import type { AnyAgentTool } from "../../tools/common.js";
 import { processImage } from "../../utils/image-resize.js";
 import { detectSupportedImageMimeType } from "../../utils/mime.js";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.js";
@@ -522,7 +518,7 @@ function createReadToolDefinitionInternal(
             let note: string | undefined;
             let buffer: Buffer;
             let capturedText: ReadTextCapture | undefined;
-            const capture = readSourceCapture.getStore();
+            const capture = memoryReadSourceCapture.getStore();
             let version: string | undefined;
             let sha256: string | undefined;
             try {
@@ -812,68 +808,4 @@ export function createReadTool(
   options?: ReadToolOptions,
 ): AgentTool<typeof readToolInputSchema, ReadToolDetails> {
   return wrapToolDefinition(createReadToolDefinition(cwd, options));
-}
-
-type Source = Pick<SourceReadPage, "path" | "version" | "sha256">;
-
-const readSourceCapture = new AsyncContext<
-  (readPath: string, version: string, sha256?: string) => void
->(Symbol.for("openclaw.readSourceCapture"));
-
-function formatMemoryReadReceipt(receipt: string): string {
-  return `\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`;
-}
-
-const receiptFooterForBudget = formatMemoryReadReceipt(
-  Buffer.alloc(MEMORY_READ_RECEIPT_BYTES).toString("base64url"),
-);
-
-export function getMemoryReadFooterForBudget(): string {
-  return readSourceCapture.getStore() ? receiptFooterForBudget : "";
-}
-
-export function wrapReadSourceCapture(
-  tool: AnyAgentTool<ReadToolDetails>,
-  cwd: string,
-  observe: (page: SourceReadPage) => Promise<unknown>,
-  bridge?: Pick<SandboxFsBridge, "resolvePath">,
-): AnyAgentTool<ReadToolDetails> {
-  return {
-    ...tool,
-    async execute(...args) {
-      let source: Source | undefined;
-      let changed = false;
-      const result = await readSourceCapture.run(
-        (readPath, version, sha256) => {
-          const file = bridge
-            ? bridge.resolvePath({ filePath: readPath, cwd }).containerPath
-            : resolvePath(cwd, readPath);
-          changed ||= source !== undefined && (source.path !== file || source.version !== version);
-          source = { path: file, version, sha256 };
-        },
-        () => tool.execute(...args),
-      );
-      const details = result.details;
-      if (changed || !source || (details.kind !== "text" && details.kind !== "truncated")) {
-        return result;
-      }
-      const params = getToolParamsRecord(args[1]);
-      const receipt = await observe({
-        ...source,
-        offset: typeof params?.offset === "number" ? params.offset : 1,
-        cursor: typeof params?.cursor === "number" ? params.cursor : 0,
-        next: details.kind === "truncated" ? details.continuation : undefined,
-      });
-      const lastIndex = result.content.length - 1;
-      const last = result.content[lastIndex];
-      if (typeof receipt !== "string" || last?.type !== "text") {
-        return result;
-      }
-      const footer = formatMemoryReadReceipt(receipt);
-      return {
-        ...result,
-        content: result.content.with(lastIndex, { ...last, text: last.text + footer }),
-      };
-    },
-  };
 }
