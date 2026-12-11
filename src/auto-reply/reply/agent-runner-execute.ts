@@ -239,7 +239,6 @@ async function executePreparedReplyAgentRunWithCompletion(
           base: followupRun,
           initialGoalId:
             activeSessionEntry.goal?.status === "active" ? activeSessionEntry.goal.id : undefined,
-          initialGoalObjective: activeSessionEntry.goal?.objective,
           expectedSession: activeSessionEntry,
           sessionKey,
           storePath,

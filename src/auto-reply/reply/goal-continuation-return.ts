@@ -26,7 +26,6 @@ type GoalReturnParams = {
   storePath: string;
   expectedSession: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   initialGoalId?: string;
-  initialGoalObjective?: string;
   operation: ReplyOperation;
   context: (
     continuation: GoalContinuation,
@@ -62,28 +61,21 @@ type GoalSettlement = {
 };
 
 // Weak projection only. The existing Goal queue owner supplies context and decides every enqueue.
-const {
-  goalReturns,
-  goalSettlements,
-  cohortReturns,
-  retainedReturns,
-  goalStarters,
-  goalToolBindings,
-} = resolveGlobalSingleton(Symbol.for("openclaw.goalContinuationReturns"), () => ({
-  goalReturns: new AsyncLocalStorage<GoalReturn>(),
-  goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
-  cohortReturns: new WeakMap<object, GoalReturn>(),
-  retainedReturns: new Set<GoalReturn>(),
-  // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
-  // turn that started it, kept whole because the stop check asserts a host-issued authority
-  // (chat-abort-authorization.ts canRequesterAbortChatRun). A successor created in the same
-  // turn leaves the running Goal's starter.
-  // Entries live until the Gateway restarts. That is safe: there is one per Goal started in this
-  // Gateway's lifetime, and Goal ids are fresh UUIDs, so an entry can never match a later Goal.
-  // On a miss only an administrator or the session creator can stop that Goal's turns.
-  goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
-  goalToolBindings: new Map<string, { id: string; objective: string }>(),
-}));
+const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarters } =
+  resolveGlobalSingleton(Symbol.for("openclaw.goalContinuationReturns"), () => ({
+    goalReturns: new AsyncLocalStorage<GoalReturn>(),
+    goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
+    cohortReturns: new WeakMap<object, GoalReturn>(),
+    retainedReturns: new Set<GoalReturn>(),
+    // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
+    // turn that started it, kept whole because the stop check asserts a host-issued authority
+    // (chat-abort-authorization.ts canRequesterAbortChatRun). A successor created in the same
+    // turn leaves the running Goal's starter.
+    // Entries live until the Gateway restarts. That is safe: there is one per Goal started in this
+    // Gateway's lifetime, and Goal ids are fresh UUIDs, so an entry can never match a later Goal.
+    // On a miss only an administrator or the session creator can stop that Goal's turns.
+    goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
+  }));
 
 type GoalIdentity = { sessionKey: string; goalId: string };
 const goalStarterKey = (goal: GoalIdentity) => JSON.stringify([goal.sessionKey, goal.goalId]);
@@ -109,9 +101,6 @@ function closeGoalReturn(owner: GoalReturn): void {
   }
   owner.closed = true;
   retainedReturns.delete(owner);
-  if (owner.sourceRunId) {
-    goalToolBindings.delete(owner.sourceRunId);
-  }
   for (const key of owner.cohort?.keys ?? []) {
     if (cohortReturns.get(key) === owner) {
       cohortReturns.delete(key);
@@ -156,12 +145,6 @@ export function bindGoalContinuationExecution(runId: string, sessionKey: string 
   const owner = goalReturns.getStore();
   if (owner && !owner.closed && owner.params.sessionKey === sessionKey) {
     owner.sourceRunId = runId;
-    if (owner.continuation && owner.params.initialGoalObjective !== undefined) {
-      goalToolBindings.set(runId, {
-        id: owner.continuation.goalId,
-        objective: owner.params.initialGoalObjective,
-      });
-    }
   }
 }
 
@@ -199,13 +182,8 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
 }
 
 /** A Goal created by this execution can use its admitted chat return, never another command's. */
-export function bindCreatedGoalContinuation(
-  params: GoalToolContinuation & { objective: string },
-): void {
+export function bindCreatedGoalContinuation(params: GoalToolContinuation): void {
   const owner = activeGoalReturnForTool(params);
-  if (params.runId && (owner || goalToolBindings.has(params.runId))) {
-    goalToolBindings.set(params.runId, { id: params.goalId, objective: params.objective });
-  }
   if (!owner) {
     return;
   }
@@ -216,12 +194,6 @@ export function bindCreatedGoalContinuation(
   if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
   }
-}
-
-export function readGoalToolBinding(
-  runId: string | undefined,
-): { id: string; objective: string } | undefined {
-  return runId ? goalToolBindings.get(runId) : undefined;
 }
 
 /** Only the committed completion of this return's goal permits its next explicit creation. */
@@ -522,10 +494,6 @@ export function readGoalContinuationContext(params: {
     return undefined;
   }
   settlement.admitted = true;
-  const goal = settlement.entry?.goal;
-  if (goal) {
-    goalToolBindings.set(settlement.runId, { id: goal.id, objective: goal.objective });
-  }
   return context;
 }
 
@@ -536,7 +504,6 @@ export function recordGoalContinuationSettlement(params: {
   result: EmbeddedAgentRunResult;
   succeeded: boolean;
 }): void {
-  goalToolBindings.delete(params.runId);
   const barrier = commands.getStore();
   if (
     barrier?.runId === params.runId &&

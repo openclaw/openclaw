@@ -203,23 +203,33 @@ describe("goal tools", () => {
     });
   });
 
-  it("refuses a status change bound to an edited goal revision", async () => {
-    const { storePath, readGoal } = await createStoreConfig("global", {
-      goal: makeGoal({ objective: "ship v2" }),
-    });
-    const update = (objective: string) =>
-      updateSessionGoalStatus({
-        storePath,
-        sessionKey: "global",
-        agentId: "research",
-        status: "complete",
-        expected: { id: "goal-1", objective },
+  it.each([
+    { name: "edited during this turn", goal: { updatedAt: 20 }, refused: true },
+    { name: "unchanged", goal: { updatedAt: 5 }, refused: false },
+    { name: "created this turn", goal: { createdAt: 15, updatedAt: 15 }, refused: false },
+    {
+      name: "created this turn, then replaced",
+      goal: { createdAt: 15, updatedAt: 20 },
+      refused: true,
+    },
+  ])(
+    "refuses a turn's status change only when the goal changed after it started ($name)",
+    async (row) => {
+      const { options, readGoal } = await createStoreConfig("global", {
+        startedAt: 10,
+        goal: makeGoal(row.goal),
       });
-
-    await expect(update("ship")).rejects.toThrow("goal changed after this turn started");
-    expect(readGoal()).toMatchObject({ objective: "ship v2", status: "active" });
-    await expect(update("ship v2")).resolves.toMatchObject({ status: "complete" });
-  });
+      const result = await createUpdateGoalTool(options).execute("call-complete", {
+        status: "complete",
+      });
+      expect(result.details).toMatchObject(
+        row.refused
+          ? { status: "error", error: "goal changed after this turn started" }
+          : { status: "updated", goal: { status: "complete" } },
+      );
+      expect(readGoal()?.status).toBe(row.refused ? "active" : "complete");
+    },
+  );
 
   it("keeps missing-session failures on the generic error path", async () => {
     const dir = tempDirs.make();
