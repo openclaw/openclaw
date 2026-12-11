@@ -3433,14 +3433,15 @@ CLI
       cp service-env.json correct-service-env.json
       node -e 'const s=require("./service-env.json");s.OPENCLAW_STATE_DIR=process.env.HOME+"/.openclaw";require("fs").writeFileSync("service-env.json",JSON.stringify(s))'
       set +e
-      (set -e; main) > wrong-owner.log 2>&1
+      (set -e; export MISSING_INITIAL_STATUS=1; main) > wrong-owner.log 2>&1
       rc=$?; set -e
       test "$rc" != 0
       grep -Fq 'Could not match the saved Gateway' wrong-owner.log
       cmp original-wrapper "$wrapper"
       mv correct-service-env.json service-env.json
       ln -sfn "$PWD/linked" "$GIT_DIR"
-      LEGACY_RESIDENT=1 MISSING_INITIAL_STATUS=1 main
+      rm "$wrapper"
+      LEGACY_RESIDENT=1 main
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
       grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
       ln -sfn "$PWD/linked" "$GIT_DIR"
@@ -3469,6 +3470,7 @@ CLI
       grep -Fxq 'only the installer shell uses this config' "$HOME/.openclaw/openclaw.json"
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("[4/4] Verifying installation");
   });
 
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
@@ -3483,12 +3485,14 @@ CLI
       release="$PWD/git-install/releases/selected/openclaw"
       git -C checkout worktree add -q --detach "$release"
       git init -q other
-      gateway_install_root="$PWD/checkout"
+      gateway_install_root="" gateway_before_install="" git_gateway_release_seen=true
       status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
       state=stopped; root="$release"
-      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      status > stopped.json
+      echo 'process.stdout.write(require("fs").readFileSync(process.env.HOME + "/stopped.json"))' > checkout/dist/entry.js
+      prepare_stopped_git_gateway node "$PWD/checkout"
       gateway_service_refresh_plan status
-      root="$gateway_install_root"
+      root="$PWD/checkout"
       gateway_service_refresh_plan status
       root="$release"
       status | macos_gateway_runtime_from_status node "$PWD/other" git
