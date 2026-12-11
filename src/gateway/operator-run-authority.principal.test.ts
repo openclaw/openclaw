@@ -401,6 +401,7 @@ it.for([
   "opaque",
   "narrowed",
   "sdk-expired",
+  "sdk-revoked",
   "sdk-refused",
   "sdk-stopped",
   "sdk-gateway-closed",
@@ -557,7 +558,7 @@ it.for([
         if (scenario === "sdk-gateway-closed") {
           gatewayCurrent = false;
         }
-        if (scenario === "revoked") {
+        if (scenario === "revoked" || scenario === "sdk-revoked") {
           invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
         } else if (scenario === "narrowed" || scenario === "sdk-narrowed") {
           setUserProfileRole(profile.id, "chatOnly");

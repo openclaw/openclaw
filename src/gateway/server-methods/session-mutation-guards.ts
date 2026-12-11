@@ -52,6 +52,27 @@ function bindRequestMutationAuthority(
   requestMutationAuthorities.set(options, authority);
 }
 
+function captureDeviceSourceAssertion({
+  signal,
+  hasCurrentClientAuthority,
+}: RequestMutationOptions): (() => void) | undefined {
+  const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+  if (!sourceCurrent) {
+    return undefined;
+  }
+  const capturedAt = performance.now();
+  return () => {
+    signal?.throwIfAborted();
+    if (!sourceCurrent()) {
+      throw createOperatorAuthorityInactiveError(
+        "source-invalidated",
+        "source-current",
+        capturedAt,
+      );
+    }
+  };
+}
+
 /** Request lifetime only: Stop and the caller's own commit callback; admission checked authority. */
 export function readGatewayRequestMutationAuthority(
   options: RequestMutationOptions,
@@ -69,22 +90,8 @@ export function readGatewayRequestMutationAuthority(
       assertSource();
     },
   );
-  const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
-  const capturedAt = performance.now();
   const assertAdmittedInputCurrent =
-    sessionMutationCommitGuard ??
-    (sourceCurrent
-      ? () => {
-          assertNotAborted();
-          if (!sourceCurrent()) {
-            throw createOperatorAuthorityInactiveError(
-              "source-invalidated",
-              "source-current",
-              capturedAt,
-            );
-          }
-        }
-      : undefined);
+    sessionMutationCommitGuard ?? captureDeviceSourceAssertion(options);
   const lifetime = {
     assertPreparationCurrent: assertNotAborted,
     assertCurrent: assertLifetimeCurrent,
@@ -160,7 +167,10 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     },
     ...(assertSourceCurrent
       ? {
-          assertAdmittedInputCurrent: assertSourceCurrent,
+          assertAdmittedInputCurrent: composeSessionSourceAssertion([
+            captureDeviceSourceAssertion(options),
+            assertSourceCurrent,
+          ]),
         }
       : {}),
   });
