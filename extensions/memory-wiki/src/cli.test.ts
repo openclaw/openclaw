@@ -19,6 +19,9 @@ import {
 import { createChatGptConversation, createMemoryWikiTestHarness } from "./test-helpers.js";
 
 const gatewayCall = vi.hoisted(() => vi.fn());
+const stateOwner = vi.hoisted(() =>
+  vi.fn<typeof import("openclaw/plugin-sdk/cli-state-owner").runWithLocalStateOwner>(),
+);
 const afterCompileHook = vi.hoisted<{ run?: () => Promise<void> }>(() => ({}));
 
 const afterMoveHook = vi.hoisted(() => ({ run: undefined as RootMoveHooks["afterMove"] }));
@@ -26,6 +29,10 @@ const afterMoveHook = vi.hoisted(() => ({ run: undefined as RootMoveHooks["after
 // mock-isolation: Capture CLI requests without connecting to an operator Gateway.
 vi.mock("openclaw/plugin-sdk/gateway-runtime", () => ({
   callGatewayFromCli: gatewayCall,
+}));
+
+vi.mock("openclaw/plugin-sdk/cli-state-owner", () => ({
+  runWithLocalStateOwner: stateOwner,
 }));
 
 vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
@@ -105,6 +112,15 @@ async function withFifoWriter(
 describe("memory-wiki cli", () => {
   beforeEach(() => {
     gatewayCall.mockReset();
+    stateOwner.mockReset();
+    stateOwner.mockImplementation(({ runLocal }) =>
+      runLocal({
+        config: {},
+        env: {},
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+      }),
+    );
     stdoutWrite = vi.fn(() => true);
     vi.spyOn(process.stdout, "write").mockImplementation(
       stdoutWrite as unknown as typeof process.stdout.write,
@@ -354,6 +370,21 @@ describe("memory-wiki cli", () => {
       ["wiki.doctor", { timeout: "30000" }, { agentId: "marketing" }, { progress: false, signal }],
     ]);
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it("uses the Gateway owner's status for an isolated vault", async () => {
+    const { config } = await createCliVault();
+    const status = createGatewayStatus(config);
+    status.vaultMode = "isolated";
+    status.pageCounts.synthesis = 2;
+    stateOwner.mockImplementationOnce(async ({ method }) => {
+      expect(method).toBe("wiki.status.owner");
+      return status;
+    });
+
+    const output = await runWiki(config, ["status", "--json"]);
+
+    expect(JSON.parse(output)).toMatchObject({ pageCounts: { synthesis: 2 } });
   });
 
   it("registers OKF import and searches imported concepts", async () => {

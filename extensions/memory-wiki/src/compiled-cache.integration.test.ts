@@ -16,6 +16,7 @@ import {
   createMemoryWikiCompiledCacheStore,
   deactivateMemoryWikiCompiledCacheOwnersExcept,
   loadMemoryWikiCompiledCache,
+  loadMemoryWikiCompiledDashboards,
   readMemoryWikiDashboardState,
   MEMORY_WIKI_DASHBOARD_ITEM_LIMIT,
   resolveMemoryWikiCompiledCacheOwnerId,
@@ -211,6 +212,19 @@ describe("Memory Wiki compiled cache lifecycle", () => {
       before.compiledCachePublicationId,
     );
     await expect(loadMemoryWikiCompiledCache(config)).resolves.not.toBeNull();
+  });
+
+  it("publishes changed sources during explicit source sync with a warm dashboard", async () => {
+    const { config, page } = await createPersistentVault();
+    await page("syntheses/alpha.md", { pageType: "synthesis", title: "Alpha" }, "# Alpha");
+    await compileMemoryWikiVault(config);
+    const overview = async () => (await loadMemoryWikiCompiledDashboards(config)).overview;
+    expect((await overview()).pageCounts.synthesis).toBe(1);
+
+    await page("syntheses/beta.md", { pageType: "synthesis", title: "Beta" }, "# Beta");
+    await syncMemoryWikiImportedSources({ config, validateSnapshot: true });
+
+    expect((await overview()).pageCounts.synthesis).toBe(2);
   });
 
   it.each(["warm", "cold", "source", "unprojected-source", "missing", "corrupt", "output"])(
