@@ -234,6 +234,7 @@ it.each([true, false])(
       body: verbatim ? first : "There was trouble opening the gate at rehearsal.",
       claim_kind: "fact",
       assertion_origin: "agent_inference",
+      attribution: "Dream diary",
       evidence: [await t.attach(diary, "Dream diary", "DREAMS.md")],
     });
     const { progress, diaryPath, tool } = selectDiary(t);
