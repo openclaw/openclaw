@@ -44,6 +44,7 @@ import {
   type ResolvedRedactPattern,
 } from "./redact-pattern-runtime.js";
 import {
+  ALWAYS_ON_TEXT_REDACT_PATTERNS,
   AWS_SECRET_ACCESS_KEY_FIELD_KEYS,
   AWS_SECRET_ACCESS_KEY_MATCHER,
   createBackendRedactPatterns,
@@ -582,6 +583,7 @@ export function redactText(
   patterns: ResolvedRedactPattern[],
   options?: {
     fullContext?: boolean;
+    independentPatterns?: ResolvedRedactPattern[];
   },
 ): string {
   const finishMeasurement = startRedactionMeasurement("text");
@@ -590,6 +592,16 @@ export function redactText(
     let next = redactFormBody(
       redactAssignmentValues(redactStructuredAuthHeaders(text, "***"), "url"),
     );
+    if (options?.independentPatterns) {
+      // Masking with one policy can remove matching context for the other. Keep
+      // ordering within each policy, then merge their edits against the same input.
+      const result = applyRedactionEdits(next, [
+        ...collectTextPatternEdits(next, patterns),
+        ...collectTextPatternEdits(next, options.independentPatterns),
+      ]);
+      outcome = "ok";
+      return result;
+    }
     let pattern: ResolvedRedactPattern;
     const replace = (match: RedactMatch) => redactMatch(match, pattern);
     const replaceRegex = (...args: unknown[]) => replace(readRedactMatch(args));
@@ -619,7 +631,11 @@ export function redactText(
     outcome = "ok";
     return next;
   } finally {
-    finishMeasurement?.(outcome, text.length, patterns.length);
+    finishMeasurement?.(
+      outcome,
+      text.length,
+      patterns.length + (options?.independentPatterns?.length ?? 0),
+    );
   }
 }
 
@@ -655,7 +671,17 @@ export function redactSensitiveText(text: string, options?: RedactOptions): stri
     return text;
   }
   const exactRedacted = redactRegisteredSecretValues(text, maskToken);
-  return redactSensitiveTextWithOptions(exactRedacted, options ?? resolveConfigRedaction());
+  if (options) {
+    return redactSensitiveTextWithOptions(exactRedacted, options);
+  }
+  const config = resolveConfigRedaction();
+  const patterns = config.patterns;
+  if (Array.isArray(patterns) && patterns.length > 0) {
+    return redactText(exactRedacted, resolvePatterns(patterns), {
+      independentPatterns: resolvePatterns(ALWAYS_ON_TEXT_REDACT_PATTERNS),
+    });
+  }
+  return redactSensitiveTextWithOptions(exactRedacted, config);
 }
 
 function redactSensitiveTextWithOptions(
@@ -703,7 +729,7 @@ export function redactToolPayloadTextWithConfig(
   return redactSensitiveText(text, resolveToolPayloadRedaction(loggingConfig));
 }
 
-function visitToolPayloadMatches(
+function visitTextPatternMatches(
   text: string,
   pattern: ResolvedRedactPattern,
   visit: Parameters<typeof visitRedactMatches>[2],
@@ -713,6 +739,26 @@ function visitToolPayloadMatches(
   } else {
     visitRedactMatches(text, pattern, visit);
   }
+}
+
+function collectTextPatternEdits(text: string, patterns: ResolvedRedactPattern[]): RedactionEdit[] {
+  let value = text;
+  let edits: RedactionEdit[] = [];
+  for (const pattern of patterns) {
+    const added: RedactionEdit[] = [];
+    visitTextPatternMatches(value, pattern, (match) => {
+      const capture = prepareRedactionCapture(match, pattern);
+      const edit = capture?.redact(capture);
+      if (edit) {
+        added.push(edit);
+      }
+    });
+    if (added.length > 0) {
+      value = applyRedactionEdits(value, added);
+      edits = composeRedactionEdits(text.length, edits, added);
+    }
+  }
+  return edits;
 }
 
 /** Final protection for structured-redacted bundle JSON preserves its delimiters. */
@@ -728,7 +774,7 @@ export function redactDiagnosticSupportBundleFile(
     content: redactJsonRecord(
       file.content,
       { value: { structured: false, primitiveMask: false }, children: new Map() },
-      [[], [{ patterns, visitMatches: visitToolPayloadMatches }]],
+      [[], [{ patterns, visitMatches: visitTextPatternMatches }]],
       prepareRedactionCapture,
       () => [],
       () => [],

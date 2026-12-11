@@ -438,6 +438,67 @@ describe("enableConsoleCapture", () => {
     expect(line).not.toContain(secret);
   });
 
+  it("keeps credential masking with custom console redaction patterns", () => {
+    applyLoggingConfig({ redactPatterns: ["sk-.*"] });
+    setLoggerOverride({ level: "silent" });
+    const log = vi.fn();
+    console.log = log;
+    enableConsoleCapture();
+
+    const vendorToken = "ghp_fakeconsolefixture";
+    console.log(
+      [
+        "Authorization: Bearer fake-bearer",
+        "Proxy-Authorization: Basic ZmFrZTpwYXNz",
+        '{"authorization":"Bearer fake-json"}',
+        "x-openclaw-token: fake-gateway",
+        "token=fake-assignment",
+        "openclaw --token fake-option",
+        "https://bot:fake-password@example.test/?token=fake-query",
+        "https://api.telegram.org/bot123456789:FAKE_not_a_real_bot_token/getMe",
+        "vendor " + vendorToken,
+        "custom sk-canary",
+      ].join("\n"),
+    );
+
+    expect(String(mockCall(log)[0])).toBe(
+      [
+        "Authorization: Bearer ***",
+        "Proxy-Authorization: Basic ***",
+        '{"authorization":"***"}',
+        "x-openclaw-token: ***",
+        "token=***",
+        "openclaw --token ***",
+        "https://bot:***@example.test/?token=***",
+        "https://api.telegram.org/bot123456…oken/getMe",
+        "vendor " + vendorToken,
+        "custom ***",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves matching context for both custom and built-in console patterns", () => {
+    applyLoggingConfig({
+      redactPatterns: [
+        "Authorization: Bearer fake-bearer; marker=([a-z-]+)",
+        "x-openclaw-token",
+        "(fake-overlap suffix)",
+      ],
+    });
+    setLoggerOverride({ level: "silent" });
+    const log = vi.fn();
+    console.log = log;
+    enableConsoleCapture();
+
+    console.log(
+      "Authorization: Bearer fake-bearer; marker=fake-marker\nx-openclaw-token: fake-token\n--token fake-overlap suffix",
+    );
+
+    expect(String(mockCall(log)[0])).toBe(
+      "Authorization: Bearer ***; marker=***\n***: ***\n--token ***",
+    );
+  });
+
   it("redacts credentials when timestamp prefixing console output", () => {
     setLoggerOverride({ level: "info", file: tempLogPath() });
     const warn = vi.fn();
