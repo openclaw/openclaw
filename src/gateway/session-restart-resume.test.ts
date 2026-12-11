@@ -657,7 +657,7 @@ it("keeps completed reply roots unmarked while accepted inputs remain durable", 
       assert(queued, "Queued fixture input was not admitted");
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
-      const captured = await captureSessionQueuedInputsForRestart(target);
+      const captured = await captureSessionQueuedInputsForRestart(target, [target]);
       expect(captured.queuedInputIds).toEqual([queued.inputId]);
     } finally {
       queued?.finish("interrupted", "failed");
@@ -907,7 +907,7 @@ it("fails a captured browser-copilot send instead of running without its live bi
     const send = vi.spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess").mockResolvedValue({});
     const context = createContext();
     try {
-      const captured = await captureSessionQueuedInputsForRestart(target);
+      const captured = await captureSessionQueuedInputsForRestart(target, [target]);
       captured.preserve();
       receipt.finish("interrupted", "failed");
       await receipt.settled?.();

@@ -200,11 +200,14 @@ export function createGatewaySubagentRuntime(
             PLUGIN_SUBAGENT_SESSION_MESSAGES_MAX_LIMIT,
             Math.max(1, Math.floor(params.limit)),
           );
-    const payload = await dispatchGatewayMethodInProcess<{ messages?: unknown[] }>(
+    const payload = await dispatchGatewayMethodInProcess<
+      Awaited<ReturnType<PluginRuntime["subagent"]["getSessionMessages"]>>
+    >(
       "sessions.get",
       {
         key: params.sessionKey,
         ...(limit != null && { limit }),
+        ...(params.inputRunIds !== undefined && { inputRunIds: params.inputRunIds }),
       },
       {
         resolveGatewayContext,
@@ -213,7 +216,10 @@ export function createGatewaySubagentRuntime(
           : {}),
       },
     );
-    return { messages: Array.isArray(payload?.messages) ? payload.messages : [] };
+    return {
+      messages: Array.isArray(payload?.messages) ? payload.messages : [],
+      ...(payload?.inputReceipts !== undefined && { inputReceipts: payload.inputReceipts }),
+    };
   };
 
   /** Plugin identity, live Gateway binding and conversation access shared by both fork kinds. */
