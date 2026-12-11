@@ -329,7 +329,11 @@ function applyReplyToolAuthorityOverlay(
     ...projected,
     run: {
       ...projected.run,
-      requesterOrigin: captureRequesterOrigin({ ...overlay, sessionKey: snapshot.run.sessionKey }),
+      requesterOrigin: captureRequesterOrigin({
+        ...overlay,
+        operatorProfileId: overlay.operatorAuthority?.profileId ?? overlay.operatorProfileId,
+        sessionKey: snapshot.run.sessionKey,
+      }),
       conversationToolPolicy: overlay.conversationToolPolicy,
       inputProvenance: overlay.inputProvenance,
       trustedInternalHandoff: overlay.trustedInternalHandoff,
@@ -445,9 +449,19 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
   return overlay;
 }
 
-export function captureInboundRequesterOrigin(ctx: RuntimeMsgContext, sessionKey?: string) {
+export function captureInboundRequesterOrigin(
+  ctx: RuntimeMsgContext,
+  sessionKey?: string,
+  commandSenderId?: string,
+) {
+  const overlay = resolveInboundReplyToolAuthorityOverlay({
+    ctx,
+    senderIsOwner: false,
+    disableTools: false,
+  });
   return captureRequesterOrigin({
-    ...resolveInboundReplyToolAuthorityOverlay({ ctx, senderIsOwner: false, disableTools: false }),
+    ...overlay,
+    senderId: normalizeOptionalString(ctx.SenderId) ?? commandSenderId ?? overlay.senderId,
     sessionKey: sessionKey ?? ctx.SessionKey,
   });
 }

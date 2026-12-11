@@ -338,7 +338,7 @@ export async function handleInlineActions(
         senderIsOwner: command.senderIsOwner,
         senderId: command.senderId,
         currentChannelId: command.channelId,
-        requesterOrigin: captureInboundRequesterOrigin(ctx, sessionKey),
+        requesterOrigin: captureInboundRequesterOrigin(ctx, sessionKey, command.senderId),
         skillCommand: {
           name: skillInvocation.command.name,
           ...(skillInvocation.command.skillFile
