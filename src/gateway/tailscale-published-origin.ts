@@ -67,3 +67,20 @@ export function getTailscaleSandboxOrigin(): string | undefined {
 export function getNextTailscaleServeSignal(): AbortSignal {
   return nextServe.signal;
 }
+
+let sandboxReconciler: ((wanted: boolean) => void) | undefined;
+
+export function registerTailscaleSandboxReconciler(
+  reconcile: (wanted: boolean) => void,
+): () => void {
+  sandboxReconciler = reconcile;
+  return () => {
+    if (sandboxReconciler === reconcile) {
+      sandboxReconciler = undefined;
+    }
+  };
+}
+
+export function reconcileTailscaleSandboxRoute(explicitSandboxOrigin: string | undefined): void {
+  sandboxReconciler?.(!explicitSandboxOrigin);
+}

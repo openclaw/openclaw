@@ -289,3 +289,22 @@ it("hot-applies the publication-reader opt-in without restarting", () => {
   expect(plan.restartGateway).toBe(false);
   expect(plan.reloadPlugins).toBe(false);
 });
+
+it.each([{ mcp: { apps: {} } }, {}] satisfies OpenClawConfig[])(
+  "reconciles the managed sandbox route when the explicit origin changes without restarting (%j)",
+  (after) => {
+    const before: OpenClawConfig = {
+      mcp: { apps: { sandboxOrigin: "https://sandbox.example.test" } },
+    };
+    for (const [previous, next] of [
+      [before, after],
+      [after, before],
+    ]) {
+      const plan = buildGatewayReloadPlan(
+        diffGatewayReloadPaths(previous, next, listConfigReloadRefinementPrefixes()),
+      );
+      expect(plan.restartGateway).toBe(false);
+      expect(plan.reconcileTailscaleSandbox).toBe(true);
+    }
+  },
+);

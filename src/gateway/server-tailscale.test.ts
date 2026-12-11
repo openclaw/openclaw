@@ -37,6 +37,7 @@ import { startGatewayTailscaleExposure as startGatewayTailscaleExposureBase } fr
 import {
   getTailscalePublishedOrigin,
   prepareTailscalePublishedOrigin,
+  reconcileTailscaleSandboxRoute,
 } from "./tailscale-published-origin.js";
 
 const MANAGED_BACKEND_PORT = 19_000;
@@ -319,6 +320,36 @@ describe("managed Tailscale claim recovery", () => {
     } finally {
       await cleanup?.();
     }
+  });
+
+  it("follows explicit sandbox origin changes without retiring the Gateway route", async () => {
+    const gateway = recoverableClaim();
+    const automatic = recoverableClaim();
+    mocks.claimTailscaleRoute.mockResolvedValueOnce(gateway);
+    mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+    mocks.claimTailscaleServePort.mockResolvedValueOnce(automatic);
+    const cleanup = await startGatewayTailscaleExposure({ sandbox, sandboxWanted: false });
+    try {
+      const ui = getTailscalePublishedOrigin();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(mocks.claimTailscaleServePort).not.toHaveBeenCalled();
+
+      reconcileTailscaleSandboxRoute(undefined);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(mocks.claimTailscaleServePort).toHaveBeenCalledOnce();
+      expect(resolveSandboxOrigin(undefined, true)).toBe("https://fixture.tailnet.ts.net:18790");
+
+      reconcileTailscaleSandboxRoute("https://sandbox.example.test");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(automatic.stop).toHaveBeenCalledOnce();
+      expect(mocks.claimTailscaleServePort).toHaveBeenCalledOnce();
+      expect(resolveSandboxOrigin(undefined, true)).toBeNull();
+      expect(getTailscalePublishedOrigin()?.signal).toBe(ui?.signal);
+      expect(gateway.stop).not.toHaveBeenCalled();
+    } finally {
+      await cleanup?.();
+    }
+    expect(gateway.stop).toHaveBeenCalledOnce();
   });
 
   it("reclaims a sandbox-only exit without retiring the Gateway route", async () => {

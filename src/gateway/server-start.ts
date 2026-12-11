@@ -93,7 +93,7 @@ async function startGatewayServerWithSdkHost(
       },
       ...(!gatewayKernel.minimalTestGateway && gatewayKernel.tailscaleMode !== "off"
         ? {
-            prepareManagedTailscaleIngress: async (backend, sandbox) => {
+            prepareManagedTailscaleIngress: async (backend, sandbox, sandboxWanted) => {
               const { startGatewayTailscaleExposure } = await import("./server-tailscale.js");
               const cleanup = await startGatewayTailscaleExposure({
                 tailscaleMode: gatewayKernel.tailscaleMode,
@@ -101,6 +101,7 @@ async function startGatewayServerWithSdkHost(
                 port,
                 backend,
                 sandbox,
+                sandboxWanted,
                 controlUiBasePath: gatewayKernel.controlUiBasePath,
                 logTailscale,
                 signal,

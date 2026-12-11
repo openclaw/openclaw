@@ -12,7 +12,10 @@ import {
 } from "../infra/tailscale.js";
 import { resolveTailscalePublishedHost } from "../shared/tailscale-status.js";
 import type { GatewayTailscaleIngressEndpoint } from "./ingress-attribution.js";
-import { prepareTailscalePublishedOrigin } from "./tailscale-published-origin.js";
+import {
+  prepareTailscalePublishedOrigin,
+  registerTailscaleSandboxReconciler,
+} from "./tailscale-published-origin.js";
 
 const RECLAIM_BACKOFF: BackoffPolicy = {
   initialMs: 1_000,
@@ -52,6 +55,7 @@ export async function startGatewayTailscaleExposure(params: {
   port: number;
   backend?: GatewayTailscaleIngressEndpoint;
   sandbox?: () => Promise<{ targetPort: number; httpsPort: number }>;
+  sandboxWanted?: boolean;
   preserveFunnel?: boolean;
   controlUiBasePath?: string;
   logTailscale: { info: (msg: string) => void; warn: (msg: string) => void };
@@ -86,11 +90,14 @@ export async function startGatewayTailscaleExposure(params: {
     }
   }
 
+  let sandboxWanted = params.sandboxWanted ?? true;
+  let sandboxChange = new AbortController();
   const claimRoute = async (signal?: AbortSignal) => {
     let claim: Awaited<ReturnType<typeof claimTailscaleRoute>> | undefined;
     let clearPublishedOrigin: (() => void) | undefined;
     let sandboxClaim: Awaited<ReturnType<typeof claimTailscaleServePort>> | undefined;
     let reclaimSandbox: ((signal?: AbortSignal) => Promise<void>) | undefined;
+    let sandboxBlocked = false;
     const stopSandbox = async () => {
       const retiringClaim = sandboxClaim;
       sandboxClaim = undefined;
@@ -159,14 +166,16 @@ export async function startGatewayTailscaleExposure(params: {
           };
           getSandboxOrigin = () =>
             claim?.isActive() && sandboxClaim?.isActive() ? origin.origin : undefined;
-          await reclaimSandbox(signal);
+          if (sandboxWanted) {
+            await reclaimSandbox(signal);
+          }
         } catch (error) {
           if (error instanceof AggregateError) {
             throw error;
           }
           signal?.throwIfAborted();
           if (!canRetryRouteClaim(error, signal)) {
-            reclaimSandbox = undefined;
+            sandboxBlocked = true;
           }
           params.logTailscale.warn(
             `Tailscale sandbox route unavailable; the Gateway route is unchanged: ${formatErrorMessage(error)}`,
@@ -191,24 +200,45 @@ export async function startGatewayTailscaleExposure(params: {
           : `${effectiveMode} enabled`,
       );
       const recoverSandbox = async (sandboxSignal: AbortSignal) => {
-        if (!reclaimSandbox) {
+        const reclaim = reclaimSandbox;
+        if (!reclaim) {
           return;
         }
-        while (!sandboxSignal.aborted) {
-          if (sandboxClaim) {
-            const reason = await racePromiseWithAbortSignal(sandboxClaim.exited, sandboxSignal);
-            sandboxSignal.throwIfAborted();
-            await stopSandbox();
-            sandboxSignal.throwIfAborted();
+        for (;;) {
+          sandboxSignal.throwIfAborted();
+          const changed = sandboxChange.signal;
+          const current = AbortSignal.any([sandboxSignal, changed]);
+          try {
+            if (!sandboxWanted || sandboxBlocked) {
+              await stopSandbox();
+              await racePromiseWithAbortSignal(new Promise<never>(() => {}), current);
+            }
+            if (sandboxClaim) {
+              const reason = await racePromiseWithAbortSignal(sandboxClaim.exited, current);
+              await stopSandbox();
+              current.throwIfAborted();
+              params.logTailscale.warn(
+                `Tailscale sandbox route claim exited (${reason}); recovering the sandbox separately`,
+              );
+            }
+            await retryRouteClaim(reclaim, current, (error) =>
+              params.logTailscale.warn(
+                `Tailscale sandbox recovery failed; retrying: ${formatErrorMessage(error)}`,
+              ),
+            );
+          } catch (error) {
+            if (error instanceof AggregateError || sandboxSignal.aborted) {
+              throw error;
+            }
+            if (changed.aborted) {
+              sandboxBlocked = false;
+              continue;
+            }
+            sandboxBlocked = true;
             params.logTailscale.warn(
-              `Tailscale sandbox route claim exited (${reason}); recovering the sandbox separately`,
+              `Tailscale sandbox route unavailable; the Gateway route is unchanged: ${formatErrorMessage(error)}`,
             );
           }
-          await retryRouteClaim(reclaimSandbox, sandboxSignal, (error) =>
-            params.logTailscale.warn(
-              `Tailscale sandbox recovery failed; retrying: ${formatErrorMessage(error)}`,
-            ),
-          );
         }
       };
       return { claim, clearPublishedOrigin, recoverSandbox, stopSandbox, stop };
@@ -244,6 +274,15 @@ export async function startGatewayTailscaleExposure(params: {
     throw err;
   }
 
+  const releaseSandboxReconciler = registerTailscaleSandboxReconciler((wanted) => {
+    if (wanted === sandboxWanted) {
+      return;
+    }
+    sandboxWanted = wanted;
+    const previous = sandboxChange;
+    sandboxChange = new AbortController();
+    previous.abort();
+  });
   // Startup retires after handoff; the returned cleanup owns resident recovery.
   const recoveryAbort = new AbortController();
   const recoverySignal = recoveryAbort.signal;
@@ -300,6 +339,7 @@ export async function startGatewayTailscaleExposure(params: {
     }
   });
   return async () => {
+    releaseSandboxReconciler();
     recoveryAbort.abort();
     route.clearPublishedOrigin?.();
     await recovery;
