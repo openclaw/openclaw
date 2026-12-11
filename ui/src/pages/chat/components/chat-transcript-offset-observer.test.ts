@@ -149,6 +149,17 @@ function createWheelForecastObserver() {
   return { element, state, virtualizer, onWheel, onOffset };
 }
 
+it("retires the old input gesture when an explicit smooth command has not moved yet", () => {
+  const { element, state } = createWheelForecastObserver();
+  element.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, bubbles: true }));
+  expect(state.nativeInputActive).toBe(true);
+  state.scrollCommand = { target: "end", behavior: "smooth", offset: 4700 };
+  state.recordProgrammaticScroll?.(1000, 1000, false);
+  expect(state.nativeInputActive).toBe(false);
+  element.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, bubbles: true }));
+  expect(state.nativeInputActive).toBe(true);
+});
+
 it("releases detached contacts without losing another contact on the same target", () => {
   const { element, state } = createWheelForecastObserver();
   document.body.append(element);
