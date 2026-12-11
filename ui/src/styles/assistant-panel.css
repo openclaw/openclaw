@@ -79,10 +79,13 @@ openclaw-assistant-panel {
 }
 
 @media (max-width: 640px) {
+  :root {
+    --oc-assistant-sidebar-reserve-right: 0px;
+  }
+
   .assistant-panel--right {
-    right: 0;
+    inset-inline: 0;
     bottom: 0;
-    left: 0;
     width: auto !important;
   }
 }
