@@ -6,7 +6,6 @@ import type {
 import { t } from "../../lib/reactive/i18n.ts";
 import type { FirstRunSetup } from "./first-run-setup.ts";
 import {
-  candidateActivation,
   findPreparedModelCandidate,
   preparedModelActivation,
   type ModelSetupPrepareOption,
@@ -77,7 +76,7 @@ export async function completeModelSetupWizard(
     void detect();
     return;
   }
-  let activation: ReturnType<typeof candidateActivation> | undefined;
+  let activation: ReturnType<typeof preparedModelActivation> | undefined;
   if (prepareOption && preparedModelRef) {
     activation = preparedModelActivation(prepareOption, preparedModelRef);
   } else {
@@ -94,9 +93,6 @@ export async function completeModelSetupWizard(
       if (!candidate) {
         wizard.fail(t("modelSetup.prepare.providerNotReady", { provider: prepareOption.label }));
         return;
-      }
-      if (!keepPrimary) {
-        activation = candidateActivation(candidate);
       }
     }
   }
