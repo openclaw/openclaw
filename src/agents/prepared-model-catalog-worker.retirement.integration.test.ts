@@ -102,10 +102,15 @@ it("joins a parent capture retired synchronously before its promise is registere
   fs.writeFileSync(hold, "");
   const auth = observeSyntheticAuth(fixture.root);
   const capture = providerRuntime.captureProviderSyntheticAuthFacts;
+  const captureSettled = Promise.withResolvers<void>();
+  const releaseCapture = Promise.withResolvers<void>();
   const retirement = vi
     .spyOn(providerRuntime, "captureProviderSyntheticAuthFacts")
     .mockImplementationOnce((params) => {
-      const pending = capture(params);
+      const pending = capture(params).finally(() => {
+        captureSettled.resolve();
+        return releaseCapture.promise;
+      });
       markPreparedModelRuntimeSnapshotsStale(undefined, {
         agentIds: new Set([fixture.agentIds[0]!]),
       });
@@ -118,9 +123,14 @@ it("joins a parent capture retired synchronously before its promise is registere
   try {
     await withinTest(
       awaitGateBeforeSettlement(
-        auth.aborted,
+        Promise.race([
+          captureSettled.promise,
+          auth.entered.then(() => {
+            throw new Error("retired parent capture entered the synthetic auth hook");
+          }),
+        ]),
         request,
-        "parent auth capture settled before observing retirement",
+        "parent auth request settled before joining its retired capture",
       ),
       signal,
     );
@@ -130,11 +140,12 @@ it("joins a parent capture retired synchronously before its promise is registere
     closing = closePreparedModelRuntimeSnapshots().then(closed);
     await checkpoint();
     expect(closed).not.toHaveBeenCalled();
-    fs.rmSync(hold);
+    releaseCapture.resolve();
     await expect(request).rejects.toThrow("superseded");
     await closing;
-    expect(fs.readFileSync(cancelled, "utf8")).toBe("abort\njoined\n");
+    expect(fs.existsSync(cancelled)).toBe(false);
   } finally {
+    releaseCapture.resolve();
     fs.rmSync(hold, { force: true });
     auth.close();
     await Promise.allSettled([request, closing]);
