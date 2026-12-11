@@ -365,22 +365,19 @@ export function* assembleOpenClawCodingTools(
     ? capabilityProfile.policy.sessionToolDenylist
     : capabilityProfile.policy.explicitToolDenylist;
   // Children inherit the turn's full denylist, including sender, group and run policy.
-  const requesterToolDenylist = options?.requesterToolDenylistRef ?? [];
-  requesterToolDenylist.splice(
-    0,
-    requesterToolDenylist.length,
-    ...capabilityProfile.policy.explicitToolDenylist,
-    ...(capabilityProfile.policy.inheritedToolPolicy?.deny ?? []),
-    ...ownerOnlyCoreToolDenylist,
+  const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
+    capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
+    ownerOnlyCoreToolDenylist,
   );
-  const inheritedToolDenylist = options?.inheritedToolDenylistRef ?? [];
+  const inheritedToolDenylist = requesterToolDenylist.concat(
+    capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
+  );
   const delegatedToolDenyFloor = prepareDelegatedToolDenyFloor(
     capabilityProfile,
     ownerOnlyCoreToolDenylist,
   );
   // Populate the spawn-captured array after final filtering.
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
-  const requesterToolAllowlist = options?.requesterToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
   const gatewayCaller = resolveScheduledToolCallerContext({
     scheduledToolPolicy: options?.scheduledToolPolicy,
@@ -554,7 +551,6 @@ export function* assembleOpenClawCodingTools(
             inheritedToolDenylist,
             delegatedToolDenyFloor,
             requesterToolDenylist,
-            requesterToolAllowlist,
             readDelegationConfig:
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
@@ -682,17 +678,17 @@ export function* assembleOpenClawCodingTools(
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);
 
   // Any turn can create children, including a turn that is itself a child.
-  captureChildToolAllowlist({
+  const refreshChildTools = captureChildToolAllowlist({
     options,
     capabilityProfile,
     tools: exportedTools,
     inheritedToolAllowlist,
-    requesterToolAllowlist,
+    delegatedToolDenyFloor,
     inheritedToolDenylist,
-    requesterToolDenylist,
     includeOpenClawTools,
     isMemoryFlushRun,
   });
+  if (options?.childToolPolicyCapture) options.childToolPolicyCapture.refresh = refreshChildTools;
 
   // Scheduled runs separately retain the creator's callable tools and plugin metadata.
   replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, callableTools, (tool) =>

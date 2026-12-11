@@ -399,9 +399,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "agents.defaults.subagents.delegationMode":
     'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" strongly instructs the agent to delegate non-trivial work via sessions_spawn.',
   "agents.entries.*.subagents.delegateToolsTo":
-    "Exact configured native target agents that may omit this requester agent’s tools.deny at spawn. Requires allowAgents independently. Restrictive initial allowlists require delegateToolsWithoutOwnAllowlist; unsupported transports refuse the handoff. All independent restrictions and same-target helpers’ additional ceilings remain enforced. Sender-restricted and ACP requests never use this grant. Revocation restores the original requester snapshot.",
-  "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist":
-    "Allow exact delegateToolsTo targets admitted by allowAgents to omit only this requester agent’s local tools.allow. Defaults to false. Profiles and global, provider, sender, sandbox, inherited, runtime, and worker restrictions remain enforced. Removing this setting or the target grant restores the original requester ceiling.",
+    'Agents that can use their own tools beyond this agent’s tools.allow and tools.deny in a native handoff. Enter agent IDs or "*" for every configured agent permitted by allowAgents. Other tool limits still apply. Leave empty to pass on all of this agent’s limits.',
   "agents.entries.*.subagents.delegationMode":
     'Per-agent override for sub-agent delegation strength. Omit to use "prefer" in this agent\'s main session and "suggest" elsewhere; explicit "prefer" or "suggest" always wins.',
   "agents.entries.*.contextInjection":

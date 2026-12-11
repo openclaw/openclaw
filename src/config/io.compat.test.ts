@@ -119,36 +119,6 @@ it.each([undefined, "1"])("reports newer config unless update handoff is %s", as
   }
 });
 
-it("preserves explicit delegation opt-ins through an old updater's post-core config round trip", async () => {
-  const agents = {
-    ownership: "explicit",
-    entries: {
-      legacy: { subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] } },
-      disabled: { subagents: { delegateToolsWithoutOwnAllowlist: false } },
-      enabled: {
-        tools: { allow: ["read", "sessions_spawn"], deny: ["browser"] },
-        subagents: {
-          allowAgents: ["worker"],
-          delegateToolsTo: ["worker"],
-          delegateToolsWithoutOwnAllowlist: true,
-        },
-      },
-      worker: {},
-    },
-  };
-  const { io } = await fixture(
-    { agents },
-    { pluginValidation: "core-only", env: { OPENCLAW_UPDATE_POST_CORE: "1" } },
-  );
-  const before = await io.readConfigFileSnapshot();
-  expect(before.valid).toBe(true);
-  expect(before.sourceConfig.agents).toEqual(agents);
-  await io.writeConfigFile({ ...before.sourceConfig, gateway: { mode: "local" } });
-  const after = await io.readConfigFileSnapshot();
-  expect(after.valid).toBe(true);
-  expect(after.sourceConfig.agents).toEqual(agents);
-});
-
 it("normalizes safe-bin config entries at config load time", () => {
   const globalExec = {
     safeBinTrustedDirs: [" /custom/bin ", "", "/custom/bin", "/agent/bin"],

@@ -28,24 +28,19 @@ export function createDelegatedToolExecutionAssertion(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
 }) {
   const delegatedPolicy = params.capabilityProfile.policy.delegatedToolPolicy;
-  if (delegatedPolicy && !params.config) {
+  if (!delegatedPolicy) {
+    return undefined;
+  }
+  if (!params.config) {
     throw new Error("Delegated execution requires its source configuration.");
   }
-  const assertCurrent = params.config
-    ? captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy)
-    : undefined;
-  return (tool: Parameters<typeof getPluginToolMeta>[0]) =>
-    assertCurrent &&
-    !toolPolicyNames(tool).every(
-      createToolPolicyMatcher(
-        expandPolicyWithPluginGroups(
-          params.capabilityProfile.policy.inheritedToolPolicyForSpawn,
-          buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta }),
-        ),
-      ),
-    )
-      ? assertCurrent
-      : undefined;
+  const assertCurrent = captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy);
+  const fallback = params.capabilityProfile.policy.inheritedToolPolicyForSpawn;
+  return (tool: Parameters<typeof getPluginToolMeta>[0]) => {
+    const groups = buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta });
+    const allowed = createToolPolicyMatcher(expandPolicyWithPluginGroups(fallback, groups));
+    return toolPolicyNames(tool).every(allowed) ? undefined : assertCurrent;
+  };
 }
 
 /** Carries the coding surface's prepared policy and requesting route into plugin delegation. */
@@ -144,7 +139,7 @@ export function createCodingToolsGatewayCaller(params: {
         }
       : undefined;
   return (tool: Parameters<typeof wrapToolWithGatewayCallerIdentity>[0]) => {
-    const assertDelegationCurrent = delegationAssertionForTool(tool);
+    const assertDelegationCurrent = delegationAssertionForTool?.(tool);
     if (!identity || !assertDelegationCurrent) {
       return wrapToolWithGatewayCallerIdentity(tool, identity);
     }

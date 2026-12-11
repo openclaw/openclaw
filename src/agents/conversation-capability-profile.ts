@@ -311,10 +311,9 @@ export function prepareDelegatedToolDenyFloor(
 ): DelegatedToolDenyFloor | undefined {
   const policy = profile.policy;
   const continuation = policy.delegatedToolPolicy;
-  const withoutOwnAllowlist =
-    continuation !== undefined
-      ? continuation.allow !== undefined
-      : policy.delegateToolsWithoutOwnAllowlist && hasRestrictiveAllowPolicy(policy.agentPolicy);
+  const withoutOwnAllowlist = continuation
+    ? continuation.allow !== undefined
+    : policy.delegatesLocalAllowlist;
   if (
     !policy.agentId ||
     policy.inheritedToolPolicySource === "sender" ||
@@ -348,6 +347,7 @@ export function prepareDelegatedToolDenyFloor(
     policyAgentId: policy.agentId,
     ...(withoutOwnAllowlist
       ? {
+          ...(continuation ? { requesterAllow: [] } : {}),
           allow: [
             mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
             mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),

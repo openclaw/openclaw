@@ -225,6 +225,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           settingsManager,
           resourceLoader,
           callableToolNames: capabilityToolNames,
+          preserveSignedThinkingBeforeCompaction:
+            transcriptPolicy.preserveSignedThinkingBeforeCompaction,
         }));
         session[agentSessionSetContextReplacementHook](
           (tokensAfter, tokensBefore, details) =>

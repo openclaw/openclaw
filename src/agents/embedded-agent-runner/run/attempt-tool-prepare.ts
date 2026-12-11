@@ -244,10 +244,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     : params.codeModeSkills;
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];
   const cronCreatorToolAllowlistCaptureRef: CronToolsAllowCaptureRef = {};
-  const inheritedToolAllowlist: string[] = [];
-  const requesterToolAllowlist: string[] = [];
-  const inheritedToolDenylist: string[] = [];
-  const requesterToolDenylist: string[] = [];
+  const childToolPolicyCapture: NonNullable<OpenClawCodingToolsOptions["childToolPolicyCapture"]> =
+    {};
   const additionalInheritedToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
@@ -395,6 +393,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   ) => {
     webSearchUnconfigured = false;
     messageToolAvailable = true;
+    childToolPolicyCapture.refresh = undefined;
     additionalInheritedToolNamesRef.length = 0;
     let constructedToolsRaw: Awaited<ReturnType<typeof createOpenClawCodingToolsInternalAsync>> =
       [];
@@ -491,10 +490,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           messageToolAvailable = available;
         },
         forceMessageTool: attempt.forceMessageTool,
-        inheritedToolAllowlistRef: inheritedToolAllowlist,
-        requesterToolAllowlistRef: requesterToolAllowlist,
-        inheritedToolDenylistRef: inheritedToolDenylist,
-        requesterToolDenylistRef: requesterToolDenylist,
+        childToolPolicyCapture,
         additionalInheritedToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -638,10 +634,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       effectiveToolsAllow,
       forceDirectMessageTool,
       requireExplicitMessageTarget,
-      inheritedToolAllowlist,
-      requesterToolAllowlist,
-      inheritedToolDenylist,
-      requesterToolDenylist,
+      childToolPolicyCapture,
       additionalInheritedToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,

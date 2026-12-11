@@ -17,7 +17,6 @@ import { bindAgentToolSourceExecutionGuard } from "../../agent-tool-source-execu
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { createDelegatedToolExecutionAssertion } from "../../agent-tools.caller.js";
-import { captureEffectiveChildToolPolicy } from "../../agent-tools.inheritance.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -60,10 +59,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cronCreatorToolAllowlistCaptureRef,
     effectiveToolsAllow,
     fixedListing,
-    inheritedToolAllowlist,
-    requesterToolAllowlist,
-    inheritedToolDenylist,
-    requesterToolDenylist,
+    childToolPolicyCapture,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
@@ -288,7 +284,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           )
         : filteredBundledTools
     ).map((tool) => {
-      const assertDelegationCurrent = delegationAssertionForTool(tool);
+      const assertDelegationCurrent = delegationAssertionForTool?.(tool);
       return wrapToolWithBeforeToolCallHook(
         assertDelegationCurrent
           ? bindAgentToolSourceExecutionGuard(tool, assertDelegationCurrent)
@@ -319,25 +315,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         executable,
         (tool) => getPluginToolMeta(tool),
       );
-      if (inheritedToolAllowlist) {
-        // Runtime availability limits this turn; independently approved workspace
-        // capabilities remain delegable under the same final runtime cap.
-        const inheritableTools = [
-          ...executable,
-          ...applyEmbeddedAttemptToolsAllow(
-            toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
-            effectiveToolsAllow,
-          ),
-        ];
-        captureEffectiveChildToolPolicy({
-          capabilityProfile: runtimeCapabilityProfile,
-          tools: inheritableTools,
-          inheritedToolAllowlist,
-          requesterToolAllowlist,
-          inheritedToolDenylist,
-          requesterToolDenylist,
-        });
-      }
+      childToolPolicyCapture.refresh?.([
+        ...executable,
+        ...applyEmbeddedAttemptToolsAllow(
+          toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
+          effectiveToolsAllow,
+        ),
+      ]);
       recordQuarantine({
         diagnostics: schemaProjection.diagnostics,
         tools: projectedTools,

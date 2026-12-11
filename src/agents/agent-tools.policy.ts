@@ -51,7 +51,11 @@ import {
 } from "./subagents/spawn/subagent-capabilities.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import type { ConfiguredToolPolicySources } from "./tool-policy-pipeline.js";
-import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js";
+import {
+  hasRestrictiveAllowPolicy,
+  mergeAlsoAllowPolicy,
+  resolveToolProfilePolicy,
+} from "./tool-policy.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 export { resolveProviderToolPolicy };
@@ -387,8 +391,11 @@ export function resolveEffectiveToolPolicy(params: {
 
   const effectivePolicy = {
     agentId,
-    delegateToolsWithoutOwnAllowlist:
-      agentConfig?.subagents?.delegateToolsWithoutOwnAllowlist === true,
+    delegatesLocalAllowlist: Boolean(
+      agentConfig?.subagents?.delegateToolsTo?.length &&
+      agentConfig.tools?.allow &&
+      hasRestrictiveAllowPolicy(agentPolicy),
+    ),
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),

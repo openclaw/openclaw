@@ -95,9 +95,6 @@ export type OpenClawCodingToolsOptions = {
   runtimePluginToolGrant?: import("../plugins/runtime/tool-grant.js").RuntimePluginToolGrant;
   /** Mutable spawn capability snapshot refreshed after late-bound runtime tools are authorized. */
   inheritedToolAllowlistRef?: string[];
-  requesterToolAllowlistRef?: string[];
-  inheritedToolDenylistRef?: string[];
-  requesterToolDenylistRef?: string[];
   /** Mutable cron creator cap ref for callers that append final runtime tools later. */
   cronCreatorToolAllowlistRef?: CronCreatorToolAllowlistEntry[];
   /** Mutable proof that the cron cap reached the final executable surface. */
@@ -142,6 +139,7 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
   /** Embedded bundle projection binds generation cancellation to the complete surface. */
   deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
