@@ -33,8 +33,10 @@ export function resolveDaybreakModelSwitch(
     return undefined;
   }
   const next = resolveCompatibleCyberAccessProgram(programs, current);
+  const supported: readonly CyberAccessProgram[] = programs.length === 0 ? ["standard"] : programs;
   if (
     next === undefined ||
+    !supported.includes(next) ||
     (next === "standard" && current === "standard" && stored === undefined)
   ) {
     return undefined;

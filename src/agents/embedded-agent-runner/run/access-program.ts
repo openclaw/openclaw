@@ -265,14 +265,12 @@ export async function prepareEmbeddedAccessProgramGuard(
     { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
     selected === "standard" ? undefined : selected,
   );
-  const program =
-    selected === undefined && extraParams?.accessPrograms !== undefined
-      ? undefined
-      : resolveOperatorCompatibleCyberAccessProgram(
-          readRunOperatorAuthority(attempt),
-          readPrograms(),
-          selected,
-        );
+  const initialPrograms = readPrograms();
+  const program = resolveOperatorCompatibleCyberAccessProgram(
+    readRunOperatorAuthority(attempt),
+    initialPrograms,
+    selected,
+  );
   if (program !== selected && extraParams) {
     extraParams.accessPrograms = { cyber: program };
     if (selected !== undefined && program !== undefined) {
@@ -282,7 +280,6 @@ export async function prepareEmbeddedAccessProgramGuard(
   const assertRole = () =>
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
   assertRole();
-  const initialPrograms = readPrograms();
   if (
     program === undefined ||
     (program === "standard" &&

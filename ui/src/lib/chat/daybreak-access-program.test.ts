@@ -124,6 +124,7 @@ it.each<{
 }>([
   // Inherited from the previous model's configured default: store it so Daybreak stays on.
   { current: "daybreak_blue", next: mainline, expected: "daybreak_blue" },
+  { current: "daybreak_blue", next: cyber },
   { current: "daybreak_blue", stored: "daybreak_blue", next: mainline },
   { current: "daybreak_blue", stored: "daybreak_blue", next: cyber },
   {

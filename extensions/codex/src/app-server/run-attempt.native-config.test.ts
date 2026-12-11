@@ -513,6 +513,7 @@ describe("Codex native configuration", () => {
     modelPolicyAction?: "deny";
     access?:
       | "red-to-blue"
+      | "no-escalate-to-red"
       | "permitted-standard"
       | "no-permitted-choice"
       | "changed-account"
@@ -526,6 +527,7 @@ describe("Codex native configuration", () => {
     { transport: "stdio", hasAnswer: true, nativeProvider: "copilot" },
     { transport: "stdio", hasAnswer: true, nativeProvider: "openai", modelPolicyAction: "deny" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "red-to-blue" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-escalate-to-red" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "permitted-standard" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-permitted-choice" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "changed-account" },
@@ -707,7 +709,7 @@ describe("Codex native configuration", () => {
         ...(access
           ? {
               cyberAccessPrograms:
-                access === "red-to-blue"
+                access === "red-to-blue" || access === "no-escalate-to-red"
                   ? (["standard", "daybreak_blue", "daybreak_red"] as const)
                   : (["standard", "daybreak_blue"] as const),
             }
@@ -760,7 +762,7 @@ describe("Codex native configuration", () => {
           ).toBe(false);
           return;
         }
-        if (access === "no-permitted-choice") {
+        if (access === "no-permitted-choice" || access === "no-escalate-to-red") {
           await expect(run).rejects.toThrow("supports Daybreak Red only");
           expect(requests.some(({ method }) => method === "turn/start")).toBe(false);
           return;
