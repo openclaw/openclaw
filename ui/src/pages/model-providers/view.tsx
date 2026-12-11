@@ -35,7 +35,6 @@ import {
   configMutationDisabled,
   ProviderRow,
   UnconnectedProviderRow,
-  renderProviderMutationMessage,
 } from "./provider-row.tsx";
 import { hasVerifiedProvider, isProviderUsable, renderMutationMessage } from "./view-status.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
@@ -89,10 +88,7 @@ function AddProvider(props: ModelProvidersViewProps) {
                 onInput={props.onAddProviderKeyChange}
               />
             </Show>
-            {renderProviderMutationMessage(
-              props.messages.add,
-              props.cards.find((card) => card.id === props.addProviderId),
-            )}
+            {renderMutationMessage(props.messages.add)}
           </div>
           <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
             <button class="btn" disabled={busy()} onClick={() => props.onAddProviderToggle()}>

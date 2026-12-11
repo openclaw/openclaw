@@ -180,9 +180,7 @@ export function runAuthModelCommand<T extends object>(
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
       }
-      if (result.profileOrderNotice) {
-        defaultRuntime.error(sanitizeTerminalText(result.profileOrderNotice));
-      }
+      // The Gateway logged these in its own process; older Gateways omit the field.
       for (const line of Array.isArray(result.billingRouteWarnings)
         ? result.billingRouteWarnings
         : []) {

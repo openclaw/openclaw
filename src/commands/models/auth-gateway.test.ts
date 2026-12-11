@@ -55,12 +55,7 @@ it("normalizes valid BOM/CRLF input with UTF-8 split across chunks", async () =>
           { provider: "sample", agent: "proof" },
           new AbortController().signal,
         ),
-      ).resolves.toEqual({
-        provider: "sample",
-        apiKey: "synthetic-é",
-        agentId: "proof",
-        includeProfileOrderNotice: true,
-      });
+      ).resolves.toEqual({ provider: "sample", apiKey: "synthetic-é", agentId: "proof" });
     },
   );
 });

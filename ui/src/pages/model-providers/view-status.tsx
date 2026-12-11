@@ -7,6 +7,7 @@ import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-au
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
+
 registerEnglishCatalog(registerSettingsEnglish);
 
 /** A failed refresh or a lost grant: only a fresh sign-in recovers the account. */
@@ -217,10 +218,7 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   );
 }
 
-export function renderMutationMessage(
-  message: ModelProviderRowMessage | undefined,
-  keyName?: string,
-) {
+export function renderMutationMessage(message: ModelProviderRowMessage | undefined) {
   if (!message) {
     return undefined;
   }
@@ -228,23 +226,14 @@ export function renderMutationMessage(
     <>
       <InlineAlert
         tone={
-          message.kind === "error"
-            ? "danger"
-            : message.kind === "warning" || message.excludedKeyId
-              ? "warning"
-              : "success"
+          message.kind === "error" ? "danger" : message.kind === "warning" ? "warning" : "success"
         }
       >
         {message.text}
-        {message.excludedKeyId ? (
+        {message.helpUrl ? (
           <>
             {" "}
-            {keyName &&
-            keyName !== message.excludedKeyId &&
-            keyName !== t("modelProviders.profiles.kindApiKey")
-              ? t("modelProviders.apiKey.namedOutsideOrder", { name: keyName })
-              : t("modelProviders.apiKey.outsideOrder")}{" "}
-            <LearnMoreLink url="https://docs.openclaw.ai/concepts/model-failover#rotation-order" />
+            <LearnMoreLink url={message.helpUrl} />
           </>
         ) : undefined}
       </InlineAlert>

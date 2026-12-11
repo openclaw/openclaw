@@ -4,6 +4,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   validateModelsAuthSetApiKeyParams,
@@ -24,12 +25,14 @@ import {
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
+import { resolveProviderEntryApiKeyProfileReference } from "../../agents/model-auth-provider-config.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
@@ -237,6 +240,39 @@ async function refreshAfterCredentialMutation(
   }
 }
 
+async function savedKeyExcludedFromOrder(
+  context: GatewayRequestContext,
+  agentId: string,
+  provider: string,
+  profileId: string,
+) {
+  try {
+    const snapshot = await readPreparedCatalog(context, agentId);
+    if (!snapshot?.authStore.profiles[profileId]) {
+      return false;
+    }
+    const params = {
+      cfg: snapshot.config,
+      store: snapshot.authStore,
+      provider,
+      authAliasLookupParams: {
+        config: snapshot.config,
+        workspaceDir: snapshot.workspaceDir,
+        metadataSnapshot: snapshot.metadataSnapshot,
+      },
+    };
+    const order = resolveAuthProfileOrderWithMetadata({ ...params, readinessMode: "read-only" });
+    if (!order.hasExplicitOrder || order.profileIds.includes(profileId)) {
+      return false;
+    }
+    const binding = resolveProviderEntryApiKeyProfileReference(params);
+    return binding.kind !== "profile" || binding.profileId !== profileId;
+  } catch {
+    log.warn("Could not check the saved key’s account order.");
+    return false;
+  }
+}
+
 export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
   ...modelsAuthRefreshHandlers,
   "models.authSetApiKey": async (options) => {
@@ -301,7 +337,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         profileId,
         warning: configWarning,
-        profileOrderNotice,
         billingRouteWarnings,
         modelAccess,
       } = await saveModelProviderApiKey({
@@ -323,10 +358,13 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         profileId,
         ...(warning ? { warning } : {}),
         ...(billingRouteWarnings?.length ? { billingRouteWarnings } : {}),
-        ...(params.includeProfileOrderNotice === true && profileOrderNotice
-          ? { profileOrderNotice }
-          : {}),
       };
+      if (
+        client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+        (await savedKeyExcludedFromOrder(context, scope.agentId, provider, profileId))
+      ) {
+        result.excludedFromOrder = true;
+      }
       respond(true, result, undefined);
     });
   },

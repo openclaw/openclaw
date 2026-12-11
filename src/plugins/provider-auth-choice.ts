@@ -4,7 +4,6 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope.js";
-import { describeAuthProfileOrderExclusions } from "../agents/auth-profiles/order-notice.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { formatLiteralProviderPrefixedModelRef } from "../agents/model-ref-shared.js";
 import {
@@ -200,20 +199,14 @@ async function prepareProviderPluginAuthMethod(
     opts: params.opts,
   });
 
+  if (result.notes && result.notes.length > 0) {
+    await params.prompter.note(result.notes.join("\n"), "Provider notes");
+  }
+
   const nextConfig = applyProviderPluginAuthMethodResultConfig({
     config: params.config,
     result,
   });
-  const notice = await describeAuthProfileOrderExclusions({
-    cfg: nextConfig,
-    agentDir,
-    profiles: result.profiles,
-    store,
-  });
-  const notes = [...(result.notes ?? []), notice].filter(Boolean);
-  if (notes.length) {
-    await params.prompter.note(notes.join("\n"), "Provider notes");
-  }
   const defaultModel = result.defaultModel
     ? normalizeAgentModelRefForConfig(result.defaultModel)
     : undefined;

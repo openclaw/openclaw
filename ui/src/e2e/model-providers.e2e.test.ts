@@ -485,7 +485,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         provider: "openai",
         agentId: "main",
         apiKey: openaiInputValue,
-        includeProfileOrderNotice: true,
       });
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
       const keyedConfig = {
@@ -589,12 +588,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       await addSection.getByRole("button", { name: "Save provider" }).click();
       expect(
         (await gateway.waitForRequest("models.authSetApiKey", { after: addCount })).params,
-      ).toEqual({
-        provider: "google",
-        agentId: "main",
-        apiKey: googleInputValue,
-        includeProfileOrderNotice: true,
-      });
+      ).toEqual({ provider: "google", agentId: "main", apiKey: googleInputValue });
       await resolveConfigMutation(gateway, savedConfig, "model-providers-hash-2", "google");
       expect(await gateway.getRequests("config.patch")).toHaveLength(configWriteCount);
       await page.locator('[data-provider-id="google"]').waitFor();

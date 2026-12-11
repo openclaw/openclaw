@@ -88,7 +88,6 @@ it.each(["edit", "add"] as const)(
     save.click();
     await waitForSolid(() => {
       expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
-        includeProfileOrderNotice: true,
         agentId: "main",
         provider: mode === "edit" ? "openai" : "anthropic",
         apiKey: "abcdefghij",

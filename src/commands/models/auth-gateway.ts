@@ -41,7 +41,6 @@ export async function readGatewayApiKeyParams(
   return {
     provider: opts.provider,
     apiKey,
-    includeProfileOrderNotice: true,
     ...(profileId ? { profileId } : {}),
     agentId: opts.agent,
   };

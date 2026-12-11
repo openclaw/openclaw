@@ -1,3 +1,4 @@
+import type { ModelsAuthSetApiKeyResult } from "../../../../packages/gateway-protocol/src/schema/models-auth.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { FastMode, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -158,7 +159,7 @@ export type ModelProviderRowMessage = {
   kind: "success" | "warning" | "error";
   text: string;
   warning?: string;
-  excludedKeyId?: string;
+  helpUrl?: string;
 };
 
 export function modelProviderConfigBusy(context: ApplicationContext): boolean {
@@ -372,10 +373,7 @@ export async function runModelProviderApiKeyMutation(
   owner: ModelProviderConfigMutationOwner & {
     canMutate: () => boolean;
     refreshProviders: () => Promise<string | null>;
-    checkSavedKey: (receipt: {
-      profileId?: string;
-      profileOrderNotice?: string;
-    }) => Promise<ModelProviderRowMessage | null>;
+    checkSavedKey: (receipt: ModelsAuthSetApiKeyResult) => Promise<ModelProviderRowMessage | null>;
   },
   params: {
     client: GatewayBrowserClient;
@@ -395,15 +393,9 @@ export async function runModelProviderApiKeyMutation(
           throw new Error(t("modelProviders.requestFailed"));
         }
         const target = { provider: params.provider, agentId: params.agentId };
-        const receipt = await client.request<{
-          warning?: string;
-          billingRouteWarnings?: string[];
-          profileOrderNotice?: string;
-          profileId?: string;
-        }>("models.authSetApiKey", {
+        const receipt = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
           ...target,
           apiKey: params.apiKey,
-          includeProfileOrderNotice: true,
         });
         invalidateModelAuthStatusRequests(client);
         return receipt;
@@ -426,14 +418,10 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     const message = checked ?? { kind: "success" as const, text: params.success };
+    // Billing notices describe a successful save, so they are shown without holding the form open.
     const billing = result.value.billingRouteWarnings ?? [];
-    const excludedKeyId = result.value.profileOrderNotice ? result.value.profileId : undefined;
     const warnings = [message.warning, warning, ...billing].filter(Boolean).join(" ");
-    owner.setMessage({
-      ...message,
-      ...(excludedKeyId ? { excludedKeyId } : {}),
-      ...(warnings ? { warning: warnings } : {}),
-    });
+    owner.setMessage({ ...message, ...(warnings ? { warning: warnings } : {}) });
     return { ok: true, warning, rejected: message.kind === "error" };
   } finally {
     if (isCurrent()) {

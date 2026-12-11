@@ -2,7 +2,6 @@ import { cancel } from "@clack/prompts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { removeProviderAuthProfilesWithLock } from "../../agents/auth-profiles.js";
-import { describeAuthProfileOrderExclusions } from "../../agents/auth-profiles/order-notice.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
@@ -227,7 +226,7 @@ async function runProviderAuthMethod(
     : undefined;
   const persistedProfiles: ProviderAuthResult["profiles"] = [];
   // Match source and runtime rows using the config owner's canonical model identities.
-  let loginConfig = applyProviderAuthConfigPatchWithNormalization(login.config, {});
+  const loginConfig = applyProviderAuthConfigPatchWithNormalization(login.config, {});
   const configPatch = login.result.configPatch
     ? createProviderAuthConfigPatch(
         loginConfig,
@@ -272,7 +271,7 @@ async function runProviderAuthMethod(
 
     // Replay only the login's changes; the writer may have newer unrelated settings.
     if (shouldUpdateConfig) {
-      loginConfig = await writeProviderAuthConfig({
+      const updated = await writeProviderAuthConfig({
         config: login.config,
         configSnapshot: login.configSnapshot,
         configPatch,
@@ -304,7 +303,7 @@ async function runProviderAuthMethod(
       });
       if (defaultModel) {
         const warnings = await repairModelSelectionRuntimePlugins({
-          cfg: loginConfig,
+          cfg: updated,
           model: defaultModel,
         });
         for (const warning of warnings) {
@@ -339,15 +338,8 @@ async function runProviderAuthMethod(
           : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(`openclaw models set ${defaultModel}`)} to apply)`,
       );
     }
-    const orderNotice = await describeAuthProfileOrderExclusions({
-      cfg: loginConfig,
-      agentDir: login.agentDir,
-      profiles: persistedProfiles,
-      store,
-    });
-    const notes = [...(login.result.notes ?? []), orderNotice].filter(Boolean);
-    if (notes.length) {
-      await login.prompter.note(notes.join("\n"), "Provider notes");
+    if (login.result.notes && login.result.notes.length > 0) {
+      await login.prompter.note(login.result.notes.join("\n"), "Provider notes");
     }
   } catch (error) {
     if (error instanceof ProviderAuthConfigApplyError) {
@@ -471,7 +463,6 @@ async function pasteManualAuthCredential(
   }
   let profileId = tokenProfileId;
   let warning: string | undefined;
-  let profileOrderNotice: string | undefined;
   let modelAccess: string | undefined;
   if (tokenProfileId !== undefined) {
     const token =
@@ -484,7 +475,7 @@ async function pasteManualAuthCredential(
       credential: { type: "token", provider, token, ...(expires ? { expires } : {}) },
       agentDir,
     });
-    const savedConfig = await updateConfig((cfg) => {
+    await updateConfig((cfg) => {
       const next = applyAuthProfileConfig(cfg, {
         profileId: tokenProfileId,
         provider,
@@ -493,14 +484,8 @@ async function pasteManualAuthCredential(
       modelAccess = allowProviderModelsInConfig(next, agentId, provider);
       return next;
     });
-    profileOrderNotice = await describeAuthProfileOrderExclusions({
-      cfg: savedConfig,
-      agentDir,
-      provider,
-      profiles: [{ profileId: tokenProfileId }],
-    });
   } else {
-    ({ profileId, warning, profileOrderNotice, modelAccess } = await saveModelProviderApiKey({
+    ({ profileId, warning, modelAccess } = await saveModelProviderApiKey({
       config,
       provider,
       apiKey: input,
@@ -512,9 +497,6 @@ async function pasteManualAuthCredential(
   await refreshRunningGatewayAuthState(agentId, "login", runtime);
   if (warning) {
     runtime.error(warning);
-  }
-  if (profileOrderNotice) {
-    runtime.error(profileOrderNotice);
   }
   logConfigUpdated(runtime);
   runtime.log(`Auth profile: ${profileId} (${provider}/${mode})`);
@@ -756,14 +738,6 @@ async function runModelsAuthLoginFlow(
     opts.runtime.log(
       `Auth profile: ${imported.profileId} (${imported.provider}/${imported.mode}, imported)`,
     );
-    const orderNotice = await describeAuthProfileOrderExclusions({
-      cfg: context.config,
-      agentDir: context.agentDir,
-      profiles: [imported],
-    });
-    if (orderNotice) {
-      await prompter.note(orderNotice, "Profile order");
-    }
     const modelAccess = await allowLoginProviderModels(
       { ...opts, config: context.config },
       context.agentId,

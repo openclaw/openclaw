@@ -1,4 +1,3 @@
-import { AUTH_ORDER_EXCLUDED_PROBE_MESSAGE } from "../../../../src/shared/provider-auth-result.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -17,6 +16,7 @@ import {
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import type { ModelProvidersState } from "./page-state.ts";
+import { profileIdentity } from "./profiles-view.tsx";
 
 export function createModelProviderConfigActions(deps: {
   context: ApplicationContext;
@@ -83,7 +83,6 @@ export function createModelProviderConfigActions(deps: {
     action: "edit" | "add";
     profileId: string;
     activate: boolean;
-    excludedByOrder: boolean;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
     // With no usable model yet, activation runs the same check and makes the key the default.
@@ -133,16 +132,6 @@ export function createModelProviderConfigActions(deps: {
       };
     }
     if (!params.ownsProbe()) {
-      return null;
-    }
-    const [target] = result.results;
-    if (
-      params.excludedByOrder &&
-      result.status === "unknown" &&
-      result.results.length === 1 &&
-      target?.profileId === params.profileId &&
-      target.error === AUTH_ORDER_EXCLUDED_PROBE_MESSAGE
-    ) {
       return null;
     }
     setProbeResult(params.provider, result);
@@ -207,6 +196,25 @@ export function createModelProviderConfigActions(deps: {
               if (!receipt.profileId) {
                 return null;
               }
+              if (receipt.excludedFromOrder && !activate) {
+                const profiles =
+                  state.data?.authStatus?.providers.find((entry) =>
+                    entry.profiles.some((account) => account.profileId === receipt.profileId),
+                  )?.profiles ?? [];
+                const profile = profiles.find((entry) => entry.profileId === receipt.profileId);
+                const name = profile && profileIdentity(profile, profiles);
+                const guidance =
+                  name &&
+                  name !== receipt.profileId &&
+                  name !== t("modelProviders.profiles.kindApiKey")
+                    ? t("modelProviders.apiKey.namedOutsideOrder", { name })
+                    : t("modelProviders.apiKey.outsideOrder");
+                return {
+                  kind: "warning",
+                  text: t("modelProviders.apiKey.saved") + " " + guidance,
+                  helpUrl: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
+                };
+              }
               setBusy(`check:${key}`, true);
               try {
                 return await checkSavedKey({
@@ -217,7 +225,6 @@ export function createModelProviderConfigActions(deps: {
                   action,
                   profileId: receipt.profileId,
                   activate,
-                  excludedByOrder: Boolean(receipt.profileOrderNotice),
                   ownsProbe: () => isCurrent() && isLatestProbe(),
                 });
               } finally {

@@ -23,7 +23,6 @@ export const ModelsAuthSetApiKeyParamsSchema = Type.Object(
   {
     provider: Type.String({ pattern: "\\S" }),
     apiKey: Type.String({ pattern: "\\S" }),
-    includeProfileOrderNotice: Type.Optional(Type.Boolean()),
     profileId: Type.Optional(Type.String({ pattern: "\\S" })),
     agentId: Type.Optional(Type.String()),
   },
@@ -34,8 +33,8 @@ export const ModelsAuthSetApiKeyParamsSchema = Type.Object(
 export const ModelsAuthSetApiKeyResultSchema = closedObject({
   provider: NonEmptyString,
   profileId: NonEmptyString,
+  excludedFromOrder: Type.Optional(Type.Literal(true)),
   warning: Type.Optional(Type.String()),
-  profileOrderNotice: Type.Optional(Type.String()),
   /** Billing-route moves this save caused; the save itself succeeded. */
   billingRouteWarnings: Type.Optional(Type.Array(Type.String())),
 });

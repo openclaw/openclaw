@@ -142,20 +142,21 @@ internal class ProviderAuthController(
           buildJsonObject {
             put("provider", provider)
             put("apiKey", apiKey)
-            put("includeProfileOrderNotice", true)
             put("agentId", agentId)
           },
         )
       val saved =
         if (result["warning"] != null) nativeText("API key saved. Tap Refresh to apply it.") else nativeText("API key saved")
-      val notices =
-        (listOfNotNull(result["profileOrderNotice"]) + (result["billingRouteWarnings"] as? JsonArray).orEmpty())
+      // Billing-route notices come from the Gateway and describe a successful save.
+      val billingNotices =
+        (result["billingRouteWarnings"] as? JsonArray)
+          .orEmpty()
           .mapNotNull { notice -> (notice as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let(::verbatimText) }
       publish {
         it.copy(
           wizard = null,
           apiKeySaveRevision = it.apiKeySaveRevision + 1,
-          noticeText = if (notices.isEmpty()) saved else joinedNativeText("\n", listOf(saved) + notices),
+          noticeText = if (billingNotices.isEmpty()) saved else joinedNativeText("\n", listOf(saved) + billingNotices),
         )
       }
       refreshPublishedAuthStatus()

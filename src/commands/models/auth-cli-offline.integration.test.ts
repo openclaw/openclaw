@@ -7,6 +7,7 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   setAuthProfileOrder,
+  upsertAuthProfileAsync,
   upsertAuthProfileWithLockOrThrow,
 } from "../../agents/auth-profiles/profiles.js";
 import { loadPersistedAuthProfileState } from "../../agents/auth-profiles/state.js";
@@ -74,9 +75,12 @@ it("keeps offline custody through credential input, writes, order changes, and r
       expect(readStore().profiles[profileId]).toMatchObject({ key: "synthetic-provider-key" });
 
       await run(["order", "set", "--provider", "synthetic", profileId]);
-      await run(["paste-api-key", "--provider", "synthetic", "--profile-id", "synthetic:backup"]);
       expect(readStore().order?.synthetic).toEqual([profileId]);
-      expect(errors).toHaveBeenCalledWith(expect.stringMatching(/synthetic:backup.*order/i));
+      await upsertAuthProfileAsync({
+        agentDir: state.agentDir(),
+        profileId: "synthetic:backup",
+        credential: { type: "api_key", provider: "synthetic", key: "synthetic-backup-key" },
+      });
       const inheritedOrder = ["synthetic:backup", profileId];
       await setAuthProfileOrder({
         provider: "synthetic",

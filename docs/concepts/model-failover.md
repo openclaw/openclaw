@@ -341,7 +341,7 @@ If no explicit order is configured, OpenClaw uses a round-robin order:
 - **Next key:** `usageStats.lastUsed` (oldest first, within each type/state tier).
 - **Cooldown/disabled profiles** are moved to the end, ordered by soonest expiry.
 
-Signing in or saving an API key never writes an auth order. If your order excludes a new profile, OpenClaw tells you during setup or sign-in. Add the profile to the order to use it automatically. You can also check for `excluded_by_auth_order` with `openclaw models status --probe`.
+Signing in or saving an API key never writes an auth order. When you set an order for a provider, add each new profile to it yourself; `openclaw models status --probe` reports a profile left out as `excluded_by_auth_order`.
 
 ### Session stickiness (cache-friendly)
 

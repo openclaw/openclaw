@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { describeAuthProfileOrderExclusions } from "../agents/auth-profiles/order-notice.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import {
   loadAuthProfileStoreForRuntime,
@@ -330,7 +329,7 @@ describe("capability factory registration", () => {
     `;
     await withFactoryPlugin(
       register,
-      async (options, root) => {
+      (options, root) => {
         const resolveRuntime = vi.spyOn(sdkAlias, "resolvePluginRuntimeModulePathWithDiagnostics");
         resolveRuntime.mockImplementation(() => {
           throw new Error("cold external auth must use native factory composition");
@@ -349,30 +348,10 @@ describe("capability factory registration", () => {
         });
         expect(store.runtimeExternalProfileIds).toContain("factory-provider:external");
         expect(loadAuthProfileStoreWithoutExternalProfiles(agentDir).profiles).toEqual({});
-        const provider = "factory-provider";
-        const profileId = provider + ":manual";
-        const route = "factory-provider-region";
-        const describeOrder = (order: Record<string, string[]>) =>
-          describeAuthProfileOrderExclusions({
-            cfg: options.config ?? {},
-            agentDir,
-            store: { version: 1, profiles: {}, order },
-            profiles: [
-              { profileId, credential: { type: "api_key", provider, key: "fixture-key" } },
-            ],
-          });
-        const external = [provider + ":external"];
-        expect(await describeOrder({ [route]: external })).toContain(
-          profileId + " is outside your " + route + " profile order",
-        );
-        const sharedOrder = await describeOrder({ [provider]: external, [route]: [profileId] });
-        expect(sharedOrder).toContain("outside your " + provider + " profile order");
-        expect(sharedOrder).not.toContain(route);
         expect(resolveRuntime).not.toHaveBeenCalled();
       },
       {
         providers: ["factory-provider"],
-        providerAuthAliases: { "factory-provider-region": "factory-provider" },
         contracts: { externalAuthProviders: ["factory-provider"] },
       },
     );
