@@ -248,7 +248,6 @@ it("readmits persisted participant work after restart without substituting the c
         .map(({ name }) => name)
         .toSorted();
       expect(creatorTools).toContain("write");
-      // Recovered participant work lists the creator's tools; its retained ceiling gates calls.
       expect(resumeTools).toEqual([creatorTools, creatorTools]);
 
       // Public chat ingress, not injected queue rows, owns both persisted sources.

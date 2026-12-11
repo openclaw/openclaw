@@ -11,6 +11,7 @@ import {
 import {
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  isAgentToolExecutionAvailable,
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -25,11 +26,7 @@ import {
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import {
-  gateParticipationTool,
-  participationToolMatcher,
-  isParticipationGatedTool,
-} from "./participation-ceiling.js";
+import { gateParticipationTool, participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
@@ -551,8 +548,7 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
   }
   const participationCeiling = ctx.pluginExecutionAuthority?.participationCeiling;
   if (participationCeiling) {
-    // Catalog refs are run-owned. Discovery lists the session's tools; exact-id
-    // dispatch of a tool outside the ceiling returns the participant refusal.
+    // Catalog refs are run-owned. Narrow exact-id dispatch as well as discovery.
     const matches = participationToolMatcher(
       catalog.entries.map((entry) => entry.tool),
       participationCeiling,
@@ -568,14 +564,16 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
     );
     const entries = catalog.entries.flatMap((entry) => {
       const allowed = permitted.get(entry.id);
-      if (allowed || isParticipationGatedTool(entry.tool)) {
-        return [allowed ?? entry];
+      if (allowed) {
+        return [allowed];
       }
-      // A participant's client functions are filtered before cataloging; keep that boundary.
       if (entry.source === "client") {
         return [];
       }
       // SAFETY: OpenClaw and MCP catalog tools are agent tools; only client entries are not.
+      if (!isAgentToolExecutionAvailable(entry.tool as AnyAgentTool)) {
+        return [entry];
+      }
       const tool = gateParticipationTool(entry.tool as AnyAgentTool, participationCeiling);
       return [{ ...entry, tool }];
     });

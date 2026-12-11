@@ -152,7 +152,6 @@ describe("Code Mode MCP namespace", () => {
       });
       const details = resultDetails(result);
       expect(details.status).toBe("completed");
-      // Participants discover the session's catalog; the ceiling refuses calls.
       expect(details.value).toContain("function lookup(");
       expect(details.value).toContain("function hidden(");
     }

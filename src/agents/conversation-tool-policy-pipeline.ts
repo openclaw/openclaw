@@ -67,7 +67,6 @@ export function buildConversationToolPolicyPipelineSteps(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   policies: ReturnType<typeof resolveConversationToolPolicies>;
   includeRuntimeToolPolicy: boolean;
-  /** A session listing omits the participant ceiling; the turn gates those calls. */
   includeParticipation?: boolean;
   unavailableCoreToolReason?: string;
 }): ToolPolicyPipelineStep[] {

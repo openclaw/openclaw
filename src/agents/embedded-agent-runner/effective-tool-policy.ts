@@ -7,7 +7,7 @@ import {
   buildConversationToolPolicyPipelineSteps,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
-import { createParticipationToolGate } from "../participation-ceiling.js";
+import { gateParticipationTool } from "../participation-ceiling.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";
@@ -75,7 +75,7 @@ export function applyFinalEffectiveToolPolicy(
   }
   return resolveTurnToolSurface({
     turnTools,
-    // The listing drops only the turn's sender, group and participation steps, so it adds no warnings.
+    // The listing drops only the turn's sender and group steps, so it adds no warnings.
     sessionTools: applyPolicies(
       { ...policies, groupPolicy: undefined, senderPolicy: undefined },
       () => {},
@@ -84,8 +84,11 @@ export function applyFinalEffectiveToolPolicy(
     ),
     outsideTurnReason: (name) =>
       `${name} is outside the tools this run allows. Do not retry ${name}.`,
-    outsideTurnGate: participationCeiling
-      ? createParticipationToolGate(participationCeiling, getPluginToolMeta)
+    participation: participationCeiling
+      ? {
+          toolsBeforeParticipation: applyPolicies(policies, () => {}, undefined, false),
+          gate: (tool) => gateParticipationTool(tool, participationCeiling),
+        }
       : undefined,
     ownerOnlyDenied: new Set(),
   }).tools;

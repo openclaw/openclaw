@@ -70,7 +70,6 @@ export function createEmbeddedMessageInvocationPolicy(params: {
     scope: "turn" | "session" = "turn",
     // A fixed listing also offers tools this turn's own facts withhold; the turn gates them.
     listing?: { profileAlsoAllow: readonly string[]; includeRuntimeToolPolicy: boolean },
-    // A participant lists the session's tools; its own turn gates the calls.
     includeParticipation = true,
   ): AnyAgentTool[] => {
     const currentPolicies =

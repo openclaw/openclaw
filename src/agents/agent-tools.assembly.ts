@@ -68,7 +68,7 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
-import { createParticipationToolGate, filterParticipationTools } from "./participation-ceiling.js";
+import { filterParticipationTools, gateParticipationTool } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
@@ -652,7 +652,6 @@ export function* assembleOpenClawCodingTools(
     turnTools: participatingTools.filter(
       (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
-    // A participant lists the session's tools; its participation ceiling gates the calls.
     sessionTools:
       participationCeiling || handoff || fixedListing
         ? completeTurnTools(
@@ -665,8 +664,13 @@ export function* assembleOpenClawCodingTools(
             ),
           )
         : undefined,
-    outsideTurnGate: participationCeiling
-      ? createParticipationToolGate(participationCeiling, getPluginToolMeta)
+    participation: participationCeiling
+      ? {
+          toolsBeforeParticipation: completeTurnTools(
+            messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
+          ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
+          gate: (tool) => gateParticipationTool(tool, participationCeiling),
+        }
       : undefined,
     outsideTurnReason: handoff
       ? undefined

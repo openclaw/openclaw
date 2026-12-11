@@ -110,8 +110,9 @@ it("adds a configured plugin to participant defaults and denies openclaw exact-i
       // dispatch_action returns the dispatched tool's own content.
       expect(JSON.parse(outputs[1]!)).toMatchObject({ owner: false });
       expect(outputs[2]).toMatch(/not found|unknown|unavailable/i);
-      // The owner's list includes openclaw; the participant's call is refused as not grantable.
-      expect(outputs[3]).toMatch(/session creator cannot grant it/);
+      expect(outputs[3]).toBe(
+        "openclaw is outside the tools this run allows. Do not retry openclaw.",
+      );
       expect(listings[0]).toContain("read");
       expect(listings.every((tools) => tools.includes("openclaw"))).toBe(true);
       console.info(
