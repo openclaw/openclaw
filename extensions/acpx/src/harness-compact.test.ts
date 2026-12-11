@@ -275,10 +275,10 @@ describe("Antigravity compaction session", () => {
       variant: ":contained",
     },
   ])("compacts the agent session its $turns turns use", async ({ policy, variant }) => {
-    const runtime = makeRuntime("user-entry-1:acp:r1");
-    vi.mocked(runtime.findSession).mockImplementation(
-      async (input) => ({ sessionKey: input.sessionKey }) as AcpRuntimeHandle,
-    );
+    const runtime: CompleteAcpRuntime = {
+      ...makeRuntime("user-entry-1:acp:r1"),
+      findSession: async (input) => ({ sessionKey: input.sessionKey }) as AcpRuntimeHandle,
+    };
     const antigravity = createAcpAgentHarness({
       agent: "antigravity",
       label: "Antigravity",
