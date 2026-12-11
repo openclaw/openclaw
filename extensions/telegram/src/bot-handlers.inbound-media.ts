@@ -324,7 +324,7 @@ export function createTelegramInboundMedia({
     return "process";
   };
 
-  const sendMediaWarning = (
+  const sendMediaWarning = async (
     warning: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec" | "msg" | "warnInChat">,
     disposition: TelegramGroupMediaDisposition,
     text: string,
@@ -332,7 +332,7 @@ export function createTelegramInboundMedia({
     if (!warning.warnInChat || disposition === "silent-ingest") {
       return;
     }
-    return withTelegramApiErrorLogging({
+    await withTelegramApiErrorLogging({
       operation: "sendMessage",
       runtime,
       fn: () =>
