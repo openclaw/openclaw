@@ -519,6 +519,20 @@ describe("embedded run session prompt state", () => {
     }
   });
 
+  it("keeps failed-tool guidance and clears the pending repetition hint on compaction", async () => {
+    await using state = await createState();
+    state.continueFromCurrentTranscript({
+      unsettledTail: true,
+      includeToolFailureInstruction: true,
+      afterRepetition: true,
+    });
+    expect(state.activePrompt.override).toBe(CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    expect(state.activePrompt.afterRepetition).toBe(true);
+    state.continueFromCurrentTranscript({ unsettledTail: true, afterRepetition: true });
+    state.activateCompactionContinuation("Continue after compaction.");
+    expect(state.activePrompt.afterRepetition).toBeUndefined();
+  });
+
   it("adds failed-tool guidance to current-transcript continuation", async () => {
     await using state = await createState();
 

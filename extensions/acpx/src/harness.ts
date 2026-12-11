@@ -1,4 +1,7 @@
-import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  AgentHarnessCompactParams,
+  AgentHarnessV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
@@ -182,14 +185,16 @@ export function createAcpAgentHarness(params: {
   };
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
-  const retire = async (
-    input: { agentId: string; sessionId: string; sessionKey: string },
+  const findOwnedSessions = async (
+    input: { agentId: string; sessionId: string; sessionKey: string; workspaceDir?: string },
+    variants: readonly string[],
     assertCurrent: () => void,
   ) => {
-    const runtime = await runtimeFor();
+    const runtime = await runtimeFor(input.workspaceDir);
     assertCurrent();
-    const base = resource(input.agentId, input.sessionId);
-    for (const sessionKey of contained ? [base, `${base}:contained`] : [base]) {
+    const handles = [];
+    for (const variant of variants) {
+      const sessionKey = `${resource(input.agentId, input.sessionId)}${variant}`;
       const handle = await runtime.findSession({
         sessionKey,
         agent: params.agent,
@@ -197,12 +202,25 @@ export function createAcpAgentHarness(params: {
       });
       assertCurrent();
       if (handle) {
-        const ownedHandle = {
+        handles.push({
           ...handle,
           bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
-        };
-        await runtime.prepareFreshSession({ handle: ownedHandle });
+        });
       }
+    }
+    return { runtime, handles };
+  };
+  const retire = async (
+    input: { agentId: string; sessionId: string; sessionKey: string },
+    assertCurrent: () => void,
+  ) => {
+    const { runtime, handles } = await findOwnedSessions(
+      input,
+      contained ? ["", ":contained"] : [""],
+      assertCurrent,
+    );
+    for (const handle of handles) {
+      await runtime.prepareFreshSession({ handle });
     }
   };
   return {
@@ -363,6 +381,59 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
+      });
+    },
+    async compact(input: AgentHarnessCompactParams<2>) {
+      generation.signal.throwIfAborted();
+      if (!params.isEnabled() || inspectAgent()?.launch.kind !== "installed") {
+        return {
+          ok: false,
+          compacted: false,
+          reason: `${params.label} is disabled or not installed.`,
+        };
+      }
+      if (!input.agentId || !input.sessionKey) {
+        return { ok: true, compacted: false, reason: "No chat history to compact." };
+      }
+      const { resolveCompactionTimeoutMs } =
+        await import("openclaw/plugin-sdk/agent-harness-runtime");
+      const signal = input.abortSignal
+        ? AbortSignal.any([generation.signal, input.abortSignal])
+        : generation.signal;
+      const timed = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(resolveCompactionTimeoutMs(input.config)),
+      ]);
+      const assertActive = () => {
+        signal.throwIfAborted();
+        input.hostCapabilities.assertActive();
+      };
+      assertActive();
+      const {
+        runtime,
+        handles: [handle],
+      } = await findOwnedSessions(
+        { ...input, agentId: input.agentId, sessionKey: input.sessionKey },
+        contained &&
+          (input.nativeToolSurface === "host-isolated" ||
+            Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+          ? [":contained"]
+          : [""],
+        assertActive,
+      );
+      if (!handle) {
+        return { ok: true, compacted: false, reason: "No chat history to compact." };
+      }
+      const { sendAcpCompact } = await import("./harness-compact.js");
+      return await sendAcpCompact({
+        runtime,
+        handle,
+        sessionId: input.sessionId,
+        tokensBefore: input.currentTokenCount,
+        label: params.label,
+        focus: input.customInstructions?.trim(),
+        signal: timed,
+        assertActive,
       });
     },
     async reset(input) {

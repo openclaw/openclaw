@@ -37,7 +37,10 @@ import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wra
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
-import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
+import {
+  buildRepetitionRecoveryReminder,
+  TRANSCRIPT_CONTINUATION_PROMPT,
+} from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
@@ -70,6 +73,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
+    | "afterRepetition"
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
@@ -178,9 +182,18 @@ export async function submitEmbeddedAttemptPrompt(input: {
           await input.persistToolResultProjections();
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const afterRepetition =
+            !attemptDispatched && attempt.afterRepetition && attempt.skipPreparedUserTurnMessage;
           const requestContext =
-            foregroundRequest && replayInstruction
-              ? { ...context, messages: [...context.messages, replayInstruction] }
+            foregroundRequest && (replayInstruction || afterRepetition)
+              ? {
+                  ...context,
+                  messages: [
+                    ...context.messages,
+                    ...(replayInstruction ? [replayInstruction] : []),
+                    ...(afterRepetition ? [buildRepetitionRecoveryReminder()] : []),
+                  ],
+                }
               : context;
           // Observe before V2 decides: only this observation can anchor the request's
           // measured prefix. A checkpoint request is observed again as its own request.
@@ -210,9 +223,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
-              requestContext,
+              context,
               options,
-              requestAnchor,
+              requestContext === context ? requestAnchor : undefined,
               fixedTokenPressure,
               assembledView,
             );

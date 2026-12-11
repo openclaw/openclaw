@@ -5,7 +5,7 @@ import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
-import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -153,6 +153,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       | "live_model_switch"
       | "transient_retry"
       | "degenerate_output"
+      | typeof REPETITIVE_OUTPUT_ERROR_CODE
       | "item_conflict"
       | "replay_unsafe"
       | "settled_tools_fallback"
@@ -448,7 +449,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     attempt: number;
     maxRetries: number;
     delayMs: number;
-    reason: FailoverReason | "output_limit" | typeof DEGENERATE_OUTPUT_ERROR_CODE;
+    reason:
+      | FailoverReason
+      | "output_limit"
+      | typeof DEGENERATE_OUTPUT_ERROR_CODE
+      | typeof REPETITIVE_OUTPUT_ERROR_CODE;
   }) => {
     const event = {
       stream: "run_status",
@@ -457,7 +462,9 @@ export async function recoverEmbeddedRunAttempt(input: {
         message:
           reason === "rate_limit"
             ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
-            : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
+            : reason === "output_limit" ||
+                reason === DEGENERATE_OUTPUT_ERROR_CODE ||
+                reason === REPETITIVE_OUTPUT_ERROR_CODE
               ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
               : `Provider temporarily unavailable. Retrying in ${Math.ceil(delayMs / 1_000)}s (${retryAttempt}/${maxRetries}).`,
         retryAttempt,
@@ -484,11 +491,17 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("accepted", "boundary_maintenance");
     return retry();
   }
-  // The failed call never ran. Resume from the settled batch, not the original
-  // prompt, so a new model response can finish the task without repeating tools.
-  if (
+  const stoppedOutputCode =
     recoveryAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE &&
-    !input.contextRecoveryState.degenerateOutputRetryAttempted &&
+    !input.contextRecoveryState.degenerateOutputRetryAttempted
+      ? DEGENERATE_OUTPUT_ERROR_CODE
+      : recoveryAssistant?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
+          preparedRuntime.continueAfterRepetition &&
+          !input.contextRecoveryState.repetitiveOutputContinueAttempted
+        ? REPETITIVE_OUTPUT_ERROR_CODE
+        : undefined;
+  if (
+    stoppedOutputCode &&
     params.retryTransientErrors !== false &&
     attempt.providerRetryMaxRetries !== 0 &&
     params.modelRun !== true &&
@@ -500,20 +513,25 @@ export async function recoverEmbeddedRunAttempt(input: {
     (await needsReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery))
   ) {
     runInput.laneController.throwIfAborted();
-    input.contextRecoveryState.degenerateOutputRetryAttempted = true;
+    if (stoppedOutputCode === DEGENERATE_OUTPUT_ERROR_CODE) {
+      input.contextRecoveryState.degenerateOutputRetryAttempted = true;
+    } else {
+      input.contextRecoveryState.repetitiveOutputContinueAttempted = true;
+    }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
       includeToolFailureInstruction:
         sessionPromptState.activePrompt.includeToolFailureInstruction === true,
+      ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
     });
     await emitRetryStatus({
       attempt: 1,
       maxRetries: 1,
       delayMs: 0,
-      reason: DEGENERATE_OUTPUT_ERROR_CODE,
+      reason: stoppedOutputCode,
     });
-    recordRecoveryDecision("accepted", "degenerate_output");
+    recordRecoveryDecision("accepted", stoppedOutputCode);
     return retry();
   }
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
