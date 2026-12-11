@@ -37,7 +37,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { readSelectedGitReleaseVersion } from "../../update/store.js";
+import { readServingInstallationVersion } from "../../update/installation-identity.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
@@ -214,7 +214,7 @@ export async function previewUpdateCommand(params: {
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const selectedVersion = preflight.releaseTag
-      ? await readSelectedGitReleaseVersion(opts.run?.env)
+      ? await readServingInstallationVersion(target.root, opts.run?.env)
       : null;
     const currentVersion = selectedVersion ?? run?.before?.version ?? target.currentVersion;
     const targetVersion = preflight.releaseVersion ?? target.targetVersion;

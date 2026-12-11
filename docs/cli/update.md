@@ -1235,8 +1235,9 @@ completion in a new shell profile remains an interactive choice.
 
 `openclaw update --tag v2026.12.7` on a Git checkout selects that exact release
 from its configured release remote. You can omit the leading `v`. An invalid
-release version or a missing tag stops the update. Use either `--tag` or
-`--sha` to pin a Git update.
+version-like selector or a missing tag stops the update. Ordinary package aliases
+such as `latest` keep the Git channel selection. Use either `--tag` or `--sha`
+to pin a Git update.
 
 For a pinned Git release, `--dry-run` compares the tagged commit's version with
 the release selected for the Gateway, even when you run the command from another

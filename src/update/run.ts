@@ -99,6 +99,7 @@ export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
   runningVersion: string;
+  unconfirmedGitPin?: { version: string; saveChannel: () => Promise<void> };
   channel: UpdateChannel;
   tag?: string;
   /** The CLI's explicit channel, distinct from the effective saved/default channel above. */
@@ -176,7 +177,7 @@ export async function prepareUpdate(params: {
       }
       // No Gateway has started a pending trial; publishing this update supersedes it and its run.
       const superseded = trial?.phase === "pending" ? trial.runId : undefined;
-      await checkUpdateInstallationSlot(params.runningRoot, env);
+      const installedVersion = await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       serving = await captureServingRelease({
         runningRoot: params.runningRoot,
@@ -194,6 +195,18 @@ export async function prepareUpdate(params: {
             buildId: serving.selection.capture.release.build,
           },
         });
+      }
+      if (params.unconfirmedGitPin) {
+        const currentVersion = serving.selection
+          ? serving.version
+          : (installedVersion ?? serving.version);
+        if ((compareSemverStrings(currentVersion, params.unconfirmedGitPin.version) ?? 0) > 0) {
+          return await fail(
+            "downgrade-confirmation-required",
+            "The serving release changed. Run the update again to confirm the downgrade.",
+          );
+        }
+        await params.unconfirmedGitPin.saveChannel();
       }
       // Settle the recorded outcome before another update can replace its only receipt.
       await settleTrialHistory(trial, undefined, env);

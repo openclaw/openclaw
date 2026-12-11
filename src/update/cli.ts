@@ -52,7 +52,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
-import { readSelectedGitReleaseVersion, readTrial, resolvePrefix } from "./store.js";
+import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -339,8 +339,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
   const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
+  let servingVersion: string | undefined;
   try {
-    await checkUpdateInstallationSlot(opts.runningRoot);
+    servingVersion = await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
     if (
       !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
@@ -353,12 +354,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   const { channel } = opts;
   let preparationSha = opts.sha;
+  let unconfirmedGitVersion: string | undefined;
   if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     const kind = switchingToPackage ? "package" : status.installKind;
     if (kind === "package" || (kind === "git" && opts.tag)) {
-      const currentVersion =
-        (kind === "git" ? await readSelectedGitReleaseVersion() : null) ?? VERSION;
+      const currentVersion = kind === "git" ? (servingVersion ?? VERSION) : VERSION;
       const selected = await resolveTarget({
         kind,
         checkout: opts.runningRoot,
@@ -395,6 +396,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           process.exitCode = decision === "cancelled" ? 0 : 1;
           return;
         }
+      } else if (selected.kind === "git") {
+        unconfirmedGitVersion = selected.version;
       }
     }
   }
@@ -419,7 +422,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch) {
+  if (!opts.firstDevSwitch && !unconfirmedGitVersion) {
     await saveChannel();
   }
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
@@ -432,13 +435,18 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway({ ...opts, sha: preparationSha }, deadline, async () => {
-          if (opts.restart) {
-            // Capture configuration and auth while the original schema is still readable.
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-          await saveChannel();
-        });
+      : await updateWithoutGateway(
+          { ...opts, sha: preparationSha },
+          deadline,
+          async () => {
+            if (opts.restart) {
+              // Capture configuration and auth while the original schema is still readable.
+              restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+            }
+            await saveChannel();
+          },
+          unconfirmedGitVersion ? { version: unconfirmedGitVersion, saveChannel } : undefined,
+        );
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
@@ -752,6 +760,7 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   beforeFirstSwitch: () => Promise<void>,
+  unconfirmedGitPin?: Parameters<typeof prepareUpdate>[0]["unconfirmedGitPin"],
 ) {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
@@ -775,6 +784,7 @@ async function updateWithoutGateway(
     runningRoot: opts.runningRoot,
     firstDevSwitch: opts.firstDevSwitch,
     runningVersion: VERSION,
+    unconfirmedGitPin,
     channel,
     requestedChannel: opts.channel,
     sha: opts.sha,

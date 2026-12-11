@@ -11,6 +11,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
@@ -157,7 +158,7 @@ async function sameUpdateStateDirectory(left: string, right: string): Promise<bo
 export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
+): Promise<string | undefined> {
   const currentDatabasePath = resolveManagedUpdateLeaseDatabasePath();
   const key = resolveUpdateInstallRoot(root);
   for (const databasePath of [
@@ -193,8 +194,15 @@ export async function checkUpdateInstallationSlot(
       );
     }
   }
+  return await readServingInstallationVersion(root, env);
+}
+
+export async function readServingInstallationVersion(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
   const target = await fs
-    .realpath(path.join(resolvePrefix(env), "openclaw"))
+    .realpath(servingGitReleaseSlot(resolvePrefix(env)))
     .catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -238,7 +246,8 @@ export async function checkUpdateInstallationSlot(
       }
     }
   }
-  if (installedRoots.length === 0) {
+  const servingRoot = installedRoots.at(-1);
+  if (!servingRoot) {
     return;
   }
   const checkout = await resolveUpdateInstallationIdentity(root, env);
@@ -248,6 +257,7 @@ export async function checkUpdateInstallationSlot(
       throw new Error(mismatch);
     }
   }
+  return (await readPackageVersion(servingRoot)) ?? undefined;
 }
 
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */

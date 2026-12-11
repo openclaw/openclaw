@@ -566,6 +566,27 @@ describe("preparing the selected Git release", () => {
     },
   );
 
+  it("refuses a pin that became a downgrade before preparation acquired the lock", async () => {
+    const fixture = await selectedRelease();
+    const next = path.join(fixture.prefix, "releases", "next", "openclaw");
+    await fixture.git("worktree", "add", "--detach", next, fixture.targetSha);
+    await switchLink(next);
+    const run = await createUpdateRunAsync({ trigger: "cli", before: { version: servingVersion } });
+    const saveChannel = vi.fn(async () => {});
+    const result = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: fixture.checkout,
+      runningVersion: servingVersion,
+      channel: "dev",
+      sha: fixture.servingSha,
+      unconfirmedGitPin: { version: servingVersion, saveChannel },
+      node,
+    });
+    expect(result).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
+    expect(saveChannel).not.toHaveBeenCalled();
+    expect(await readTrial()).toBeNull();
+  });
+
   it.each(["serving", "updater", "checkout"] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {

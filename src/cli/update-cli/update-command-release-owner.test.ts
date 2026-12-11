@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { git, gitIdentity } from "../../agents/worktrees/git-fixture.test-support.js";
 import type * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
@@ -278,7 +279,7 @@ it.each([
   expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: expected }));
 });
 
-it.each(["v2026.13.7", "v2026x12.7", "v2026.12.7#", "v206.12.7"])(
+it.each(["v2026.13.7", "v2026x12.7", "v2026.12.7#", "v206.12.7", "vv2026.12.7"])(
   "rejects malformed Git release %s before updating the channel",
   async (tag) => {
     facts.kind = "git";
@@ -305,6 +306,20 @@ it.each(["service", "foreground"])(
   },
 );
 
+it("reads the live Git worktree's version before launcher conversion", async () => {
+  await git(facts.root, "init", "--quiet");
+  await git(facts.root, "add", ".");
+  await git(facts.root, ...gitIdentity, "commit", "--quiet", "-m", "release");
+  facts.gateway = false;
+  facts.liveRoot = path.join(home.home, "serving");
+  await git(facts.root, "worktree", "add", "--quiet", "--detach", facts.liveRoot);
+  await fs.writeFile(
+    path.join(facts.liveRoot, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "2026.12.9" }),
+  );
+  await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBe("2026.12.9");
+});
+
 it.each(["missing", "existing"])(
   "ignores a service unit that serves another state directory (%s)",
   async (state) => {
@@ -318,7 +333,7 @@ it.each(["missing", "existing"])(
       await fs.mkdir(facts.serviceStateDir);
       await fs.mkdir(env.OPENCLAW_STATE_DIR);
     }
-    await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBeUndefined();
+    await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBe("1.0.0");
   },
 );
 
@@ -398,7 +413,7 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
   const argv = process.argv;
   process.argv = [process.execPath, path.join(facts.root, "dist/index.js"), "gateway"];
   try {
-    await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBeUndefined();
+    await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBe("1.0.0");
   } finally {
     process.argv = argv;
   }
