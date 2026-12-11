@@ -354,5 +354,5 @@ export function itemTranscriptResultText(
   }
   const result = itemToolResult(item);
   const resultText = result ? JSON.stringify(result, null, 2) : undefined;
-  return resultText ?? itemStatus(item);
+  return resultText ?? itemStatus(item, outputTextByItem);
 }
