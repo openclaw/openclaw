@@ -158,7 +158,7 @@ export type ModelProviderRowMessage = {
   kind: "success" | "info" | "warning" | "error";
   text: string;
   warning?: string;
-  helpUrl?: string;
+  help?: { url: string; label: string };
 };
 
 export function modelProviderConfigBusy(context: ApplicationContext): boolean {

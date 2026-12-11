@@ -288,7 +288,7 @@
   background: transparent;
 }
 
-.model-providers__mutation-message .learn-more-link {
+.model-providers__mutation-message a {
   color: inherit;
   text-decoration: underline;
 }

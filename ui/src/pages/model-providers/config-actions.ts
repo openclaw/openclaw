@@ -214,7 +214,10 @@ export function createModelProviderConfigActions(deps: {
                     name:
                       name === profile.profileId ? t("modelProviders.profiles.kindApiKey") : name,
                   }),
-                  helpUrl: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
+                  help: {
+                    url: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
+                    label: t("modelProviders.apiKey.outsideOrderHelp"),
+                  },
                 };
               }
               setBusy(`check:${key}`, true);

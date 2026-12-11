@@ -1,7 +1,7 @@
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
-import { LearnMoreLink, SettingsStatus } from "../../components/solid/settings-ui.tsx";
+import { DocsLink, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -229,10 +229,10 @@ export function renderMutationMessage(message: ModelProviderRowMessage | undefin
         tone={message.kind === "error" ? "danger" : message.kind}
       >
         {message.text}
-        {message.helpUrl ? (
+        {message.help ? (
           <>
             {" "}
-            <LearnMoreLink url={message.helpUrl} />
+            <DocsLink url={message.help.url}>{message.help.label}</DocsLink>
           </>
         ) : undefined}
       </InlineAlert>

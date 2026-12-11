@@ -597,13 +597,14 @@ describe("ModelProvidersPage agent scope", () => {
         return original(method);
       });
       await saveKey(page, "synthetic-replacement");
+      await waitForSolid(() => expect(page.view.props.messages.openai).toBeDefined());
+      const row = await expandProvider(page, "openai");
       await waitForSolid(() =>
-        expect(page.view.props.messages.openai).toMatchObject({
-          kind: tested ? "success" : "info",
-          text: tested
+        expect(row.querySelector(tested ? ".callout.success" : ".callout.info")?.textContent).toBe(
+          tested
             ? "API key saved and verified."
-            : "Work key is saved but hasn’t been tested. To use it, add the key to Account priority, the list of accounts OpenClaw tries.",
-        }),
+            : "Work key is saved but hasn’t been tested. OpenClaw won’t use it automatically. Learn more about including this key in Account priority",
+        ),
       );
       expect(requestCount(request, "models.probe")).toBe(tested ? 1 : 0);
     },
