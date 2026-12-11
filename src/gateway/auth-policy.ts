@@ -4,7 +4,7 @@ import { readRuntimeConfig as getRuntimeConfig } from "../config/runtime-snapsho
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256Base64Url } from "../infra/crypto-digest.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import type { GatewayAuthPolicy } from "./auth-policy.types.js";
+import type { GatewayAuthPolicy, GatewayCredentialAuthPolicy } from "./auth-policy.types.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import {
   matchesVerifiedIdentity,
@@ -193,6 +193,35 @@ function areGatewayAuthGrantsEquivalent(
   } catch {
     return false;
   }
+}
+
+export function captureGatewayCredentialAuthPolicy(
+  policy: GatewayAuthPolicy,
+): GatewayCredentialAuthPolicy {
+  if (policy.delegation || policy.browserOrigin?.remoteControlUiIngress) {
+    throw new Error("Contextual ingress cannot issue a durable device credential");
+  }
+  const { generation, grantGeneration, role, authMethod, authModeOverride, verifiedIdentity } =
+    policy;
+  const browserOrigin = policy.browserOrigin;
+  return {
+    generation,
+    grantGeneration,
+    role,
+    authMethod,
+    authModeOverride,
+    verifiedIdentity,
+    ...(browserOrigin
+      ? {
+          browserOrigin: {
+            requestHost: browserOrigin.requestHost,
+            origin: browserOrigin.origin,
+            isLocalClient: browserOrigin.isLocalClient,
+            openclawIdTunnel: browserOrigin.openclawIdTunnel,
+          },
+        }
+      : {}),
+  };
 }
 
 export function isGatewayAuthPolicyCurrent(
