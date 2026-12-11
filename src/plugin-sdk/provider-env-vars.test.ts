@@ -72,7 +72,7 @@ describe.each(["current", "v2026.9.4"])("provider environment SDK with %s snapsh
     const hasOwnProperty = result.hasOwnProperty.bind(result);
     expect(hasOwnProperty("compat-provider")).toBe(true);
     expect(hasOwnProperty("missing")).toBe(false);
-    expect(result.toString()).toBe("[object Object]");
+    expect(result.toString.bind(result)()).toBe("[object Object]");
   });
 
   it("keeps declared prototype keys as own enumerable data on a plain object", () => {
