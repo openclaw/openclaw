@@ -943,7 +943,12 @@ it("defers oversized exact ranges without treating valid aggregates as corrupt",
         content: "x".repeat(16 * 1024 * 1024),
         cost: 0.1,
       }),
-    ) + "\n";
+    ) +
+    "\n" +
+    JSON.stringify(
+      assistantEntry(3, { timestamp: new Date(timestamp + 2).toISOString(), cost: 0.05 }),
+    ) +
+    "\n";
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionFile = state.path(`${agentId}.jsonl`);
     await fs.writeFile(sessionFile, records);
@@ -979,13 +984,17 @@ it("defers oversized exact ranges without treating valid aggregates as corrupt",
         cacheStatus: { status: "partial", pendingFiles: 1, staleFiles: 0 },
       });
       await expectNoRead(probe);
+      const lifetimeThrough = (endMs: number) =>
+        loadSessionCostSummary({ agentId, sessionFile, endMs, includeUntimestamped: true });
+      await expect(lifetimeThrough(timestamp + 2)).resolves.toMatchObject({ totalTokens: 10 });
+      await expect(lifetimeThrough(timestamp + 1)).resolves.toBeNull();
       const aligned = await loadCached({
         agentId,
         sessions: [{ sessionFile }],
         requestRefresh: false,
       });
       expect(aligned).toMatchObject({
-        summaries: [{ totalTokens: 7 }],
+        summaries: [{ totalTokens: 10 }],
         cacheStatus: { status: "fresh" },
       });
     });
