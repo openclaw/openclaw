@@ -1,10 +1,7 @@
 /** Channel notifications share outbound's durable send and conversation-write owner. */
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
-import {
-  createMessageReceiptFromOutboundResults,
-  resolveReceiptSourceId,
-} from "../channels/message/receipt.js";
+import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
@@ -110,6 +107,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
         storeKey: handle.storeKey,
         jobId: handle.jobId,
         startedAtMs: handle.startedAtMs,
+        configRevision: handle.configRevision,
       }
     : undefined;
   let recipientReached = false;
@@ -122,14 +120,14 @@ export async function sendCronAnnouncePayloadStrict(params: {
   const completedResult = (
     receipt: Awaited<ReturnType<typeof readDirectCronDeliveryReceipt>>,
   ): CronAnnounceResult => {
-    fence?.assertCurrent();
     reachRecipient();
     if (
       cronRunReceipt !== undefined &&
       receipt.cronRunReceipt?.receiptId === cronRunReceipt.receiptId &&
       receipt.cronRunReceipt.storeKey === cronRunReceipt.storeKey &&
       receipt.cronRunReceipt.jobId === cronRunReceipt.jobId &&
-      receipt.cronRunReceipt.startedAtMs === cronRunReceipt.startedAtMs
+      receipt.cronRunReceipt.startedAtMs === cronRunReceipt.startedAtMs &&
+      receipt.cronRunReceipt.configRevision === cronRunReceipt.configRevision
     ) {
       params.onDeliveryState?.("delivered");
       return { status: "sent", payloads: [] };
@@ -244,7 +242,6 @@ export async function sendCronAnnouncePayloadStrict(params: {
               entry.status === "sent" ? entry.results : [],
             );
             if (
-              results.every((entry) => Boolean(resolveReceiptSourceId(entry))) &&
               hasConfirmedDeliveryEvidence(
                 { payloadCount: payloads.length, payloadOutcomes, results },
                 delivery,

@@ -2,7 +2,6 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
-import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
@@ -10,44 +9,30 @@ import {
   type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
 import { deliverOutboundPayloadsInternal } from "../infra/outbound/deliver.js";
-import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../infra/outbound/delivery-queue-namespaces.js";
 import { recoverPendingDeliveries } from "../infra/outbound/delivery-queue-recovery.js";
 import { holdAcknowledgementReply } from "../infra/outbound/delivery-queue-worker-reply.test-support.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
-  readQueuedEntry,
 } from "../infra/outbound/delivery-queue.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
-import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
-import {
-  buildDirectCronDeliveryIdempotencyKey,
-  readDirectCronDeliveryReceipt,
-} from "./isolated-agent/delivery-dispatch-policy.js";
-import { cronRunRecordStoreKey } from "./run-history-detail.js";
-import { projectCronRunHistoryPage } from "./run-history.js";
+import { buildDirectCronDeliveryIdempotencyKey } from "./isolated-agent/delivery-dispatch-policy.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
-import {
-  getCronJobsStoreRevision,
-  loadCronStore,
-  noteCronJobsStoreCommit,
-  saveCronStore,
-} from "./store.js";
-import { cronStoreKey } from "./store/key.js";
+import { createCronServiceWithStateForTest } from "./service.test-harness.js";
+import { finalizeCompletedCronRunOutcomes } from "./service/timer-outcome-finalization.js";
+import { loadCronStore, saveCronStore } from "./store.js";
 import { recordCronRun } from "./store/run-history.js";
 import { readCronRunRecordsInDatabase } from "./store/run-history.kernel.js";
-import type { CronRunHistoryWrite } from "./store/run-history.types.js";
 import type { CronRunReceiptDatabase } from "./store/run-receipt-read.js";
 import {
   claimCronRunReceiptForTest,
@@ -200,118 +185,6 @@ describe("automation results after an ambiguous transport failure", () => {
     expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
   });
 
-  it.each([
-    ["same topic", "live", "987654", 71, "telegram", false, true],
-    ["missing thread live", "live", "987654", undefined, "telegram", false, true],
-    ["missing thread recovery", "replay", "987654", undefined, "telegram", false, true],
-    ["changed target", "live", "987655", undefined, "telegram", true, false],
-    ["wrong channel", "replay", "987654", 71, "matrix", false, false],
-    ["wrong chat recovery", "replay", "987655", 71, "telegram", false, false],
-    ["wrong thread", "live", "987654", 72, "telegram", false, false],
-    ["different topic", "live", "987654:topic:72", undefined, "telegram", false, false],
-  ] as const)(
-    "uses native topic placement for %s without replay",
-    async (_name, mode, chat, thread, channel, mutateTarget, confirmed) => {
-      const requestThread = thread === undefined ? undefined : 71;
-      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-        pluginId: "telegram",
-        artifactBasename: "api.ts",
-      });
-      let attempts = 0;
-      const outbound: ChannelOutboundAdapter = {
-        deliveryMode: "direct",
-        sendText: async ({ onPlatformSendDispatch, onDeliveryResult }) => {
-          if (mode === "replay" && attempts++ < 4) {
-            throw new PlatformMessageNotDispatchedError("connect ECONNREFUSED", {
-              cause: undefined,
-            });
-          }
-          if (mode === "live") {
-            attempts++;
-          }
-          await onPlatformSendDispatch?.();
-          const result: OutboundDeliveryResult = {
-            channel,
-            messageId: "1",
-            target: { kind: "chat", id: chat },
-            receipt: {
-              sourceResults: [{ channel, messageId: "1" }],
-              primaryPlatformMessageId: "1",
-              platformMessageIds: ["1"],
-              parts: [
-                {
-                  platformMessageId: "1",
-                  kind: "text",
-                  index: 0,
-                  ...(thread === undefined ? {} : { threadId: String(thread) }),
-                },
-              ],
-              ...(thread === undefined ? {} : { threadId: String(thread) }),
-              sentAt: Date.now(),
-            },
-          };
-          if (mutateTarget) {
-            await onDeliveryResult?.(result);
-            result.target = { kind: "chat", id: "987654" };
-          }
-          return result;
-        },
-      };
-      const plugin = {
-        ...telegramPlugin,
-        outbound,
-        message: createChannelMessageAdapterFromOutbound({ id: "telegram", outbound }),
-      };
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
-      );
-      const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
-      const startedAt = Date.now();
-      job.agentId = "main";
-      job.state = {
-        lastRunAtMs: startedAt,
-        lastRunStatus: "ok",
-        lastDelivered: false,
-        lastDeliveryStatus: "unknown",
-      };
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-      const sendTopic = () =>
-        sendCronAnnouncePayloadStrict({
-          deps: {},
-          cfg: {},
-          agentId: "main",
-          jobId: job.id,
-          target: { channel: "telegram", to: "987654:topic:71", threadId: requestThread },
-          payload: { text: "Backups finished." },
-          abortSignal: new AbortController().signal,
-          completion: { job, runStartedAt: startedAt, deliveryAttemptFence: receiptFence(handle) },
-        });
-      if (mode === "replay") {
-        await expect(withoutWaiting(sendTopic())).rejects.toThrow("connect ECONNREFUSED");
-        vi.setSystemTime(Date.now() + 600_001);
-        expect(
-          await recoverPendingDeliveries({
-            cfg: {},
-            stateDir: fixtures.tmpDir(),
-            deliver: deliverOutboundPayloadsInternal,
-            log: { info() {}, warn() {}, error() {} },
-          }),
-        ).toMatchObject({ recovered: 1, failed: 0 });
-      } else if (confirmed) {
-        expect(await withoutWaiting(sendTopic())).toMatchObject({ status: "sent" });
-      } else {
-        await expect(withoutWaiting(sendTopic())).rejects.toThrow("could not be confirmed");
-      }
-      expect((await loadCronStore(storePath)).jobs[0]?.state.lastDelivered).toBe(confirmed);
-      expect(await withoutWaiting(sendTopic())).toMatchObject({
-        status: confirmed ? "sent" : "suppressed",
-      });
-      expect(attempts).toBe(mode === "replay" ? 5 : 1);
-      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
-    },
-  );
-
   it("keeps every retry of a send that provably never left", async () => {
     const channel = register(
       3,
@@ -328,120 +201,72 @@ describe("automation results after an ambiguous transport failure", () => {
   });
 
   it.each([
-    "physical-custody",
-    "pruned-history",
-    "pruned-ack-before-history",
-    "scoped-lost-ack-reply",
     "successful",
-    "inline-recovery",
-    "legacy-pending-before-startup",
-    "removed",
-    "cancelled",
-    "scoped-ack-before-startup",
     "startup-before-ack",
-    "incomplete-before-startup",
-  ] as const)("settles recovered delivery only for its own live run: %s", async (current) => {
+    "ack-before-startup",
+    "legacy",
+    "pruned",
+    "newer-pruned",
+    "removed",
+    "lost-ack-reply",
+    "physical-custody",
+    "inline-recovery",
+  ] as const)("settles only its own live run without replay: %s", async (ordering) => {
     const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
+    const otherStore = path.join(fixtures.tmpDir(), "other-cron", "jobs.json");
     const startedAt = Date.now();
-    const loseAckReply = current === "scoped-lost-ack-reply";
-    const pruned = current.startsWith("pruned-");
-    const lateHistory = current.endsWith("ack-before-history");
-    const startup = current.includes("startup");
-    const ackFirst = current.endsWith("before-startup");
-    const incomplete = current.startsWith("incomplete");
-    const legacy = current.startsWith("legacy");
-    const restoresDelivery =
-      current === "physical-custody" ||
-      loseAckReply ||
-      current === "successful" ||
-      current === "inline-recovery" ||
-      (startup && !incomplete && !legacy);
-    const completedExecution = current === "successful" || lateHistory;
-    const executionError = completedExecution
-      ? undefined
-      : "cron: job interrupted by gateway restart";
-    const deliveryError = executionError ?? "Destination unavailable";
+    const startup = ordering.includes("startup") || ordering === "legacy";
+    const legacy = ordering === "legacy";
+    const ackFirst = ordering === "ack-before-startup" || legacy;
     job.agentId = "main";
     job.enabled = false;
+    job.deleteAfterRun = false;
     job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
-    job.state = {
-      lastRunAtMs: startedAt,
-      lastRunStatus: completedExecution ? "ok" : "error",
-      lastStatus: completedExecution ? "ok" : "error",
-      lastError: executionError,
-      lastDelivered: false,
-      lastDeliveryStatus: completedExecution ? "not-delivered" : "unknown",
-      lastDeliveryError: deliveryError,
-    };
-    if (startup) {
-      job.state = { runningAtMs: startedAt };
-    }
+    job.state = startup
+      ? { runningAtMs: startedAt }
+      : {
+          lastRunAtMs: startedAt,
+          lastRunStatus: "error",
+          lastStatus: "error",
+          lastError: "Execution interrupted",
+          lastDelivered: false,
+          lastDeliveryStatus: "unknown",
+          lastDeliveryError: "Destination unavailable",
+        };
     await saveCronStore(storePath, { version: 1, jobs: [job] });
+    await saveCronStore(otherStore, { version: 1, jobs: [structuredClone(job)] });
+    const otherBefore = await loadCronStore(otherStore);
     const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-    const nativeReceipt = {
-      receiptId: handle.receiptId,
-      storeKey: handle.storeKey,
-      jobId: handle.jobId,
-      startedAtMs: handle.startedAtMs,
-    };
     if (startup) {
       job.state.runningReceiptId = handle.receiptId;
       await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
     }
-    const otherStore =
-      current === "successful" || current.startsWith("scoped-") || pruned
-        ? path.join(fixtures.tmpDir(), "other-cron", "jobs.json")
+    if (ordering === "successful") {
+      await recordCronRun({
+        storeKey: handle.storeKey,
+        jobId: job.id,
+        runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
+        startedAt,
+        endedAt: startedAt + 1,
+        status: "failed",
+        error: "Execution interrupted",
+        detail: {
+          kind: "cron-run",
+          storeKey: handle.storeKey,
+          status: "error",
+          delivered: false,
+          deliveryStatus: "unknown",
+          deliveryError: "Destination unavailable",
+        },
+      });
+    }
+    const historyBefore =
+      ordering === "successful"
+        ? readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)
         : undefined;
-    if (otherStore) {
-      const otherJob = structuredClone(job);
-      delete otherJob.state.runningReceiptId;
-      await saveCronStore(otherStore, { version: 1, jobs: [otherJob] });
-      claimCronRunReceiptForTest(otherStore, otherJob, startedAt);
-    }
-    const otherBefore = otherStore ? await loadCronStore(otherStore) : undefined;
-    const historyDetail = {
-      kind: "cron-run",
-      storeKey: cronStoreKey(storePath),
-      status: completedExecution ? "ok" : "error",
-      completionStatus: "failed",
-      delivered: false,
-      deliveryStatus: completedExecution ? "not-delivered" : "unknown",
-      deliveryError,
-      runId: "public-request",
-      runAtMs: startedAt,
-      durationMs: 1,
-    };
-    const historyWrite: CronRunHistoryWrite = {
-      storeKey: cronStoreKey(storePath),
-      jobId: job.id,
-      runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}:public-request`,
-      agentId: "main",
-      startedAt,
-      endedAt: startedAt + 1,
-      status: "failed",
-      error: executionError,
-      summary: "Backups finished: 3 of 3 hosts, 41 GB.",
-      detail: historyDetail,
-    };
-    const otherHistoryWrite = otherStore
-      ? {
-          ...historyWrite,
-          storeKey: cronStoreKey(otherStore),
-          detail: { ...historyDetail, storeKey: cronStoreKey(otherStore) },
-        }
-      : undefined;
-    const history = () => readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
-    if (!startup && !lateHistory) {
-      await recordCronRun(historyWrite);
-    }
-    if (otherHistoryWrite) {
-      await recordCronRun(otherHistoryWrite);
-    }
-    const historyBefore = history();
     const fence = receiptFence(handle);
-    const foreignStateDir =
-      current === "physical-custody" ? path.join(fixtures.tmpDir(), "foreign-state") : undefined;
-    if (foreignStateDir) {
+    const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
+    if (ordering === "physical-custody") {
       vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
@@ -449,66 +274,54 @@ describe("automation results after an ambiguous transport failure", () => {
         vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
       };
     }
-    const controller = new AbortController();
     const channel = register(
       legacy ? 1 : 4,
-      () => {
-        const error = new PlatformMessageNotDispatchedError("connect ECONNREFUSED", {
-          cause: undefined,
-        });
-        if (current === "cancelled") {
-          controller.abort(error);
-        }
-        return error;
-      },
-      incomplete,
+      () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
     );
     if (legacy) {
-      const result = await withoutWaiting(
-        sendDurableMessageBatchCore({
-          cfg: {},
-          channel: "matrix",
-          to: "!room:example",
-          session: { agentId: "main" },
-          payloads: [{ text: "Backups finished: 3 of 3 hosts, 41 GB." }],
-          deliveryIntentId: buildDirectCronDeliveryIdempotencyKey({
-            jobId: job.id,
-            runStartedAt: startedAt,
-            delivery: { channel: "matrix", to: "!room:example" },
+      expect(
+        await withoutWaiting(
+          sendDurableMessageBatchCore({
+            cfg: {},
+            channel: "matrix",
+            to: "!room:example",
+            session: { agentId: "main" },
+            payloads: [{ text: "Backups finished: 3 of 3 hosts, 41 GB." }],
+            deliveryIntentId: buildDirectCronDeliveryIdempotencyKey({
+              jobId: job.id,
+              runStartedAt: startedAt,
+              delivery: { channel: "matrix", to: "!room:example" },
+            }),
+            completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
+            reusePendingDeliveryIntent: true,
+            durability: "required",
           }),
-          completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
-          reusePendingDeliveryIntent: true,
-          durability: "required",
-          signal: controller.signal,
-        }),
-      );
-      expect(result.status).toBe("failed");
+        ),
+      ).toMatchObject({ status: "failed" });
     } else {
       try {
-        await expect(withoutWaiting(send(true, fence, controller.signal))).rejects.toThrow(
-          "connect ECONNREFUSED",
-        );
+        await expect(withoutWaiting(send(true, fence))).rejects.toThrow("connect ECONNREFUSED");
       } finally {
         vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
       }
     }
     const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
-    if (current !== "cancelled") {
-      expect(pending?.cronRunReceipt).toEqual(legacy ? undefined : nativeReceipt);
-      if (legacy) {
-        expect(pending?.transcriptProvenance).toBeUndefined();
-      }
-    }
+    expect(pending?.cronRunReceipt).toEqual(
+      legacy
+        ? undefined
+        : {
+            receiptId: handle.receiptId,
+            storeKey: handle.storeKey,
+            jobId: handle.jobId,
+            startedAtMs: handle.startedAtMs,
+            configRevision: handle.configRevision,
+          },
+    );
     if (!startup) {
-      await finishCronRunReceiptAsync({
-        handle,
-        status: completedExecution ? "ok" : "interrupted",
-        finishedAtMs: startedAt + 1,
-        error: executionError,
-      });
+      await finishCronRunReceiptAsync({ handle, status: "error", finishedAtMs: startedAt + 1 });
     }
-    if (pruned) {
-      for (let offset = 1; offset <= 65; offset += 1) {
+    if (ordering.endsWith("pruned")) {
+      for (let offset = 1; offset <= 65; offset++) {
         const newer = claimCronRunReceiptForTest(storePath, job, startedAt + offset);
         await finishCronRunReceiptAsync({
           handle: newer,
@@ -524,13 +337,13 @@ describe("automation results after an ambiguous transport failure", () => {
             .select("receipt_id")
             .where("receipt_id", "=", handle.receiptId),
         ).rows,
-      ).toHaveLength(0);
-    }
-    if (lateHistory || pruned) {
-      job.state.lastRunAtMs = startedAt + 1000;
-      job.state.lastDeliveryError = "newer run failed";
-      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
-    } else if (current === "removed") {
+      ).toEqual([]);
+      if (ordering === "newer-pruned") {
+        job.state.lastRunAtMs = startedAt + 1000;
+        job.state.lastDeliveryError = "Newer run failed";
+        await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+      }
+    } else if (ordering === "removed") {
       await saveCronStore(storePath, { version: 1, jobs: [] });
     }
     const cron = new CronService(cronTestDeps({ storePath }));
@@ -538,22 +351,7 @@ describe("automation results after an ambiguous transport failure", () => {
       await cron.start();
     }
     try {
-      if (current === "successful") {
-        job.state.runningAtMs = startedAt + 1000;
-        await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
-      }
-      const cachedStores = [
-        handle.storeKey,
-        ...(otherHistoryWrite ? [otherHistoryWrite.storeKey] : []),
-      ];
-      for (const storeKey of cachedStores) {
-        noteCronJobsStoreCommit(storeKey);
-      }
       const before = ackFirst ? undefined : await cron.readJob(job.id);
-      const cacheRevisions = cachedStores.map((storeKey) => ({
-        storeKey,
-        revision: getCronJobsStoreRevision(storeKey),
-      }));
       vi.setSystemTime(Date.now() + 600_001);
       const recover = () =>
         recoverPendingDeliveries({
@@ -562,8 +360,7 @@ describe("automation results after an ambiguous transport failure", () => {
           deliver: deliverOutboundPayloadsInternal,
           log: { info() {}, warn() {}, error() {} },
         });
-      let recovered: Awaited<ReturnType<typeof recoverPendingDeliveries>> | undefined;
-      if (loseAckReply) {
+      if (ordering === "lost-ack-reply") {
         if (!pending) {
           throw new Error("Expected the native pending delivery");
         }
@@ -572,140 +369,201 @@ describe("automation results after an ambiguous transport failure", () => {
         try {
           await reply.held;
           await reply.lose();
-          recovered = await recovery;
-          expect(reply.attempts()).toBe(1);
-          expect(recovered.failed).toBe(1);
+          expect((await recovery).failed).toBe(1);
         } finally {
           reply.restore();
           reply.release();
         }
-      } else if (current === "inline-recovery") {
-        const result = await withoutWaiting(
-          send(true, {
-            ...fence,
-            beforeAttempt: async () => {
-              recovered = await recover();
-            },
-          }),
-        );
-        expect(result).toEqual({ status: "sent", payloads: [] });
-      } else {
-        recovered = await recover();
-      }
-      expect(recovered?.recovered).toBe(current === "cancelled" || loseAckReply ? 0 : 1);
-      expect(
-        cacheRevisions
-          .filter(({ storeKey, revision }) => getCronJobsStoreRevision(storeKey) !== revision)
-          .map(({ storeKey }) => storeKey),
-        "confirmed ACK invalidates only its committed partition; uncertain replies invalidate conservatively",
-      ).toEqual(
-        loseAckReply ? cachedStores : restoresDelivery && !ackFirst ? [handle.storeKey] : [],
-      );
-      expect(channel.visible).toEqual(
-        current === "cancelled" ? [] : ["Backups finished: 3 of 3 hosts, 41 GB."],
-      );
-      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
-      if (legacy && ackFirst) {
-        const attempts = channel.attempts();
-        expect(await withoutWaiting(send(true, fence))).toMatchObject({
-          status: "suppressed",
-          reason: "adapter_returned_no_identity",
-        });
-        expect(channel.attempts()).toBe(attempts);
-      }
-      if (ackFirst && pending) {
-        const expectedReceipt = incomplete || legacy ? undefined : nativeReceipt;
+      } else if (ordering === "inline-recovery") {
         expect(
-          (await readDirectCronDeliveryReceipt(pending.id, OUTBOUND_DELIVERY_QUEUE_NAME))
-            .cronRunReceipt,
-        ).toEqual(expectedReceipt);
-        await closeStateDatabaseForTest();
-        expect(readQueuedEntry(fixtures.tmpDir(), pending.id).cronRunReceipt).toEqual(
-          expectedReceipt,
-        );
+          await withoutWaiting(
+            send(true, {
+              ...fence,
+              beforeAttempt: async () => {
+                expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
+              },
+            }),
+          ),
+        ).toMatchObject({ status: "sent" });
+      } else {
+        expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
       }
       if (ackFirst) {
         await cron.start();
       }
-      if (lateHistory) {
-        await recordCronRun(historyWrite);
-      }
       const after = await cron.readJob(job.id);
-      if (restoresDelivery) {
+      if (ordering === "removed" || ordering === "newer-pruned") {
+        expect(after).toEqual(before);
+      } else {
         expect(after?.state).toMatchObject({
           lastRunAtMs: startedAt,
-          lastRunStatus: completedExecution ? "ok" : "error",
-          lastDelivered: true,
-          lastDeliveryStatus: "delivered",
+          lastRunStatus: "error",
+          lastDelivered: !legacy,
+          lastDeliveryStatus: legacy ? "unknown" : "delivered",
         });
-        expect(after?.enabled).toBe(false);
-        expect(after?.state.lastError).toBe(executionError);
-        expect(after?.state.lastDeliveryError).toBeUndefined();
-        expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(after?.state);
-      } else if (startup) {
-        expect(after?.state).toMatchObject({ lastDelivered: false, lastDeliveryStatus: "unknown" });
-      } else {
-        expect(after).toEqual(before);
-      }
-      if (otherStore) {
-        expect(await loadCronStore(otherStore)).toEqual(otherBefore);
-      }
-      if (foreignStateDir) {
-        vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
-        try {
-          expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(job.state);
-          expect(await loadPendingDeliveries(foreignStateDir)).toEqual([]);
-        } finally {
-          vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
+        if (!legacy) {
+          expect(after?.state.lastDeliveryError).toBeUndefined();
         }
+        expect(after?.state.lastError).toBe(
+          startup ? "cron: job interrupted by gateway restart" : "Execution interrupted",
+        );
       }
-      if (current === "successful") {
-        expect(after?.state.runningAtMs).toBe(startedAt + 1000);
+      expect(await loadCronStore(otherStore)).toEqual(otherBefore);
+      if (ordering === "physical-custody") {
+        vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
+        expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(job.state);
+        vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
       }
-      const delivered = !incomplete && !legacy && current !== "cancelled";
-      const records = history();
-      expect(records).toHaveLength(otherStore ? 2 : 1);
-      const ownHistory = records.filter(
-        (row) => cronRunRecordStoreKey(row) === historyWrite.storeKey,
-      );
-      expect(ownHistory).toHaveLength(1);
-      const [entry] = projectCronRunHistoryPage(ownHistory, {
-        storeKey: historyWrite.storeKey,
-      }).entries;
-      expect(entry).toMatchObject({
-        status: completedExecution ? "ok" : "error",
-        completionStatus: completedExecution && delivered ? "succeeded" : "failed",
-        error: executionError,
-        delivered,
-        deliveryStatus: delivered ? "delivered" : historyDetail.deliveryStatus,
-        deliveryError: delivered ? undefined : deliveryError,
-      });
-      expect(ownHistory[0]).toMatchObject({
-        status: completedExecution && delivered ? "succeeded" : "failed",
-        error: executionError,
-      });
-      const confirmedDetail = {
-        ...historyDetail,
-        completionStatus: completedExecution ? "succeeded" : "failed",
-        delivered: true,
-        deliveryStatus: "delivered",
-        deliveryError: undefined,
-      };
-      for (const previous of historyBefore) {
-        const updated = records.find((row) => row.id === previous.id);
-        const own = cronRunRecordStoreKey(previous) === historyWrite.storeKey;
-        expect(updated).toEqual({
-          ...previous,
-          status: delivered && own && completedExecution ? "succeeded" : previous.status,
-          detail: delivered && own ? confirmedDetail : previous.detail,
+      if (historyBefore) {
+        expect(readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)).toEqual(
+          historyBefore,
+        );
+      }
+      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
+      expect((await recover()).recovered).toBe(0);
+      expect(channel.attempts()).toBe(legacy ? 2 : 5);
+    } finally {
+      cron.stop();
+      await cron.waitForIdle();
+    }
+  });
+  it.each([
+    "normal-finalization",
+    "retargeted",
+    "retargeted-before-finalization",
+    "retargeted-adopted-before-finalization",
+    "retargeted-adopted-startup",
+  ] as const)("retains confirmed live delivery only for the admitted job: %s", async (ordering) => {
+    const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
+    const startedAt = Date.now();
+    const normalFinalization = ordering !== "retargeted";
+    job.agentId = "main";
+    job.enabled = normalFinalization;
+    job.schedule = { kind: "at", at: new Date(startedAt - 1000).toISOString() };
+    job.deleteAfterRun = false;
+    job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
+    job.state = normalFinalization
+      ? { runningAtMs: startedAt }
+      : {
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: false,
+          lastDeliveryStatus: "not-delivered",
+          lastDeliveryError: "Destination unavailable",
+        };
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
+    if (normalFinalization) {
+      job.state.runningReceiptId = handle.receiptId;
+      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+    }
+    const captured = structuredClone(job);
+    const channel = register(
+      4,
+      () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
+    );
+    await expect(withoutWaiting(send(true, receiptFence(handle)))).rejects.toThrow(
+      "connect ECONNREFUSED",
+    );
+    const { cron, state } = createCronServiceWithStateForTest(cronTestDeps({ storePath }));
+    try {
+      if (ordering !== "normal-finalization") {
+        if (!normalFinalization) {
+          await finishCronRunReceiptAsync({ handle, status: "ok", finishedAtMs: startedAt + 1 });
+        }
+        await cron.update(job.id, {
+          delivery: { mode: "announce", channel: "matrix", to: "!new-room:example" },
         });
       }
-      if (current === "successful") {
-        const attempts = channel.attempts();
-        expect(await withoutWaiting(send(true, fence))).toMatchObject({ status: "sent" });
-        expect((await recover()).recovered).toBe(0);
-        expect(channel.attempts()).toBe(attempts);
+      const before = await cron.readJob(job.id);
+      expect(before).toBeDefined();
+      vi.setSystemTime(Date.now() + 600_001);
+      expect(
+        await recoverPendingDeliveries({
+          cfg: {},
+          stateDir: fixtures.tmpDir(),
+          deliver: deliverOutboundPayloadsInternal,
+          log: { info() {}, warn() {}, error() {} },
+        }),
+      ).toMatchObject({ recovered: 1, failed: 0 });
+      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      const adopted = ordering.includes("adopted");
+      if (adopted) {
+        expect(await withoutWaiting(send(true, receiptFence(handle)))).toMatchObject({
+          status: "sent",
+        });
+        expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
       }
+      if (normalFinalization) {
+        expect((await cron.readJob(job.id))?.state.runningReceiptId).toBe(handle.receiptId);
+        if (ordering === "retargeted-adopted-startup") {
+          await recordCronRun({
+            storeKey: handle.storeKey,
+            jobId: job.id,
+            runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
+            startedAt,
+            endedAt: startedAt + 1,
+            status: "succeeded",
+            detail: {
+              kind: "cron-run",
+              storeKey: handle.storeKey,
+              status: "ok",
+              completionStatus: "succeeded",
+              delivered: true,
+              deliveryStatus: "delivered",
+              runAtMs: startedAt,
+              durationMs: 1,
+            },
+          });
+          await cron.start();
+        } else {
+          await finalizeCompletedCronRunOutcomes(state, [
+            {
+              job: captured,
+              jobId: job.id,
+              runReceipt: handle,
+              startedAt,
+              endedAt: startedAt + 1,
+              status: "ok",
+              completionStatus: adopted ? "succeeded" : "failed",
+              deliveryState: {
+                status: adopted ? "delivered" : "not-delivered",
+                delivered: adopted,
+                error: adopted ? undefined : "connect ECONNREFUSED",
+                failureNotification: { status: "not-requested" },
+              },
+            },
+          ]);
+        }
+        expect((await cron.readJob(job.id))?.state).toMatchObject({
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+        });
+        expect((await cron.readJob(job.id))?.state.lastDelivered).toBe(
+          adopted ? undefined : ordering === "normal-finalization",
+        );
+        expect((await cron.readJob(job.id))?.state.lastDeliveryStatus).toBe(
+          adopted ? undefined : ordering === "normal-finalization" ? "delivered" : "not-delivered",
+        );
+        if (adopted) {
+          const history = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
+          expect(history).toHaveLength(1);
+          expect(history[0]).toMatchObject({
+            status: "succeeded",
+            detail: { delivered: true, deliveryStatus: "delivered" },
+          });
+        }
+        expect((await cron.readJob(job.id))?.state.lastDeliveryError).toBe(
+          ordering === "normal-finalization" || adopted ? undefined : "connect ECONNREFUSED",
+        );
+        expect((await cron.readJob(job.id))?.enabled).toBe(false);
+        expect((await cron.readJob(job.id))?.state.oneShotEnded).toBe(true);
+      } else {
+        expect((await cron.readJob(job.id))?.state).toEqual(before?.state);
+        expect((await cron.readJob(job.id))?.delivery).toEqual(before?.delivery);
+      }
+      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
     } finally {
       cron.stop();
       await cron.waitForIdle();

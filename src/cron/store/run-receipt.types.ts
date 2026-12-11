@@ -37,7 +37,8 @@ export type CronRunReceiptHandle = Pick<
 export type CronRunDeliveryReceipt = Pick<
   CronRunReceiptHandle,
   "receiptId" | "storeKey" | "jobId" | "startedAtMs"
->;
+> &
+  Partial<Pick<CronRunReceiptHandle, "configRevision">>;
 export type CronRunReceiptRecoveryCandidate = CronRunReceiptHandle;
 
 export type CronRunReceiptCurrentReadCommand = {

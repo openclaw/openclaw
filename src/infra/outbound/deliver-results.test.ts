@@ -8,6 +8,7 @@ import type {
 } from "./deliver-contracts.js";
 import { deliverOutboundPayloadsCore } from "./deliver-core.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
+import { hasConfirmedDeliveryEvidence } from "./delivery-completion.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
@@ -156,3 +157,31 @@ describe("delivery result reconciliation", () => {
     expect(Object.isFrozen(placements[0]!.targets)).toBe(true);
   });
 });
+
+it.each(["", "second"])(
+  "confirms a live aggregate only when every physical send has identity: %s",
+  async (messageId) => {
+    let confirmed: boolean | undefined;
+    const aggregate = {
+      channel: "line",
+      messageId: "first",
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [{ messageId: "first" }, { messageId }],
+      }),
+    };
+    await deliver(() => ({ sendText: async () => aggregate }), {
+      onPayloadDeliveryOutcome: (outcome) => {
+        expect(outcome.status).toBe("sent");
+        if (outcome.status !== "sent") {
+          return;
+        }
+        expect(outcome.reportedPlacement?.invalid).toBe(messageId === "");
+        confirmed = hasConfirmedDeliveryEvidence(
+          { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] },
+          { channel: "line", to: "recipient" },
+        );
+      },
+    });
+    expect(confirmed).toBe(messageId !== "");
+  },
+);

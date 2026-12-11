@@ -266,7 +266,7 @@ export async function settlePendingFinalDelivery(
   return { state: settled };
 }
 
-export function hasCompleteDeliveryBatchEvidence(batch: DeliveryEvidenceBatch): boolean {
+function hasCompleteDeliveryBatchEvidence(batch: DeliveryEvidenceBatch): boolean {
   const indices = new Set(batch.payloadOutcomes.map((outcome) => outcome.index));
   return (
     batch.payloadCount > 0 &&
@@ -303,7 +303,9 @@ export function hasConfirmedDeliveryEvidence(
   }
   const matches = (result: OutboundDeliveryResult) =>
     Boolean(resolveReceiptSourceId(result)) &&
-    deliveryPlacementMatchesContext(captureDeliveryPlacementEvidence(result), destination);
+    deliveryPlacementMatchesContext(captureDeliveryPlacementEvidence(result), destination, {
+      allowConversationRoute: true,
+    });
   const outcomes = evidence.payloadOutcomes;
   return (
     evidence.results.length > 0 &&
@@ -313,8 +315,11 @@ export function hasConfirmedDeliveryEvidence(
           outcome.status === "sent"
             ? outcome.incompleteReason === undefined &&
               outcome.results.length > 0 &&
+              outcome.results.every((result) => Boolean(resolveReceiptSourceId(result))) &&
               (outcome.reportedPlacement
-                ? deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)
+                ? deliveryPlacementMatchesContext(outcome.reportedPlacement, destination, {
+                    allowConversationRoute: true,
+                  })
                 : outcome.results.every(matches))
             : outcome.status === "suppressed" &&
               outcome.reason !== "adapter_returned_no_send" &&
@@ -343,12 +348,19 @@ function resolvePendingFinalResultEvidence(
   const batch = options.batch;
   const results = batch?.results ?? [options.identifiedResult];
   if (batch) {
+    const indices = new Set(batch.payloadOutcomes.map((outcome) => outcome.index));
     if (
-      !hasCompleteDeliveryBatchEvidence(batch) ||
+      batch.payloadCount < 1 ||
+      batch.payloadOutcomes.length !== batch.payloadCount ||
+      indices.size !== batch.payloadCount ||
       batch.payloadOutcomes.some(
         (outcome) =>
+          outcome.index < 0 ||
+          outcome.index >= batch.payloadCount ||
           outcome.status !== "sent" ||
+          outcome.incompleteReason !== undefined ||
           !matchesPlacement(outcome.reportedPlacement) ||
+          !outcome.results.length ||
           !outcome.results.every(matches),
       )
     ) {

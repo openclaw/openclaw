@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { runWithSqliteWorkerStateContext as withWorkerState } from "../../infra/sqlite-worker-state-context.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -167,6 +168,12 @@ it.each(["cancel", "disable", "quiet check"] as const)(
         schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
         state: { nextRunAtMs: now, lastRunStatus: "ok", lastRunAtMs: now - 60_000 },
       });
+      if (terminalAction === "quiet check") {
+        original.trigger = { script: "return { fire: false }" };
+        original.delivery = { mode: "announce", channel: "matrix", to: "!quiet:example" };
+        original.state.lastDelivered = false;
+        original.state.lastDeliveryStatus = "unknown";
+      }
       await saveCronStore(storeKey, { version: 1, jobs: [original] });
       await closeOpenClawStateDatabaseAsync();
       const database = openOpenClawStateDatabase();
@@ -228,14 +235,22 @@ it.each(["cancel", "disable", "quiet check"] as const)(
             requests: [],
             maxConcurrentRuns: 1,
           }).launches;
-          finalize(database, storeKey, attemptAt, {
-            ...run!,
-            status: "ok",
-            errorReason: undefined,
-            completionStatus: "succeeded",
-            deliveryState: { status: "not-requested", failureNotification: notRequested },
-            triggerEval: { fired: false, stateChanged: false },
-          });
+          const sql = observeHostDataSql();
+          try {
+            finalize(database, storeKey, attemptAt, {
+              ...run!,
+              status: "ok",
+              errorReason: undefined,
+              completionStatus: "succeeded",
+              deliveryState: { status: "not-requested", failureNotification: notRequested },
+              triggerEval: { fired: false, stateChanged: false },
+            });
+            expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual(
+              [],
+            );
+          } finally {
+            sql.restore();
+          }
           expect(current().state.lastTriggerEvalAtMs).toBe(attemptAt);
           expect(current().state.admissionDeferred).toBeUndefined();
           return;
@@ -635,3 +650,47 @@ it("records a script offer once held-out runs agree, drops it while the script c
     expect(await offer()).toBeUndefined();
   });
 });
+
+it.each(["not-requested", "delivered"] as const)(
+  "does not read announcement receipts for an admitted none run ending %s after a delivery edit",
+  async (status) => {
+    await withOpenClawTestState({ label: "cron-admitted-no-announcement" }, async (fixture) => {
+      const now = Date.now();
+      const storePath = fixture.statePath("cron", "jobs.json");
+      const job = createDueIsolatedJob({ id: "no-announcement", nowMs: now, nextRunAtMs: now });
+      job.delivery = { mode: "none" };
+      job.state.runningAtMs = now;
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const receipt = claimCronRecoveryReceipt(storePath, job, now, "main");
+      job.state.runningReceiptId = receipt.receiptId;
+      await saveCronStore(storePath, {
+        version: 1,
+        jobs: [{ ...job, delivery: { mode: "announce", channel: "matrix", to: "!new:example" } }],
+      });
+      const database = openOpenClawStateDatabase();
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
+        const sql = observeHostDataSql();
+        try {
+          finalize(database, cronStoreKey(storePath), now + 10, {
+            job,
+            runReceipt: receipt,
+            status: "ok",
+            errorReason: undefined,
+            completionStatus: "succeeded",
+            deliveryState: {
+              status,
+              delivered: status === "delivered",
+              failureNotification: notRequested,
+            },
+          });
+          expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual(
+            [],
+          );
+        } finally {
+          sql.restore();
+        }
+      });
+      expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+    });
+  },
+);

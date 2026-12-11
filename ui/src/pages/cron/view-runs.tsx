@@ -561,13 +561,6 @@ function requiredDeliveryFailed(entry: CronRunLogEntry): boolean {
     entry.deliveryStatus === "not-delivered"
   );
 }
-function deliveryUnconfirmed(entry: CronRunLogEntry): boolean {
-  return (
-    entry.status === "ok" &&
-    entry.deliveryStatus === "unknown" &&
-    (entry.completionStatus === "unknown" || Boolean(entry.deliveryError))
-  );
-}
 function executionLabel(entry: CronRunLogEntry): string {
   return entry.status === "ok" && entry.result
     ? t(`cron.result.${entry.result.outcome}`)
@@ -579,9 +572,6 @@ function executionLabel(entry: CronRunLogEntry): string {
 function runStatusLabel(entry: CronRunLogEntry): string {
   if (requiredDeliveryFailed(entry)) {
     return t("cron.runs.deliveryNotDelivered");
-  }
-  if (deliveryUnconfirmed(entry)) {
-    return t("cron.runs.deliveryUnconfirmed");
   }
   const value = entry.status;
   const completion = entry.completionStatus;
@@ -622,11 +612,7 @@ function runTone(entry: CronRunLogEntry, conditionFailed: boolean): "ok" | "dang
   if (conditionFailed || entry.status === "error" || requiredDeliveryFailed(entry)) {
     return "danger";
   }
-  if (
-    deliveryUnconfirmed(entry) ||
-    entry.completionStatus === "unknown" ||
-    (entry.result && !["progress", "done"].includes(entry.result.outcome))
-  ) {
+  if (entry.result && !["progress", "done"].includes(entry.result.outcome)) {
     return "muted";
   }
   return entry.status === "ok" && entry.completionStatus !== "failed" ? "ok" : "muted";
@@ -686,9 +672,7 @@ function Run(props: {
   const facts = createMemo(() =>
     [
       duration(),
-      requiredDeliveryFailed(props.entry) || deliveryUnconfirmed(props.entry)
-        ? executionLabel(props.entry)
-        : delivery(),
+      requiredDeliveryFailed(props.entry) ? executionLabel(props.entry) : delivery(),
       suppressionReason()
         ? t("cron.runEntry.deliverySuppression", { reason: suppressionReason() })
         : null,
@@ -772,9 +756,6 @@ function Run(props: {
             />
           </Show>
         )}
-      </Show>
-      <Show when={deliveryUnconfirmed(props.entry)}>
-        <div class="cron-run-entry__body muted">{t("cron.runs.deliveryUnconfirmedHint")}</div>
       </Show>
       <Show when={error()}>
         {(message) => (

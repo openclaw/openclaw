@@ -3,6 +3,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { resolveCronDeliveryMode } from "../delivery-defaults.js";
 import {
   cronRunRecordToRunLogEntry,
   cronRunRecordToScriptEvidence,
@@ -20,7 +21,11 @@ import type { CronJobPolicyContext } from "../service/state.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { readNewestCronRunRecordsInDatabase } from "./run-history-read.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
-import { hasCronRunDeliveryStartedInDatabase } from "./run-receipt-delivery.js";
+import {
+  captureSupersededCronDelivery,
+  hasCronRunDeliveryStartedInDatabase,
+  restoreCompletedCronDeliveryInDatabase,
+} from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
@@ -180,6 +185,19 @@ export function finalizeCronRunsInWorker(
               }
               continue;
             }
+            const quietTrigger =
+              completed.status === "ok" && completed.triggerEval?.fired === false;
+            const announcementRun =
+              !quietTrigger && resolveCronDeliveryMode(completed.job) === "announce";
+            const supersededDelivery = captureSupersededCronDelivery(
+              db,
+              job,
+              receipt,
+              announcementRun &&
+                (completed.deliveryState
+                  ? completed.deliveryState.status === "delivered"
+                  : (completed.delivered ?? completed.delivery?.delivered) === true),
+            );
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -194,6 +212,16 @@ export function finalizeCronRunsInWorker(
               },
             );
             if (currentJob && ownsRunningMarker) {
+              if (announcementRun) {
+                restoreCompletedCronDeliveryInDatabase(
+                  db,
+                  job,
+                  completed.startedAt,
+                  receipt?.receiptId,
+                  input.storeKey,
+                  supersededDelivery,
+                );
+              }
               if (shouldDelete) {
                 outcome.removedJobs.push(job);
               } else {

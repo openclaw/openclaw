@@ -10,12 +10,22 @@ export type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.ty
 export function deliveryPlacementMatchesContext(
   placement: DeliveryPlacementEvidence | undefined,
   context: { channel: string; to: string; threadId?: string | number | null },
+  options?: { allowConversationRoute: true },
 ): boolean {
   if (!placement) {
     return true;
   }
   if (placement.invalid || placement.channels.some((channel) => channel !== context.channel)) {
     return false;
+  }
+  if (!options?.allowConversationRoute) {
+    return (
+      placement.targets.every(
+        (target) =>
+          normalizeTargetForProvider(context.channel, target) ===
+          normalizeTargetForProvider(context.channel, context.to),
+      ) && placement.threads.every((thread) => thread === String(context.threadId ?? "").trim())
+    );
   }
   const targets = placement.targets.length ? placement.targets : [context.to];
   const threads = placement.threads.length ? placement.threads : [context.threadId];

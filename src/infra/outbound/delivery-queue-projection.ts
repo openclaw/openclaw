@@ -24,7 +24,6 @@ export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
     silent: params.silent,
     session: params.session,
     transcriptProvenance: params.transcriptProvenance,
-    cronRunReceipt: params.cronRunReceipt,
     gatewayClientScopes: params.gatewayClientScopes,
     preparedMessageId: params.preparedMessageId,
   };

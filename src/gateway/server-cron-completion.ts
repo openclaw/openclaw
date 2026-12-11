@@ -118,7 +118,6 @@ export async function finalizeCronCompletionAnnouncement(params: {
         : createCronExecutionId(params.job.id, params.runStartedAtMs),
   });
   const abortSignal = params.abortSignal ?? new AbortController().signal;
-  let mayHaveReachedRecipient = false;
   try {
     const resolved = await resolveDeliveryTarget(cfg, agentId, {
       ...plan,
@@ -166,7 +165,9 @@ export async function finalizeCronCompletionAnnouncement(params: {
             }),
         onDeliveryReceipt: (receipt) => (delivery.receipts ??= []).push(receipt),
         onDeliveryState: (status) => {
-          mayHaveReachedRecipient = status !== "not-delivered";
+          deliveryState.status = status;
+          deliveryState.delivered =
+            status === "delivered" ? true : status === "unknown" ? undefined : false;
         },
       });
       if (result.status !== "sent") {
@@ -215,9 +216,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
     return finish(true);
   } catch (err) {
     const deliveryError = formatErrorMessage(err);
-    if (mayHaveReachedRecipient) {
-      deliveryState.status = "unknown";
-      deliveryState.delivered = undefined;
+    if (deliveryState.status === "unknown") {
       diagnostics = mergeCronRunDiagnostics(
         diagnostics,
         createCronRunDiagnosticsFromError(
@@ -231,8 +230,15 @@ export async function finalizeCronCompletionAnnouncement(params: {
       { jobId: params.job.id, err: deliveryError },
       `cron: ${params.label} delivery failed`,
     );
-    deliveryState.error = deliveryError;
-    if (params.traceResolvedFailure) {
+    if (deliveryState.status === "delivered") {
+      diagnostics = mergeCronRunDiagnostics(
+        diagnostics,
+        createCronRunDiagnosticsFromError("delivery", deliveryError, { severity: "warn" }),
+      );
+    } else {
+      deliveryState.error = deliveryError;
+    }
+    if (params.traceResolvedFailure && deliveryState.status !== "delivered") {
       delivery.resolved = {
         channel: plan.channel,
         to: plan.to,

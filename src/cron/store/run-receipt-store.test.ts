@@ -15,6 +15,7 @@ import {
   bindCronSelfRemovalCommitGuard,
   resetCronActiveJobs,
 } from "../active-jobs.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { createCronExecutionId } from "../run-id.js";
@@ -32,7 +33,6 @@ import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
 import { cronStoreKey } from "./key.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
-import type { CronRunHistoryWrite } from "./run-history.types.js";
 import { settleCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import {
   findActiveCronRunReceiptInDatabase,
@@ -768,78 +768,7 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
   }
 });
 
-it("keeps duplicate delivered history unchanged while accepting late metadata", async () => {
-  const { storePath, job } = await storeJob(makeCronJob({ state: { lastRunAtMs: 1000 } }));
-  const storeKey = cronStoreKey(storePath);
-  const input: CronRunHistoryWrite = {
-    storeKey,
-    jobId: job.id,
-    runId: `${createCronExecutionId(job.id, 1000)}:delivery-receipt`,
-    startedAt: 1000,
-    endedAt: 1010,
-    status: "succeeded",
-    sessionKey: "agent:main:cron:original",
-    summary: "Original result",
-    detail: {
-      kind: "cron-run",
-      storeKey,
-      status: "ok",
-      delivered: true,
-      deliveryStatus: "delivered",
-      completionStatus: "succeeded",
-    },
-  };
-  const write = (value: CronRunHistoryWrite) =>
-    runOpenClawStateWriteTransaction(({ db }) => recordCronRunInDatabase(db, value));
-  write(input);
-  const db = openOpenClawStateDatabase().db;
-  const row = () => db.prepare("SELECT * FROM task_runs WHERE run_id = ?").get(input.runId);
-  const changes = () => Number(db.prepare("SELECT total_changes() AS n").get()?.n);
-  const delivered = row();
-  const beforeDuplicate = changes();
-  write(input);
-  expect(row()).toEqual(delivered);
-  expect(changes()).toBe(beforeDuplicate);
-
-  const enriched: CronRunHistoryWrite = {
-    ...input,
-    status: "failed",
-    endedAt: 1020,
-    sessionKey: "agent:main:cron:final",
-    summary: "Final result",
-    detail: {
-      kind: "cron-run",
-      storeKey,
-      status: "ok",
-      delivered: false,
-      deliveryStatus: "unknown",
-      deliveryError: "Reply lost",
-      delivery: { intended: { channel: "matrix", to: "!room:example" }, delivered: false },
-      usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 },
-    },
-  };
-  write(enriched);
-  expect(row()).toMatchObject({
-    task_id: delivered?.task_id,
-    child_session_key: enriched.sessionKey,
-    status: "succeeded",
-    ended_at: 1020,
-    last_event_at: 1020,
-    terminal_summary: "Final result",
-  });
-  const detail = JSON.parse(String(row()?.detail_json));
-  expect(detail).toMatchObject({
-    status: "ok",
-    delivered: true,
-    deliveryStatus: "delivered",
-    completionStatus: "succeeded",
-    delivery: { intended: { channel: "matrix", to: "!room:example" }, delivered: true },
-    usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 },
-  });
-  expect(detail.deliveryError).toBeUndefined();
-});
-
-it("corrects only matching runtime delivery without depending on job definition decoding", async () => {
+it("corrects only matching runtime delivery while preserving definition and unrelated state", async () => {
   const { storePath, job } = await storeJob(
     makeCronJob({
       state: {
@@ -855,11 +784,6 @@ it("corrects only matching runtime delivery without depending on job definition 
   );
   const storeKey = cronStoreKey(storePath);
   const db = openOpenClawStateDatabase().db;
-  db.prepare("UPDATE cron_jobs SET job_json = ? WHERE store_key = ? AND job_id = ?").run(
-    "invalid definition",
-    storeKey,
-    job.id,
-  );
   const row = () =>
     db.prepare("SELECT * FROM cron_jobs WHERE store_key = ? AND job_id = ?").get(storeKey, job.id);
   const before = row();
@@ -871,6 +795,7 @@ it("corrects only matching runtime delivery without depending on job definition 
         jobId: job.id,
         startedAtMs,
         receiptId: "delivery-receipt",
+        configRevision: resolveCronJobConfigRevision(job),
       }),
     );
   expect(settle(999)).toBeUndefined();

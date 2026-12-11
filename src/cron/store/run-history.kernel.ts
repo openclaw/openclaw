@@ -3,38 +3,25 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import { jsonPickObject, jsonValid } from "../../infra/database-engine/json-values.js";
 import {
-  deliveryQueueEntriesQuery,
-  inflateDeliveryQueueRow,
-} from "../../infra/delivery-queue-sqlite-bound.js";
-import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
-import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "../../infra/outbound/delivery-queue-namespaces.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
-import { resolveCronCompletionStatus } from "../completion-status.js";
 import {
   compareCronRunRecordsNewestFirst,
   cronRunRecordStoreKey,
   cronRunLogEntryToDetail,
   cronRunRecordToRunLogEntry,
-  cronRunStorageStatus,
-  isCronRunStatus,
   parseCronRunDetailJson,
   resolveCronRunRecordTimestamp,
 } from "../run-history-detail.js";
-import {
-  createCronExecutionId,
-  DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
-  receiptIdFromCronRunId,
-} from "../run-id.js";
+import { createCronExecutionId } from "../run-id.js";
 import { publishCronRunHistoryChange } from "./run-history-changes.js";
-import type { CronJsonValue, CronRunHistoryWrite, CronRunRecord } from "./run-history.types.js";
+import type { CronRunHistoryWrite, CronRunRecord } from "./run-history.types.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
-import type { CronRunDeliveryReceipt } from "./run-receipt.types.js";
 
 const query = (db: EngineConnection) =>
   getNodeSqliteKysely<
@@ -119,7 +106,7 @@ export function decodeCronRunHistoryRow(row: CronRunHistoryRow): CronRunRecord {
 const CRON_RUN_PLANNING_DETAIL_KEYS = ["storeKey", "kind"];
 
 /** Reads only Cron facts from the admitted released table, without restoring Tasks. */
-function readCronRunRowsInDatabase(
+export function readCronRunRecordsInDatabase(
   db: EngineConnection,
   jobId?: string,
   runId?: string,
@@ -132,7 +119,7 @@ function readCronRunRowsInDatabase(
     /** Restrict the read to these task ids. */
     taskIds?: readonly string[];
   },
-) {
+): CronRunRecord[] {
   const planningOnly = options?.planningOnly === true;
   let select = query(db)
     .selectFrom("task_runs")
@@ -179,8 +166,7 @@ function readCronRunRowsInDatabase(
   if (options?.taskIds !== undefined) {
     select = select.where("task_id", "in", [...options.taskIds]);
   }
-  const rows = executeSqliteQuerySync(db, select).rows;
-  for (const row of rows) {
+  return executeSqliteQuerySync(db, select).rows.map((row) => {
     // These released columns remain part of row admission even when Cron does not expose them.
     validateRetainedEnum(row.scope_kind, ["session", "system"], "scope kind");
     if (row.terminal_outcome !== null && row.terminal_outcome !== "") {
@@ -209,187 +195,40 @@ function readCronRunRowsInDatabase(
       ["done_only", "state_changes", "silent"],
       "notify policy",
     );
-  }
-  return rows;
-}
 
-export function readCronRunRecordsInDatabase(
-  ...args: Parameters<typeof readCronRunRowsInDatabase>
-): CronRunRecord[] {
-  return readCronRunRowsInDatabase(...args).map(decodeCronRunHistoryRow);
-}
-
-export function hasCompletedCronDeliveryInDatabase(
-  db: EngineConnection,
-  owner: CronRunDeliveryReceipt,
-): boolean {
-  const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${createCronExecutionId(owner.jobId, owner.startedAtMs)}`;
-  return executeSqliteQuerySync(
-    db,
-    deliveryQueueEntriesQuery({ db }, OUTBOUND_EXECUTABLE_QUEUE_NAMES, "all")
-      .where("id", ">=", `${prefix}:`)
-      .where("id", "<", `${prefix};`)
-      .where("status", "=", "completed")
-      .where((eb) =>
-        eb.or([
-          eb("retention_max_age_ms", "is", null),
-          eb("enqueued_at", ">=", eb(eb.val(Date.now()), "-", eb.ref("retention_max_age_ms"))),
-        ]),
-      ),
-  ).rows.some((row) => {
-    const receipt = inflateDeliveryQueueRow(row)?.cronRunReceipt;
-    return (
-      receipt?.receiptId === owner.receiptId &&
-      receipt.storeKey === owner.storeKey &&
-      receipt.jobId === owner.jobId &&
-      receipt.startedAtMs === owner.startedAtMs
-    );
+    return decodeCronRunHistoryRow(row);
   });
-}
-
-function confirmedCronDeliveryDetail(detail: CronJsonValue): CronJsonValue {
-  if (!isRecord(detail) || detail.kind !== "cron-run") {
-    return detail;
-  }
-  const confirmed: Record<string, CronJsonValue> = {
-    ...detail,
-    delivered: true,
-    deliveryStatus: "delivered",
-    completionStatus: resolveCronCompletionStatus({
-      status: isCronRunStatus(detail.status) ? detail.status : undefined,
-      deliveryStatus: "delivered",
-    }),
-    ...(isRecord(detail.delivery) ? { delivery: { ...detail.delivery, delivered: true } } : {}),
-  };
-  delete confirmed.deliveryError;
-  return confirmed;
-}
-
-function confirmedCronDeliveryStorageStatus(
-  status: string,
-  detail: CronJsonValue | undefined,
-): string {
-  return status === "failed" && isRecord(detail) && detail.status === "ok"
-    ? cronRunStorageStatus({ status: "ok", deliveryStatus: "delivered" })
-    : status;
-}
-
-export function confirmCronRunHistoryDeliveryInDatabase(
-  db: EngineConnection,
-  owner: CronRunDeliveryReceipt,
-): void {
-  const runId = `${createCronExecutionId(owner.jobId, owner.startedAtMs)}:${owner.receiptId}`;
-  const rows = executeSqliteQuerySync(
-    db,
-    query(db)
-      .selectFrom("task_runs")
-      .select(["task_id", "status", "detail_json"])
-      .where("runtime", "=", "cron")
-      .where("source_id", "=", owner.jobId)
-      .where((eb) =>
-        eb.or([
-          eb("run_id", "=", runId),
-          eb.and([eb("run_id", ">=", `${runId}:`), eb("run_id", "<", `${runId};`)]),
-        ]),
-      ),
-  ).rows;
-  for (const row of rows) {
-    const detail = row.detail_json === null ? undefined : parseCronRunDetailJson(row.detail_json);
-    const status = confirmedCronDeliveryStorageStatus(row.status, detail);
-    if (
-      !isRecord(detail) ||
-      detail.kind !== "cron-run" ||
-      detail.storeKey !== owner.storeKey ||
-      (row.status === status &&
-        detail.delivered === true &&
-        detail.deliveryStatus === "delivered" &&
-        detail.deliveryError === undefined &&
-        (detail.status !== "ok" || detail.completionStatus === "succeeded") &&
-        (!isRecord(detail.delivery) || detail.delivery.delivered === true))
-    ) {
-      continue;
-    }
-    executeSqliteQuerySync(
-      db,
-      query(db)
-        .updateTable("task_runs")
-        .set({ status, detail_json: JSON.stringify(confirmedCronDeliveryDetail(detail)) })
-        .where("runtime", "=", "cron")
-        .where("task_id", "=", row.task_id),
-    );
-    publishCronRunHistoryChange(db, "delivery-corrected");
-  }
 }
 
 /** Caller owns the exact transaction. History never authorizes execution or receipt adoption. */
 export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHistoryWrite): void {
-  let existing: CronRunRecord | undefined;
-  let existingRow: CronRunHistoryRow | undefined;
-  for (const row of readCronRunRowsInDatabase(db, input.jobId, input.runId)) {
-    const record = decodeCronRunHistoryRow(row);
-    if (
-      record.runId === input.runId &&
-      (cronRunRecordStoreKey(record) === input.storeKey ||
-        (record.detail === undefined && record.runId === `cron:${input.jobId}:${input.startedAt}`))
-    ) {
-      existing = record;
-      existingRow = row;
-      break;
-    }
-  }
-  const receiptId = receiptIdFromCronRunId(input.runId, input.jobId, input.startedAt);
-  const delivered =
-    isRecord(input.detail) &&
-    input.detail.kind === "cron-run" &&
-    ((isRecord(existing?.detail) && existing.detail.deliveryStatus === "delivered") ||
-      (receiptId !== undefined &&
-        hasCompletedCronDeliveryInDatabase(db, {
-          receiptId,
-          storeKey: input.storeKey,
-          jobId: input.jobId,
-          startedAtMs: input.startedAt,
-        })));
-  const status = delivered
-    ? confirmedCronDeliveryStorageStatus(input.status, input.detail)
-    : input.status;
-  const previousStatus =
-    delivered && existing
-      ? confirmedCronDeliveryStorageStatus(existing.status, existing.detail)
-      : existing?.status;
+  const existing = readCronRunRecordsInDatabase(db, input.jobId, input.runId).find(
+    (row) =>
+      row.runId === input.runId &&
+      (cronRunRecordStoreKey(row) === input.storeKey ||
+        (row.detail === undefined && row.runId === `cron:${input.jobId}:${input.startedAt}`)),
+  );
+  // Late incompatible outcomes cannot replace a terminal result. The same outcome may
+  // gain its public manual-run ID and post-commit delivery facts on the final event.
   if (
     existing?.endedAt !== undefined &&
     existing.status !== "lost" &&
     existing.status !== "cancelled" &&
-    previousStatus !== status &&
+    existing.status !== input.status &&
     cronRunRecordToRunLogEntry(existing)
   ) {
     return;
   }
   const terminal = {
     child_session_key: input.sessionKey ?? null,
-    status: existing?.status === "cancelled" ? "cancelled" : status,
+    status: existing?.status === "cancelled" ? "cancelled" : input.status,
     ended_at: input.endedAt,
     last_event_at: input.endedAt,
     cleanup_after: input.endedAt + RETENTION_MS,
     error: existing?.status === "cancelled" ? (existing.error ?? null) : (input.error ?? null),
     terminal_summary: input.summary ?? existing?.summary ?? null,
-    detail_json: JSON.stringify(
-      delivered ? confirmedCronDeliveryDetail(input.detail) : input.detail,
-    ),
+    detail_json: JSON.stringify(input.detail),
   };
-  if (
-    existingRow &&
-    existingRow.child_session_key === terminal.child_session_key &&
-    existingRow.status === terminal.status &&
-    normalizeSqliteNumber(existingRow.ended_at) === terminal.ended_at &&
-    normalizeSqliteNumber(existingRow.last_event_at) === terminal.last_event_at &&
-    normalizeSqliteNumber(existingRow.cleanup_after ?? null) === terminal.cleanup_after &&
-    (existingRow.error ?? null) === terminal.error &&
-    (existingRow.terminal_summary ?? null) === terminal.terminal_summary &&
-    existingRow.detail_json === terminal.detail_json
-  ) {
-    return;
-  }
   if (existing) {
     executeSqliteQuerySync(
       db,
