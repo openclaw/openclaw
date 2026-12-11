@@ -102,12 +102,13 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
       continue;
     }
     const redactedCdpUrl = redactCdpUrl(profile.cdpUrl) ?? profile.cdpUrl;
-    if (url.protocol === "http:") {
+    if (url.protocol === "http:" || url.protocol === "ws:") {
       findings.push({
         checkId: "browser.remote_cdp_http",
         severity: "warn" as const,
-        title: "Remote CDP uses HTTP",
-        detail: `browser profile "${name}" uses http CDP (${redactedCdpUrl}); this is OK only if it's tailnet-only or behind an encrypted tunnel.`,
+        title:
+          url.protocol === "ws:" ? "Remote CDP uses unencrypted WebSocket" : "Remote CDP uses HTTP",
+        detail: `browser profile "${name}" uses ${url.protocol.slice(0, -1)} CDP (${redactedCdpUrl}); this is OK only if it's tailnet-only or behind an encrypted tunnel.`,
         remediation: "Prefer HTTPS/TLS or a tailnet-only endpoint for remote CDP.",
       });
     }
