@@ -200,9 +200,6 @@ export function buildOpenAIResponsesParams(
     // Responses rejects output budgets below 16 tokens.
     params.max_output_tokens = clampMaxTokensToModel(model, Math.max(effectiveMaxTokens, 16));
   }
-  if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
-    params.temperature = options.temperature;
-  }
   // Native GPT-6 rejects top_p; Azure deployments retain their configured sampling.
   if (
     options?.topP !== undefined &&
@@ -276,5 +273,11 @@ export function buildOpenAIResponsesParams(
     }
   }
   applyOpenAIResponsesPayloadPolicy(params, payloadPolicy);
+  if (
+    options?.temperature !== undefined &&
+    supportsOpenAITemperature(model, options.temperature, params.reasoning?.effort)
+  ) {
+    params.temperature = options.temperature;
+  }
   return sanitizeOpenAICodexResponsesParams(model, params);
 }

@@ -1,4 +1,7 @@
-import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  resolveNonDefaultTemperatureEffort,
+  resolveOpenAIThinkingApi,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 /**
  * OpenAI-compatible reasoning-effort normalization. Different GPT families
@@ -177,11 +180,12 @@ export function resolveOpenAIModelReasoningEfforts(
   return undefined;
 }
 
-/**
- * Return whether a model accepts temperature. GPT-5.6 and known GPT-6 models
- * reject it with a 400; catalog compat can override per model.
- */
-export function supportsOpenAITemperature(model: OpenAIReasoningModel): boolean {
+/** Check model support, or a specific temperature against the effort sent on the wire. */
+export function supportsOpenAITemperature(
+  model: OpenAIReasoningModel,
+  temperature?: number,
+  effort?: string,
+): boolean {
   const compat = model.compat;
   if (compat && typeof compat === "object") {
     const declared = (compat as { supportsTemperature?: unknown }).supportsTemperature;
@@ -190,6 +194,12 @@ export function supportsOpenAITemperature(model: OpenAIReasoningModel): boolean 
     }
   }
   const id = normalizeModelId(typeof model.id === "string" ? model.id : undefined);
+  if (temperature !== undefined && temperature !== 1) {
+    const requiredEffort = resolveNonDefaultTemperatureEffort(id, model.api);
+    if (requiredEffort !== undefined) {
+      return effort === requiredEffort;
+    }
+  }
   return (
     (!isOpenAIGpt6Model(model) ||
       resolveOpenAIThinkingApi(model.api) === "azure-openai-responses") &&

@@ -1,6 +1,7 @@
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { describe, expect, it } from "vitest";
 import { buildOpenAICompletionsParams } from "../transports/openai-completions-params.js";
+import { buildOpenAIResponsesParams } from "../transports/openai-responses-params-internal.js";
 import type { Context, Model, ModelThinkingLevel } from "../types.js";
 import { makeOpenAIProviderModel } from "./openai-provider.test-support.js";
 import { applyCommonResponsesParams } from "./openai-responses-shared.js";
@@ -73,5 +74,36 @@ describe.each(["openai-completions", "openai-responses"] as const)(
         expect(params.reasoning?.effort).toBe(expected);
       }
     });
+  },
+);
+
+it.each([
+  ["off", undefined, 0.2, undefined],
+  ["off", ["none", "medium"], 0.2, 0.2],
+  ["medium", undefined, 0.2, undefined],
+  ["medium", undefined, 1, 1],
+] as const)(
+  "selects GPT-5.5 temperature for %s with declared efforts %j and temperature %s",
+  (reasoningEffort, efforts, temperature, expected) => {
+    const model = {
+      ...baseModel,
+      id: "gpt-5.5",
+      compat: efforts && { supportedReasoningEfforts: [...efforts] },
+    };
+    const options = { temperature, reasoningEffort };
+    const sdk: ResponseCreateParamsStreaming = { model: model.id, input: [], stream: true };
+    applyCommonResponsesParams(sdk, model, context, options);
+    const responses = buildOpenAIResponsesParams(model, context, {
+      reasoning: reasoningEffort,
+      temperature,
+    });
+    const chat = buildOpenAICompletionsParams(
+      { ...model, api: "openai-completions" },
+      context,
+      options,
+    );
+    for (const request of [sdk, responses, chat]) {
+      expect(request.temperature).toBe(expected);
+    }
   },
 );
