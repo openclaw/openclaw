@@ -20,6 +20,7 @@ import { requiresSessionParticipation } from "./method-scopes.js";
 import { readGatewayRequestAdmission } from "./operator-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import { isParticipantPublicationMethod } from "./session-method-policy.js";
+import { withSessionToolGrants } from "./session-participant-tool-grants.js";
 import type { SessionMutationAuthorizationParams } from "./session-sharing-authorization.js";
 import { hiddenSessionNotFound, type SessionSharingTarget } from "./session-sharing-policy.js";
 import type { createSessionSharingConsumption } from "./session-sharing-read.js";
@@ -86,19 +87,24 @@ export function createSessionParticipationAuthorization(
           ? params.client.internal.operatorRunAuthority.profileId
           : undefined) ??
         (params.assertPrincipalTargetCurrent ? policy?.identity?.id : undefined);
+      const tools =
+        target?.entry.sessionId && profileId
+          ? withSessionToolGrants(
+              policy?.invitedTools ?? DEFAULT_PARTICIPATION_TOOLS,
+              target.entry,
+              profileId,
+              target.canonicalKey,
+            )
+          : undefined;
       if (
         !target?.entry.sessionId ||
         !profileId ||
+        !tools ||
         !access?.invitedAccessCeiling ||
         !permitsMethod ||
         (isParticipantPublicationMethod(params.method, params.requestParams) &&
           !participationAllowsTool(
-            {
-              kind: "send",
-              profileId,
-              sessionKey: target.canonicalKey,
-              tools: policy?.invitedTools,
-            },
+            { kind: "send", profileId, sessionKey: target.canonicalKey, tools },
             "github_publish",
           ))
       ) {
@@ -116,7 +122,7 @@ export function createSessionParticipationAuthorization(
         kind: "send",
         profileId,
         sessionKey: target.canonicalKey,
-        tools: [...(policy?.invitedTools ?? DEFAULT_PARTICIPATION_TOOLS)],
+        tools,
         permission: intersectSessionPermissionModes(
           policy?.invitedPermission ?? "workspace",
           target.entry.permissionMode ?? "full",

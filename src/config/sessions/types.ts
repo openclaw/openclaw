@@ -676,6 +676,18 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
+export type SessionParticipantToolGrant = {
+  profileId: string;
+  tool: string;
+  grantedBy: string;
+  grantedAt: number;
+};
+
+export type SessionParticipantToolGrants = {
+  sessionId: string;
+  grants: SessionParticipantToolGrant[];
+};
+
 export type InternalSessionEntryCore = SessionEntryCore & {
   /** A failed naming attempt released the transcript fallback; retries must not hide it. */
   titleFallbackReady?: true;
@@ -708,6 +720,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   /** Explicit world-readable publication, bound to one transcript generation. */
   publicShare?: { id: string; sessionId: string; createdAt: number };
+  participantToolGrants?: SessionParticipantToolGrants;
   /** Run that owns the current non-terminal Gateway lifecycle projection. */
   lifecycleRunId?: string;
   /** Restart resume scope the latest run started under; see session-restart-resume-scope. */

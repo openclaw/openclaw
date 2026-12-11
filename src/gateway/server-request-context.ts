@@ -207,9 +207,7 @@ function canDeliverApprovals(
   }
   const scopes = gatewayClient.connect.scopes ?? [];
   const hasApprovalScope =
-    (approvalKind === "exec"
-      ? canResolveParticipationExecApproval(record, gatewayClient)
-      : undefined) ??
+    canResolveParticipationExecApproval(record, gatewayClient) ??
     (scopes.includes("operator.admin") || scopes.includes("operator.approvals"));
   if (!hasApprovalScope) {
     return false;
@@ -370,17 +368,18 @@ export function createGatewayRequestContext(
     captureChatHistoryEventSeq: runtime.captureChatHistoryEventSeq,
     getPresenceSnapshot: () => snapshotClientPresence(clients),
     broadcastToConnIds: (event, payload, connIds, opts) => {
+      const manager =
+        event === "exec.approval.requested" || event === "exec.approval.resolved"
+          ? runtime.execApprovalManager
+          : event === "plugin.approval.requested" || event === "plugin.approval.resolved"
+            ? runtime.pluginApprovalManager
+            : undefined;
       const id =
-        (event === "exec.approval.requested" || event === "exec.approval.resolved") &&
-        payload &&
-        typeof payload === "object" &&
-        "id" in payload &&
-        typeof payload.id === "string"
+        manager && payload && typeof payload === "object" && "id" in payload
           ? payload.id
           : undefined;
-      const participationApprovalRecipient = id
-        ? participationExecApprovalRecipient(runtime.execApprovalManager, id)
-        : undefined;
+      const participationApprovalRecipient =
+        typeof id === "string" ? participationExecApprovalRecipient(manager, id) : undefined;
       runtime.broadcastToConnIds(
         event,
         payload,
@@ -416,12 +415,13 @@ export function createGatewayRequestContext(
         (gatewayClient) =>
           (!opts.excludeConnId || gatewayClient.connId !== opts.excludeConnId) &&
           (!opts.record?.participation ||
-            runtime.execApprovalManager?.getLiveSnapshot(opts.record.id) === opts.record) &&
+            (opts.approvalKind === "plugin"
+              ? runtime.pluginApprovalManager
+              : runtime.execApprovalManager
+            )?.getLiveSnapshot(opts.record.id) === opts.record) &&
           canDeliverApprovals(gatewayClient, opts.approvalKind ?? "exec", opts.record) &&
           (!opts.record ||
-            (((opts.approvalKind ?? "exec") === "exec"
-              ? canResolveParticipationExecApproval(opts.record, gatewayClient)
-              : undefined) ??
+            (canResolveParticipationExecApproval(opts.record, gatewayClient) ??
               canAccessInvitedApprovalSession({
                 ...readApprovalRequestSource(opts.record),
                 client: gatewayClient,

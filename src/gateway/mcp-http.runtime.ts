@@ -8,6 +8,7 @@ import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
+  isInertAgentToolGate,
 } from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
@@ -28,7 +29,6 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
-import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import { filterToolEntries } from "../agents/tool-operation-policy.js";
 import {
@@ -407,7 +407,7 @@ async function constructMcpLoopbackTools(
           }
           // An unavailable tool can still run part of its work (a scoped read split), so only
           // an inert refusal keeps its own message; anything else outside the grant is refused.
-          return readToolExecutionRefusal(tool.execute)?.pureGate === true
+          return isInertAgentToolGate(tool)
             ? tool
             : markAgentToolExecutionUnavailable(
                 gateAgentToolExecution(

@@ -857,6 +857,8 @@ const startupEnglish = {
       messageSend: "Sends to {count} recipient(s) via {target}",
       payment: "Pays {amount} {currency} to {target}",
       externalPost: "Posts externally to {target}",
+      participantSessionGrant:
+        "Allow for this session lets {participant} use {tool} on their later messages here, until revoked or the session is reset",
     },
 
     reviewOnly: "You can review this request, but you don’t have permission to approve or deny it.",

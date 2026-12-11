@@ -90,6 +90,7 @@ import {
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
+import { rebindHeldParticipationTool } from "./participation-ceiling.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { prepareToolAttempt } from "./tool-attempt-events.js";
@@ -237,17 +238,31 @@ export function buildBlockedToolResult(params: {
   return markToolExecutionRefused(result, { kind: "blocked", reason: params.reason });
 }
 
+function rebindHeldGate(
+  tool: AnyAgentTool,
+  wrap: (source: AnyAgentTool) => AnyAgentTool,
+): AnyAgentTool {
+  const rebound = rebindHeldParticipationTool(tool, wrap);
+  if (!rebound) {
+    return tool;
+  }
+  copyBeforeToolCallWrapperMetadata(tool, rebound);
+  return rebound;
+}
+
 export function wrapToolWithBeforeToolCallHook(
   tool: AnyAgentTool,
   inputContext?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
   metadataScope = getBeforeToolCallMetadataScope(tool),
 ): AnyAgentTool {
-  if (
-    (metadataScope && !metadataScope.entries) ||
-    readToolExecutionRefusal(tool.execute)?.pureGate === true
-  ) {
+  if (metadataScope && !metadataScope.entries) {
     return tool;
+  }
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    return rebindHeldGate(tool, (source) =>
+      wrapToolWithBeforeToolCallHook(source, inputContext, options, metadataScope),
+    );
   }
   const execute = tool.execute;
   const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(tool, inputContext?.config);
@@ -695,11 +710,13 @@ export function rewrapToolWithBeforeToolCallHook(
   metadataScope?: BeforeToolCallMetadataScope,
 ): AnyAgentTool {
   const sourceScope = getBeforeToolCallMetadataScope(tool);
-  if (
-    (sourceScope && !sourceScope.entries) ||
-    readToolExecutionRefusal(tool.execute)?.pureGate === true
-  ) {
+  if (sourceScope && !sourceScope.entries) {
     return tool;
+  }
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    return rebindHeldGate(tool, (source) =>
+      rewrapToolWithBeforeToolCallHook(source, ctx, options, metadataScope),
+    );
   }
   const scope = metadataScope ?? sourceScope;
   const preservedContext = getBeforeToolCallHookContext(tool);

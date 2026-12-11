@@ -295,6 +295,8 @@ export function hasEventScope(
     participationApprovalRecipient !== undefined &&
     (event === "exec.approval.requested" ||
       event === "exec.approval.resolved" ||
+      event === "plugin.approval.requested" ||
+      event === "plugin.approval.resolved" ||
       event === "session.approval");
   if (participationApproval) {
     try {

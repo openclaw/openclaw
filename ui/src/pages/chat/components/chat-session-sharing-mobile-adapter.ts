@@ -148,6 +148,18 @@ export function createChatSessionSharingMobileAdapter(
     get personActivity() {
       return source()?.personActivity;
     },
+    get toolGrantRevokeDisabledReason() {
+      return unavailable() ?? source()?.toolGrantRevokeDisabledReason;
+    },
+    get onToolGrantRevoke() {
+      return source()?.onToolGrantRevoke
+        ? (identityId: string, tool: string) => {
+            if (!permissions.toolGrantRevokeDisabledReason && !pending()) {
+              void presentation.select(`tool-grant:${identityId}\0${tool}`);
+            }
+          }
+        : undefined;
+    },
     onPermissionChange: (identityId, level) => {
       const current = source();
       const row = rows().find((candidate) => candidate.identity.id === identityId);

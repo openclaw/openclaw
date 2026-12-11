@@ -96,6 +96,8 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     | "onScrollPortRef"
   > & {
     sharing?: ChatSessionSharingState;
+    revokeToolGrantDisabledReason?: string;
+    onRevokeToolGrant?: (identityId: string, tool: string) => void;
     cachedDetails?: ChatDetailsSnapshot;
     /** The session observation has accepted current facts; cached rows are display only. */
     sessionFactsReady?: boolean;

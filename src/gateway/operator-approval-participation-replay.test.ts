@@ -49,9 +49,13 @@ it("applies session participation selection before limiting both worker and rece
       expect((await read(selection)).map((record) => record.id)).toEqual(["creator"]);
       const only = (choice: OperatorApprovalExecSelection) =>
         read({ ...selection, execApprovalSelection: choice });
-      // An empty participant-only selection still returns non-exec approvals.
       expect(
         (await only({ include: [], exclude: [], ordinary: false })).map((record) => record.id),
+      ).toEqual([]);
+      expect(
+        (await only({ include: ["ordinary-plugin"], exclude: [], ordinary: false })).map(
+          (record) => record.id,
+        ),
       ).toEqual(["ordinary-plugin"]);
       // Ordinary reviewers keep reviewer selection outside the named participation approvals.
       expect(

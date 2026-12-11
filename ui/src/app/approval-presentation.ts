@@ -19,6 +19,10 @@ export function approvalReviewPath(
   );
 }
 
+export function grantsForSession(scope: ApprovalScope | null | undefined): boolean {
+  return scope?.kind === "participant-session-grant";
+}
+
 export function summarizeApprovalScopeLabel(scope: ApprovalScope): string {
   switch (scope.kind) {
     case "standing-grant":
@@ -41,6 +45,11 @@ export function summarizeApprovalScopeLabel(scope: ApprovalScope): string {
       });
     case "external-post":
       return t("execApproval.scope.externalPost", { target: scope.target });
+    case "participant-session-grant":
+      return t("execApproval.scope.participantSessionGrant", {
+        participant: scope.participant,
+        tool: scope.tool,
+      });
   }
   return scope satisfies never;
 }

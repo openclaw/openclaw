@@ -129,9 +129,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
-  // A fixed session listing builds bundle tools whatever this turn's run allowlist says, so a
-  // later turn can call them; the allowlist refuses them below. Participation still narrows.
-  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
+  const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   // Scoped registries are partial views; only complete snapshots can bypass bundle discovery.
   const bundleManifestRegistry =
