@@ -57,6 +57,10 @@ replacement. The writer checks this before accepting the group. A stopped move
 leaves its staged file available for retry. Moving the file consumes it, so a
 later deletion stays deleted.
 
+Bulk claim imports use the agent’s private Knowledge. Conversation partitions
+use the individual claim and batch writers. Reserving import originals only in
+private Knowledge keeps their checkpoints reachable after a conversation is deleted.
+
 A group may retain up to 16 MiB of non-media original attachments. Files with the same
 SHA-256 digest count once in that group, even when cited at different paths.
 The writer verifies and prepares their bytes before taking the SQLite write lock.

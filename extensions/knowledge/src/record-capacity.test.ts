@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFile, stat, truncate } from "node:fs/promises";
+import { rename, writeFile, stat, truncate } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
@@ -271,7 +271,7 @@ it("admits only claims that fit alongside their evidence and publication directo
   expect(await writer.run(access, async (vault) => (await vault.scan()).records.length)).toBe(1);
 });
 
-it("reserves unique originals before accepting a group and releases vault-wide capacity on acknowledgement", async () => {
+it("reserves unique originals before accepting a group and releases import capacity on acknowledgement", async () => {
   capacities.smallOriginals = true;
   const { config, root } = await createVault(tempDirs.make("knowledge-originals-"));
   const offline = new KnowledgeStorage(
@@ -281,11 +281,10 @@ it("reserves unique originals before accepting a group and releases vault-wide c
     new GitHistory(root, path.join(root, "missing-git")),
   );
   const access = plainAccess();
-  const shared = plainAccess({ visibility: "conversation", sessionId: randomUUID() });
   const first = await attachedClaim(offline, access, "First", "Alder");
   const alias = await attachedClaim(offline, access, "Alias", "Alder");
   const second = await attachedClaim(offline, access, "Second", "Birch");
-  const other = await attachedClaim(offline, shared, "Other", "Birch");
+  const other = await attachedClaim(offline, access, "Other", "Birch");
   await expect(offline.createClaims([first, second], access, "agent")).rejects.toThrow(
     /split.*same request IDs/i,
   );
@@ -312,12 +311,50 @@ it("reserves unique originals before accepting a group and releases vault-wide c
   expect((await offline.createClaims([second], access, "agent"))[0]?.requestId).toBe(
     second.requestId,
   );
-  await expect(offline.createClaims([other], shared, "agent")).rejects.toThrow(
+  await expect(offline.createClaims([other], access, "agent")).rejects.toThrow(
     /resume.*pending Git checkpoints/i,
   );
-  expect(offline.mutation(shared, other.requestId).receipt).toBeNull();
+  expect(offline.mutation(access, other.requestId).receipt).toBeNull();
 
   const online = new KnowledgeStorage(config);
   expect(online.resume(access, alias.requestId).git?.state).toBe("committed");
-  expect((await online.createClaims([other], shared, "agent"))[0]?.git?.state).toBe("committed");
+  expect((await online.createClaims([other], access, "agent"))[0]?.git?.state).toBe("committed");
+});
+
+it("keeps private imports usable after a conversation disappears with Git offline", async () => {
+  capacities.smallOriginals = true;
+  const { config, root } = await createVault(tempDirs.make("knowledge-deleted-conversation-"));
+  const offline = new KnowledgeStorage(
+    config,
+    undefined,
+    undefined,
+    new GitHistory(root, path.join(root, "missing-git")),
+  );
+  const sessionId = randomUUID();
+  const chat = plainAccess({ visibility: "conversation", sessionId });
+  const owner = plainAccess();
+  const first = await attachedClaim(offline, chat, "First", "a");
+  const second = await attachedClaim(offline, chat, "Second", "b");
+  const incoming = await attachedClaim(offline, owner, "Private", "p");
+
+  const [attempt] = await Promise.allSettled([
+    offline.createClaims([first, second], chat, "agent"),
+  ]);
+  await rename(
+    path.join(root, "conversations", sessionId),
+    path.join(path.dirname(root), "removed-chat"),
+  );
+
+  const online = new KnowledgeStorage(config);
+  await online.run(owner, (vault) => vault.scan());
+  const [receipt] = await online.createClaims([incoming], owner, "agent");
+  expect(receipt).toMatchObject({
+    requestId: incoming.requestId,
+    state: "published",
+    git: { state: "committed" },
+  });
+  expect(attempt).toMatchObject({
+    status: "rejected",
+    reason: { message: expect.stringContaining("private Knowledge") },
+  });
 });

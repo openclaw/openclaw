@@ -156,13 +156,16 @@ type BatchPublication = { intent: string; conversationWindow?: Plan["conversatio
 
 /** Multi-record ingestion: batches, remembered claims and subject relinking. */
 export class StorageIngestion extends StorageLifecycle {
-  /** Publish literal claims with one catalog fence and one independently replayable request per source. */
+  /** Import literal claims into private Knowledge with an independently replayable request per source. */
   async createClaims(inputs: ClaimInput[], access: VaultAccess, actor: string): Promise<Receipt[]> {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    const scope = scopeKey(access.scope);
+    const scope = access.scope.visibility;
+    if (scope !== "private") {
+      throw new Error("Bulk claim imports require the agent's private Knowledge.");
+    }
     if (!inputs.length) {
       return [];
     }
