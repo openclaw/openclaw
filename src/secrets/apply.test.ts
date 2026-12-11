@@ -11,6 +11,7 @@ import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credentia
 import { getRuntimeAuthProfileStoreCredentialMutationToken } from "../agents/auth-profiles/mutation-lineage.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { failNextRuntimeAuthSnapshotPublication } from "../agents/auth-profiles/profile-mutations.test-support.js";
+import { upsertAuthProfileAsync } from "../agents/auth-profiles/profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   replaceRuntimeAuthProfileStoreSnapshots,
@@ -694,6 +695,24 @@ describe("secrets apply", () => {
     const runtime = getRuntimeAuthProfileStoreSnapshot(agentDir);
     expect(runtime?.profiles["openai:inherited"]).toEqual(shared.profiles["openai:inherited"]);
     expect(runtime?.profiles["openai:default"]).toBeUndefined();
+  });
+
+  it("preserves a profile saved during preflight and rejects the stale apply", async () => {
+    const agentDir = path.join(fixture.stateDir, "agents", "worker", "agent");
+    const profiles = { "openai:default": apiKey("original") };
+    await writeAgentStore(agentDir, profiles);
+    const credential = apiKey("concurrent");
+    prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(async () => {
+      await upsertAuthProfileAsync({ agentDir, profileId: "openai:second", credential });
+    });
+
+    await expect
+      .soft(apply(targetPlan(createAuthTarget("worker"))))
+      .rejects.toThrow("Saved account data changed");
+    expect((await readAuthStore({ ...fixture, agentDir })).profiles).toEqual({
+      ...profiles,
+      "openai:second": credential,
+    });
   });
 
   it("rolls back committed auth rows when runtime publication fails", async () => {

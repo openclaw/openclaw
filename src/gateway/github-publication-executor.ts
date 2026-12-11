@@ -29,7 +29,6 @@ import {
 } from "./github-publication-git-index.js";
 import {
   assertSafeGitPublicationWorkspace,
-  assertGitHubPublicationBranchRef,
   captureGitHubPublicationWorkspaceSnapshot,
   createGitHubPublicationCommandRunner,
   githubPublicationApiArgs,
@@ -541,16 +540,12 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
         },
       );
       assertAuthority();
-      await assertGitHubPublicationBranchRef(
-        worktree.branch,
-        async (argv) => (await run(argv, { cwd: worktree.path })).code ?? -1,
-      );
       const previousHead = headCommit;
       updateBranchRef = async () => {
-        const result = await runCommand(
-          githubPublicationUpdateRefArgs(worktree.branch, commit, previousHead),
-          { cwd: worktree.path, beforeRun: assertCurrent },
-        );
+        const result = await runCommand(githubPublicationUpdateRefArgs(commit, previousHead), {
+          cwd: worktree.path,
+          beforeRun: assertCurrent,
+        });
         assertGitHubPublicationRefCasCompleted(result);
       };
       headCommit = commit;
@@ -558,7 +553,6 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     await updateGitHubPublicationBranchAndIndex({
       cwd: worktree.path,
       requestId: row.request_id,
-      branch: worktree.branch,
       previousHead: previousBranchHead,
       sourceIndexTree,
       workspaceTree,
