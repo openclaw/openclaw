@@ -148,25 +148,35 @@ function prepareSessionEntryDeletionInDatabase(
       )
     : [];
   const entryPlanIds = new Set(entryPlans.map((plan) => plan.sessionId));
-  // Ids only — archive extraction happens lazily one generation at a time
-  // outside the SQLite write transaction.
-  const historicalGenerationIds = deleteTranscriptState
-    ? ownedGenerationIds.filter((sessionId) => !entryPlanIds.has(sessionId))
-    : [];
-  // Historical generations are reclaimed BEFORE the entry-removing
-  // transaction, one generation per transaction: an archive or delete
-  // failure aborts the whole deletion while the live entry still exists,
-  // so a retry rediscovers the remaining history. Acknowledging deletion
-  // first would let surviving generations become unreachable via delete.
-  // Preflight the admission fence over every generation BEFORE deleting
-  // anything, so an in-flight run rejects the whole deletion instead of
-  // aborting it midway through committed removals.
+  const remainingGenerationIds = ownedGenerationIds.filter(
+    (sessionId) => !entryPlanIds.has(sessionId),
+  );
+  const historicalGenerationIds = params.reclaimColdWithoutArchive ? [] : remainingGenerationIds;
+  if (params.reclaimColdWithoutArchive) {
+    const noPreliminaryReferences = new Set<string>();
+    for (const sessionId of remainingGenerationIds) {
+      const plan = planSessionStateDeleteIfUnreferenced({
+        archiveDirectory,
+        archiveTranscript: false,
+        reclaimCold: true,
+        database,
+        reason: "deleted",
+        referencedSessionIds: noPreliminaryReferences,
+        sessionId,
+      });
+      if (plan) {
+        entryPlans.push(plan);
+      }
+    }
+  }
   const preflightFence = collectSessionAdmissionReferences({
     database,
     admissionIdentities: input.admissionIdentities,
   });
   const admissionSessionIds = historicalGenerationIds.concat(
-    entryPlans.filter((plan) => plan.snapshot.coldArchiveSha256).map((plan) => plan.sessionId),
+    entryPlans
+      .filter((plan) => params.reclaimColdWithoutArchive || plan.snapshot.coldArchiveSha256)
+      .map((plan) => plan.sessionId),
   );
   for (const sessionId of admissionSessionIds) {
     if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
@@ -180,6 +190,7 @@ function prepareSessionEntryDeletionInDatabase(
     value: {
       admissionSessionIds,
       archiveDirectory,
+      ...(params.reclaimColdWithoutArchive && { purgeOwnedGenerationIds: ownedGenerationIds }),
       current,
       entryPlans,
       historicalGenerationIds,
@@ -222,7 +233,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
-    reclaimCold: input.archiveTranscript || validation.deleteParams.reclaimColdWithoutArchive,
+    reclaimCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,

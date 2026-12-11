@@ -203,15 +203,6 @@ async function archiveSessionColdBatch(
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
       }
-      if (batch.purgePending) {
-        await tryWithSessionColdFileUnlink(() =>
-          runColdMutation(
-            { kind: "cold-purge", databaseOptions: input.databaseOptions },
-            source,
-            assertCurrent,
-          ),
-        );
-      }
       for (const sessionId of new Set([...included, ...batch.cleanupSessionIds])) {
         let afterSeq: number | undefined = -1;
         let maxRows = 256;

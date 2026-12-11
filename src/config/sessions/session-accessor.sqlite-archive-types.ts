@@ -50,7 +50,6 @@ export type SessionColdBatchPrepared = {
   detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
   cleanupCursor?: SessionColdCleanupCursor;
   freePages: number;
-  purgePending?: boolean;
   cleanupSessionIds: string[];
   needsReconcile: boolean;
   protectionKeys: string[];
