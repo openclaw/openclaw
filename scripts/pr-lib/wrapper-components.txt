@@ -52,6 +52,7 @@ packages/gateway-protocol/src/schema/cron-shared.ts
 packages/gateway-protocol/src/schema/error-codes.ts
 packages/gateway-protocol/src/schema/failover-reason.ts
 packages/gateway-protocol/src/schema/plugin-declared-surface-groups.ts
+packages/gateway-protocol/src/schema/plugin-install-setup.ts
 packages/gateway-protocol/src/schema/presence-activity.ts
 packages/gateway-protocol/src/schema/presence-schemas.ts
 packages/gateway-protocol/src/schema/primitives.ts

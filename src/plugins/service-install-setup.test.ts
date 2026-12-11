@@ -23,10 +23,12 @@ const inventory = vi.hoisted(() => ({
   records: {} as Record<string, PluginInstallRecord>,
   codeIdentity: "a".repeat(64),
 }));
-vi.mock("./plugin-code-identity.js", () => ({
+vi.mock("./plugin-code-identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-code-identity.js")>()),
   getPluginInstanceCodeIdentity: () => inventory.codeIdentity,
 }));
-vi.mock("./installed-plugin-index-records.js", () => ({
+vi.mock("./installed-plugin-index-records.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./installed-plugin-index-records.js")>()),
   loadInstalledPluginIndexInstallRecords: async () => inventory.records,
 }));
 const it = stateTest("plugin-install-setup");
