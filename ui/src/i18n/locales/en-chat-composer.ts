@@ -67,7 +67,7 @@ const catalog = {
       browserAnnotationRegions: "{count} marked regions",
       browserAnnotationRemoved: "Browser annotation removed.",
       browserAnnotationUndoUnavailable:
-        "Undo is unavailable because the browser annotation limit has been reached.",
+        "Couldn’t restore the annotation. It would put this message over the browser annotation limit.",
       preparingAttachments: "Preparing attachments…",
       preparingAttachmentCount: "Preparing {count} attachment",
       preparingAttachmentsCount: "Preparing {count} attachments",
