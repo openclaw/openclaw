@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -10,6 +11,104 @@ const suite = createControlUiE2eSuite({
   trackBrowserContexts: true,
 });
 suite.define(() => {
+  it("folds a settled CLI command after an already delivered reply without losing its details", async () => {
+    const sessionKey = "agent:main:main";
+    const runId = "completion-check";
+    const now = Date.UTC(2026, 11, 11, 18, 17);
+    const answer = "The preview is ready and the checks passed.";
+    const command = "git status --short";
+    const session = {
+      key: sessionKey,
+      sessionId: "completion-history",
+      kind: "direct",
+      status: "running",
+      hasActiveRun: true,
+      activeRunIds: [runId],
+      updatedAt: now,
+    };
+    const messages = projectChatDisplayMessages([
+      {
+        role: "assistant",
+        model: "delivery-mirror",
+        provider: "openclaw",
+        content: [{ type: "text", text: answer }],
+        stopReason: "stop",
+        timestamp: now - 3_000,
+        __openclaw: { id: "delivery", runId: "notification", seq: 1 },
+      },
+      { role: "assistant", content: "NO_REPLY", stopReason: "stop" },
+      {
+        role: "assistant",
+        provider: "claude-cli",
+        stopReason: "toolUse",
+        timestamp: now,
+        __openclaw: { id: "native-check", importedFrom: "claude-cli" },
+        content: [
+          { type: "toolcall", id: "check", name: "exec", arguments: { command } },
+          { type: "tool_result", tool_use_id: "check", name: "exec", content: "Clean" },
+        ],
+      },
+      { role: "assistant", content: "NO_REPLY", stopReason: "stop" },
+    ]);
+    const history = { messages, sessionId: session.sessionId, sessionInfo: session };
+    await suite.withPage({ viewport: { width: 1100, height: 760 } }, async ({ context, page }) => {
+      await page.clock.setFixedTime(now + 5_000);
+      const fixture = {
+        sessionKey,
+        historyMessages: messages,
+        subscriptionInitialHistory: false,
+      };
+      const gateway = await installMockGateway(page, {
+        ...fixture,
+        sessions: [session],
+        methodResponses: { "chat.startup": history, "chat.history": history },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const reply = pane.getByText(answer, { exact: true });
+      await reply.waitFor();
+      const stop = pane.getByRole("button", { name: "Stop", exact: true });
+      await stop.waitFor();
+      const finished = {
+        ...history,
+        sessionInfo: {
+          ...session,
+          status: "done",
+          hasActiveRun: false,
+          activeRunIds: [],
+          lastRunId: runId,
+        },
+      };
+      await gateway.setMethodResponse("chat.startup", finished);
+      await gateway.setMethodResponse("chat.history", finished);
+      await gateway.emitGatewayEvent("chat", { sessionKey, runId, seq: 2, state: "final" });
+      await stop.waitFor({ state: "hidden" });
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(page, pane, [reply], {
+          animations: "disabled",
+        });
+        await writeFile(join(suite.artifactDir, "silent-completion.png"), frame.png);
+      }
+      const activity = pane.getByRole("button", { name: "Ran commands", exact: true });
+      expect(await pane.locator(".chat-activity-group--step", { hasText: command }).count()).toBe(
+        0,
+      );
+      expect(await pane.getByText(command, { exact: true }).count()).toBe(0);
+      await activity.click();
+      await pane.getByText(command, { exact: true }).waitFor();
+      const reopened = await context.newPage();
+      await installMockGateway(reopened, {
+        ...fixture,
+        sessions: [finished.sessionInfo],
+        methodResponses: { "chat.startup": finished, "chat.history": finished },
+      });
+      await reopened.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await reopened.getByRole("button", { name: "Ran commands", exact: true }).waitFor();
+      expect(await reopened.getByText(command, { exact: true }).count()).toBe(0);
+      expect(await reopened.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
+    });
+  });
+
   it.each(["agent:main:main", "agent:main:dashboard:00000000-0000-4000-8000-000000000002"])(
     "keeps a background tool run active through compaction and settles its final in %s",
     async (sessionKey) => {

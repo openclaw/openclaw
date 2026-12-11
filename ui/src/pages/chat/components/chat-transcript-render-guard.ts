@@ -44,6 +44,7 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
     group.replyCurrentSource?.message,
     group.visibleContent,
     group.startsActivityGroup,
+    group.detachedCommandActivity,
     group.timestamp,
     group.isStreaming,
     group.runId,
