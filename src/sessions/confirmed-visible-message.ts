@@ -250,7 +250,12 @@ async function resolveConfirmedDestination(input: {
     return { destination: route, route, bindOnlyIfMissing: true };
   }
   return route
-    ? { destination: route, route }
+    ? {
+        destination: route,
+        route,
+        bindOnlyIfMissing:
+          route.recipientSessionExact && route.chatType === "group" ? true : undefined,
+      }
     : {
         skip: "Conversation context skipped: destination conversation could not be resolved without a network lookup.",
       };

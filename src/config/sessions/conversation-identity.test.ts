@@ -103,6 +103,21 @@ it.each([
   });
 });
 
+it("captures a cron turn's external Telegram forum destination as a group", () => {
+  const target = "telegram:-100123:topic:7";
+  const live = liveIdentity({
+    InternalTurnSource: "cron",
+    OriginatingChannel: "telegram",
+    OriginatingTo: target,
+    From: "telegram:23456",
+    MessageThreadId: 7,
+  });
+  expect(live).toMatchObject({ kind: "group", deliveryTarget: target, threadId: "7" });
+  expect(live?.conversationRef).toBe(
+    stored({ deliveryContext: route("telegram", target, "7") })?.conversationRef,
+  );
+});
+
 it("matches live and persisted thread addresses", () => {
   const persisted = stored({
     chatType: "channel",

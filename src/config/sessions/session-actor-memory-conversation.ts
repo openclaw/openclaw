@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   conversationIdentityFromSessionEntry,
+  isInheritedGroupAddress,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -115,7 +116,7 @@ export function syncSessionActorMemoryConversations(
   const now = entry.updatedAt;
   registerIdentities(shared, [identity], now);
   // Incognito dashboard keys are individual contexts, never the shared-main DM root.
-  const role = "primary";
+  const role = isInheritedGroupAddress(entry, identity) ? "related" : "primary";
   const previous = state.conversationLinks.get(identity.conversationRef);
   const inherited = previous ?? previousWindow?.conversationLinks.get(identity.conversationRef);
   const route =
@@ -136,7 +137,7 @@ export function syncSessionActorMemoryConversations(
     lastSeenAt: now,
     ...route,
   });
-  state.primaryConversationRef = identity.conversationRef;
+  state.primaryConversationRef = role === "primary" ? identity.conversationRef : undefined;
 }
 
 function addressRecord(value: SessionActorMemoryConversationAddress): ConversationRecord {
