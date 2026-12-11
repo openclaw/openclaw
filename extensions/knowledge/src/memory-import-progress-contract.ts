@@ -20,7 +20,7 @@ const claim = Type.Object(
       Type.String({
         minLength: 1,
         description:
-          "Copy the whole clause from the excerpt: what happened, its date and any deadline or validity wording. A date phrase alone is incomplete.",
+          "Quote the single event being dated, its date and any deadline or validity wording from the excerpt.",
       }),
     ),
   },
@@ -126,171 +126,201 @@ function isLessPreciseDate(coarser: string, finer: string) {
   );
 }
 
-function datedAssertion(
-  text: string,
-  occurrence: string,
-  field: ClaimDateField,
-  { start = 0, end = text.length, summary = false } = {},
-) {
-  let matched = false;
-  let conflict = false;
-  let offset = start;
-  const words: string[] = [];
-  const dates = new RegExp(datePattern, "giu");
-  dates.lastIndex = start;
-  for (const match of text.matchAll(dates)) {
-    if (match.index >= end) {
-      break;
-    }
-    const g = match.groups;
-    if (!g || match.index + match[0].length > end) {
-      continue;
-    }
+type DateMention = { value: string; field: ClaimDateField; start: number; end: number };
+
+function dateMentions(text: string): DateMention[] {
+  const dates: DateMention[] = [];
+  for (const match of text.matchAll(new RegExp(datePattern, "giu"))) {
+    const g = match.groups!;
     const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
-    const roleCue = field === "occurred_at" ? undefined : dateRoles[field].exec(prefix);
-    if (
-      field === "occurred_at"
-        ? Object.values(dateRoles).some((role) => role.test(prefix))
-        : !roleCue
-    ) {
-      continue;
-    }
-    let date = g.iso;
+    const field =
+      (["due_at", "valid_from", "expires_at"] as const).find((key) =>
+        dateRoles[key].test(prefix),
+      ) ?? "occurred_at";
+    let value = g.iso;
     const name = (g.monthFirst ?? g.monthLast)?.toLowerCase();
     if (g.calendarYear && name) {
       const month = monthWords.findIndex((word) => word.toLowerCase().startsWith(name)) + 1;
       const day = g.dayFirst ?? g.dayLast;
-      date =
+      value =
         g.calendarYear +
         "-" +
         String(month).padStart(2, "0") +
         (day ? "-" + day.padStart(2, "0") : "");
-    } else if (!date && g.qualifier && !["on", "at"].includes(g.qualifier.toLowerCase())) {
-      date = g.year;
+    } else if (!value && g.qualifier && !["on", "at"].includes(g.qualifier.toLowerCase())) {
+      value = g.year;
     }
-    if (!date) {
-      continue;
+    if (value && (isOccurrencePeriod(value) || validSourceDate(value))) {
+      const start = field === "occurred_at" ? match.index : dateRoles[field].exec(prefix)!.index;
+      dates.push({ value, field, start, end: match.index + match[0].length });
     }
-    const supports =
-      (isOccurrencePeriod(date) || validSourceDate(date)) &&
-      (date === occurrence ||
-        isLessPreciseDate(occurrence, date) ||
-        (summary && isLessPreciseDate(date, occurrence)) ||
-        (date.length > 10 && occurrence.length > 10 && sameTemporalDate(date, occurrence)));
-    if (!supports) {
-      conflict = true;
-      continue;
-    }
-    matched = true;
-    words.push(text.slice(offset, Math.max(offset, roleCue?.index ?? match.index)));
-    offset = match.index + match[0].length;
   }
-  words.push(text.slice(offset, end));
-  const assertion = words
-    .join(" ")
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/(?<!\S)\||\|(?!\S)/gu, " ")
-    .replace(/[\s,.;:!?]+/gu, " ")
-    .trim();
-  return { assertion, matched, conflict };
+  return dates;
 }
 
-function citedDate(
-  value: string,
-  excerpt: string,
-  statement: string,
-  field: ClaimDateField,
-  clause?: string,
-): boolean | "need-clause" {
-  if (!isOccurrencePeriod(value) && !validSourceDate(value)) {
-    return false;
+function words(text: string) {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s,.;:!?|]+/gu, " ")
+    .trim();
+}
+
+function eventWords(text: string, dates: DateMention[], start = 0, end = text.length) {
+  let offset = start;
+  const parts: string[] = [];
+  for (const date of dates) {
+    if (date.start >= offset && date.end <= end) {
+      parts.push(text.slice(offset, date.start));
+      offset = date.end;
+    }
   }
-  const claimDate = datedAssertion(statement, value, field, { summary: true });
-  if (claimDate.conflict) {
-    return false;
+  return words([...parts, text.slice(offset, end)].join(" "));
+}
+
+function supportsValue(source: string, value: string) {
+  return (
+    source === value ||
+    isLessPreciseDate(value, source) ||
+    (source.length > 10 && value.length > 10 && sameTemporalDate(source, value))
+  );
+}
+
+const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentence" });
+
+function workspaceDateEvidence(excerpt: string, statement: string, clause?: string) {
+  const source = dateMentions(excerpt);
+  const body = dateMentions(statement);
+  const assertion = eventWords(statement, body);
+  const literalEvent = assertion && (" " + words(excerpt) + " ").includes(" " + assertion + " ");
+  const spans: { start: number; end: number }[] = [];
+  const sentences = sentenceBoundaries.segment(excerpt);
+  if (clause) {
+    for (let i = excerpt.indexOf(clause); i >= 0; i = excerpt.indexOf(clause, i + clause.length)) {
+      spans.push({ start: i, end: i + clause.length });
+    }
+  } else {
+    for (const { index, segment } of sentences) {
+      spans.push({ start: index, end: index + segment.length });
+    }
   }
-  const witnessText =
-    clause ?? (claimDate.matched && excerpt.includes(statement) ? statement : undefined);
-  if (witnessText !== undefined) {
-    let start = excerpt.indexOf(witnessText);
-    if (start < 0 || !witnessText.trim()) {
+  function supports(value: string, field: ClaimDateField): boolean | "need-clause" {
+    const relevant = source.filter((d) => d.field === field && supportsValue(d.value, value));
+    if (!relevant.length || !assertion || (clause && !spans.length)) {
       return false;
     }
-    do {
-      const witness = datedAssertion(excerpt, value, field, {
-        start,
-        end: start + witnessText.length,
-      });
-      if (!witness.matched || witness.conflict) {
-        return false;
+    let missingEvent = false;
+    let matched = false;
+    for (const { start, end } of spans) {
+      const local = relevant.filter((d) => start <= d.start && d.end <= end);
+      if (
+        !local.length ||
+        source.some(
+          (d) =>
+            d.field === field && d.start >= start && d.end <= end && !supportsValue(d.value, value),
+        )
+      ) {
+        if (clause) {
+          return false;
+        }
+        continue;
       }
-      if (!/[\p{L}\p{N}]/u.test(witness.assertion)) {
-        return "need-clause";
+      const event = eventWords(excerpt, source, start, end);
+      if (!event) {
+        missingEvent = true;
+        continue;
       }
-      start = excerpt.indexOf(witnessText, start + witnessText.length);
-    } while (start >= 0);
-    return true;
-  }
-  if (!claimDate.assertion) {
-    return false;
-  }
-  const supports = (quote: string) => {
-    const source = datedAssertion(quote, value, field);
-    return source.matched && !source.conflict && source.assertion === claimDate.assertion;
-  };
-  if (supports(excerpt)) {
-    return true;
-  }
-  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(
-    excerpt,
-  )) {
-    if (segment !== excerpt && supports(segment)) {
+      const bound =
+        event === assertion ||
+        local.some((date) => {
+          const sentence = sentences.containing(date.start)!;
+          return (
+            (words(excerpt.slice(start, date.start)) &&
+              (" " + words(excerpt.slice(sentence.index, date.start))).endsWith(" " + assertion)) ||
+            (words(excerpt.slice(date.end, end)) &&
+              (
+                words(excerpt.slice(date.end, sentence.index + sentence.segment.length)) + " "
+              ).startsWith(assertion + " "))
+          );
+        });
+      if (bound) {
+        matched = true;
+      } else if (literalEvent) {
+        if (clause) {
+          return false;
+        }
+      } else if (
+        !clause ||
+        /\S\s+(?:and|or|but|while|whereas)\s+\S/iu.test(event) ||
+        /[;\n]|[.!?]\s+\p{Lu}/u.test(excerpt.slice(start, end))
+      ) {
+        missingEvent = true;
+      } else {
+        matched = true;
+      }
+    }
+    if (matched && !(clause && missingEvent)) {
       return true;
     }
+    return missingEvent || (!clause && !literalEvent) ? "need-clause" : false;
   }
-  return !excerpt.includes(statement) && datedAssertion(excerpt, value, field).matched
-    ? "need-clause"
-    : false;
+  return { body, supports };
 }
 
 export function importClaimDates<
   T extends Partial<Record<ClaimDateField | "kind" | "text" | "owner" | "date_clause", unknown>>,
 >(item: T, excerpt?: string) {
   let result: T | undefined;
-  let needsClause = false;
-  let usedClause = false;
   const clause =
     typeof item.date_clause === "string" && item.date_clause.trim() ? item.date_clause : undefined;
-  if (clause === undefined && item.date_clause !== undefined) {
+  if (
+    (clause === undefined && item.date_clause !== undefined) ||
+    (item.owner !== undefined && item.kind !== "commitment")
+  ) {
     result = { ...item };
-    delete result.date_clause;
+    if (!clause) {
+      delete result.date_clause;
+    }
+    if (item.kind !== "commitment") {
+      delete result.owner;
+    }
   }
+  const text = typeof item.text === "string" ? item.text : "";
+  const evidence = excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause);
+  let needsClause = false;
+  let usedClause = false;
   for (const field of dateFields) {
-    const value = item[field];
+    const stated = evidence?.body.filter((d) => d.field === field) ?? [];
+    const value = item[field] ?? (clause && stated.length === 1 ? stated[0]?.value : undefined);
     if (value === undefined) {
       continue;
     }
-    if (
+    const valid =
       typeof value === "string" &&
       Check(claim.properties[field], value) &&
-      (field !== "due_at" || item.kind === "commitment")
+      (field !== "due_at" || item.kind === "commitment") &&
+      (isOccurrencePeriod(value) || validSourceDate(value));
+    if (
+      valid &&
+      stated.every((d) => supportsValue(d.value, value) || isLessPreciseDate(d.value, value))
     ) {
-      const support =
-        excerpt === undefined ||
-        (typeof item.text === "string" && citedDate(value, excerpt, item.text, field, clause));
-      if (support === true) {
+      const supported = evidence?.supports(value, field) ?? true;
+      if (supported === true) {
         usedClause ||= clause !== undefined;
+        if (item[field] === undefined) {
+          result = { ...(result ?? item), [field]: value };
+        }
         continue;
       }
-      needsClause ||= support === "need-clause";
+      needsClause ||= supported === "need-clause";
     }
-    result ??= { ...item };
-    delete result[field];
+    if (item[field] !== undefined) {
+      result ??= { ...item };
+      delete result[field];
+    }
   }
-  if (item.owner !== undefined && item.kind !== "commitment") {
-    result ??= { ...item };
-    delete result.owner;
+  if (evidence && !excerpt?.includes(text)) {
+    needsClause ||= evidence.body.some((d) => evidence.supports(d.value, d.field) !== true);
   }
   return { item: result ?? item, needsClause, clause: usedClause ? clause : undefined };
 }

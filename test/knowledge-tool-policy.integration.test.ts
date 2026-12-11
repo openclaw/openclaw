@@ -474,7 +474,8 @@ it("copies whole saved rows on the first import and leaves published rows alone 
 
 it("keeps dates in their cited temporal roles", async () => {
   const { f, run, check } = await registerMemoryImport(() => ({ entries: [] }));
-  const due = "The Rowan filing is due by 2026-12-15.";
+  const due = "The Rowan committee committed to filing its application by 2026-12-15.";
+  const summary = "The Rowan committee committed to filing its application by December 15, 2026";
   const window =
     "The Birch pass is valid from 2026-12-01T00:00:00Z and expires at 2026-12-10T12:00:00Z.";
   const excerpt = due + " " + window;
@@ -487,13 +488,13 @@ it("keeps dates in their cited temporal roles", async () => {
       excerpt,
       items: [
         {
-          text: due,
-          date_clause: due,
+          text: summary,
+          date_clause: "committed to filing its application by 2026-12-15",
           kind: "commitment",
           occurred_at: "2026-12-15",
-          due_at: "2026-12-15",
           expires_at: "2026-12-10T12:00:00Z",
         },
+        { text: due, kind: "commitment", due_at: "2026-12-15", date_clause: due },
         {
           text: window,
           date_clause: window,
@@ -516,7 +517,8 @@ it("keeps dates in their cited temporal roles", async () => {
       records.find((record) => record?.body?.trim() === text),
       "saved claim",
     ).metadata;
-  const commitment = metadata(due);
+  expect(metadata(due).due_at).toBe("2026-12-15");
+  const commitment = metadata(summary);
   expect(commitment.due_at).toBe("2026-12-15");
   expect(commitment.occurred_at).toBeUndefined();
   expect(commitment.expires_at).toBeUndefined();
@@ -680,6 +682,14 @@ it("saves paraphrases with their own verified date clauses and recovers an older
   }
   expect(await checkpoints.lookup(key(path))).toBeUndefined();
   expect(await hits("Orchard")).toHaveLength(0);
+  const compound = flight + " and " + hotel;
+  await expect(
+    run({
+      operation: "complete",
+      file,
+      result: { excerpt, items: [{ kind: "fact", text: flight + " on April 18, 2023" }] },
+    }),
+  ).resolves.toMatchObject({ completed: [], nextAction: expect.stringContaining("date_clause") });
   const saved = await run({
     operation: "save",
     file,
@@ -688,19 +698,23 @@ it("saves paraphrases with their own verified date clauses and recovers an older
       items: [
         { ...summary, date_clause: orchard },
         event("The committee held its March 2022 session.", "2022-03-02", orchard),
+        event(flight, "2023-04-18", compound),
         event("The Aster flight never departed.", "2023-04-18", flight),
+        event("The Bracken hotel closed", "2023-04-18", compound),
         event("Bracken lodging shut its doors.", "2023-04-18", hotel),
         event("The Cedar board assembled.", "2022-03-02", "The Cedar board met on March 2, 2022."),
       ],
     },
   });
-  expect(saved.saved).toBe(5);
+  expect(saved.saved).toBe(7);
   await expect(run(saved.nextCall)).resolves.toMatchObject({ completed: [path] });
   for (const [term, date, citation] of [
     ["Orchard", "2022-03-02", orchard],
     ["session", "2022-03-02", orchard],
-    ["Bracken", "2023-04-18", hotel],
-    ["Aster", undefined, excerpt],
+    ["lodging", "2023-04-18", hotel],
+    ["closed", "2023-04-18", compound],
+    ["canceled", undefined, excerpt],
+    ["departed", undefined, excerpt],
     ["Cedar", undefined, excerpt],
   ] as const) {
     const [hit] = await hits(term);

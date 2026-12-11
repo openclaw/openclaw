@@ -560,7 +560,7 @@ export function createKnowledgeService(
                   return {
                     completed: [],
                     nextAction:
-                      "Retry this file with the whole source clause in date_clause for each dated paraphrase. Copy the words that identify the event together with its date from result.excerpt. Keep any due or validity wording. Omit the date if it belongs to a different event.",
+                      "Retry this file. In date_clause, quote only the event being dated and its date from result.excerpt. Keep any deadline or validity wording. If the date belongs to another event, remove it from both the claim text and its date fields.",
                   };
                 }
                 let counts;

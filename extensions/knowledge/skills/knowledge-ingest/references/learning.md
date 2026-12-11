@@ -128,9 +128,9 @@ completed path with the same hash is already covered. Leave all originals intact
 2. Read each pending file with `read`. When the source dates an event, set
    `occurred_at` at the stated precision. Use `due_at` for a commitment’s
    deadline and `valid_from` or `expires_at` for validity. In each dated item,
-   copy the whole clause about that event from `result.excerpt` into `date_clause`.
-   Include what happened as well as the date, even if the claim paraphrases it.
-   Omit a date supplied only by a filename or a different event.
+   quote just the clause that dates that event from `result.excerpt` in `date_clause`.
+   Include what happened and its date. Keep dates from other events or the filename
+   out of both the claim text and its date fields.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned file reference, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
