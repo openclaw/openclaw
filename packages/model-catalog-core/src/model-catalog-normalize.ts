@@ -280,6 +280,7 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     "supportsDeveloperRole",
     "supportsReasoningEffort",
     "supportsTemperature",
+    "supportsTopP",
     "supportsInstructions",
     "cachesInstructions",
     "supportsUsageInStreaming",
@@ -317,6 +318,7 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
   const stringListFields = [
     "visibleReasoningDetailTypes",
     "supportedReasoningEfforts",
+    "supportedServiceTiers",
     "unsupportedToolSchemaKeywords",
     "thinkingLevels",
   ] as const;
@@ -324,7 +326,8 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     const normalized = normalizeTrimmedStringList(value[field]);
     if (
       normalized.length > 0 ||
-      (field === "supportedReasoningEfforts" && Array.isArray(value[field]))
+      ((field === "supportedReasoningEfforts" || field === "supportedServiceTiers") &&
+        Array.isArray(value[field]))
     ) {
       compat[field] = normalized;
     }

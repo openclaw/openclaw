@@ -85,14 +85,15 @@ function isOpenAIResponsesApi(api: string | undefined): boolean {
   return api !== undefined && OPENAI_RESPONSES_APIS.has(api);
 }
 
-function readCompatPayloadBoolean(
+export function readCompatPayloadBoolean(
   compat: unknown,
   key:
     | "cachesInstructions"
     | "supportsInstructions"
     | "supportsPromptCacheKey"
     | "supportsResponsesContinuation"
-    | "supportsStore",
+    | "supportsStore"
+    | "supportsTopP",
 ): boolean | undefined {
   if (!compat || typeof compat !== "object") {
     return undefined;
