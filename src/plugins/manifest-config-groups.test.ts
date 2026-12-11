@@ -26,11 +26,11 @@ const groups = [
   { id: "general", title: "General", order: 10, properties: ["enabled"] },
 ];
 
-function schemaFor(configGroups: unknown, uiHints?: unknown) {
+function schemaFor(configGroups: unknown, uiHints?: unknown, schema: unknown = configSchema) {
   const rootDir = makeTrackedTempDir("openclaw-config-groups", roots);
   fs.writeFileSync(
     path.join(rootDir, "openclaw.plugin.json"),
-    JSON.stringify({ id, configSchema, configGroups, uiHints }),
+    JSON.stringify({ id, configSchema: schema, configGroups, uiHints }),
   );
   const source = path.join(rootDir, "index.ts");
   const registry = loadPluginManifestRegistryCore({
@@ -88,4 +88,38 @@ it.each([
   const { response, lookup } = schemaFor(value);
   expect(response.uiHints[configPath]).not.toHaveProperty("groups");
   expect(lookup?.children.map((child) => child.key).toSorted()).toEqual(Object.keys(properties));
+});
+
+it("publishes the model-reference presentation hint and strips unknown presentations", () => {
+  const modelSchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      base: {
+        type: "object",
+        additionalProperties: false,
+        required: ["provider", "model"],
+        properties: {
+          provider: { type: "string" },
+          model: { type: "string" },
+        },
+      },
+      storage: { type: "object", properties: { path: { type: "string" } } },
+    },
+  };
+  const { response } = schemaFor(
+    undefined,
+    {
+      base: { presentation: "model-reference" },
+      "storage.path": { presentation: "color-scheme" },
+    },
+    modelSchema,
+  );
+  expect(lookupConfigSchema(response, `${configPath}.base`)?.hint?.presentation).toBe(
+    "model-reference",
+  );
+  expect(lookupConfigSchema(response, `${configPath}.storage.path`)?.hint).not.toHaveProperty(
+    "presentation",
+  );
+  expect(Value.Check(ConfigSchemaResponseSchema, response)).toBe(true);
 });

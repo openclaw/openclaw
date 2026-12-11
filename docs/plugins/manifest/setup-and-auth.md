@@ -345,16 +345,19 @@ Hosts without grouping support ignore this optional metadata.
 
 Each field hint can include:
 
-| Field          | Type             | What it means                                                                                                     |
-| -------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `label`        | `string`         | User-facing field label.                                                                                          |
-| `help`         | `string`         | Short helper text.                                                                                                |
-| `tags`         | `string[]`       | Optional UI tags.                                                                                                 |
-| `advanced`     | `boolean`        | Marks the field as advanced.                                                                                      |
-| `sensitive`    | `boolean`        | Marks the field as secret or sensitive.                                                                           |
-| `placeholder`  | `string`         | Placeholder text for form inputs.                                                                                 |
-| `multiline`    | `boolean`        | Render a non-sensitive string as a vertically resizable textarea. Omitted or false keeps the single-line input.   |
-| `presentation` | `"phone-number"` | Display-only localized phone formatting for parseable international (`+...`) values; raw values remain unchanged. |
+| Field          | Type                                    | What it means                                                                                                   |
+| -------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `label`        | `string`                                | User-facing field label.                                                                                        |
+| `help`         | `string`                                | Short helper text.                                                                                              |
+| `tags`         | `string[]`                              | Optional UI tags.                                                                                               |
+| `advanced`     | `boolean`                               | Marks the field as advanced.                                                                                    |
+| `sensitive`    | `boolean`                               | Marks the field as secret or sensitive.                                                                         |
+| `placeholder`  | `string`                                | Placeholder text for form inputs.                                                                               |
+| `multiline`    | `boolean`                               | Render a non-sensitive string as a vertically resizable textarea. Omitted or false keeps the single-line input. |
+| `presentation` | `"phone-number"` or `"model-reference"` | Render the value with a specialized control (see below).                                                        |
+
+- `"phone-number"` formats parseable international (`+...`) values for display without changing the saved value.
+- `"model-reference"` uses the Control UI model catalog for a closed object whose only properties are the strings `provider` and `model`. One picker saves both fields together. Older hosts ignore this hint and keep rendering the underlying fields.
 
 Channel config sections inherit `help` for the leaves every channel shares
 (`enabled`, `allowFrom`, `dmPolicy`, `groupPolicy`, `streaming`, and similar) at

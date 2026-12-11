@@ -1,4 +1,5 @@
 import { resolveStructuredDraftInitialValue } from "./config-form-structured-draft.ts";
+import { isModelReferenceNode } from "./config-form.model-reference.ts";
 import { resolveConfigObjectFields } from "./config-form.node.collection.ts";
 import { isSecretRefObject, type ConfigNodeRenderParams } from "./config-form.node.shared.ts";
 import { resolveConfigFieldMeta } from "./config-form.search.ts";
@@ -31,6 +32,7 @@ export function flattenConfigLeafFields(
     !params.schema.oneOf &&
     !params.schema.enum &&
     !isSecretRefObject(params.value) &&
+    !isModelReferenceNode(params.schema, params.path, params.hints) &&
     !params.unsupported.has(pathKey(params.path)) &&
     initial === undefined
   ) {

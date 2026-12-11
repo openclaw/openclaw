@@ -363,7 +363,9 @@ const ConfigUiHintSchema = closedObject({
   multiline: Type.Optional(Type.Boolean()),
   // The placeholder describes an inherited default, not an example input.
   inheritedDefault: Type.Optional(Type.Boolean()),
-  presentation: Type.Optional(Type.Literal("phone-number")),
+  presentation: Type.Optional(
+    Type.Union([Type.Literal("phone-number"), Type.Literal("model-reference")]),
+  ),
   itemTemplate: Type.Optional(Type.Unknown()),
 });
 

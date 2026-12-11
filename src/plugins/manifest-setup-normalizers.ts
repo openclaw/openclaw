@@ -353,7 +353,11 @@ export function normalizeConfigUiHints(
       continue;
     }
     const hint = { ...rawHint } as Record<string, unknown>;
-    if ("presentation" in hint && hint.presentation !== "phone-number") {
+    if (
+      "presentation" in hint &&
+      hint.presentation !== "phone-number" &&
+      hint.presentation !== "model-reference"
+    ) {
       delete hint.presentation;
     }
     if ("multiline" in hint && typeof hint.multiline !== "boolean") {

@@ -33,6 +33,27 @@ describe("ConfigSchemaResponseSchema", () => {
   it("accepts the phone-number presentation hint", () => {
     expect(Value.Check(ConfigSchemaResponseSchema, response)).toBe(true);
   });
+
+  it("accepts the model-reference presentation hint", () => {
+    expect(
+      Value.Check(ConfigSchemaResponseSchema, {
+        ...response,
+        uiHints: {
+          "plugins.entries.demo-router.config.base": { presentation: "model-reference" },
+          "plugins.entries.demo-router.config.fast": { presentation: "model-reference" },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects an unknown presentation hint", () => {
+    expect(
+      Value.Check(ConfigSchemaResponseSchema, {
+        ...response,
+        uiHints: { "plugins.entries.demo-router.config.base": { presentation: "color-scheme" } },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("ConfigSchemaLookupResultSchema", () => {

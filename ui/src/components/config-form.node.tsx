@@ -6,7 +6,8 @@ import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { resolveStructuredDraftInitialValue } from "./config-form-structured-draft.ts";
 import { ConfigStructuredDraft } from "./config-form-structured-draft.tsx";
 import { configLabelInContext } from "./config-form.label-context.ts";
-import { ConfigArray, ConfigObject } from "./config-form.node.collection.tsx";
+import { ConfigArray } from "./config-form.node.collection.tsx";
+import { ConfigObjectOrModelReference } from "./config-form.node.model-reference.tsx";
 import { NumberInput, SelectInput, TextInput } from "./config-form.node.scalar.tsx";
 import {
   configEnumOptionLabel,
@@ -298,7 +299,7 @@ function ResolvedNode(props: {
         </Show>
       </Match>
       <Match when={props.node.kind === "object"}>
-        <ConfigObject params={props.params} renderNode={renderNode} />
+        <ConfigObjectOrModelReference params={props.params} renderNode={renderNode} />
       </Match>
       <Match when={props.node.kind === "array"}>
         <ConfigArray params={props.params} renderNode={renderNode} />
