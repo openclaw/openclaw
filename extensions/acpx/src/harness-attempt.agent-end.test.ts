@@ -20,10 +20,15 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({
   consume: vi.fn(),
+  createElicitationHandler: vi.fn(),
 }));
 vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>();
-  return { ...actual, consumeAcpTurnStream: streamMock.consume };
+  return {
+    ...actual,
+    consumeAcpTurnStream: streamMock.consume,
+    createLazyAcpElicitationHandler: streamMock.createElicitationHandler,
+  };
 });
 
 const sessionMock = vi.hoisted(() => ({
@@ -48,18 +53,6 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   return {
     ...actual,
     appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
-  };
-});
-
-const structuredInputMock = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>();
-  return {
-    ...actual,
-    agentHarnessStructuredInput: {
-      ...actual.agentHarnessStructuredInput,
-      run: structuredInputMock.run,
-    },
   };
 });
 
@@ -837,31 +830,14 @@ describe("runAcpHarnessAttempt native permission requests", () => {
 });
 
 describe("runAcpHarnessAttempt native elicitation", () => {
-  const question = {
-    sessionId: "native-session-1",
-    toolCallId: "call-1",
-    mode: "form",
-    message: "The agent has a question.",
-    requestedSchema: {
-      type: "object",
-      properties: {
-        q1: {
-          type: "string",
-          title: "Which file do you want deleted?",
-          oneOf: [
-            { const: "1", title: "alpha.txt" },
-            { const: "2", title: "beta.txt" },
-          ],
-        },
-        q1_other: { type: "string", title: "Other" },
-      },
-    },
-  };
-
-  async function answerElicitation(result: unknown) {
-    structuredInputMock.run.mockReset().mockResolvedValue(result);
+  it("answers the agent's question through the turn's ACP question flow", async () => {
+    const answer = { action: "accept", content: { q1: "2" } };
+    const handler = vi.fn(async () => answer);
+    streamMock.createElicitationHandler.mockReset().mockReturnValue(handler);
+    const question = { sessionId: "native-session-1", mode: "form", message: "Which file?" };
     const abort = new AbortController();
     let response: unknown;
+    let activeDuringTurn: boolean | undefined;
     streamMock.consume.mockImplementation(
       async (params: {
         turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
@@ -870,36 +846,22 @@ describe("runAcpHarnessAttempt native elicitation", () => {
           requestId: "1",
           signal: abort.signal,
         });
+        activeDuringTurn = streamMock.createElicitationHandler.mock.calls[0]?.[0].isActive();
         return { sawOutput: false, terminalStatus: "completed" };
       },
     );
     await runAttempt(makeInput());
-    return response;
-  }
-
-  it("asks the user the agent's question and returns the answer in the same turn", async () => {
-    const response = await answerElicitation({
-      status: "answered",
-      answers: { q1: ["beta.txt"] },
-      content: { q1: "2" },
-    });
-    expect(response).toEqual({ action: "accept", content: { q1: "2" } });
-    const [call] = structuredInputMock.run.mock.calls[0] ?? [];
-    expect(call).toMatchObject({
-      sessionKey: "agent:agent-1:session-1",
-      agentId: "agent-1",
-      runId: "run-1",
-      input: { kind: "ready", plan: { kind: "form", intro: "The agent has a question." } },
-    });
-    expect(call.input.plan.fields).toHaveLength(2);
-  });
-
-  it.each([
-    ["cancelled", "cancel"],
-    ["declined", "decline"],
-    ["unsupported", "decline"],
-  ])("returns %s questions to the agent as %s", async (status, action) => {
-    expect(await answerElicitation({ status, message: "no" })).toEqual({ action });
+    expect(response).toBe(answer);
+    expect(handler).toHaveBeenCalledWith(question, { requestId: "1", signal: abort.signal });
+    expect(streamMock.createElicitationHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSessionKey: "agent:agent-1:session-1",
+        agentId: "agent-1",
+        runId: "run-1",
+        delivery: expect.objectContaining({ hostCapabilities: expect.any(Object) }),
+      }),
+    );
+    expect(activeDuringTurn).toBe(true);
   });
 });
 
