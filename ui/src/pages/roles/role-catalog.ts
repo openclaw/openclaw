@@ -68,6 +68,31 @@ export function isValidRoleName(name: string): boolean {
   return ROLE_NAME.test(name);
 }
 
+export function personalRole(
+  catalog: Pick<RoleCatalog, "defaultRole" | "githubMappings" | "roles">,
+  profiles: readonly { id: string; role?: string; effectiveRole?: string; roleSource?: string }[],
+  personId: string,
+): string | null {
+  const person = profiles.find((profile) => profile.id === personId);
+  const role = person?.effectiveRole;
+  if (
+    !role ||
+    person.roleSource !== "assigned" ||
+    person.role !== role ||
+    catalog.defaultRole === role ||
+    !catalog.roles.some((entry) => entry.name === role) ||
+    Object.values(catalog.githubMappings).includes(role)
+  ) {
+    return null;
+  }
+  return profiles.some(
+    (profile) =>
+      profile.id !== personId && (profile.effectiveRole === role || profile.role === role),
+  )
+    ? null
+    : role;
+}
+
 export function personalRoleName(role: string, person: string): string {
   const slug = person
     .normalize("NFKD")

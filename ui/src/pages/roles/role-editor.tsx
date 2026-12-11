@@ -112,6 +112,11 @@ export function RoleEditor(props: {
   const isDefault = () => props.roles.catalog().defaultRole === props.name;
   const editable = () => props.roles.editable();
   const tools = () => participantTools(view());
+  const addedTools = createMemo(() =>
+    [...new Set([...participantTools(props.definition), ...tools()])].filter(
+      (tool) => !DEFAULT_PARTICIPANT_TOOLS.includes(tool),
+    ),
+  );
   const reconnectMessage = () =>
     people().length === 0
       ? t("rolesPage.unsavedNobody")
@@ -492,6 +497,45 @@ export function RoleEditor(props: {
                                   <Icon name="alertTriangle" /> {t(TOOL_WARNINGS[tool] ?? "")}
                                 </span>
                               </Show>
+                            </span>
+                          </label>
+                        )}
+                      </For>
+                      <For each={addedTools()}>
+                        {(tool) => (
+                          <label class="roles-tool">
+                            <Checkbox
+                              checked={tools().includes(tool)}
+                              disabled={!editable()}
+                              onChange={(event) => {
+                                const on = event.currentTarget.checked;
+                                edit((role) => {
+                                  if (role.sessions.invitedTools) {
+                                    role.sessions.invitedTools = toggle(
+                                      role.sessions.invitedTools,
+                                      tool,
+                                      on,
+                                    );
+                                    return;
+                                  }
+                                  const next = toggle(
+                                    role.sessions.invitedAlsoAllow ?? [],
+                                    tool,
+                                    on,
+                                  );
+                                  if (next.length) {
+                                    role.sessions.invitedAlsoAllow = next;
+                                  } else {
+                                    delete role.sessions.invitedAlsoAllow;
+                                  }
+                                });
+                              }}
+                            />
+                            <span class="roles-tool__text">
+                              <span>
+                                <RawId>{tool}</RawId>{" "}
+                                <span class="chip roles-chip">{t("rolesPage.toolAdded")}</span>
+                              </span>
                             </span>
                           </label>
                         )}

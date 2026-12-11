@@ -8,6 +8,7 @@ import {
   buildRoleEdit,
   normalizeRoleDefinition,
   participantTools,
+  personalRole,
   personalRoleName,
   planAdminRole,
   presetDefinition,
@@ -234,6 +235,39 @@ describe("role catalog", () => {
       presetDefinition("guest"),
     );
     expect(buildRoleCreate(config(), "collaborator-dana", copy)).not.toHaveProperty("error");
+  });
+
+  it("treats a role as personal only when one person is explicitly assigned it", () => {
+    const catalog = readRoleCatalog(config());
+    const withRole = (name: string) => ({
+      ...catalog,
+      roles: [...catalog.roles, { name, definition: structuredClone(collaborator) }],
+    });
+    const dana = {
+      id: "dana",
+      role: "guest-dana",
+      effectiveRole: "guest-dana",
+      roleSource: "assigned",
+    };
+    const others = [
+      { id: "lee", effectiveRole: "operator", roleSource: "default" },
+      { id: "sam", role: "collaborator", effectiveRole: "collaborator", roleSource: "assigned" },
+    ];
+    expect(personalRole(withRole("guest-dana"), [dana, ...others], "dana")).toBe("guest-dana");
+    expect(
+      personalRole(
+        withRole("guest-dana"),
+        [dana, { id: "kim", role: "guest-dana", roleSource: "assigned" }],
+        "dana",
+      ),
+    ).toBeNull();
+    expect(personalRole(catalog, others, "lee")).toBeNull();
+    expect(personalRole({ ...catalog, defaultRole: "collaborator" }, others, "sam")).toBeNull();
+    expect(personalRole(catalog, others, "sam")).toBeNull();
+    expect(
+      personalRole(withRole("guest-dana"), [{ ...dana, roleSource: "githubLogin" }], "dana"),
+    ).toBeNull();
+    expect(personalRole(catalog, [dana], "dana")).toBeNull();
   });
 
   it("names a person's copy of a role after them", () => {

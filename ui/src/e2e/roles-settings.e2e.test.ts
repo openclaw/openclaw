@@ -554,7 +554,7 @@ suite.define(() => {
       ]);
       expect(await dialog.getByRole("checkbox", { name: /Maya Chen/ }).isChecked()).toBe(true);
       await proof(page, "roles-make-permanent");
-      await dialog.getByRole("button", { name: "Create and assign" }).click();
+      await dialog.getByRole("button", { name: "Create a role for Maya Chen" }).click();
       await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(1);
       const [request] = await gateway.getRequests("config.patch");
       assert(request && isRecord(request.params) && typeof request.params.raw === "string");
@@ -590,7 +590,7 @@ suite.define(() => {
       await gateway.setMethodResponse("users.setRole", {
         __mockError: { code: "UNAVAILABLE", message: "directory busy" },
       });
-      await dialog.getByRole("button", { name: "Create and assign" }).click();
+      await dialog.getByRole("button", { name: "Create a role for Maya Chen" }).click();
       await dialog
         .getByText("collaborator-maya-chen was created, but not everyone you chose has it yet.", {
           exact: false,
@@ -604,6 +604,105 @@ suite.define(() => {
       await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(2);
       expect((await gateway.getRequests("config.patch")).length).toBe(1);
       await expect.poll(() => new URL(page.url()).search).toBe("?role=collaborator-maya-chen");
+    });
+  });
+
+  it("adds session-allowed tools in place to a role only that person has", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const config = rolesConfig();
+      const definitions: Record<string, unknown> = config.gateway.roles.definitions;
+      definitions["guest-ruth"] = {
+        sessions: {
+          others: "invited",
+          maxInvitedAccess: "send",
+          invitedAlsoAllow: ["session_status"],
+        },
+        sandbox: "required",
+        agents: "*",
+        scopes: ["operator.sessions.read", "operator.sessions.write"],
+      };
+      const gateway = await openRoles(
+        page,
+        undefined,
+        "?permanent=p-ruth&tool=browser&tool=session_status",
+        {
+          config,
+          usersList: {
+            profiles: [...PROFILES, profile("p-ruth", "Ruth Lee", "guest-ruth", "assigned")],
+          },
+        },
+      );
+      const dialog = page.locator(".roles-dialog");
+      await dialog.getByText("Ruth Lee", { exact: false }).first().waitFor();
+      await expect.poll(() => dialog.locator(".roles-permanent-tools li").count()).toBe(2);
+      await proof(page, "roles-make-permanent-in-place");
+      await dialog.getByRole("button", { name: "Add to Ruth Lee’s role" }).click();
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      expect(JSON.parse(request.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              "guest-ruth": {
+                sessions: {
+                  others: "invited",
+                  maxInvitedAccess: "send",
+                  invitedAlsoAllow: ["session_status", "browser"],
+                },
+                sandbox: "required",
+                agents: "*",
+                scopes: ["operator.sessions.read", "operator.sessions.write"],
+              },
+            },
+          },
+        },
+      });
+      expect(request.params.replacePaths).toContain(
+        "gateway.roles.definitions.guest-ruth.sessions.invitedAlsoAllow",
+      );
+      expect(await gateway.getRequests("users.setRole")).toEqual([]);
+      await expect.poll(() => new URL(page.url()).search).toBe("?role=guest-ruth");
+    });
+  });
+
+  it("lists a default-tools role's added tools and removes one", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const config = rolesConfig();
+      const collaborator: { sessions: Record<string, unknown> } =
+        config.gateway.roles.definitions.collaborator;
+      collaborator.sessions.invitedAlsoAllow = ["session_status"];
+      const gateway = await openRoles(page, undefined, "?role=collaborator", { config });
+      await page.getByText("What this role allows").waitFor();
+      const tools = page.locator("label.roles-tool");
+      await tools.first().evaluate((row) => row.scrollIntoView({ block: "center" }));
+      await proof(page, "roles-editor-added-tools");
+      const counted = await page
+        .getByText(/^\d+ tools\. /)
+        .first()
+        .textContent();
+      expect(await tools.count()).toBe(Number(counted?.split(" ")[0]));
+      const added = tools.filter({ hasText: "session_status" });
+      await added.getByText("Added", { exact: true }).waitFor();
+      expect(await added.locator("input").isChecked()).toBe(true);
+      expect(await added.locator("input").isDisabled()).toBe(false);
+      await added.locator("input").uncheck();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      expect(JSON.parse(request.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              collaborator: {
+                ...rolesConfig().gateway.roles.definitions.collaborator,
+                sessions: { others: "invited", maxInvitedAccess: "send", invitedAlsoAllow: null },
+              },
+            },
+          },
+        },
+      });
     });
   });
 

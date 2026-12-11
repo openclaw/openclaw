@@ -597,7 +597,11 @@ only the tools in that person's grant rows to the role's explicit
 `sessions.invitedTools` list, or to `sessions.invitedAlsoAllow` when the role
 uses the default tools. Creating the copy assigns it with `users.setRole`, which
 reconnects the participant. If the role is created but the assignment fails, the
-dialog says so and retries only the assignment. The session grants stay until
+dialog says so and retries only the assignment. If the participant is the only person
+explicitly assigned their current role, and it is neither the default role nor
+the target of a GitHub login mapping, **Add to their role** adds the tools to
+that role in place with `config.patch` instead, without creating or reassigning
+a role. The session grants stay until
 they are revoked or end; once the participant has the new role they are
 redundant. `session.members.listEvidence` offers this as the `makePermanent`
 grant action only to viewers who can call `config.patch` and `users.setRole`.

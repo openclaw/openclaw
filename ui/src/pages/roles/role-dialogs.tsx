@@ -10,8 +10,10 @@ import {
   buildDefaultRole,
   buildRoleCreate,
   buildRoleDelete,
+  buildRoleEdit,
   isAdminRole,
   isValidRoleName,
+  personalRole,
   personalRoleName,
   planAdminRole,
   presetDefinition,
@@ -345,6 +347,23 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
   const suggested = createMemo(() => (source() ? personalRoleName(source(), label()) : ""));
   const [name, setName] = createSignal(() => suggested());
   const problem = createMemo(() => (flow.created() ? null : nameError(name(), flow.taken)));
+  const target = createMemo(() =>
+    flow.created() || !props.roles.peopleLoaded()
+      ? null
+      : personalRole(props.roles.catalog(), props.roles.profiles(), props.person),
+  );
+  const update = async (role: string, base: RoleDefinition) => {
+    if (
+      await props.roles.patch(
+        (config) => buildRoleEdit(config, role, base, withParticipantTools(base, props.tools)),
+        "Add session tools to role " + role,
+        t("rolesPage.saved"),
+      )
+    ) {
+      props.onClose();
+      props.onOpen(role);
+    }
+  };
   const blocked = () => {
     if (!props.roles.peopleLoaded()) {
       return null;
@@ -358,19 +377,30 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
     <Frame
       title={t("rolesPage.permanentTitle", { name: label() })}
       description={
-        source()
-          ? t("rolesPage.permanentDescription", { role: source(), name: label() })
-          : t("rolesPage.permanentDescriptionNoRole", { name: label() })
+        target()
+          ? t("rolesPage.permanentDescriptionInPlace", { role: source(), name: label() })
+          : source()
+            ? t("rolesPage.permanentDescription", { role: source(), name: label() })
+            : t("rolesPage.permanentDescriptionNoRole", { name: label() })
       }
       busy={props.roles.busy()}
       wide
       onClose={props.onClose}
-      submitLabel={flow.created() ? t("rolesPage.retryAssign") : t("rolesPage.permanentSubmit")}
-      submitDisabled={!name() || Boolean(problem()) || !definition()}
+      submitLabel={
+        flow.created()
+          ? t("rolesPage.retryAssign")
+          : target()
+            ? t("rolesPage.permanentAddSubmit", { name: label() })
+            : t("rolesPage.permanentSubmit", { name: label() })
+      }
+      submitDisabled={!definition() || (!target() && (!name() || Boolean(problem())))}
       onSubmit={() => {
         const base = definition();
         const person = profile();
-        if (base && person) {
+        const role = target();
+        if (base && role) {
+          void update(role, base);
+        } else if (base && person) {
           void flow.create(name(), withParticipantTools(base, props.tools), [person]);
         }
       }}
@@ -387,12 +417,14 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
           </InlineAlert>
         )}
       </Show>
-      <NameField
-        value={flow.created() ?? name()}
-        error={problem()}
-        disabled={Boolean(flow.created())}
-        onInput={setName}
-      />
+      <Show when={!target()}>
+        <NameField
+          value={flow.created() ?? name()}
+          error={problem()}
+          disabled={Boolean(flow.created())}
+          onInput={setName}
+        />
+      </Show>
       <fieldset class="roles-fieldset">
         <legend>{t("rolesPage.permanentTools")}</legend>
         <ul class="roles-permanent-tools">
@@ -405,7 +437,7 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
           </For>
         </ul>
       </fieldset>
-      <Show when={profile()}>
+      <Show when={!target() && profile()}>
         {(person) => (
           <fieldset class="roles-fieldset">
             <legend>{t("rolesPage.permanentAssign")}</legend>
@@ -419,7 +451,11 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
           </fieldset>
         )}
       </Show>
-      <p class="roles-hint">{t("rolesPage.permanentGrantsHint", { name: label() })}</p>
+      <p class="roles-hint">
+        {target()
+          ? t("rolesPage.permanentGrantsHintInPlace", { name: label(), role: source() })
+          : t("rolesPage.permanentGrantsHint", { name: label() })}
+      </p>
       <CreatedNotAssigned role={flow.created()} />
       <ErrorAlert roles={props.roles} />
     </Frame>
