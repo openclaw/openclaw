@@ -47,6 +47,7 @@ const TOOLING_MODULE_PATHS = [
   "scripts/lib/release-plan-source.mts",
   "scripts/lib/release-upgrade-baseline.mjs",
   "scripts/lib/release-validation-waivers.mjs",
+  "scripts/lib/release-validation-waivers.json",
   "scripts/lib/release-version.mjs",
   "scripts/release-plan-contract.mjs",
   "scripts/release-plan-producer-core.mts",
@@ -266,7 +267,6 @@ function verifyRemoteTooling(
   if (
     !inventoryOnly &&
     "intent" in params &&
-    params.intent !== "diagnostic" &&
     params.intent !== "main-qualification" &&
     !protectedMatch
   ) {
@@ -386,15 +386,7 @@ function captureQualificationIdentity(params: ReleaseInventorySource, runGh: Run
   api("actions/artifacts/" + artifactId);
   api("actions/runs/" + runId + "/attempts/" + runAttempt + "/jobs?per_page=100");
   api("actions/artifacts/" + artifactId + "/zip", true);
-  if (params.candidateSha !== params.toolingSha) {
-    // Independent Q must be a main ancestor. Retain the exact observation for
-    // the verified child; P still owns descriptor, tuple, and authority validation.
-    verifyRemoteTooling(
-      { ...params, toolingFullRef: "refs/heads/main" },
-      (args) => String(capture(args)),
-      false,
-    );
-  }
+  api("contents/scripts/lib/release-validation-waivers.json?ref=" + params.toolingSha);
   const finalAuthorityStart = responses.length;
   api("actions/artifacts/" + artifactId);
   producer();
@@ -760,10 +752,8 @@ function requiredOption(args: string[], name: string) {
 function main() {
   const args = process.argv.slice(2);
   const intent = requiredOption(args, "--intent") as ReleasePlanIntent;
-  if (!["publish", "diagnostic", "postpublish-confidence", "main-qualification"].includes(intent)) {
-    throw new Error(
-      "--intent must be publish, diagnostic, postpublish-confidence, or main-qualification",
-    );
+  if (!["publish", "postpublish-confidence", "main-qualification"].includes(intent)) {
+    throw new Error("--intent must be publish, postpublish-confidence, or main-qualification");
   }
   const source = {
     candidateSha: requiredOption(args, "--candidate-sha"),

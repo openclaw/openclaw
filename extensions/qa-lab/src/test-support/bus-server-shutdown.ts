@@ -4,6 +4,7 @@ import { createQaBusState } from "../bus-state.js";
 import { startQaMockOpenAiServer } from "../providers/mock-openai/server.js";
 
 const provider = process.argv[2] === "provider";
+console.log("fixture-loaded");
 const server = provider
   ? await startQaMockOpenAiServer({ host: "127.0.0.1", port: 0 })
   : await startQaBusServer({ state: createQaBusState() });

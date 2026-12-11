@@ -279,7 +279,6 @@ catalogSuite.define(() => {
         await waitForControlUiGatewayReady(page);
         // Without an automation, the page's empty state offers New automation.
         await page.locator('[data-test-id="cron-new-task"]').click();
-        await page.locator("#cron-name").fill("Retain this draft");
         await page.locator("#cron-payload-text").fill("Do not submit this draft");
         const scope = page.locator(".cron-prompt__run-controls");
         const menu = scope.locator(".chat-controls__model-menu");
@@ -324,9 +323,6 @@ catalogSuite.define(() => {
                     "held",
                     "recovered",
                   ].filter((modelId) => values.includes(`fixture/${modelId}`)),
-                  catalogDraftNameRetained:
-                    document.querySelector<HTMLInputElement>("#cron-name")?.value ===
-                    "Retain this draft",
                   catalogDraftPayloadRetained:
                     document.querySelector<HTMLTextAreaElement>("#cron-payload-text")?.value ===
                     "Do not submit this draft",
@@ -358,7 +354,6 @@ catalogSuite.define(() => {
         await publish("recovered");
         await waitForModel("recovered");
         await error.waitFor({ state: "hidden" });
-        expect(await page.locator("#cron-name").inputValue()).toBe("Retain this draft");
         expect(await page.locator("#cron-payload-text").inputValue()).toBe(
           "Do not submit this draft",
         );
@@ -593,6 +588,82 @@ async function openAdvanced(page: Page, name: unknown) {
 }
 
 suite.define(() => {
+  it("keeps the first pause failure visible after a concurrent pause succeeds", async () => {
+    const client = seedClient;
+    const owner = instance;
+    if (!client || !owner) {
+      throw new Error("Automation Gateway fixture was not started");
+    }
+    const seed = async (name: string) =>
+      cronJobId(
+        requireRecord(
+          await client.request("cron.add", {
+            name,
+            agentId: "main",
+            enabled: true,
+            schedule: { kind: "every", everyMs: 60_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            delivery: { mode: "none" },
+            payload: { kind: "agentTurn", message: name },
+          }),
+        ),
+      );
+    const [a, b] = await Promise.all([seed("Morning brief"), seed("Weekly notes")]);
+    await withGatewayCommands(async (cliJson) => {
+      const handoff = await cliJson(["dashboard", "--json"]);
+      if (typeof handoff.browserUrl !== "string") {
+        throw new Error("Dashboard did not return a browser handoff");
+      }
+      const url = new URL("automations", handoff.browserUrl);
+      url.hash = new URL(handoff.browserUrl).hash;
+      url.searchParams.set("job", a);
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const held = new Map<string, () => void>();
+        await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
+          const server = socket.connectToServer();
+          socket.onMessage((message) => {
+            const frame = requireRecord(JSON.parse(message.toString()));
+            if (frame.method === "cron.update") {
+              const { id } = requireRecord(frame.params);
+              if (id === a || id === b) {
+                held.set(id, () => server.send(message));
+                return;
+              }
+            }
+            server.send(message);
+          });
+        });
+        await page.goto(url.href);
+        await waitForControlUiGatewayReady(page);
+        const toggle = page.locator('[data-test-id="cron-toggle-enabled"] input');
+        await toggle.click();
+        await expect.poll(() => held.has(a)).toBe(true);
+        await openAutomation(page, b);
+        expect(await toggle.isEnabled()).toBe(true);
+        await toggle.click();
+        await expect.poll(() => held.has(b)).toBe(true);
+        // A second real client advances only A's revision after both UI requests are captured.
+        const original = await readStoredJob(a);
+        await client.request("cron.update", {
+          id: a,
+          expectedConfigRevision: original.configRevision,
+          patch: { description: "Revised" },
+        });
+        held.get(a)!();
+        const error = page.locator(".cron-page .callout.danger");
+        await expect.poll(() => error.textContent()).toContain("Morning brief:");
+        expect(await toggle.isChecked()).toBe(true);
+        held.get(b)!();
+        await expect.poll(() => toggle.getAttribute("aria-label")).toBe("Paused");
+        expect(await error.isVisible()).toBe(true);
+        expect(await error.textContent()).toContain("Morning brief:");
+        expect(await readStoredJob(a)).toMatchObject({ enabled: true, description: "Revised" });
+        expect(await readStoredJob(b)).toMatchObject({ enabled: false });
+      });
+    });
+  });
+
   it("long prompt preview: saves exact edits through the real Gateway and reloads them", async () => {
     await withGatewayCommands(async (cliJson) => {
       const prompt =

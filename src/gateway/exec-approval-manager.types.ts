@@ -25,6 +25,8 @@ export type ExecApprovalReadAuthority = {
 };
 
 export type ExecApprovalResolveOptions = {
+  /** Set only by operator request handlers. Channel and device identity are not people. */
+  operatorReview?: { reviewerId?: string };
   /** Explicit grant expiry override; undefined defers to the configured default. */
   grantExpiresAtMs?: number | null;
   assertCurrent?: () => void;
@@ -40,11 +42,22 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   createdAtMs: number;
   expiresAtMs: number;
   // Requester bindings prevent another client from replaying an approval id.
+  /** Host-bound profile of the turn that raised this approval; never request payload data. */
+  requestedByProfileId?: string | null;
   requestedByConnId?: string | null;
   requestedByDeviceId?: string | null;
   requestedByClientId?: string | null;
   requestedByDeviceTokenAuth?: boolean;
   approvalReviewerDeviceIds?: string[];
+  /** Server-only, process-local binding from a validated participation-clamped run. */
+  participation?: Readonly<{
+    creatorProfileId?: string;
+    /** Descendant execution remains bound to the original session creator. */
+    creatorOnly?: true;
+    participantProfileId: string;
+    participantLabel?: string;
+    sessionKey: string;
+  }>;
   resolvedAtMs?: number;
   decision?: ExecApprovalDecision;
   consumedDecision?: ExecApprovalDecision;
@@ -65,6 +78,8 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   approvalSignals?: readonly AbortSignal[];
   /** Process-local persistence proof; never serialized with approval presentation. */
   mcpToolApprovalActive?: () => boolean;
+  /** Complete plugin evidence; process-local and never part of shared/durable presentation. */
+  pluginReviewEvidence?: string;
 };
 
 export type OperatorApprovalLifecycleEvent = {

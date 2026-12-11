@@ -30,6 +30,7 @@ routeLogsToStderr();
 registerSealedRuntimeProcessEntrypoints("managedHandoff", import.meta.url);
 
 export { parseLaunchctlJob } from "../daemon/launchctl-job.js";
+export { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 export { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 
 export { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
@@ -97,6 +98,7 @@ export {
   recordManagedHandoffSentinelOutcomeRowSync,
 } from "./restart-sentinel-store.js";
 export { extractSqliteTableSchema } from "./sqlite-schema-sql.js";
+export { readStagedWindowsProcessBirth } from "./update-managed-service-handoff-native-loader.js";
 export {
   createManagedHandoffLeaseStore,
   prepareManagedHandoffLeaseStore,

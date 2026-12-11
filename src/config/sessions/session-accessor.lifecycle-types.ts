@@ -197,6 +197,7 @@ export type SessionEntryLifecycleMutationResult = {
   beforeCount: number;
   removedEntries: number;
   removedSessionKeys: string[];
+  publicShareRevokedKeys?: string[];
   archived: number;
   capArchived?: number;
   modelRunPruned: number;

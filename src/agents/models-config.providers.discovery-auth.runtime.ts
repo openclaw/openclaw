@@ -107,6 +107,29 @@ export async function prepareProviderDiscoveryAuth(
   };
 }
 
+/** Catalog planning and execution use the same selected local credential for rotation. */
+export function selectExpiringCatalogOAuthProfile(
+  authStore: AuthProfileStore,
+  resolveProviderAuth: ProviderAuthResolver,
+  provider: string,
+  excludeProfileIds?: readonly string[],
+) {
+  let auth: ReturnType<ProviderAuthResolver>;
+  try {
+    auth = resolveProviderAuth(provider, { excludeProfileIds });
+  } catch {
+    return undefined;
+  }
+  const credential = auth.profileId ? authStore.profiles[auth.profileId] : undefined;
+  return auth.mode === "oauth" &&
+    auth.profileId &&
+    credential?.type === "oauth" &&
+    !credential.oauthRef &&
+    !hasUsableOAuthCredential(credential)
+    ? { profileId: auth.profileId, authFlow: auth.authFlow }
+    : undefined;
+}
+
 /** Excludes only failed expiring OAuth candidates for one live catalog hook. */
 export async function prepareProviderCatalogOAuthAuth(
   {
@@ -135,21 +158,13 @@ export async function prepareProviderCatalogOAuthAuth(
   // Let an admitted refresh finish persisting its rotation, but do not start
   // another candidate after the catalog owner closes preparation admission.
   while (isActive()) {
-    let auth: ReturnType<ProviderAuthResolver>;
-    try {
-      auth = resolveProviderAuth(provider, { excludeProfileIds: failedProfileIds });
-    } catch {
-      break;
-    }
-    if (!auth.profileId || auth.mode !== "oauth") {
-      break;
-    }
-    const credential = authStore.profiles[auth.profileId];
-    if (
-      credential?.type !== "oauth" ||
-      credential.oauthRef ||
-      hasUsableOAuthCredential(credential)
-    ) {
+    const auth = selectExpiringCatalogOAuthProfile(
+      authStore,
+      resolveProviderAuth,
+      provider,
+      failedProfileIds,
+    );
+    if (!auth) {
       break;
     }
     const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");

@@ -17,6 +17,9 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
+import { decideChannelOwnerPrincipal } from "./operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
   createProductState,
   productModelConfig,
@@ -97,17 +100,30 @@ it(
           defaults: { ...model.defaults, utilityModel: "" },
         },
         models: model.models,
+        commands: { ownerAllowFrom: ["discord:111"] },
         plugins: { slots: { memory: "none" } },
         tools: { profile: "minimal", codeMode: false, toolSearch: false },
         worktreeAcceleration: false,
         gateway: { auth: { mode: "token", token: "restart-workspace-proof" } },
       };
       await state.writeConfig(cfg);
+      const principal = decideChannelOwnerPrincipal(cfg, {
+        channelId: "discord",
+        accountId: "default",
+        senderId: "111",
+      });
+      if (!principal) {
+        throw new Error("Configured restart requester was not admitted");
+      }
+      const operatorSource = captureQueuedOperatorRecoverySource(
+        captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
+      );
+      expect(operatorSource?.kind).toBe("channel-owner");
       const entry = { sessionId: "restart-workspace", updatedAt: Date.now() };
       replaceSessionEntrySync(target, entry);
       replaceSessionEntrySync(target, {
         ...entry,
-        resumeAfterRestart: {},
+        resumeAfterRestart: { operatorSource },
         pendingWorktree: {
           workspace: state.workspaceDir,
           name: "restart-workspace",

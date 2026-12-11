@@ -3,6 +3,7 @@ import {
   createStructuredOutboundPayloadPlan,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   CurrentTurnTranscriptFinal,
   TelegramDispatchTurn as Turn,
@@ -76,7 +77,10 @@ export const usesNativeTelegramQuote = (turn: Turn, payload: ReplyPayload): bool
   (turn.replyQuoteText != null ||
     (payload.replyToId != null && turn.replyQuoteByMessageId[payload.replyToId] != null));
 
-export function applyQuoteReplyTarget(turn: Turn, payload: ReplyPayload): ReplyPayload {
+export function applyQuoteReplyTarget(
+  turn: Pick<Turn, "implicitQuoteReplyTargetId" | "currentMessageIdForQuoteReply">,
+  payload: ReplyPayload,
+): ReplyPayload {
   if (
     !turn.implicitQuoteReplyTargetId ||
     !turn.currentMessageIdForQuoteReply ||
@@ -90,6 +94,36 @@ export function applyQuoteReplyTarget(turn: Turn, payload: ReplyPayload): ReplyP
     ...payload,
     replyToId: turn.implicitQuoteReplyTargetId,
   });
+}
+
+export function createQueuedQuoteReplyPreparer({
+  implicitQuoteReplyTargetId,
+  currentMessageIdForQuoteReply,
+  replyQuoteByMessageId,
+}: Turn) {
+  const quote = implicitQuoteReplyTargetId && replyQuoteByMessageId[implicitQuoteReplyTargetId];
+  if (!quote || !currentMessageIdForQuoteReply) {
+    return undefined;
+  }
+  const target = { implicitQuoteReplyTargetId, currentMessageIdForQuoteReply };
+  return (payload: ReplyPayload) => {
+    const targeted = applyQuoteReplyTarget(target, payload);
+    if (targeted.replyToId !== implicitQuoteReplyTargetId) {
+      return payload;
+    }
+    return copyReplyPayloadMetadata(targeted, {
+      ...targeted,
+      channelData: {
+        ...targeted.channelData,
+        telegram: {
+          ...asOptionalRecord(targeted.channelData?.telegram),
+          quoteText: quote.text,
+          quotePosition: quote.position,
+          quoteEntities: quote.entities,
+        },
+      },
+    });
+  };
 }
 
 export function formatTelegramGroupThreadReply(

@@ -25,7 +25,7 @@ Use this path only for a `.33+` Gateway distribution from the trailing
 completed month: the `openclaw` npm package, official npm plugins,
 and matching Docker Gateway images. Use
 `scripts/openclaw-npm-extended-stable-release.mjs` and the release workflows
-at Q=C by default for qualification; an explicit reviewed main-ancestor Q may
+at Q=C by default for qualification; an explicit reviewed exact Q may
 be admitted against unchanged C. Independently trusted P owns admission,
 verification, and publication. Missing Q contracts need a deliberate Q repair
 or candidate backport, never a moving-main fallback.
@@ -48,7 +48,9 @@ or candidate backport, never a moving-main fallback.
    trusted-main preflight described in `release-openclaw-ci`; that validation-only
    run does not replace the integrated publication artifact. Any candidate
    branch change invalidates both gates.
-4. Require the tip still equals the frozen SHA, then create signed `vYYYY.M.P`.
+4. Require the tip still equals the frozen SHA and run
+   `node scripts/check-release-notes-range.mts <tag> <frozen-sha> openclaw/openclaw`
+   before creating signed `vYYYY.M.P`.
    Never move or delete a final tag; later source changes need a new patch.
 5. Require the saved validation run to be complete and successful, bind its
    manifest target SHA and attempt to the tag, and require the canonical

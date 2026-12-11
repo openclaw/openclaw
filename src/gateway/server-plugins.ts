@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { allowsProcessHomeSessionScan } from "../config/paths.js";
@@ -16,6 +17,7 @@ import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
 import { loadPluginLookUpTable, type PluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginModuleLoaderStats } from "../plugins/plugin-module-loader-cache.js";
+import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistryParams } from "../plugins/registry-types.js";
@@ -97,12 +99,20 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
 ): Promise<T> {
   const scope = getPluginRuntimeGatewayRequestScope();
   const pluginId = scope?.pluginId?.trim();
-  if (!canTrustedOfficialPluginRequestScopes(scope ?? {})) {
+  if (!scope || !pluginId || !canTrustedOfficialPluginRequestScopes(scope)) {
     throw new Error(
       `Gateway requests are only available to bundled or trusted official plugins. ${
         pluginId ? `Plugin "${pluginId}" is neither.` : "This call carries no plugin identity."
       } See https://docs.openclaw.ai/plugins/sdk-runtime#api-runtime-gateway`,
     );
+  }
+  if (
+    options?.completionOwner !== undefined &&
+    (options.completionOwner !== "caller" ||
+      method !== "tools.invoke" ||
+      params.name !== "sessions_send")
+  ) {
+    throw new Error('completionOwner must be "caller" on a tools.invoke sessions_send request');
   }
   const syntheticScopes = normalizeOperatorScopeList(options?.scopes);
   let requestParams = params;
@@ -151,6 +161,14 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
   return await dispatchGatewayMethodInProcess<T>(method, requestParams, {
     forceSyntheticClient: true,
     pluginRuntimeOwnerId: pluginId,
+    sessionSendCompletionOwner:
+      options?.completionOwner === "caller"
+        ? {
+            pluginId,
+            requesterSessionKey: params.sessionKey,
+            childSessionKey: asOptionalRecord(params.args)?.sessionKey,
+          }
+        : undefined,
     ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
       ? { allowHostPluginApprovalRequest: true }
       : {}),
@@ -290,6 +308,24 @@ export function createGatewayNodesRuntime(
     invoke: invokeNode,
     openDuplex: (params) =>
       openGatewayNodeDuplex({ params, invokeNode, resolveGatewayContext, runtimeLifetime }),
+  };
+}
+
+/**
+ * Node access for provider sign-in inside the Gateway: list and invoke dispatch through
+ * node.list/node.invoke with the current request scope's caller authority. Returns undefined
+ * outside an in-process Gateway context.
+ */
+export function createProviderAuthNodes(): ProviderAuthContext["nodes"] {
+  if (!hasInProcessGatewayContext()) {
+    return undefined;
+  }
+  const nodes = createGatewayNodesRuntime();
+  return {
+    list: nodes.list,
+    // Plugin-requested scopes and session approval keys stay with plugin runtime callers.
+    invoke: ({ nodeId, command, params, timeoutMs, idempotencyKey, signal }) =>
+      nodes.invoke({ nodeId, command, params, timeoutMs, idempotencyKey, signal }),
   };
 }
 

@@ -1,7 +1,8 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
+import type { SessionTranscriptActiveContextReadOptions } from "./session-accessor.sqlite-active-context-read.js";
 import type { SessionCompactionPreparation } from "./session-history-read.types.js";
-import { createSessionTranscriptHydrationDecoder } from "./session-transcript-hydration-decoder.js";
 import type {
   SessionTranscriptHydrationWorkerRequest,
   SessionTranscriptHydrationWorkerInput,
@@ -12,10 +13,6 @@ import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
-
-// Private preparation retains decoded/replay graphs inside the fixed 512 MiB reader.
-// Larger windows stay on the complete streamed host path, never a clipped context.
-const MAX_COMPACTION_PREPARATION_BYTES = 16 * 1024 * 1024;
 
 /** Read each hydrated view under the same worker-owned quarantine and snapshot admission. */
 export async function readSessionTranscriptHydrationRequest(
@@ -79,44 +76,13 @@ export async function readSessionTranscriptHydrationRequest(
   return readTranscriptHydration(request, consume, control);
 }
 
-/** @internal Keep full-fidelity payloads in the admitted worker preparation task. */
-export async function readCompactionTranscriptForPreparation(
-  request: SessionTranscriptHydrationWorkerInput,
-  control: WorkerTaskControl,
-) {
-  const { readSessionTranscriptBoundedActiveContextCore } =
-    await import("./session-accessor.sqlite-active-context.js");
-  const { assertOpenClawAgentDatabaseIdentity } =
-    await import("../../state/openclaw-agent-db-identity.js");
-  return await control.runNativeSection(() => {
-    control.throwIfCancelled();
-    let sequences: number[] = [];
-    // This consumer already lives beside the database. Materialize once at the
-    // selection owner instead of parsing its metadata pass and a byte stream.
-    const snapshot = readSessionTranscriptBoundedActiveContextCore(request.target, {
-      compaction: true,
-      maxMaterializedBytes: MAX_COMPACTION_PREPARATION_BYTES,
-      readOnly: true,
-      resolvedScope: request.resolvedScope,
-      onRead: (projection, rows) => {
-        if (request.expectedIdentity) {
-          assertOpenClawAgentDatabaseIdentity(projection.database, request.expectedIdentity);
-        }
-        sequences = rows.map((row) => row.rawSeq);
-      },
-    });
-    control.throwIfCancelled();
-    return { prepared: { kind: "bounded" as const, snapshot }, sequences };
-  });
-}
-
 async function readTranscriptHydration(
   request: SessionTranscriptHydrationWorkerInput,
   consume: SessionTranscriptHydrationConsumer | undefined,
   control: WorkerTaskControl,
 ): Promise<SessionTranscriptHydrationWorkerResult> {
-  const { readSessionTranscriptBoundedActiveContextCore, readSessionTranscriptCompactionPlan } =
-    await import("./session-accessor.sqlite-active-context.js");
+  const { readSessionTranscriptCompactionPlanInTransaction } =
+    await import("./session-accessor.sqlite-active-context-read.js");
   const { readSessionCompactionPreparation, streamSessionTranscriptHydration } =
     await import("./session-transcript-hydration.worker.js");
   if (request.limits) {
@@ -139,10 +105,8 @@ async function readTranscriptHydration(
     let residentRows: Array<{ rawSeq: number; serializedBytes: number }> | undefined;
     let compaction: SessionCompactionPreparation | undefined;
     let sequences: number[] = [];
-    const options: Parameters<typeof readSessionTranscriptBoundedActiveContextCore>[1] = {
+    const options: SessionTranscriptActiveContextReadOptions = {
       ...request.limits,
-      readOnly: true,
-      resolvedScope: request.resolvedScope,
       onRead: (projection, rows, messagePresence) => {
         sequences = rows.map((row) => row.rawSeq);
         if (!projection.hasUnindexedPrefix) {
@@ -178,62 +142,81 @@ async function readTranscriptHydration(
         throw new Error("Compaction transcript hydration requires its host channel");
       }
       return streamSessionTranscriptHydration(request, consume, control, (database) => {
-        const snapshot = readSessionTranscriptCompactionPlan(request.target, {
-          ...options,
-          transaction: database,
-        });
+        const snapshot = readSessionTranscriptCompactionPlanInTransaction(
+          database,
+          request.resolvedScope,
+          options,
+        );
         return { snapshot, sequences, ...facts() };
       });
     }
-    const snapshot = readSessionTranscriptBoundedActiveContextCore(request.target, options);
+    const { readSessionTranscriptBoundedActiveContextCore } =
+      await import("./session-accessor.sqlite-active-context.js");
+    const snapshot = readSessionTranscriptBoundedActiveContextCore(request.target, {
+      ...options,
+      readOnly: true,
+      resolvedScope: request.resolvedScope,
+    });
     return { kind: "bounded" as const, snapshot, ...facts() };
   }
   if (!consume) {
     throw new Error("Full transcript hydration requires its host channel");
   }
-  return streamSessionTranscriptHydration(request, consume, control);
-}
-
-/** @internal Reread only captured full-fidelity rows, once per render task. */
-export async function readCompactionRowsForRendering(
-  request: SessionTranscriptHydrationWorkerInput,
-  sequences: readonly number[],
-  version: import("./session-transcript-context-version.types.js").SessionTranscriptContextVersion,
-  control: WorkerTaskControl,
-) {
-  const { streamSessionTranscriptHydration } =
-    await import("./session-transcript-hydration.worker.js");
-  const { validateSessionTranscriptContextInDatabase } =
-    await import("./session-accessor.sqlite-model-context.js");
-  const decoder = createSessionTranscriptHydrationDecoder({ selected: true });
-  const selectedSequences = [...new Set(sequences)];
-  const value = await streamSessionTranscriptHydration(
-    request,
-    (chunk) => decoder.accept(chunk),
-    control,
-    (database) => {
-      validateSessionTranscriptContextInDatabase(
+  const messageIdempotencyKey = request.messageIdempotencyKey;
+  if (messageIdempotencyKey !== undefined) {
+    const { readIdempotencyKeyOwner, readTranscriptMessageByScopedIdempotencyKey } =
+      await import("./session-accessor.sqlite-transcript-identity.js");
+    const {
+      findAssistantTranscriptEventInDatabase,
+      readTranscriptEventId,
+      readTranscriptIdentityByEventId,
+    } = await import("./session-accessor.sqlite-read.js");
+    return streamSessionTranscriptHydration(request, consume, control, (database) => {
+      const sessionId = request.resolvedScope.sessionId;
+      const owner = readIdempotencyKeyOwner(database, sessionId, messageIdempotencyKey);
+      const indexed = owner
+        ? readTranscriptMessageByScopedIdempotencyKey(
+            database,
+            {
+              ...request.resolvedScope,
+              sessionKey: request.resolvedScope.sessionKey ?? request.target.sessionKey ?? "",
+            },
+            messageIdempotencyKey,
+            "scan",
+          )
+        : undefined;
+      const indexedMessage = indexed?.message;
+      if (
+        owner &&
+        isRecord(indexedMessage) &&
+        indexedMessage.role === "assistant" &&
+        indexedMessage.idempotencyKey === messageIdempotencyKey
+      ) {
+        const later = findAssistantTranscriptEventInDatabase(
+          database,
+          sessionId,
+          messageIdempotencyKey,
+          owner.seq,
+        );
+        const laterEventId = later ? readTranscriptEventId(later.event) : undefined;
+        const laterIdentity =
+          laterEventId === undefined
+            ? undefined
+            : readTranscriptIdentityByEventId(database, sessionId, laterEventId);
+        return { sequences: [laterIdentity?.seq ?? owner.seq] };
+      }
+      const match = findAssistantTranscriptEventInDatabase(
         database,
-        request.resolvedScope,
-        { version, admission: request.admission },
-        "prefix",
+        sessionId,
+        messageIdempotencyKey,
       );
-      return { sequences: selectedSequences };
-    },
-    MAX_COMPACTION_PREPARATION_BYTES,
-  );
-  let sourceSequences: readonly number[] | undefined;
-  const prepared = decoder.finish(value, (_events, rows) => {
-    sourceSequences = rows;
-  });
-  if (prepared.kind !== "full" || !sourceSequences) {
-    throw new Error("Compaction rendering requires captured source rows");
+      const eventId = match ? readTranscriptEventId(match.event) : undefined;
+      const identity =
+        eventId === undefined
+          ? undefined
+          : readTranscriptIdentityByEventId(database, sessionId, eventId);
+      return { sequences: identity ? [identity.seq] : [] };
+    });
   }
-  const rows = new Map(
-    sourceSequences.map((seq, index) => [seq, prepared.snapshot.events[index]!]),
-  );
-  if (rows.size !== selectedSequences.length || selectedSequences.some((seq) => !rows.has(seq))) {
-    throw new Error("Compaction source rows are no longer available");
-  }
-  return sequences.map((seq) => rows.get(seq)!);
+  return streamSessionTranscriptHydration(request, consume, control);
 }

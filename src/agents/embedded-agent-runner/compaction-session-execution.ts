@@ -1,33 +1,18 @@
-import { resolveCompactionReplayEligibility } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
-import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   closeDiagnosticEmbeddedRunOwner,
-  createDiagnosticEmbeddedRunOwner,
   type DiagnosticEmbeddedRunOwner,
-  markDiagnosticEmbeddedRunStarted,
 } from "../../logging/diagnostic-run-activity.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
-import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
-import {
-  consumeCompactionSafeguardCancellation,
-  getCompactionSafeguardRuntime,
-  setCompactionSafeguardCancellation,
-} from "../agent-hooks/compaction-safeguard-runtime.js";
+import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
-import {
-  applyAgentAutoCompactionGuard,
-  isSilentOverflowProneModel,
-  resolveEffectiveCompactionMode,
-} from "../agent-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
-import { setCompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
@@ -38,18 +23,14 @@ import {
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
-import { preparedSessionCompactionWork } from "../sessions/compaction/prepared-work.js";
-import { createStandaloneCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
 import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
 import { DefaultResourceLoader } from "../sessions/resource-loader.js";
 import { createAgentSession } from "../sessions/sdk.js";
-import { adoptPreparedCompaction } from "../sessions/session-manager-reload.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
-import { createSessionStreamFn } from "../sessions/session-stream.js";
 import { normalizeUsage, type UsageLike } from "../usage.js";
-import { isSummaryTimeoutFailure, resolveCompactionFailure } from "./compact-reasons.js";
+import { resolveCompactionFailure } from "./compact-reasons.js";
 import {
   estimateTokensAfterCompaction,
   runCompactionHooks,
@@ -59,17 +40,17 @@ import {
   compactWithSafetyTimeout,
   resolveCompactionTimeoutMs,
 } from "./compaction-safety-timeout.js";
-import { prepareCompactionSessionAgent } from "./compaction-session-agent.js";
+import {
+  prepareCompactionSessionStream,
+  startCompactionDiagnosticStream,
+} from "./compaction-session-agent.js";
 import { prepareCompactionSessionReplay } from "./compaction-session-replay.js";
 import { buildEmbeddedExtensionFactories } from "./extensions.js";
 import { log } from "./logger.js";
 import type { PreparedCompactionRuntime } from "./prepared-compaction-runtime.js";
-import { prepareEmbeddedCompactionSession } from "./prepared-compaction-session.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
-import { wrapStreamFnWithDiagnosticModelCallEvents } from "./run/attempt.model-diagnostic-events.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
-import { estimateLlmBoundaryTokenPressure } from "./run/preemptive-compaction.js";
-import { attemptServerEndpointCompaction } from "./server-endpoint-compaction.js";
+import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
@@ -81,17 +62,12 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     diagId,
     trigger,
     runId,
-    compactionModelCallTrace,
-    diagnosticCompactionRunId,
-    nextDiagnosticModelCallId,
     agentDir,
     provider,
     modelId,
     attemptedThinking,
     fail,
     modelRegistry,
-    apiKeyInfo,
-    hasRuntimeAuthExchange,
     sandboxSessionKey,
     sandbox,
     effectiveWorkspace,
@@ -101,6 +77,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     runtimePlan,
     runtimePlanModelContext,
     effectiveTools,
+    capabilityToolNames,
     buildSystemPromptText,
     resolvedMessageProvider,
     sessionAgentId,
@@ -112,10 +89,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const compactionTimeoutMs = resolveCompactionTimeoutMs(params.config);
     const accountingRecorder = readCompactionAccountingRecorder(params.contextEngineRuntimeContext);
     const memoryTranscript = accountingRecorder?.memoryTranscript;
-    const preparedSession = accountingRecorder?.preparedSession;
     const sessionTarget =
       memoryTranscript?.sessionTarget ??
-      preparedSession?.sessionTarget ??
+      accountingRecorder?.preparedSession?.sessionTarget ??
       (await resolveAgentRunSessionTarget({
         agentId: sessionAgentId,
         config: params.config,
@@ -145,61 +121,36 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       }),
       contextTokenBudget,
     });
-    // contextEngineInfo is intentionally omitted: this guard runs inside the
-    // compaction LLM session, which is not the user-facing agent session and
-    // has no associated context engine.
-    applyAgentAutoCompactionGuard({
-      settingsManager,
-      silentOverflowProneProvider: isSilentOverflowProneModel({
-        provider,
-        modelId,
-        baseUrl: effectiveModel.baseUrl ?? undefined,
-      }),
+    const providerStreamFn = registerProviderStreamForModel({
+      model: effectiveModel,
+      cfg: params.config,
+      agentDir,
+      workspaceDir: effectiveWorkspace,
+      apiRegistry: getModelRegistryRuntime(modelRegistry).apiRegistry,
     });
-
-    const preparedSetup = await prepareEmbeddedCompactionSession(
-      runtime,
-      sessionTarget,
-      settingsManager,
-      transcriptPolicy,
-      assertActive,
-    );
-    let preparedCompaction = preparedSetup.prepared;
-    let initialSystemPromptText = preparedSetup.systemPromptText;
-    // Exclude obsolete history without clipping the current context or previous summary.
-    const preparedSessionManager =
+    const initialSystemPromptText = await buildSystemPromptText();
+    const sessionManager = guardSessionManager(
       memoryTranscript?.sessionManager ??
-      preparedSession?.sessionManager ??
-      (preparedCompaction
-        ? SessionManager[adoptPreparedCompaction](
-            sessionTarget,
-            preparedCompaction.value,
-            effectiveCwd,
-          )
-        : await SessionManager.openAsync(
-            sessionTarget,
-            undefined,
-            { compaction: true },
-            params.abortSignal,
-          ));
+        (await SessionManager.openAsync(
+          sessionTarget,
+          undefined,
+          resolveEmbeddedSessionContextLimits({ contextTokenBudget }),
+          params.abortSignal,
+        )),
+      {
+        agentId: sessionAgentId,
+        runId: params.runId,
+        sessionKey: params.sessionKey,
+        config: params.config,
+        contextWindowTokens: contextTokenBudget,
+        allowSyntheticToolResults: transcriptPolicy.allowSyntheticToolResults,
+        missingToolResultText: isOpenAIResponsesApi(effectiveModel.api) ? "aborted" : undefined,
+        withCompactionPersistenceAsync:
+          params.seedCompaction ?? accountingRecorder?.withCompactionPersistenceAsync,
+      },
+    );
     assertActive();
-    const responsesApi =
-      effectiveModel.api === "openai-responses" ||
-      effectiveModel.api === "azure-openai-responses" ||
-      effectiveModel.api === "openai-chatgpt-responses";
-    const sessionManager = guardSessionManager(preparedSessionManager, {
-      agentId: sessionAgentId,
-      runId: params.runId,
-      sessionKey: params.sessionKey,
-      config: params.config,
-      contextWindowTokens: contextTokenBudget,
-      allowSyntheticToolResults: transcriptPolicy.allowSyntheticToolResults,
-      missingToolResultText: responsesApi ? "aborted" : undefined,
-      withCompactionPersistenceAsync:
-        params.seedCompaction ?? accountingRecorder?.withCompactionPersistenceAsync,
-    });
     compactionSessionManager = sessionManager;
-    setCompactionSummaryRefusalMode(sessionManager, params.summaryRefusal);
     const recordUsage = accountingRecorder?.recordUsage
       ? (usage: UsageLike) => {
           const normalized = normalizeUsage(usage);
@@ -209,15 +160,10 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         }
       : undefined;
     if (recordUsage) {
-      setSessionModelUsageSink(sessionManager, recordUsage);
+      setSessionModelUsageSink(compactionSessionManager, recordUsage);
     }
-    // Sets compaction/pruning runtime state and returns extension factories
-    // that must be passed to the resource loader for the safeguard to be active.
     const extensionFactories = buildEmbeddedExtensionFactories({
-      cfg: params.config,
       sessionManager,
-      workspaceDir: effectiveWorkspace,
-      model: effectiveModel,
       agentId: sessionAgentId,
       sessionId: params.sessionId,
       sessionKey: params.sessionKey ?? sandboxSessionKey,
@@ -248,35 +194,26 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       );
     // The session runtime treats `tools` as a name allowlist during session creation. Pass the
     // exact OpenClaw-managed registrations so custom tools survive startup.
-    let customTools = preparedCompaction ? [] : createCustomTools();
+    const customTools = createCustomTools();
 
-    const providerStreamFn = registerProviderStreamForModel({
-      model: effectiveModel,
-      cfg: params.config,
-      agentDir,
-      workspaceDir: effectiveWorkspace,
-      apiRegistry: getModelRegistryRuntime(modelRegistry).apiRegistry,
-    });
     while (true) {
-      // A thinking retry starts a new attempt; setup/endpoint failures must not reuse its predecessor's cause.
-      setCompactionSafeguardCancellation(sessionManager, undefined);
       // Rebuild on retry so provider wrappers and payload shaping use the fallback effort.
       attemptedThinking.add(thinkLevel);
-      const systemPromptText = initialSystemPromptText ?? (await buildSystemPromptText());
-      initialSystemPromptText = undefined;
+      const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
       let diagnosticOwner: DiagnosticEmbeddedRunOwner | undefined;
       let resetCompactionTimeout: (() => void) | undefined;
       // Request/output progress and fallback preparation share the silence watchdog.
       const refreshCompactionWatchdogs = () => {
-        diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(Date.now() + compactionTimeoutMs);
+        diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
+          Date.now() + compactionTimeoutMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS,
+        );
         resetCompactionTimeout?.();
         params.compactionTimeoutReset?.();
       };
       try {
         ({ session } = await createAgentSession({
-          cleanupProviderSessionResourcesOnDispose: false,
           systemPrompt: systemPromptText,
           cwd: effectiveCwd,
           modelRegistry,
@@ -287,105 +224,42 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           sessionManager,
           settingsManager,
           resourceLoader,
+          callableToolNames: capabilityToolNames,
         }));
         session[agentSessionSetContextReplacementHook](
           (tokensAfter, tokensBefore, details) =>
             recordCompaction({
               tokensBefore,
               tokensAfter,
-              compactionKind: "context-engine",
               details,
             }),
           assertActive,
         );
         session.setBaseSystemPrompt(systemPromptText.trim());
-        if (preparedCompaction) {
-          session.agent.streamFn = createSessionStreamFn(
-            modelRegistry,
-            settingsManager,
-            undefined,
-            assertActive,
-          );
-        }
-        // Compaction builds the same embedded system prompt, so it must flow
-        // through the same transport/payload shaping stack as normal turns.
-        const { effectiveExtraParams, transportApiKey } = await prepareCompactionSessionAgent({
-          ...runtime,
-          session,
-          llmRuntime: getModelRegistryRuntime(modelRegistry).llmRuntime,
-          providerStreamFn,
-          sessionId: params.sessionId,
-          resolvedApiKey: hasRuntimeAuthExchange ? undefined : apiKeyInfo?.apiKey,
-          config: params.config,
+        const { session: streamSession, streamFn } = await prepareCompactionSessionStream(
+          runtime,
+          settingsManager,
+          assertActive,
           thinkLevel,
-          modelCallUrgency:
-            params.trigger === "manual" ? "foreground" : (params.modelCallUrgency ?? "background"),
-        });
-        const compactionReplayEnabled = resolveCompactionReplayEligibility(effectiveModel, {
-          extraParams: effectiveExtraParams,
-          apiKey: transportApiKey,
-        });
-        if (
-          preparedCompaction &&
-          !preparedCompaction.canUse(effectiveExtraParams, compactionReplayEnabled)
-        ) {
-          // Final transport policy owns endpoint/replay eligibility. Relinquish
-          // the optimization before hooks or requests if it needs the full view.
-          await sessionManager.reloadPersistedTranscriptAsync(params.abortSignal);
-          assertActive();
-          preparedCompaction = undefined;
-          customTools = createCustomTools();
-          initialSystemPromptText = systemPromptText;
-          continue;
-        }
-        const operation = getCurrentSessionControllerOwner();
-        diagnosticOwner = createDiagnosticEmbeddedRunOwner({
-          watchdogAttempt: operation
-            ? operation.watchdog.attachAttempt({
-                nested: true,
-                assertCurrent: () => {
-                  params.abortSignal?.throwIfAborted();
-                  assertSessionControllerOperation(operation);
-                },
-              })
-            : undefined,
-          sessionId: params.sessionId,
-          ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-          runId: diagnosticCompactionRunId,
-          workKey: diagnosticCompactionRunId,
-        });
-        diagnosticOwner.watchdogAttempt?.setExecutionDeadline(Date.now() + compactionTimeoutMs);
-        markDiagnosticEmbeddedRunStarted({ ...diagnosticOwner, owner: diagnosticOwner });
-        // Each request start and each streamed output delta is progress, so both the
-        // native and delegated watchdogs measure silence, not request duration.
-        session.agent.streamFn = wrapStreamFnWithDiagnosticModelCallEvents(session.agent.streamFn, {
-          config: params.config,
-          runId: diagnosticCompactionRunId,
-          ...(params.sessionKey && { sessionKey: params.sessionKey }),
-          sessionId: params.sessionId,
-          provider,
-          model: modelId,
-          api: effectiveModel.api,
-          transport: session.agent.transport,
-          requestTimeoutMs: compactionTimeoutMs,
-          contextTokenBudget,
-          trace: compactionModelCallTrace,
-          contentCapture: resolveDiagnosticModelContentCapturePolicy(params.config),
-          nextCallId: nextDiagnosticModelCallId,
-          ownerGeneration: diagnosticOwner.generation,
-          onStarted: refreshCompactionWatchdogs,
-          onOutputDelta: refreshCompactionWatchdogs,
-        });
+          providerStreamFn,
+          session,
+        );
+        const diagnostics = startCompactionDiagnosticStream(
+          runtime,
+          streamFn,
+          compactionTimeoutMs,
+          refreshCompactionWatchdogs,
+          session?.agent.transport,
+        );
+        diagnosticOwner = diagnostics.owner;
+        streamSession.agent.streamFn = diagnostics.streamFn;
 
-        const { hasRealConversation, beforeHookMetrics } = preparedCompaction
-          ? preparedCompaction.value
-          : await prepareCompactionSessionReplay({
-              runtime,
-              session,
-              sessionManager,
-              policy: transcriptPolicy,
-              replayEnabled: compactionReplayEnabled,
-            });
+        const { hasRealConversation, beforeHookMetrics } = await prepareCompactionSessionReplay({
+          runtime,
+          session,
+          sessionManager,
+          policy: transcriptPolicy,
+        });
         const hookRunner = accountingRecorder?.hostOwnsCompactionLifecycle
           ? null
           : getGlobalHookRunner();
@@ -436,184 +310,61 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
 
         // Setup completed: give the first provider request a full safety window.
         refreshCompactionWatchdogs();
-        let serverTokensAfter: number | undefined;
-        const recordServerCompaction = (tokensBefore: number) => {
-          // Endpoint output_tokens omits retained inputs; observe the actual
-          // replacement window synchronously with its accepted rewrite.
-          serverTokensAfter = estimateLlmBoundaryTokenPressure({
-            messages: sessionManager.buildSessionContext().messages,
-            systemPrompt: accountingRecorder?.requestBudget ? undefined : systemPromptText,
-            prompt: "",
-            replay: {
-              model: effectiveModel,
-              sessionId: params.sessionId,
-              enabled: compactionReplayEnabled,
-            },
-          });
-          // Keep replay-aware history, but charge the foreground system/tools.
-          serverTokensAfter += accountingRecorder?.requestBudget
-            ? accountingRecorder.requestBudget.fixedTokens -
-              estimateLlmBoundaryTokenPressure({ messages: [], prompt: "" })
-            : 0;
-          recordCompaction({
-            tokensBefore,
-            tokensAfter: serverTokensAfter,
-            compactionKind: "server-endpoint",
-          });
-        };
-        // The refusal floor makes no model call, including a server-side compaction.
-        const skipServerCompaction = params.seedCompaction || params.summaryRefusal === "floor";
-        const serverAttempt = skipServerCompaction
-          ? undefined
-          : await attemptServerEndpointCompaction({
-              trigger,
-              streamFn: session.agent.streamFn,
-              model: effectiveModel,
-              context: { systemPrompt: systemPromptText, messages: session.messages },
-              sessionManager,
-              extraParams: effectiveExtraParams,
-              requestBudget: accountingRecorder?.requestBudget,
-              estimatedInputTokens: observedTokenCount,
-              customInstructions: params.customInstructions,
-              onUsage: recordUsage,
-              onCompactionCommitted: recordServerCompaction,
-              assertActive,
-              requestOptions: {
-                apiKey: transportApiKey,
-                sessionId: params.sessionId,
-                authProfileId: runtimePlan.auth.forwardedAuthProfileId,
-                timeoutMs: compactionTimeoutMs,
-                signal: params.abortSignal,
-              },
-            });
-        const serverResult = serverAttempt === "context-overflow" ? undefined : serverAttempt;
         const activeSession = session;
-        // The resolved session budget can be smaller than the summarizer's model
-        // window. Carry it into manual fitting when allowing larger replay artifacts.
-        const manualRequestBudget =
-          trigger === "manual"
-            ? createStandaloneCompactionRequestBudget({
-                maxSummaryChars: settingsManager.getCompactionSettings().maxSummaryChars,
-                contextWindow: contextTokenBudget,
-                reserveTokens: settingsManager.getCompactionReserveTokens(),
-                systemPrompt: session.agent.state.systemPrompt,
-                tools: session.agent.state.tools,
-              })
-            : undefined;
-        let clientResult: Awaited<ReturnType<typeof activeSession.compact>> | undefined;
-        // A timeout after generation is persistence; recovery would discard a real summary.
-        let summaryReady = false;
-        if (!serverResult) {
-          let summarySignal: AbortSignal | undefined;
-          const compactClient = (summaryOutputPolicy: "none" | "deterministic" | undefined) =>
-            compactWithSafetyTimeout(
-              async (signal, resetTimeout) => {
-                summarySignal = signal;
-                resetCompactionTimeout = resetTimeout;
-                setCompactionSafeguardCancellation(compactionSessionManager, undefined);
-                const requestState =
-                  accountingRecorder?.pendingRequestState ??
-                  (trigger === "overflow" ? ("unresolved" as const) : undefined);
-                // Manual /compact owns its summary policy; only the refusal floor overrides it.
-                const manualSummary =
-                  trigger === "manual" && summaryOutputPolicy !== "deterministic";
-                if (manualSummary && !manualRequestBudget) {
-                  return {
-                    status: "completed" as const,
-                    result: await activeSession.compact(params.customInstructions),
-                  };
-                }
-                return activeSession[agentSessionAutomaticCompaction](
-                  params.customInstructions,
-                  requestState,
-                  manualSummary ? "none" : summaryOutputPolicy,
-                  {
-                    // Recovery progress announces diagId; the persisted entry must match it.
-                    itemId: diagId,
-                    requestBudget: manualRequestBudget ?? accountingRecorder?.requestBudget,
-                    requestFromEntryId: accountingRecorder?.requestFromEntryId,
-                    pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
-                    requestRequiresCompaction: accountingRecorder?.requestRequiresCompaction,
-                    ...(preparedCompaction
-                      ? { [preparedSessionCompactionWork]: preparedCompaction.work }
-                      : {}),
-                    onSummaryReady: () => {
-                      summaryReady = true;
-                    },
-                  },
-                );
-              },
-              compactionTimeoutMs,
-              {
-                abortSignal: params.abortSignal,
-                onCancel: () => activeSession.abortCompaction(),
-                // Under a host ceiling, the summary stops one window early so its own
-                // timeout outcome (the deterministic reduction or a failure) can commit.
-                ...(params.compactionDeadlineAt !== undefined &&
-                summaryOutputPolicy !== "deterministic"
-                  ? { deadlineAt: params.compactionDeadlineAt - compactionTimeoutMs }
-                  : {}),
-              },
-            );
-          try {
-            // The client watchdog starts here; refresh the delegated host watchdog with it.
-            refreshCompactionWatchdogs();
-            const outcome = await compactClient(
-              params.summaryRefusal === "floor" || serverAttempt === "context-overflow"
-                ? "deterministic"
-                : resolveEffectiveCompactionMode(params.config) === "default"
-                  ? undefined
-                  : "none",
-            ).catch(async (error: unknown) => {
-              // Caller Stop, run timeout, and the outer host deadline abort params.abortSignal
-              // (#133260, #159105, #130993); manual /compact reports its own failure.
-              if (
-                trigger === "manual" ||
-                params.abortSignal?.aborted ||
-                summaryReady ||
-                !isSummaryTimeoutFailure({
-                  error,
-                  summarySignal,
-                  abortSignal: params.abortSignal,
-                  safeguardCancellation:
-                    getCompactionSafeguardRuntime(sessionManager)?.cancellation,
-                })
-              ) {
-                throw error;
+        let clientResult: Awaited<ReturnType<AgentSession["compact"]>>;
+        try {
+          // The client watchdog starts here; refresh the delegated host watchdog with it.
+          refreshCompactionWatchdogs();
+          const outcome = await compactWithSafetyTimeout(
+            async (_signal, resetTimeout) => {
+              resetCompactionTimeout = resetTimeout;
+              if (trigger === "manual") {
+                return {
+                  status: "completed" as const,
+                  result: await activeSession.compact(params.customInstructions),
+                };
               }
-              // The timed-out request consumed the delegated window too. Rearm it
-              // synchronously, before its same-window timer fires behind the commit.
-              refreshCompactionWatchdogs();
-              // The same summary would time out again next turn (#164220): commit the
-              // prepared cut without one.
-              log.warn(
-                `[compaction-diag] fallback runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +
-                  `diagId=${diagId} trigger=${trigger} provider=${provider}/${modelId} ` +
-                  `reason=timeout summary=deterministic`,
+              return activeSession[agentSessionAutomaticCompaction](
+                params.customInstructions,
+                accountingRecorder?.pendingRequestState ??
+                  (trigger === "overflow" ? ("unresolved" as const) : undefined),
+                {
+                  // Recovery progress announces diagId; the persisted entry must match it.
+                  itemId: diagId,
+                  requestBudget: accountingRecorder?.requestBudget,
+                  requestFromEntryId: accountingRecorder?.requestFromEntryId,
+                  pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
+                  ...(accountingRecorder?.minimumTail ? { minimumTail: true } : {}),
+                },
               );
-              return await compactClient("deterministic");
-            });
-            if (outcome.status === "skipped") {
-              assertActive();
-              return await completeSkippedCompaction(outcome.reason);
-            }
-            clientResult = outcome.result;
-          } finally {
-            resetCompactionTimeout = undefined;
+            },
+            compactionTimeoutMs,
+            {
+              abortSignal: params.abortSignal,
+              onCancel: () => activeSession.abortCompaction(),
+              ...(params.compactionDeadlineAt !== undefined
+                ? { deadlineAt: params.compactionDeadlineAt }
+                : {}),
+            },
+          );
+          if (outcome.status === "skipped") {
+            assertActive();
+            return await completeSkippedCompaction(outcome.reason);
           }
+          clientResult = outcome.result;
+        } finally {
+          resetCompactionTimeout = undefined;
         }
         // Compaction succeeded: post-processing gets its own full watchdog window.
         refreshCompactionWatchdogs();
-        const tokensBefore = serverResult?.usage.input_tokens ?? clientResult!.tokensBefore;
-        const tokensAfter = serverResult
-          ? serverTokensAfter
-          : estimateTokensAfterCompaction({
-              messagesAfter: session.messages,
-              observedTokenCount,
-              fullSessionTokensBefore: limitedTranscriptTokensBefore ?? 0,
-              estimateTokensFn: estimateTokens,
-              requestBudget: accountingRecorder?.requestBudget,
-            });
+        const tokensBefore = clientResult.tokensBefore;
+        const tokensAfter = estimateTokensAfterCompaction({
+          messagesAfter: session.messages,
+          estimateTokensFn: estimateTokens,
+          observedTokenCount,
+          fullSessionTokensBefore: limitedTranscriptTokensBefore ?? 0,
+          requestBudget: accountingRecorder?.requestBudget,
+        });
         const messageCountAfter = session.messages.length;
         const compactedCount = Math.max(0, messageCountOriginal - messageCountAfter);
         if (!memoryTranscript && !accountingRecorder?.hostOwnsCompactionLifecycle) {
@@ -635,9 +386,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           tokensAfter,
           compactedCount,
           sessionFile: activeSessionFile,
-          summaryLength: clientResult?.summary.length,
+          summaryLength: clientResult.summary.length,
           tokensBefore,
-          firstKeptEntryId: clientResult?.firstKeptEntryId,
+          firstKeptEntryId: clientResult.firstKeptEntryId,
         });
         const resultSessionTarget: ContextEngineSessionTarget = {
           agentId: sessionTarget.agentId,
@@ -651,33 +402,17 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         return {
           ok: true,
           compacted: true,
-          ...(serverResult ? { compactionKind: "server-endpoint" as const } : {}),
           result: {
             sessionTarget: resultSessionTarget,
-            ...(clientResult
-              ? {
-                  summary: clientResult.summary,
-                  firstKeptEntryId: clientResult.firstKeptEntryId,
-                }
-              : { kind: "server-endpoint" as const }),
-            tokensBefore: serverResult
-              ? tokensBefore
-              : (observedTokenCount ?? clientResult!.tokensBefore),
+            summary: clientResult.summary,
+            firstKeptEntryId: clientResult.firstKeptEntryId,
+            tokensBefore: observedTokenCount ?? clientResult.tokensBefore,
             tokensAfter,
-            details: serverResult
-              ? {
-                  compactionKind: "server-endpoint" as const,
-                  droppedMessageCount: serverResult.usage.dropped_message_count,
-                }
-              : clientResult!.details,
+            details: clientResult.details,
           },
         };
       } catch (err) {
-        const failure = resolveCompactionFailure({
-          error: err,
-          safeguardCancellation: getCompactionSafeguardRuntime(sessionManager)?.cancellation,
-          abortSignal: params.abortSignal,
-        });
+        const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
         assertActive();
         const fallbackThinking = pickFallbackThinkingLevel({
           message: formatErrorMessage(failure.error),
@@ -688,12 +423,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
           );
           thinkLevel = fallbackThinking;
-          if (preparedCompaction) {
-            await sessionManager.reloadPersistedTranscriptAsync(params.abortSignal);
-            assertActive();
-            preparedCompaction = undefined;
-            customTools = createCustomTools();
-          }
           // The rejected request may have consumed nearly its full window. Rearm the
           // delegated watchdog before rebuilding the session for the fallback attempt.
           refreshCompactionWatchdogs();
@@ -722,14 +451,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       }
     }
   } catch (err) {
-    const failure = resolveCompactionFailure({
-      error: err,
-      safeguardCancellation: consumeCompactionSafeguardCancellation(compactionSessionManager),
-      abortSignal: params.abortSignal,
-    });
+    const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
     return fail(failure.reason, failure.error);
   } finally {
     setSessionModelUsageSink(compactionSessionManager, null);
-    setCompactionSummaryRefusalMode(compactionSessionManager, undefined);
   }
 }

@@ -1,3 +1,5 @@
+import { syncBuiltinESMExports } from "node:module";
+import util from "node:util";
 import { expect, it, vi } from "vitest";
 import { projectGatewaySessionEntry } from "../config/sessions/combined-store-gateway.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
@@ -214,7 +216,9 @@ it("keeps accepted facts and sharing revisions when database reads return equal 
     };
     Object.assign(row, { retainedDatabaseFacts: facts, pendingDatabaseFacts: facts });
     const rows = new Map([[records.identity(row), row]]);
-    const revisions = createSessionRowProjectionRevisions(rows, new Map());
+    const revisions = createSessionRowProjectionRevisions(rows, new Map(), (at) =>
+      context.subagentRuns.atTime(at),
+    );
     const sharing = revisions.sharing();
     const put = vi.fn((next: records.Row) => {
       rows.set(records.identity(next), next);
@@ -231,7 +235,20 @@ it("keeps accepted facts and sharing revisions when database reads return equal 
     };
     const acquire = (candidate: records.Row, storedEntry: SessionEntry) =>
       records.acquireSessionRowEntry({ ...acquisition, row: candidate, storedEntry });
-    const next = acquire(row, structuredClone(original));
+    const reread = structuredClone(original);
+    const compare = vi.spyOn(util, "isDeepStrictEqual");
+    syncBuiltinESMExports();
+    let next: records.Row | undefined;
+    try {
+      next = acquire(row, reread);
+      // One value comparison admits a fresh database snapshot; acquisition reuses that fact.
+      expect(
+        compare.mock.calls.filter(([left, right]) => left === reread || right === reread),
+      ).toHaveLength(1);
+    } finally {
+      compare.mockRestore();
+      syncBuiltinESMExports();
+    }
     expect(next).toBe(row);
     expect(put).not.toHaveBeenCalled();
     expect(next?.databaseFactsRevision).toBe(0);
@@ -270,8 +287,21 @@ it("keeps accepted facts and sharing revisions when database reads return equal 
     parented.parents = parents;
     expect(acquire(parented, structuredClone(lineage))).toBe(parented);
     expect(parented.parents).toBe(parents);
-    const reparented = acquire(parented, { ...lineage, spawnedBy: undefined })!;
-    expect([...reparented.parents]).toEqual(["logical:main\0agent:main:parent"]);
+    const reparentedEntry = { ...lineage, spawnedBy: undefined };
+    const compareLineage = vi.spyOn(util, "isDeepStrictEqual");
+    syncBuiltinESMExports();
+    try {
+      const reparented = acquire(parented, reparentedEntry)!;
+      expect([...reparented.parents]).toEqual(["logical:main\0agent:main:parent"]);
+      expect(
+        compareLineage.mock.calls.some(
+          ([before, after]) => before === parented.entry && after === reparentedEntry,
+        ),
+      ).toBe(false);
+    } finally {
+      compareLineage.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 });
 
