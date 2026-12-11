@@ -1,4 +1,5 @@
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.js";
@@ -450,109 +451,154 @@ it("drains only its own pending work and sessions during shutdown", async () => 
   await expect(agentB.closeSession({ sessionId: sessionB.sessionId })).resolves.toEqual({});
 });
 
-describe("BUZZ-093 explicit ACP session durability", () => {
+describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () => {
   const explicitAcpKey = "agent:main:acp-bridge:buzz:thread-42";
+  const unscopedKey = "acp-bridge:thread-42";
+  const nonBridgeKey = "agent:main:work";
 
-  it("explicit adoption creates with cwd then pins", async () => {
-    const { agent, request } = fixture();
+  it("recognizes_unscoped_acp_bridge_keys", async () => {
+    const { agent, request } = fixture([], async (method, params) => {
+      if (method === "sessions.resolve") {
+        expect(params).toEqual({ key: unscopedKey, allowMissing: true });
+        return { ok: false };
+      }
+      return method === "sessions.list" ? sessions([]) : { ok: true };
+    });
     await agent.newSession({
       ...createNewSessionRequest(cwd),
-      _meta: { sessionKey: explicitAcpKey },
+      _meta: { sessionKey: unscopedKey },
     });
 
-    const calls = request.mock.calls;
-    const createIndex = calls.findIndex(([method]) => method === "sessions.create");
-    const patchIndex = calls.findIndex(([method]) => method === "sessions.patch");
-    expect(createIndex).toBeGreaterThanOrEqual(0);
-    expect(patchIndex).toBeGreaterThan(createIndex);
-    expect(calls[createIndex]?.[1]).toEqual({ key: explicitAcpKey, cwd });
-    expect(calls[patchIndex]?.[1]).toEqual({ key: explicitAcpKey, pinned: true });
+    expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(true);
+    expect(request.mock.calls.find(([method]) => method === "sessions.patch")?.[1]).toEqual({
+      key: unscopedKey,
+      pinned: true,
+    });
+
+    const plain = fixture([], async (method) => (method === "sessions.list" ? sessions([]) : { ok: true }));
+    await plain.agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: nonBridgeKey },
+    });
+    expect(plain.request.mock.calls.some(([method]) => method === "sessions.resolve")).toBe(false);
+    expect(plain.request.mock.calls.some(([method]) => method === "sessions.create")).toBe(false);
+    expect(plain.request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
   });
 
-  it("pins only caller-supplied ACP keys, never the generated fallback", async () => {
-    const { agent, request, sessionStore } = fixture();
-    const created = await agent.newSession(createNewSessionRequest(cwd));
+  it("existing_explicit_conversation_does_not_create_or_validate_cwd", async () => {
+    const existingRow = row(explicitAcpKey, { spawnedCwd: "/srv/project" });
+    const { agent, request } = fixture([], async (method, params) => {
+      if (method === "sessions.resolve") {
+        expect(params).toEqual({ key: explicitAcpKey, allowMissing: true });
+        return { ok: true, key: explicitAcpKey };
+      }
+      return method === "sessions.list" ? sessions([existingRow]) : { ok: true };
+    });
 
+    await expect(
+      agent.newSession({
+        ...createNewSessionRequest("/Users/alice/project"),
+        _meta: { sessionKey: explicitAcpKey },
+      }),
+    ).resolves.toBeDefined();
+    expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(false);
     expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
-    expect(sessionStore.getSession(created.sessionId)?.sessionKey).toBe(
-      `acp-bridge:${created.sessionId}`,
-    );
   });
 
-  it("pin refusal is non-fatal and logged with the key", async () => {
+  it("resume_missing_bridge_key_rejects_without_create", async () => {
+    const { agent, request } = fixture([], async (method) =>
+      method === "sessions.list" ? sessions([]) : { ok: true },
+    );
+    await expect(
+      agent.resumeSession({
+        sessionId: "missing",
+        cwd,
+        mcpServers: [],
+        _meta: { sessionKey: explicitAcpKey },
+      } as never),
+    ).rejects.toThrow(/not found/i);
+    expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(false);
+    expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+  });
+
+  it("pin_refusal_is_client_visible_and_open_succeeds", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const { agent, request } = fixture([], async (method) => {
-        if (method === "sessions.patch") {
-          throw new Error("forbidden");
-        }
+      const { agent, connection, request } = fixture([], async (method) => {
+        if (method === "sessions.resolve") return { ok: false };
+        if (method === "sessions.patch") throw new Error("forbidden");
         return method === "sessions.list" ? sessions([]) : { ok: true };
       });
-
       await expect(
         agent.newSession({
           ...createNewSessionRequest(cwd),
           _meta: { sessionKey: explicitAcpKey },
         }),
       ).resolves.toBeDefined();
-
       expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(true);
-      const lines = errorSpy.mock.calls.flat().join("\n");
-      expect(lines).toContain(`acp: pin failed ${explicitAcpKey}`);
-      expect(lines).toContain("forbidden");
-      expect(lines).not.toContain("pinned=true");
+
+      const warning = connection.__sessionUpdateMock.mock.calls
+        .map(([envelope]) => envelope as { update?: Record<string, unknown> })
+        .find((envelope) => envelope.update?.sessionUpdate === "agent_message_chunk");
+      const content = warning?.update?.content as { type?: string; text?: string } | undefined;
+      expect(content?.type).toBe("text");
+      expect(content?.text).toBe(
+        "OpenClaw: session protection failed; this conversation remains disposable.",
+      );
+      expect(errorSpy).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
     }
   });
 
-  it("re-pins an existing unpinned explicit entry on open", async () => {
-    const { agent, request } = fixture();
+  it("docs_name_bridge_keys_only", () => {
+    const docs = readFileSync("docs/cli/acp.md", "utf8");
+    expect(docs).toContain("acp-bridge:");
+    expect(docs.toLowerCase()).toContain("creation-only");
+    expect(docs.toLowerCase()).toContain("unpin");
+  });
+
+  it("load_and_resume_do_not_repin_existing_unpinned", async () => {
+    const existingRow = row(explicitAcpKey, { spawnedCwd: "/srv/project" });
+    const { agent, request } = fixture([], async (method) => {
+      if (method === "sessions.list") return sessions([existingRow]);
+      if (method === "chat.history") return { messages: [] };
+      return { ok: true };
+    });
+
     await agent.loadSession({
       ...createLoadSessionRequest("client-1"),
       _meta: { sessionKey: explicitAcpKey },
     });
-    await agent.loadSession({
-      ...createLoadSessionRequest("client-2"),
+    await agent.resumeSession({
+      sessionId: "client-1",
+      cwd,
+      mcpServers: [],
       _meta: { sessionKey: explicitAcpKey },
-    });
+    } as never);
 
-    const creates = request.mock.calls.filter(([method]) => method === "sessions.create");
-    const patches = request.mock.calls.filter(([method]) => method === "sessions.patch");
-    expect(creates).toHaveLength(2);
-    expect(patches).toHaveLength(2);
-    for (const [, params] of patches) {
-      expect(params).toEqual({ key: explicitAcpKey, pinned: true });
-    }
+    expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+    expect(existingRow.pinnedAt).toBeUndefined();
   });
 
-  it("repeated explicit adoptions keep one row and one pin", async () => {
+  it("never pins the generated fallback", async () => {
     const { agent, request, sessionStore } = fixture();
-    const first = await agent.newSession({
-      ...createNewSessionRequest(cwd),
-      _meta: { sessionKey: explicitAcpKey },
-    });
-    const second = await agent.newSession({
-      ...createNewSessionRequest(cwd),
-      _meta: { sessionKey: explicitAcpKey },
-    });
-
-    expect(first.sessionId).not.toBe(second.sessionId);
-    expect(sessionStore.getSession(first.sessionId)?.sessionKey).toBe(explicitAcpKey);
-    expect(sessionStore.getSession(second.sessionId)?.sessionKey).toBe(explicitAcpKey);
-    expect(request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(2);
+    const created = await agent.newSession(createNewSessionRequest(cwd));
+    expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+    expect(sessionStore.getSession(created.sessionId)?.sessionKey).toBe(
+      `acp-bridge:${created.sessionId}`,
+    );
   });
 
-  it("first chat.send after explicit adoption uses the created cwd", async () => {
+  it("first chat.send after a newly created explicit bridge session uses cwd", async () => {
     let createdCwd: string | undefined;
     const { agent, request } = fixture([], async (method, params) => {
+      if (method === "sessions.resolve") return { ok: false };
       if (method === "sessions.create") {
         createdCwd = String(params?.cwd);
         return { ok: true };
       }
-      if (method === "sessions.list") {
-        return sessions([]);
-      }
+      if (method === "sessions.list") return sessions([]);
       if (method === "chat.send") {
         expect(createdCwd).toBe(cwd);
         return { runId: params?.idempotencyKey, status: "ok" };
@@ -565,9 +611,9 @@ describe("BUZZ-093 explicit ACP session durability", () => {
       _meta: { sessionKey: explicitAcpKey },
     });
     await agent.prompt(createPromptRequest(created.sessionId, "hello"));
-
     expect(createdCwd).toBe(cwd);
-    const chatSend = request.mock.calls.find(([method]) => method === "chat.send");
-    expect(chatSend?.[1]?.sessionKey).toBe(explicitAcpKey);
+    expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]?.sessionKey).toBe(
+      explicitAcpKey,
+    );
   });
 });

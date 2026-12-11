@@ -107,6 +107,15 @@ function assertAbsoluteCwd(cwd: string, method: string): void {
 
 const SESSION_CREATE_RATE_LIMIT_DEFAULT_MAX_REQUESTS = 120;
 const SESSION_CREATE_RATE_LIMIT_DEFAULT_WINDOW_MS = 10_000;
+const SESSION_PROTECTION_WARNING =
+  "OpenClaw: session protection failed; this conversation remains disposable.";
+
+function isBridgeKey(key: string): boolean {
+  return (
+    key.startsWith("acp-bridge:") ||
+    (parseAgentSessionKey(key)?.rest.startsWith("acp-bridge:") ?? false)
+  );
+}
 
 const loadAcpSdkModule = createLazyRuntimeModule(() => import("@agentclientprotocol/sdk"));
 
@@ -246,15 +255,16 @@ export class AcpGatewayAgent {
     const sessionKey = hasExplicitRouting
       ? await this.resolveSessionKeyFromMeta({ meta, fallbackKey })
       : fallbackKey;
+    let pinFailed = false;
     if (hasExplicitRouting) {
-      await this.ensurePinnedExplicitAcpSession({
-        sessionKey,
-        cwd: params.cwd,
-        reason: "adopt",
-      });
+      if (isBridgeKey(sessionKey)) {
+        const exists = await this.resolveBridgeSession(sessionKey);
+        if (!exists) {
+          await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
+          pinFailed = !(await this.pinBridgeSession(sessionKey));
+        }
+      }
     } else {
-      // Gateway owns execution cwd and its authorization. Adopted sessions keep
-      // their existing directory; a fresh key needs no reset before creation.
       await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
     }
 
@@ -267,6 +277,20 @@ export class AcpGatewayAgent {
       canCreateExplicit,
     );
     await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
+    if (pinFailed) {
+      try {
+        await this.sessionUpdates.emit({
+          sessionId: session.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: SESSION_PROTECTION_WARNING },
+          },
+          record: false,
+        });
+      } catch (err) {
+        this.log(`acp-bridge warning failed ${session.sessionId}: ${String(err)}`);
+      }
+    }
     this.log(`newSession: ${session.sessionId} -> ${session.sessionKey}`);
     const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey);
     const presentation = await this.publishSessionSnapshot(session, sessionSnapshot, true);
@@ -280,25 +304,12 @@ export class AcpGatewayAgent {
     }
 
     const meta = parseSessionMeta(params["_meta"]);
-    const hasExplicitRouting = Boolean(
-      meta.sessionKey ||
-      meta.sessionLabel ||
-      this.opts.defaultSessionKey ||
-      this.opts.defaultSessionLabel,
-    );
     // The ledger row keeps an ACP ID's Gateway key even after its events are trimmed.
     const binding = await this.sessionUpdates.readLedgerSessionBinding({
       handle: params.sessionId,
     });
     const boundKey = binding?.sessionKey ?? params.sessionId;
     const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
-    if (hasExplicitRouting) {
-      await this.ensurePinnedExplicitAcpSession({
-        sessionKey,
-        cwd: params.cwd,
-        reason: "reassert",
-      });
-    }
     const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
       readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
@@ -431,13 +442,6 @@ export class AcpGatewayAgent {
       meta,
       fallbackKey,
     });
-    if (hasExplicitRouting) {
-      await this.ensurePinnedExplicitAcpSession({
-        sessionKey,
-        cwd: params.cwd,
-        reason: "reassert",
-      });
-    }
 
     const shouldRequireGatewaySession =
       !existingSession || sessionKey !== existingSession.sessionKey;
@@ -609,32 +613,32 @@ export class AcpGatewayAgent {
     return sessionKey;
   }
 
-  private async ensurePinnedExplicitAcpSession(params: {
-    sessionKey: string;
-    cwd: string;
-    reason: "adopt" | "reassert";
-  }): Promise<void> {
-    const isExplicitAcpBridgeKey =
-      parseAgentSessionKey(params.sessionKey)?.rest.startsWith("acp-bridge:") ?? false;
-    if (!isExplicitAcpBridgeKey) {
-      return;
+  private async resolveBridgeSession(sessionKey: string): Promise<boolean> {
+    const resolved = await this.gateway.request<{ ok: boolean; key?: string }>(
+      "sessions.resolve",
+      { key: sessionKey, allowMissing: true },
+    );
+    if (resolved?.ok === true) {
+      return true;
     }
-    // Create-if-missing with the caller's cwd before pinning. A bare patch would
-    // create a row without cwd/workspace, and the first chat.send could land in
-    // the wrong workspace (QA B-1). An adopted entry keeps its existing directory.
-    await this.gateway.request("sessions.create", {
-      key: params.sessionKey,
-      cwd: params.cwd,
-    });
+    if (resolved?.ok === false) {
+      return false;
+    }
+    throw new Error(`Unexpected sessions.resolve response for ${sessionKey}`);
+  }
+
+  private async pinBridgeSession(sessionKey: string): Promise<boolean> {
     try {
       await this.gateway.request("sessions.patch", {
-        key: params.sessionKey,
+        key: sessionKey,
         pinned: true,
       });
-      this.log(`acp-bridge pin key=${params.sessionKey} pinned=true reason=${params.reason}`);
+      this.log(`acp-bridge pin key=${sessionKey} pinned=true reason=new`);
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      console.error(`acp: pin failed ${params.sessionKey} ${message}`);
+      this.log(`acp-bridge pin key=${sessionKey} pinned=false reason=refused error=${message}`);
+      return false;
     }
   }
 
