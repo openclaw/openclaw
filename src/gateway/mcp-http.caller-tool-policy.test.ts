@@ -45,6 +45,7 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
             return { content: [{ type: "text" as const, text: "ok" }], details: {} };
           },
         },
+        mcp.makeMockTool({ name: "bash" }),
         markAgentToolExecutionUnavailable({
           name: "github_search",
           label: "GitHub search",
@@ -61,7 +62,12 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
   );
   try {
     const grant = mintMcpLoopbackClientGrant({
-      context: { sessionKey: "agent:main:main", agentId: "main", senderIsOwner: true },
+      context: {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        senderIsOwner: true,
+        toolsAllow: ["github_read", "github_search", "bash"],
+      },
       toolPolicyConfig: { session: { mainKey: "main" } },
       runtimeOwnerToken: runtime().ownerToken,
       admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
@@ -77,6 +83,7 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
     );
     expect(payload.result?.isError).toBe(false);
     expect(() => caller?.assertToolAllowed?.("github_read")).not.toThrow();
+    expect(() => caller?.assertToolAllowed?.("bash")).not.toThrow();
     expect(() => caller?.assertToolAllowed?.("exec")).toThrow(/not allowed/);
     expect(() => caller?.assertToolAllowed?.("github_search")).toThrow(/not allowed/);
     expect(caller?.assertToolAllowed).toBeTypeOf("function");
