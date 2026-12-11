@@ -92,7 +92,8 @@ checks.
   triaged and its outcome as [scribe progress](#scribe-progress), so a thread
   is read again only when it gets new mail. Defaults are the last 7 days, including threads you wrote in.
 - **Learn from Memory** brings `memory-core` notes into Knowledge once and
-  saves progress as each file finishes. After a Gateway restart,
+  saves progress as each file finishes. **Daily notes** includes notes saved by
+  `/new` and `/reset`. After a Gateway restart,
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. You can also
