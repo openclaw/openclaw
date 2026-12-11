@@ -24,6 +24,7 @@ import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import { memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
   type DiaryPosition,
+  DiaryQuoteMismatch,
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
@@ -96,6 +97,7 @@ export function createKnowledgeService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<typeof contract>,
 ): Handlers {
+  const rejectedDiaryQuotes = new WeakMap<object, DiaryQuoteMismatch>();
   // Metadata-only registration has no runtime entry and never starts storage.
   if (api.runtimeSource) {
     locatePluginFiles(api.runtimeSource);
@@ -379,6 +381,13 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        const scribeRun =
+          typeof observe === "function"
+            ? observe
+            : hasMemorySourceSelection(selection)
+              ? selection
+              : undefined;
         const finishing = input.operation === "check" ? undefined : memoryImportWrite(input);
         const decision = finishing?.result;
         const checkpointHash = finishing?.checkpointHash;
@@ -416,7 +425,12 @@ export function createKnowledgeService(
                 input.operation === "record_observation"
                   ? { text: input.observation, about: input.about }
                   : undefined,
-              );
+              ).catch((error: unknown) => {
+                if (scribeRun && error instanceof DiaryQuoteMismatch) {
+                  rejectedDiaryQuotes.set(scribeRun, error);
+                }
+                throw error;
+              });
               const excerpt = source.excerpt;
               entry = source.entry;
               if (learning && excerpt !== undefined && excerpt !== learning.excerpt) {
@@ -473,6 +487,10 @@ export function createKnowledgeService(
                   return { completed: [], ...counts };
                 }
                 if (reviewed && "noGroundedObservations" in reviewed) {
+                  const rejected = scribeRun && rejectedDiaryQuotes.get(scribeRun);
+                  if (rejected && rejected.sha256 === checkpointHash) {
+                    throw rejected;
+                  }
                   const empty = await runtime.client.call("reviewEmptyDiary", access, {
                     path,
                     sha256: checkpointHash,
@@ -524,7 +542,6 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,

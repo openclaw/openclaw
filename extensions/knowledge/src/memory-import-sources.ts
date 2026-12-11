@@ -100,6 +100,14 @@ export type DiaryPosition = {
 const ambiguousPassage =
   "This passage occurs more than once in the diary. Include surrounding text that identifies the entry.";
 
+export class DiaryQuoteMismatch extends Error {
+  constructor(readonly sha256: string) {
+    super(
+      "The excerpt does not occur in DREAMS.md within one entry. Read it again. Quote a shorter complete clause that preserves the subject, negation and uncertainty, or copy the punctuation exactly (JSON \\u2019 represents a curly apostrophe). If you cannot verify the observation, leave the diary pending.",
+    );
+  }
+}
+
 export function diaryMarker(line: string, anchor = ""): string | undefined {
   const text = line.trimEnd();
   if (text === "---" || /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(text)) {
@@ -231,12 +239,10 @@ async function inspectDiary(
     position += bytes.length;
     tail = window.subarray(Math.max(0, window.length - needle.length + 1));
   }
-  if (!selected) {
-    throw new Error(
-      "The excerpt does not occur in DREAMS.md within one entry. Read the diary and quote that entry.",
-    );
-  }
   const sha256 = hash.digest("hex");
+  if (!selected) {
+    throw new DiaryQuoteMismatch(sha256);
+  }
   const start = selected.start + quote.length - Buffer.byteLength(observation.trimStart());
   const entry: DiaryPosition = {
     anchor: selected.anchor,

@@ -108,6 +108,31 @@ it("rechecks only legacy diary checkpoints and verifies hashless observations be
   expect((await check()).completed).toEqual([diary.path, note.path]);
 });
 
+it("keeps a rejected diary quotation pending until the source wording is verified", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const observation = "Yesterday’s logs said the west sensor seemed less responsive.";
+  writeFileSync(diaryPath, observation);
+  const check = () => progress({ operation: "check" });
+  const { sha256 } = (await check()).files[0];
+  const save = { operation: "record_observation", about: "west sensor", sha256 };
+  await expect(progress({ ...save, observation: observation.replace("’", "'") })).rejects.toThrow(
+    "does not occur",
+  );
+  expect((await check()).completed).toEqual([]);
+  await expect(
+    progress({
+      operation: "no_grounded_observations",
+      sha256,
+      reason: "Could not verify the quote.",
+    }),
+  ).rejects.toThrow("leave the diary pending");
+  expect((await check()).completed).toEqual([]);
+  expect(await progress({ ...save, observation })).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
+});
+
 it("recognizes a legacy diary claim and preserves its withdrawal after upgrade", async () => {
   const fixture = await registered();
   const { f, write, attach, tool, ui } = fixture;
