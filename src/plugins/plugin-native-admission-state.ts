@@ -614,8 +614,36 @@ function disposeAdmissionState(state: AdmissionState): Promise<void> {
   })());
 }
 
+function hasActiveNonInvalidatedBorrower(state: AdmissionState): boolean {
+  let activeBorrowers = state.borrowers.size;
+  for (const scope of state.invalidatedScopes) {
+    if (state.borrowers.has(scope)) {
+      activeBorrowers -= 1;
+    }
+  }
+  return activeBorrowers > 0;
+}
+
 function retireInvalidatedScopesIfIdle(state: AdmissionState): Promise<void> | undefined {
-  if (state.consumers.size > 0 || state.invalidatedScopes.size === 0) {
+  if (state.invalidatedScopes.size === 0) {
+    return undefined;
+  }
+  if (state.consumers.size > 0) {
+    const idleDisposal = !hasActiveNonInvalidatedBorrower(state)
+      ? state.inspectionNativeEsm?.disposeIdle?.()
+      : undefined;
+    if (idleDisposal) {
+      const releaseIdle = idleDisposal
+        .then(async () => {
+          await retireInvalidatedScopesIfIdle(state);
+          await state.disposal;
+        })
+        .catch(() => {});
+      for (const scope of state.invalidatedScopes) {
+        trackScopeRetirement(scopeCaches.get(scope), releaseIdle);
+      }
+      return releaseIdle;
+    }
     return undefined;
   }
   const detachedCaches: Array<PluginCache | undefined> = [];
@@ -661,7 +689,9 @@ export async function settlePluginNativeAdmissions(cache = getPluginCache()): Pr
   }
   const retiring = scopeRetiring.get(cache);
   if (retiring) {
-    await Promise.all(retiring);
+    while (retiring.size > 0) {
+      await Promise.all(retiring);
+    }
   }
 }
 
@@ -760,6 +790,7 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
           await Promise.all(owned.retiring);
           owned.borrowers.delete(held);
           if (owned.borrowers.size > 0) {
+            void retireInvalidatedScopesIfIdle(owned);
             continue;
           }
           await disposeAdmissionState(owned);

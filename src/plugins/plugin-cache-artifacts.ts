@@ -9,6 +9,7 @@ export type InspectionNativeEsmPolicy = {
 /** Admission owns the lifetime; the module loader owns concrete code and capture resources. */
 export type InspectionNativeEsmRetention = InspectionNativeEsmPolicy & {
   dispose?: () => Promise<void>;
+  disposeIdle?: () => Promise<void> | undefined;
 };
 
 type PluginModuleCacheVariant = {
