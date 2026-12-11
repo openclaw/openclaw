@@ -229,14 +229,17 @@ it("rejects a whole group before publishing and accepts the corrected quote", as
   const { diaryPath, progress, tool } = selectDiary(await registered());
   const a = "The pump held.",
     b = "The west gate jammed.",
-    source = a + "\n" + b;
+    source = `*December 1, 2026*\n${a}\n${b}\n---\n*December 2, 2026*\nNo news.`;
   writeFileSync(diaryPath, source);
   await expect(
-    progress(diaryReview(sha(source), review(1, a, "The west gate jamemd."))),
+    progress(diaryReview(sha(source), review(1, a, "The west gate jamemd."), review(2))),
   ).rejects.toThrow(/exact quote/);
+  await expect(progress(diaryReview(sha(source), review(1, a), review(2, b)))).rejects.toThrow(
+    /entry 1 of 2, beginning on line 2/,
+  );
   expect((await progress({ operation: "check" })).completed).toEqual([]);
   expect((await tool("knowledge_grep", { query: a, kind: "claim" })).hits).toHaveLength(0);
-  expect(await progress(diaryReview(sha(source), review(1, a, b)))).toMatchObject({
+  expect(await progress(diaryReview(sha(source), review(1, a, b), review(2)))).toMatchObject({
     saved: 2,
     completed: ["DREAMS.md"],
   });

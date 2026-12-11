@@ -107,6 +107,15 @@ export function verifyDiaryBatch(
         locator.includes(quote, inside + 1) ||
         entry.text.includes(locator, at + 1)
       ) {
+        if (at < 0 && quote && inside >= 0) {
+          const matches = entries.filter((candidate) => candidate.text.includes(locator));
+          if (matches.length === 1) {
+            const found = matches[0]!;
+            throw new Error(
+              `The passage for "${quote}" is in entry ${entries.indexOf(found) + 1} of ${entries.length}, beginning on line ${found.firstLine}. Group all observations from that entry together and resubmit the corrected batch.`,
+            );
+          }
+        }
         throw new Error(
           `Entry ${review.entry} must contain a unique passage with the exact quote "${quote}". Correct the batch and submit it again.`,
         );
