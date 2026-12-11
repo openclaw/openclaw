@@ -16,16 +16,13 @@ import {
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { getActiveWebListener } from "./active-listener.js";
-import {
-  closeWaSocket,
-  waitForWhatsAppLoginResult,
-  WHATSAPP_LOGGED_OUT_QR_MESSAGE,
-} from "./connection-controller.js";
+import { closeWaSocket, WHATSAPP_LOGGED_OUT_QR_MESSAGE } from "./connection-controller.js";
+import { waitForWhatsAppLoginResult } from "./login-result.js";
 import { renderQrPngDataUrl } from "./qr-image.js";
 import {
   createWaSocket,
   formatError,
-  logoutWeb,
+  prepareWebAuthForLogin,
   readWebAuthExistsForDecision,
   readWebSelfId,
   WHATSAPP_AUTH_UNSTABLE_CODE,
@@ -167,18 +164,20 @@ async function ensureQrDataUrl(params: {
 function attachLoginWaiter(accountId: string, login: ActiveLogin) {
   login.waitPromise = waitForWhatsAppLoginResult({
     sock: login.sock,
-    authDir: login.authDir,
     isLegacyAuthDir: login.isLegacyAuthDir,
     verbose: login.verbose,
     runtime: login.runtime,
-    socketTiming: login.socketTiming,
-    beforeCredentialPersistence: login.beforeCredentialPersistence,
-    onQr: (qr) => {
-      const current = activeLogins.get(accountId);
-      if (!current || current.id !== login.id) {
-        return;
-      }
-      updateLoginQrState(accountId, current, qr, true);
+    socketOptions: {
+      authDir: login.authDir,
+      ...login.socketTiming,
+      beforeCredentialPersistence: login.beforeCredentialPersistence,
+      onQr: (qr) => {
+        const current = activeLogins.get(accountId);
+        if (!current || current.id !== login.id) {
+          return;
+        }
+        updateLoginQrState(accountId, current, qr, true);
+      },
     },
     onSocketReplaced: (sock) => {
       const current = activeLogins.get(accountId);
@@ -270,6 +269,34 @@ export async function startWebLoginWithQr(
   const cfg = await captureRuntimeConfigAsyncReader()();
   const account = resolveWhatsAppAccount({ cfg, accountId: opts.accountId });
   const socketTiming = resolveWhatsAppSocketTiming();
+  let preparation: Awaited<ReturnType<typeof prepareWebAuthForLogin>>;
+  try {
+    preparation = await prepareWebAuthForLogin({
+      authDir: account.authDir,
+      isLegacyAuthDir: account.isLegacyAuthDir,
+      mode: opts.force ? "clear-existing" : "preserve-linked",
+      runtime,
+      ...(opts.beforeCredentialPersistence || opts.assertCredentialPersistenceCurrent
+        ? { beforeCredentialPersistence: beforeBootstrapPersistence }
+        : {}),
+    });
+  } catch (err) {
+    return {
+      message: `WhatsApp login failed: ${formatError(err)}`,
+    };
+  }
+  if (preparation === "unstable") {
+    return {
+      code: WHATSAPP_AUTH_UNSTABLE_CODE,
+      message: "WhatsApp auth state is still stabilizing. Retry login in a moment.",
+    };
+  }
+  if (preparation === "not-cleared") {
+    return {
+      message:
+        "WhatsApp login failed: existing auth could not be cleared. Remove or fix the configured WhatsApp auth directory, then retry login.",
+    };
+  }
   const authState = await readWebAuthExistsForDecision(account.authDir);
   opts.assertCredentialPersistenceCurrent?.();
   if (authState.outcome === "unstable") {
@@ -286,27 +313,6 @@ export async function startWebLoginWithQr(
       message: `WhatsApp is already linked (${who}). Say “relink” if you want a fresh QR.`,
     };
   }
-  if (authState.exists && opts.force) {
-    try {
-      const cleared = await logoutWeb({
-        authDir: account.authDir,
-        isLegacyAuthDir: account.isLegacyAuthDir,
-        runtime,
-        beforeCredentialPersistence: beforeBootstrapPersistence,
-      });
-      if (!cleared) {
-        return {
-          message:
-            "WhatsApp login failed: existing auth could not be cleared. Remove or fix the configured WhatsApp auth directory, then retry login.",
-        };
-      }
-    } catch (err) {
-      return {
-        message: `WhatsApp login failed: ${formatError(err)}`,
-      };
-    }
-  }
-
   let existing = activeLogins.get(account.accountId);
   if (existing && opts.assertCredentialPersistenceCurrent) {
     try {

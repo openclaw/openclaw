@@ -1,23 +1,22 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/routing";
 import {
   info,
-  success,
   getChildLogger,
   defaultRuntime,
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
-import { hasNonEmptyString, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath, safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  classifyWebCreds,
+  clearWebAuthFiles,
+  type WhatsAppLoginCleanupMode,
+  type WhatsAppWebAuthClearResult,
+} from "./auth-credentials.js";
 import { resolveOAuthDir } from "./auth-store.runtime.js";
 import {
-  assertWebCredsPathRegularFileOrMissing,
   hasWebCredsSync,
-  isWhatsAppBaileysAuthFileName,
   readWebCredsJsonRaw,
   readWebCredsJsonRawSync as readCredsJsonRaw,
   resolveWebCredsBackupPath,
@@ -27,11 +26,11 @@ import {
 import {
   runInCredsSaveQueue,
   waitForCredsSaveQueueWithTimeout,
-  writeWebCredsRawAtomically,
   type CredsQueueWaitResult,
 } from "./creds-persistence.js";
 import { resolveComparableIdentity, type WhatsAppSelfIdentity } from "./identity.js";
 import type { WebChannel } from "./targets-runtime.js";
+export { classifyWebCreds, restoreCredsFromBackupIfNeeded } from "./auth-credentials.js";
 export { hasWebCredsSync, readCredsJsonRaw, resolveWebCredsBackupPath, resolveWebCredsPath };
 
 export const WHATSAPP_AUTH_UNSTABLE_CODE = "whatsapp-auth-unstable";
@@ -39,12 +38,7 @@ export const WHATSAPP_AUTH_UNSTABLE_CODE = "whatsapp-auth-unstable";
 const authStoreLogger = getChildLogger({ module: "web-auth-store" });
 const emptyWebSelfId = () => ({ e164: null, jid: null, lid: null }) as const;
 export type WhatsAppWebAuthState = "linked" | "not-linked" | "unstable";
-export type WhatsAppLoginAuthPreparationResult =
-  | "not-needed"
-  | "cleared"
-  | "not-cleared"
-  | "unstable";
-type WhatsAppWebAuthClearResult = Exclude<WhatsAppLoginAuthPreparationResult, "unstable">;
+export type WhatsAppLoginAuthPreparationResult = WhatsAppWebAuthClearResult | "unstable";
 
 export class WhatsAppAuthUnstableError extends Error {
   readonly code = WHATSAPP_AUTH_UNSTABLE_CODE;
@@ -68,88 +62,11 @@ async function waitForWebAuthBarrier(
   const result = await waitForCredsSaveQueueWithTimeout(authDir);
   if (result === "timed_out") {
     authStoreLogger.warn(
-      {
-        authDir,
-        context,
-      },
+      { authDir, context },
       "timed out waiting for queued WhatsApp creds save before auth read",
     );
   }
   return result;
-}
-
-function isValidJson(raw: string): boolean {
-  try {
-    JSON.parse(raw);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function classifyWebCreds(value: unknown): "linked" | "partial" | "unlinked" {
-  if (
-    !isRecord(value) ||
-    !isRecord(value.me) ||
-    !(hasNonEmptyString(value.me.id) || hasNonEmptyString(value.me.lid))
-  ) {
-    return "unlinked";
-  }
-  if (
-    hasNonEmptyString(value.pairingCode) &&
-    !(value.account && typeof value.account === "object") &&
-    !(Array.isArray(value.signalIdentities) && value.signalIdentities.length > 0)
-  ) {
-    return "partial";
-  }
-  return "linked";
-}
-
-export async function restoreCredsFromBackupIfNeeded(
-  authDir: string,
-  options?: { beforeCredentialPersistence?: () => Promise<void> },
-): Promise<boolean> {
-  const logger = getChildLogger({ module: "web-session" });
-  let restore:
-    | {
-        content: string;
-        credsPath: string;
-      }
-    | undefined;
-  try {
-    const credsPath = resolveWebCredsPath(authDir);
-    const backupPath = resolveWebCredsBackupPath(authDir);
-    await assertWebCredsPathRegularFileOrMissing(credsPath);
-    const raw = readCredsJsonRaw(credsPath);
-    if (raw && isValidJson(raw)) {
-      return false;
-    }
-
-    const backupRaw = readCredsJsonRaw(backupPath);
-    if (!backupRaw || classifyWebCreds(safeParseJson(backupRaw)) !== "linked") {
-      return false;
-    }
-    restore = { content: backupRaw, credsPath };
-  } catch {
-    return false;
-  }
-
-  await options?.beforeCredentialPersistence?.();
-  try {
-    await writeWebCredsRawAtomically({
-      filePath: restore.credsPath,
-      content: restore.content,
-      tempPrefix: ".creds.restore",
-    });
-    logger.warn(
-      { credsPath: restore.credsPath },
-      "restored corrupted WhatsApp creds.json from backup",
-    );
-    return true;
-  } catch {
-    // ignore
-  }
-  return false;
 }
 
 export async function webAuthExists(authDir: string = resolveDefaultWebAuthDir()) {
@@ -231,33 +148,10 @@ export async function readWebAuthSnapshotBestEffort(authDir: string = resolveDef
   } as const;
 }
 
-async function clearBaileysAuthFiles(
-  authDir: string,
-  beforeCredentialPersistence?: () => Promise<void>,
-) {
-  const rootStats = await fs.lstat(authDir).catch(() => null);
-  if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) {
-    return;
-  }
-  const entries = await fs.readdir(authDir, { withFileTypes: true });
-  const credentialFiles = entries.filter(
-    (entry) => entry.isFile() && isWhatsAppBaileysAuthFileName(entry.name),
-  );
-  if (credentialFiles.length === 0) {
-    return;
-  }
-  await beforeCredentialPersistence?.();
-  await Promise.all(
-    credentialFiles.map(async (entry) => {
-      await fs.rm(path.join(authDir, entry.name), { force: true });
-    }),
-  );
-}
-
 export async function prepareWebAuthForLogin(params: {
   authDir: string;
   isLegacyAuthDir: boolean;
-  mode: "preserve-linked" | "clear-existing";
+  mode: WhatsAppLoginCleanupMode;
   runtime?: RuntimeEnv;
   beforeCredentialPersistence?: () => Promise<void>;
 }): Promise<WhatsAppLoginAuthPreparationResult> {
@@ -266,142 +160,15 @@ export async function prepareWebAuthForLogin(params: {
   if (barrierResult === "timed_out") {
     return "unstable";
   }
-  return await runInCredsSaveQueue(resolvedAuthDir, async () => {
-    // Fresh relinks and logged-out recovery must prove the directory was cleared.
-    // Ordinary login preserves linked auth but removes incomplete phone-code state.
-    if (params.mode === "preserve-linked") {
-      // Baileys pair-success completes this state through creds.update before its
-      // restart; queueing the re-read prevents that completion save from being deleted.
-      const raw = await readWebCredsJsonRaw(resolveWebCredsPath(resolvedAuthDir));
-      if (!raw || classifyWebCreds(safeParseJson(raw)) !== "partial") {
-        return "not-needed";
-      }
-    }
-    return await clearWebAuthFiles({
+  return await runInCredsSaveQueue(resolvedAuthDir, () =>
+    clearWebAuthFiles({
       authDir: resolvedAuthDir,
+      mode: params.mode,
       isLegacyAuthDir: params.isLegacyAuthDir,
       runtime: params.runtime ?? defaultRuntime,
       beforeCredentialPersistence: params.beforeCredentialPersistence,
-    });
-  });
-}
-
-async function shouldClearOnLogout(authDir: string, isLegacyAuthDir: boolean): Promise<boolean> {
-  try {
-    const stats = await fs.lstat(authDir);
-    if (!stats.isDirectory() || stats.isSymbolicLink()) {
-      return false;
-    }
-    if (isLegacyAuthDir) {
-      const entries = await fs.readdir(authDir, { withFileTypes: true });
-      return entries.some((entry) => {
-        if (!entry.isFile()) {
-          return false;
-        }
-        return isWhatsAppBaileysAuthFileName(entry.name);
-      });
-    }
-    const credsStats = await fs.lstat(resolveWebCredsPath(authDir)).catch(() => null);
-    if (credsStats?.isFile()) {
-      return true;
-    }
-    const backupStats = await fs.lstat(resolveWebCredsBackupPath(authDir)).catch(() => null);
-    return backupStats?.isFile() === true;
-  } catch (error) {
-    return extractErrorCode(error) !== "ENOENT";
-  }
-}
-
-async function pathHasSymlinkComponent(baseDir: string, targetPath: string): Promise<boolean> {
-  const relativePath = path.relative(baseDir, targetPath);
-  let currentPath = baseDir;
-  for (const segment of relativePath.split(path.sep)) {
-    currentPath = path.join(currentPath, segment);
-    const stats = await fs.lstat(currentPath).catch(() => null);
-    if (!stats || stats.isSymbolicLink()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-type WebAuthDirOwnership =
-  | { kind: "owned"; authDir: string }
-  | { kind: "unsafe-owned" }
-  | { kind: "external" };
-
-async function isLegacyWebAuthDir(authDir: string): Promise<boolean> {
-  const legacyAuthDir = path.resolve(resolveOAuthDir());
-  const resolvedAuthDir = path.resolve(authDir);
-  if (resolvedAuthDir !== legacyAuthDir) {
-    return false;
-  }
-  const stats = await fs.lstat(resolvedAuthDir).catch(() => null);
-  return stats?.isDirectory() === true && !stats.isSymbolicLink();
-}
-
-async function classifyWebAuthDirOwnership(authDir: string): Promise<WebAuthDirOwnership> {
-  const whatsappAuthBase = path.resolve(resolveOAuthDir(), "whatsapp");
-  const resolvedAuthDir = path.resolve(authDir);
-  if (!isPathStrictlyInside(whatsappAuthBase, resolvedAuthDir)) {
-    return { kind: "external" };
-  }
-
-  const [baseRealPath, authDirRealPath] = await Promise.all([
-    fs.realpath(whatsappAuthBase).catch(() => null),
-    fs.realpath(resolvedAuthDir).catch(() => null),
-  ]);
-  if (!baseRealPath || !authDirRealPath) {
-    return { kind: "unsafe-owned" };
-  }
-  if (!isPathStrictlyInside(baseRealPath, authDirRealPath)) {
-    return { kind: "unsafe-owned" };
-  }
-  if (await pathHasSymlinkComponent(whatsappAuthBase, resolvedAuthDir)) {
-    return { kind: "unsafe-owned" };
-  }
-  return { kind: "owned", authDir: resolvedAuthDir };
-}
-
-async function clearWebAuthFiles(params: {
-  authDir: string;
-  isLegacyAuthDir: boolean;
-  runtime: RuntimeEnv;
-  beforeCredentialPersistence?: () => Promise<void>;
-}): Promise<WhatsAppWebAuthClearResult> {
-  if (!(await shouldClearOnLogout(params.authDir, params.isLegacyAuthDir))) {
-    params.runtime.log(info("No WhatsApp Web session found; nothing to delete."));
-    return "not-needed";
-  }
-  if (params.isLegacyAuthDir) {
-    if (!(await isLegacyWebAuthDir(params.authDir))) {
-      params.runtime.log(
-        info("Skipped WhatsApp Web credential cleanup outside the managed legacy auth directory."),
-      );
-      return "not-cleared";
-    }
-    await clearBaileysAuthFiles(params.authDir, params.beforeCredentialPersistence);
-  } else {
-    const ownership = await classifyWebAuthDirOwnership(params.authDir);
-    if (ownership.kind === "owned") {
-      await params.beforeCredentialPersistence?.();
-      await fs.rm(ownership.authDir, { recursive: true, force: true });
-    } else if (ownership.kind === "unsafe-owned") {
-      params.runtime.log(
-        info(
-          "Skipped WhatsApp Web credential cleanup because the auth directory crosses a symlink boundary.",
-        ),
-      );
-      return "not-cleared";
-    } else {
-      params.runtime.log(
-        info("Skipped WhatsApp Web credential cleanup outside the managed auth directory."),
-      );
-      return "not-cleared";
-    }
-  }
-  params.runtime.log(success("Cleared WhatsApp Web credentials."));
-  return "cleared";
+    }),
+  );
 }
 
 export async function logoutWeb(params: {
@@ -420,6 +187,7 @@ export async function logoutWeb(params: {
   }
   const result = await clearWebAuthFiles({
     authDir: resolvedAuthDir,
+    mode: "logout",
     isLegacyAuthDir: Boolean(params.isLegacyAuthDir),
     runtime,
     beforeCredentialPersistence: params.beforeCredentialPersistence,

@@ -273,9 +273,17 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             accountId?.trim() ||
             whatsappPlugin.config.defaultAccountId?.(cfg) ||
             DEFAULT_ACCOUNT_ID;
-          await (
-            await loadWhatsAppChannelRuntime()
-          ).loginWeb(Boolean(verbose), undefined, runtime, resolvedAccountId);
+          const runtimeApi = await loadWhatsAppChannelRuntime();
+          if (!process.stdin.isTTY) {
+            return runtimeApi.loginWeb(Boolean(verbose), undefined, runtime, resolvedAccountId);
+          }
+          const { createClackPrompter } = await import("openclaw/plugin-sdk/setup-runtime");
+          await runtimeApi.runWhatsAppLogin({
+            accountId: resolvedAccountId,
+            prompter: createClackPrompter(),
+            runtime,
+            verbose: Boolean(verbose),
+          });
         },
       },
       heartbeat: {
