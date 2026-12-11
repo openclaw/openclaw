@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { BrowserLoginOutcome } from "./operator-control.js";
-import type { PrivateBrowserPage } from "./private-sign-in.js";
+import type { BrowserLoginOutcome, PrivateBrowserPage } from "./operator-control.js";
 import type { BrowserRequest } from "./routes/types.js";
 
 /** Result identity stays inside the browser runtime; serialized results cannot attest a read. */

@@ -9,7 +9,7 @@ import {
   recordBrowserOperatorInput,
 } from "../operator-control.js";
 import type { BrowserRouteContext } from "../server-context.js";
-import type { BrowserRouteRegistrar } from "./types.js";
+import type { BrowserRequest, BrowserRouteRegistrar } from "./types.js";
 import { getProfileContext, jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
 
 const PROFILE_MANAGEMENT_ROUTES = new Set([
@@ -36,9 +36,18 @@ export function withBrowserProfileCapabilities(
       path: string,
       handler: Parameters<BrowserRouteRegistrar["get"]>[1],
     ) =>
-    async (...args: Parameters<typeof handler>) => {
-      const [req, res] = args;
-      req.registeredPath = path;
+    async (incoming: BrowserRequest, res: Parameters<typeof handler>[1]) => {
+      const req: BrowserRequest = {
+        registeredPath: path,
+        params: incoming.params,
+        query: incoming.query,
+        body: incoming.body,
+        signal: incoming.signal,
+        requester: incoming.requester,
+        assertCurrent: incoming.assertCurrent,
+        panelSessionKey: incoming.panelSessionKey,
+        screencastAuthority: incoming.screencastAuthority,
+      };
       if (!PROFILE_MANAGEMENT_ROUTES.has(path)) {
         const profileCtx = getProfileContext(req, ctx);
         if ("error" in profileCtx) {
@@ -107,7 +116,7 @@ export function withBrowserProfileCapabilities(
           }
         }
       }
-      return await handler(...args);
+      return await handler(req, res);
     };
   return {
     get: (path, handler) => app.get(path, wrap("GET", path, handler)),

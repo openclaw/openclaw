@@ -298,7 +298,9 @@ export class BrowserPanelStream {
         wsPath,
         onReady: (meta) => this.updateMetadata(attempt, meta),
         onLoginRequested: () => {
-          if (this.current(attempt)) this.host.checkLoginRequest(attempt.client);
+          if (this.current(attempt)) {
+            this.host.checkLoginRequest(attempt.client);
+          }
         },
         onMeta: (meta) => this.updateMetadata(attempt, meta),
         onFrame: (frame) => {

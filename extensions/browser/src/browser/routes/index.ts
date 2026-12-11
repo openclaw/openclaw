@@ -420,7 +420,9 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
             ]),
           );
           source.once("close", onClose);
-          if (source.isClosed()) onClose();
+          if (source.isClosed()) {
+            onClose();
+          }
           login.wait(
             completion.finally(() => {
               source.off("close", onClose);

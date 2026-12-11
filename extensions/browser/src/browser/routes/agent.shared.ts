@@ -5,8 +5,7 @@ import { getCurrentHistoryUrlViaCdp } from "../cdp.js";
 import { toBrowserErrorResponse } from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import { resolveBrowserNavigationPolicy } from "../navigation-policy.js";
-import { browserControlPages } from "../operator-control.js";
-import type { PrivateBrowserPage } from "../private-sign-in.js";
+import { browserControlPages, type PrivateBrowserPage } from "../operator-control.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import { getPwAiModule } from "../pw-ai-module.js";
@@ -177,6 +176,18 @@ export async function withRouteTabContext<T>(
   if (!profileCtx) {
     return undefined;
   }
+  try {
+    return await runResolvedRouteTab({ ...params, profileCtx });
+  } catch (err) {
+    handleRouteError(params.res, err);
+    return undefined;
+  }
+}
+
+export async function runResolvedRouteTab<T>(
+  params: RouteWithTabParams<T> & { profileCtx: ProfileContext },
+): Promise<T | undefined> {
+  const { profileCtx } = params;
   const requestAssertCurrent = params.req.assertCurrent;
   const assertCurrent = requestAssertCurrent
     ? () => requestAssertCurrent(profileCtx.profile)
@@ -202,7 +213,7 @@ export async function withRouteTabContext<T>(
             params.req.requester?.connId !== pages?.controller?.connId)
         ) {
           jsonError(params.res, 409, "Private sign-in has ended.");
-          return;
+          return undefined;
         }
         const source = await profileCtx.ensureTabAvailable(entering?.sourceTargetId ?? requested, {
           allowPlaywrightFallback: params.snapshotSelection?.allowPlaywrightFallback ?? true,
@@ -247,7 +258,7 @@ export async function withRouteTabContext<T>(
                   ].includes(String(kind))));
           if (!allowed) {
             jsonError(params.res, 403, "This action is unavailable on a private sign-in page.");
-            return;
+            return undefined;
           }
         }
         const tab = privatePage
@@ -334,12 +345,11 @@ export async function withRouteTabContext<T>(
           : await run();
       },
     });
-  } catch (err) {
-    if (params.targetId?.startsWith("private-sign-in-")) {
-      jsonError(params.res, 409, "Couldn’t use the private window. Try again or cancel sign-in.");
-    } else {
-      handleRouteError(params.res, err);
+  } catch (error) {
+    if (!params.targetId?.startsWith("private-sign-in-")) {
+      throw error;
     }
+    jsonError(params.res, 409, "Couldn’t use the private window. Try again or cancel sign-in.");
     return undefined;
   }
 }

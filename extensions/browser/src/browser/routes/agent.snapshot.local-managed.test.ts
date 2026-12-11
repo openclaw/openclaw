@@ -31,6 +31,7 @@ const routeState = vi.hoisted(() => ({
 }));
 
 const cdp = vi.hoisted(() => ({
+  getCurrentHistoryUrlViaCdp: async () => "http://127.0.0.1:8080/admin",
   readCdpTargetCrashState: async () => false,
   captureScreenshot: vi.fn(),
   getDocumentIdentitiesViaCdp: vi.fn<
@@ -97,7 +98,8 @@ vi.mock("../chrome-mcp.js", () => ({
 vi.mock("../navigation-guard.js", () => navigation);
 
 // mock-isolation: Supply synthetic profile and tab ownership without starting a browser service.
-vi.mock("./agent.shared.js", () => ({
+vi.mock("./agent.shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent.shared.js")>()),
   assertRouteCurrentDocumentAllowed: vi.fn(async () => {}),
   browserNavigationPolicyForProfile: vi.fn(() => ({
     ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },

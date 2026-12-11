@@ -3,22 +3,10 @@ import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "playwright-core";
 import { omitChromeProxyEnv } from "./browser-proxy-mode.js";
 import type { BrowserNavigationPolicyOptions } from "./navigation-guard.js";
+import type { PrivateBrowserPage, PrivateSignInWindow } from "./operator-control.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import { gotoPageWithNavigationGuard } from "./pw-session-navigation.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
-
-export type PrivateBrowserPage = {
-  id: string;
-  page: Page;
-  signal: AbortSignal;
-};
-export type PrivateSignIn = {
-  sourceTargetId: string;
-  privateTargetId: string;
-  view?: PrivateBrowserPage;
-  close: () => void;
-  finish?: () => Promise<PrivateBrowserPage>;
-};
 
 export async function openPrivateSignIn(params: {
   executablePath: string;
@@ -29,11 +17,7 @@ export async function openPrivateSignIn(params: {
   timeoutMs: number;
   signal: AbortSignal;
   policy: BrowserNavigationPolicyOptions;
-}): Promise<{
-  view: PrivateBrowserPage;
-  finish: () => Promise<PrivateBrowserPage>;
-  close: () => void;
-}> {
+}): Promise<PrivateSignInWindow> {
   params.signal.throwIfAborted();
   const start = params.url;
   const browser = await getPlaywrightCore().chromium.launch({

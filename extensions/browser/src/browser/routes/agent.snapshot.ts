@@ -57,6 +57,7 @@ import {
   readBody,
   requirePwAi,
   resolveProfileContext,
+  runResolvedRouteTab,
   withPlaywrightRouteContext,
   withRouteTabContext,
 } from "./agent.shared.js";
@@ -386,7 +387,7 @@ export function registerBrowserAgentSnapshotRoutes(
     }
 
     try {
-      await withRouteTabContext({
+      await runResolvedRouteTab({
         req,
         res,
         ctx,

@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveBrowserConfig } from "../config.js";
 import { beginBrowserPrivateSignIn, requestBrowserLogin } from "../operator-control.js";
@@ -60,7 +61,7 @@ describe("browser operator control", () => {
     const profile = context.forProfile().profile;
     const dispatcher = createBrowserRouteDispatcher(context);
     const operator = operatorConnection("panel");
-    const opening = Promise.withResolvers<never>();
+    const opening = createDeferred<never>();
     const completion = requestBrowserLogin(
       context.state(),
       profile,

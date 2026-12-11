@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { PrivateBrowserPage, PrivateSignIn } from "./private-sign-in.js";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { Page } from "playwright-core";
 import type { ResolvedBrowserProfile } from "./profile.types.js";
 import type { BrowserRequest } from "./routes/types.js";
 import type { BrowserServerState } from "./server-context.types.js";
@@ -12,13 +13,26 @@ const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
 
 export type BrowserLoginOutcome = "handed_back" | "cancelled";
 
-type OpenLoginWindow = () => ReturnType<typeof import("./private-sign-in.js").openPrivateSignIn>;
+export type PrivateBrowserPage = {
+  id: string;
+  page: Page;
+  signal: AbortSignal;
+};
+type PrivateSignIn = {
+  sourceTargetId: string;
+  privateTargetId: string;
+  view?: PrivateBrowserPage;
+  close: () => void;
+  finish?: () => Promise<PrivateBrowserPage>;
+};
+
+export type PrivateSignInWindow = Required<Pick<PrivateSignIn, "view" | "finish" | "close">>;
 
 type ProfileControl = {
   loginRequest?: {
     targetId: string;
     sessionKey: string;
-    open: OpenLoginWindow;
+    open: () => Promise<PrivateSignInWindow>;
     claimTimer: NodeJS.Timeout;
     settle: (status: BrowserLoginOutcome) => void;
   };
@@ -212,14 +226,14 @@ export function requestBrowserLogin(
   profile: ResolvedBrowserProfile,
   targetId: string,
   sessionKey: string,
-  open: OpenLoginWindow,
+  open: () => Promise<PrivateSignInWindow>,
   signal?: AbortSignal,
 ) {
   const control = profileControl(state, profile);
   if (control.loginRequest || control.controller) {
     throw new Error("Someone is already using this browser. Wait until they finish.");
   }
-  const { promise, resolve } = Promise.withResolvers<BrowserLoginOutcome>();
+  const { promise, resolve } = createDeferred<BrowserLoginOutcome>();
   const cancel = () => {
     if (control.privateSignIn) {
       control.controller?.release();
