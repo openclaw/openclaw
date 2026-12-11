@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
@@ -754,3 +755,66 @@ it("preserves attachment notes in a batched Unicode steering request", async () 
     await Promise.allSettled([...deliveries, run]);
   }
 });
+
+it.each([
+  { character: "x", keepNote: false },
+  { character: "🦞", keepNote: true },
+])(
+  "fits optional steering notes after late context growth: $character",
+  async ({ character, keepNote }) => {
+    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const params = createSteeringParams();
+    const note = "Attachment file: /fixture/managed/delivery.csv";
+    const context = { text: "The delivery is Thursday." };
+    const correctedContext =
+      "The delivery is Friday. Please use the corrected schedule for the pending request.";
+    const prompt = character.repeat(
+      Math.floor(
+        (CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - correctedContext.length - 2) / character.length,
+      ),
+    );
+    const preparing = createDeferred<void>();
+    const release = createDeferred<void>();
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAttachments: async (request) => {
+        if (!request.turn) {
+          return undefined;
+        }
+        expect(request.maxChars).toBeGreaterThanOrEqual(note.length);
+        preparing.resolve();
+        await release.promise;
+        return note;
+      },
+    };
+    const run = runCodexAppServerAttempt(params);
+    let delivery: Promise<unknown> | undefined;
+    try {
+      await run.waitForTurnAccepted();
+      delivery = registeredRun(params.sessionId)!.queueMessage(prompt, {
+        debounceMs: 0,
+        isInboundUserMessage: true,
+        currentInboundContext: context,
+      });
+      await preparing.promise;
+      context.text = correctedContext;
+      release.resolve();
+      await harness.waitForMethod("turn/steer");
+      const request = serializedSteeringRequests(harness)[0]!;
+      const input = (request.params as { input: Array<{ type: string; text: string }> }).input;
+      const requiredText = `${correctedContext}\n\n${prompt}`;
+      expect(input).toHaveLength(1);
+      expect(input[0]?.type).toBe("text");
+      expect(input[0]!.text.startsWith(requiredText)).toBe(true);
+      expect(input[0]!.text.slice(requiredText.length)).toBe(keepNote ? `\n\n${note}` : "");
+      await harness.notify(consumedUser(steerClientId(request)));
+      await delivery;
+      await complete(harness);
+      await run;
+    } finally {
+      release.resolve();
+      harness.close();
+      await Promise.allSettled([delivery, run]);
+    }
+  },
+);

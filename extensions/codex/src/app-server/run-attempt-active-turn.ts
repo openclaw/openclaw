@@ -385,10 +385,26 @@ export function activateCodexAttemptTurn(
       return {
         buildInput: () => {
           const currentInputText = prependCurrentInboundContext(text, currentInboundContext);
-          return buildCodexUserInput(
-            attachmentNote ? `${currentInputText}\n\n${attachmentNote}` : currentInputText,
-            result.images,
-          );
+          let finalInputText = attachmentNote
+            ? `${currentInputText}\n\n${attachmentNote}`
+            : currentInputText;
+          let textChars = finalInputText.length;
+          if (attachmentNote && textChars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
+            for (
+              let index = 0;
+              index < finalInputText.length && textChars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+              index += 1
+            ) {
+              if (finalInputText.codePointAt(index)! > 0xffff) {
+                textChars -= 1;
+                index += 1;
+              }
+            }
+            if (textChars > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
+              finalInputText = currentInputText;
+            }
+          }
+          return buildCodexUserInput(finalInputText, result.images);
         },
         message: {
           ...source,
