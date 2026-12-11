@@ -69,10 +69,7 @@ export function createSessionArchiveState(
     });
     return true;
   };
-  const pending = new Map<
-    string,
-    { sessionId: string | undefined; token: symbol; kind: "archive" | "restore" }
-  >();
+  const pending = new Map<string, { sessionId: string | undefined; token: symbol }>();
   const clear = (key: string) => {
     confirmed.delete(key.trim());
     pending.delete(key.trim());
@@ -120,8 +117,7 @@ export function createSessionArchiveState(
     if (!normalizedKey || archived === null || !row?.sessionId) {
       return;
     }
-    const claim = pending.get(normalizedKey);
-    if (archived && claim?.kind === "archive" && claim.sessionId === row.sessionId) {
+    if (archived && pending.get(normalizedKey)?.sessionId === row.sessionId) {
       pending.delete(normalizedKey);
     }
     record(normalizedKey, archived, { ...row, sessionId: row.sessionId });
@@ -162,14 +158,9 @@ export function createSessionArchiveState(
       }
       return mapSessionResultRows(result, applyRow);
     },
-    visibility: (key: string, archivedSessionId?: string): SessionArchiveVisibility | undefined => {
+    visibility: (key: string): SessionArchiveVisibility | undefined => {
       const normalizedKey = key.trim();
-      const claim = pending.get(normalizedKey);
-      // Direct Restore hides only this incarnation in the Archived table.
-      if (claim?.kind === "restore" && archivedSessionId && claim.sessionId === archivedSessionId) {
-        return "pending";
-      }
-      const pendingArchive = claim?.kind === "archive" ? claim : undefined;
+      const pendingArchive = pending.get(normalizedKey);
       const archive = confirmed.get(normalizedKey);
       // Ordinary rows and confirmed restores need no incarnation check. Avoid
       // scanning the published roster for every visible sidebar row.
@@ -187,23 +178,14 @@ export function createSessionArchiveState(
       // hide a same-key replacement whose durable identity does not match.
       return row && archive.sessionId !== row.sessionId ? undefined : "archived";
     },
-    beginPending: (
-      key: string,
-      sessionId: string | undefined,
-      kind: "archive" | "restore" = "archive",
-    ): (() => void) | null => {
+    beginPending: (key: string, sessionId: string | undefined): (() => void) | null => {
       const normalizedKey = key.trim();
       const current = pending.get(normalizedKey);
-      if (
-        !normalizedKey ||
-        (current &&
-          current.sessionId === sessionId &&
-          (current.kind === "archive" || kind === "restore"))
-      ) {
+      if (!normalizedKey || (current && current.sessionId === sessionId)) {
         return null;
       }
-      const token = Symbol(kind);
-      pending.set(normalizedKey, { sessionId, token, kind });
+      const token = Symbol("session-archive");
+      pending.set(normalizedKey, { sessionId, token });
       onChange();
       return () => {
         // A reconnect or same-key replacement can begin a newer archive.

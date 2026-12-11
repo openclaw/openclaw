@@ -397,12 +397,9 @@ export function createSessionsPage(
     if (!result) {
       return;
     }
-    // Forward Archive hides behind Undo; direct Restore hides only in Archived.
     const isLifecyclePending = (row: Pick<GatewaySessionRow, "key" | "sessionId">) =>
-      binding.sessions.archiveVisibility(
-        row.key,
-        state.statusFilter === "archived" ? row.sessionId : undefined,
-      ) === "pending";
+      binding.sessions.archiveVisibility(row.key) === "pending" ||
+      (state.statusFilter === "archived" && mutations.isRestoring(row));
     const archiving = String(result.sessions.filter(isLifecyclePending).map(({ key }) => key));
     if (result !== appliedListResult || archiving !== appliedArchiving) {
       appliedListResult = result;

@@ -40,8 +40,6 @@ export type SessionPatchOptions = {
   agentId?: string;
   /** Durable identity observed with the row before the action or edit began. */
   expectedSessionId?: string;
-  /** Let the Archived table hide this held row while its direct Restore settles. */
-  previewArchivedRestore?: boolean;
   /** Explicit unread marker observed by an automatic read acknowledgement. */
   expectedMarkedUnreadAt?: number | null;
   /** Keep optimistic model state bound to the UI owner that initiated the patch. */
