@@ -471,11 +471,12 @@ export function runServiceChildGroupAnchor(): void {
         descendantsReaped = subreaper?.drain() ?? false;
         if (
           rootExit &&
-          lineageClosed &&
           pendingOutput.size === 0 &&
-          (subreaper ? descendantsReaped : hasLiveOwnedProcessGroupMembers() === false)
+          (subreaper
+            ? lineageClosed && descendantsReaped
+            : hasLiveOwnedProcessGroupMembers() === false)
         ) {
-          await closeAuthority("lineage-closed", false);
+          await closeAuthority(lineageClosed ? "lineage-closed" : "lineage-lost", false);
           return;
         }
         await delay(1_000, true);

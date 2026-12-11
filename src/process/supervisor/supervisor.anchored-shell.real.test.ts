@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -8,7 +8,7 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import { isProcessAlive } from "../../../test/helpers/process-wait.js";
+import { isProcessAlive, waitForDead } from "../../../test/helpers/process-wait.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -169,6 +169,142 @@ async function expectPending<T>(promise: Promise<T>) {
 }
 
 describe("supervisor anchored shell real process ownership", () => {
+  it.skipIf(process.platform !== "darwin")(
+    "retires an empty original group while escaped lineage remains unknown",
+    async ({ signal }) => {
+      const cwd = tempDirs.make("openclaw-escaped-lineage-retirement-");
+      const identityPath = path.join(cwd, "identity.json");
+      const daemonPath = path.join(cwd, "daemon.mjs");
+      const rootPath = path.join(cwd, "root.cjs");
+      await writeFile(
+        daemonPath,
+        `
+          import { closeSync, fstatSync } from "node:fs";
+          ${fixtureReceiptClientSource(receipts.endpoint)}
+          closeSync(1);
+          closeSync(2);
+          const lineageOpen = fstatSync(3).isSocket();
+          process.send({ pid: process.pid, lineageOpen });
+          const lifetime = setTimeout(() => process.exit(0), 30_000);
+          await awaitRelease(${JSON.stringify(daemonPath)}, "release");
+          clearTimeout(lifetime);
+          process.exit(0);
+        `,
+      );
+      await writeFile(
+        rootPath,
+        `
+          const { spawn, execFileSync } = require("node:child_process");
+          const { writeFileSync } = require("node:fs");
+          const field = (pid, name) => Number(execFileSync("/bin/ps", ["-o", name + "=", "-p", String(pid)], { encoding: "utf8" }).trim());
+          const anchorPid = field(process.pid, "pgid");
+          const relayPid = field(anchorPid, "ppid");
+          const child = spawn(process.execPath, [${JSON.stringify(daemonPath)}], {
+            detached: true,
+            stdio: ["ignore", 1, 2, 3, "ipc"],
+          });
+          child.once("message", (daemon) => {
+            writeFileSync(${JSON.stringify(identityPath)}, JSON.stringify({
+              rootPid: process.pid,
+              anchorPid,
+              relayPid,
+              daemonPid: daemon.pid,
+              daemonPgid: field(daemon.pid, "pgid"),
+              lineageOpen: daemon.lineageOpen,
+            }));
+            child.disconnect();
+            child.unref();
+            process.stdout.write("root stdout tail");
+            process.stderr.write("root stderr tail");
+          });
+        `,
+      );
+      const supervisor = trackedSupervisor();
+      const scopeKey = `retained-lineage:${cwd}`;
+      const closeScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "owned-only" });
+      const run = await supervisor.spawn({
+        mode: "child",
+        argv: [process.execPath, rootPath],
+        stdinMode: "pipe-closed",
+        scopeKey,
+        cwd,
+        releaseOnRootExit: true,
+        retainOwnerOnRootExit: true,
+      });
+      let identity:
+        | {
+            rootPid: number;
+            anchorPid: number;
+            relayPid: number;
+            daemonPid: number;
+            daemonPgid: number;
+            lineageOpen: boolean;
+          }
+        | undefined;
+      try {
+        await expect(withinTest(run.wait(), signal)).resolves.toMatchObject({
+          reason: "exit",
+          exitCode: 0,
+          stdout: "root stdout tail",
+          stderr: "root stderr tail",
+        });
+        expect(run.releasesOnRootExit).toBe(true);
+        await withinTest(run.waitForSurvivors!(), signal);
+        identity = JSON.parse(await readFile(identityPath, "utf8"));
+        expect(identity!.lineageOpen).toBe(true);
+        expect(identity!.daemonPgid).toBe(identity!.daemonPid);
+        expect(identity!.daemonPgid).not.toBe(identity!.anchorPid);
+        activePids.add(identity!.daemonPid);
+        const retirement = AbortSignal.any([signal, AbortSignal.timeout(7_500)]);
+        try {
+          await Promise.all([
+            waitForDead(identity!.anchorPid, retirement),
+            waitForDead(identity!.relayPid, retirement),
+          ]);
+        } finally {
+          const processes = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], {
+            encoding: "utf8",
+          });
+          console.log(
+            "escaped-lineage-retirement",
+            JSON.stringify({
+              ...identity,
+              anchorAlive: isProcessAlive(identity!.anchorPid),
+              relayAlive: isProcessAlive(identity!.relayPid),
+              daemonAlive: isProcessAlive(identity!.daemonPid),
+              originalGroup: processes
+                .split("\n")
+                .filter((line) => Number(line.trim().split(/\s+/)[2]) === identity!.anchorPid),
+            }),
+          );
+        }
+        expect(isProcessAlive(identity!.daemonPid)).toBe(true);
+        await expect(withinTest(run.waitForExtinction!(), signal)).rejects.toThrow(/lineage/i);
+        await expect(run.wait()).resolves.toMatchObject({ reason: "exit", exitCode: 0 });
+      } finally {
+        if (!identity) {
+          identity = JSON.parse(await readFile(identityPath, "utf8").catch(() => "null"));
+        }
+        receipts.release(daemonPath, "release");
+        if (identity) {
+          killPidIfAlive(identity.daemonPid);
+          await waitForDead(identity.daemonPid, AbortSignal.timeout(5_000));
+        }
+        await closeScope().catch(() => {});
+        await supervisor.shutdown().catch(() => {});
+        if (identity) {
+          await Promise.all(
+            [identity.rootPid, identity.anchorPid, identity.relayPid].map((pid) =>
+              waitForDead(pid, AbortSignal.timeout(5_000)),
+            ),
+          );
+          console.log("escaped-lineage-fixture-cleanup", JSON.stringify(identity));
+        }
+      }
+    },
+    20_000,
+  );
+
   it.skipIf(process.platform !== "linux")(
     "reaps descendants with an inherited instrumentation import without stripping command hooks",
     async () => {
