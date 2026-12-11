@@ -142,6 +142,7 @@ const suite = createControlUiE2eSuite({
       });
       expect(issued?.person).toBeDefined();
       token = deviceAuthTokenForWire(issued!);
+      await gateway.startupSettled;
       const catalog = await listControlUiPluginCatalog();
       assetPath = catalog.plugins.find((entry) => entry.pluginId === pluginId)?.entryUrl ?? "";
       expect(assetPath, JSON.stringify(catalog.diagnostics)).not.toBe("");
