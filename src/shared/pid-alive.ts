@@ -130,7 +130,12 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
   try {
     process.kill(pid, 0);
   } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
+    if (hasErrnoCode(error, "ESRCH")) {
+      return true;
+    }
+    if (!(hasLinuxProcfs() && hasErrnoCode(error, "EPERM"))) {
+      return false;
+    }
   }
   try {
     const exited = exitedLinuxStatus(
@@ -173,13 +178,14 @@ export function isPidDefinitelyDead(pid: number): boolean {
     process.kill(pid, 0);
   } catch (error) {
     const code = isErrno(error) ? error.code : undefined;
-    if (code !== "ESRCH" && !(process.platform === "win32" && code === "EPERM")) {
+    const canInspectProcessState =
+      code === "EPERM" && (hasLinuxProcfs() || process.platform === "win32");
+    if (code !== "ESRCH" && !canInspectProcessState) {
       return false;
     }
     missing = code === "ESRCH";
   }
   const native = readNativeLiveness(pid);
-  // Windows EPERM needs native exit evidence; FreeBSD ESRCH may hide a live PID.
   return native === undefined
     ? (missing && process.platform !== "freebsd") || isExitedLinuxProcess(pid)
     : !native;

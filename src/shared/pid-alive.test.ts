@@ -100,6 +100,8 @@ it.each([
   ["live leader", "success", procStatus("S", "2", 42), true, false],
   ["recycled TID", "success", procStatus("S", "2", 41), false, true],
   ["last exited thread", "success", procStatus("X", "1"), false, true],
+  ["foreign single-thread zombie", "EPERM", procStatus("Z", "1", 42), false, true],
+  ["live foreign process", "EPERM", procStatus("S", "1", 42), true, false],
   ["live sibling threads", "EPERM", procStatus("X", "2"), true, false],
 ] as const)("Linux liveness: %s", async (_name, probe, status, alive, dead) => {
   mockKill(probe);
