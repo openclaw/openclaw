@@ -151,7 +151,7 @@ export async function previewUpdateCommand(params: {
     } else if (target.updateInstallKind === "git") {
       actions.push(
         preflight.releaseTag
-          ? `Prepare Git release ${preflight.releaseTag}`
+          ? `Select Git release ${preflight.releaseTag}`
           : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {

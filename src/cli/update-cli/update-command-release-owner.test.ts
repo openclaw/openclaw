@@ -278,7 +278,7 @@ it.each([
   expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: expected }));
 });
 
-it.each(["v2026.13.7", "v2026x12.7", "v2026.12.7#"])(
+it.each(["v2026.13.7", "v2026x12.7", "v2026.12.7#", "v206.12.7"])(
   "rejects malformed Git release %s before updating the channel",
   async (tag) => {
     facts.kind = "git";

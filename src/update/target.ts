@@ -32,6 +32,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
 export type UpdateTarget =
   | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
@@ -52,7 +53,7 @@ export function resolveGitReleaseTag({
   sha?: string;
 }): string | undefined {
   const input = tag?.trim();
-  if (!input || !/^v?\d{4}/iu.test(input)) {
+  if (!input || !/^v?\d/iu.test(input)) {
     return undefined;
   }
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
@@ -231,8 +232,10 @@ export async function resolveTarget(params: {
   if (params.channel === "extended-stable") {
     throw new Error("unsupported_git_channel");
   }
-  const checkout = params.checkout;
   const deadline = Date.now() + timeoutMs;
+  const checkout = params.tag
+    ? await resolveGitReleaseCheckout(params.checkout, params.checkout, timeoutMs)
+    : params.checkout;
   const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
     runCommandWithTimeout(argv, {
       ...options,
@@ -262,7 +265,6 @@ export async function resolveTarget(params: {
     totalSteps: 1,
     results: steps,
   });
-  const explicit = params.sha ?? (params.tag && `refs/tags/${params.tag}`);
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
@@ -274,8 +276,15 @@ export async function resolveTarget(params: {
     steps,
   });
   if (!fetched.ok) {
-    throw new Error(steps.at(-1)?.stderrTail || fetched.reason || "Git target fetch failed.");
+    throw new Error(
+      steps.at(-1)?.stderrTail ||
+        fetched.reason ||
+        (params.tag
+          ? `Could not fetch Git release tag ${params.tag}.`
+          : "Git target fetch failed."),
+    );
   }
+  const explicit = params.sha ?? fetched.releaseRevision;
   const ref =
     explicit ??
     (params.channel === "dev"

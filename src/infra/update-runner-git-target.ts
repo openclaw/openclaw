@@ -372,6 +372,26 @@ async function resolveChannelTag(
   return selectChannelTag(tags, channel);
 }
 
+export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+  const direct = new Map<string, string>();
+  const peeled = new Map<string, string>();
+  for (const line of stdout.split("\n")) {
+    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
+    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
+      if (line.trim()) {
+        return null;
+      }
+      continue;
+    }
+    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
+    if (!match) {
+      return null;
+    }
+    (match[2] ? peeled : direct).set(match[1]!, sha);
+  }
+  return new Map([...direct, ...peeled]);
+}
+
 export function selectGitReleaseRemote(
   remotes: string[],
   trackedRemote: string,
@@ -395,6 +415,7 @@ export async function fetchGitUpdateTarget(params: {
   ok: boolean;
   refreshedRemotes: string[];
   releaseRemote?: string;
+  releaseRevision?: string;
   reason?: "tracked-upstream-invalid";
   devSource?: GitFetchTarget & { revision?: string };
 }> {
@@ -573,7 +594,27 @@ export async function fetchGitUpdateTarget(params: {
   }
   // Only the release authority may replace shared tag refs. Disable pruning
   // even when Git config enables it, so operator-only tags survive.
-  const ref = `refs/tags/${params.releaseTag ?? "*"}`;
+  const releaseTag = params.releaseTag;
+  const ref = `refs/tags/${releaseTag ?? "*"}`;
+  let releaseRevision: string | undefined;
+  if (releaseTag) {
+    const advertised = await runStep(
+      step(
+        "git-resolve-target",
+        "ls-remote",
+        "--exit-code",
+        "--tags",
+        "--",
+        tagRemote,
+        ref,
+        `${ref}^{}`,
+      ),
+    );
+    releaseRevision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(releaseTag);
+    if (isFailedUpdateStep(advertised) || !releaseRevision) {
+      return result(false);
+    }
+  }
   const tags = await runStep(
     work(
       "git-fetch-tags",
@@ -581,13 +622,17 @@ export async function fetchGitUpdateTarget(params: {
       "--no-tags",
       "--no-prune",
       "--no-prune-tags",
+      ...(releaseTag
+        ? ["--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "--"]
+        : []),
       tagRemote,
-      `+${ref}:${ref}`,
+      releaseTag ? ref : `+${ref}:${ref}`,
     ),
   );
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
+    releaseRevision,
   };
 }
 
@@ -677,16 +722,7 @@ export async function readPreferredGitChannelTarget(params: {
       if (advertised.code !== 0) {
         return undefined;
       }
-      const refs = new Map(
-        advertised.stdout
-          .trim()
-          .split("\n")
-          .map((line) => {
-            const [oid, name] = line.split("\t");
-            return [name, oid];
-          }),
-      );
-      return (refs.get(`${ref}^{}`) ?? refs.get(ref)) === sha
+      return readRemoteTagRevisions(advertised.stdout)?.get(tag) === sha
         ? { channel: params.channel, tag, sha }
         : undefined;
     },

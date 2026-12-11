@@ -30,6 +30,7 @@ import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
 import {
   readBranchName,
+  readRemoteTagRevisions,
   selectChannelTag,
   selectGitReleaseRemote,
 } from "../../infra/update-runner-git-target.js";
@@ -123,26 +124,6 @@ function readExactRemoteRevision(stdout: string, ref: string): string | null {
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
-  const direct = new Map<string, string>();
-  const peeled = new Map<string, string>();
-  for (const line of stdout.split("\n")) {
-    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
-    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
-      if (line.trim()) {
-        return null;
-      }
-      continue;
-    }
-    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
-    if (!match) {
-      return null;
-    }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
-  }
-  return new Map([...direct, ...peeled]);
-}
-
 async function resolveCurrentRemoteTagRevision(
   params: GitInspectionParams & {
     channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
@@ -219,11 +200,14 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   if (params.channel === "extended-stable") {
     return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
   }
+  const root = params.releaseTag
+    ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
+    : params.root;
   const tagChannel = params.releaseTag ? "stable" : params.channel;
   if (tagChannel !== "dev") {
     const resolved = await resolveCurrentRemoteTagRevision({
       runCommand,
-      root: params.root,
+      root,
       timeoutMs: params.timeoutMs,
       channel: tagChannel,
       releaseTag: params.releaseTag,
@@ -239,10 +223,10 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     }
     revision = selected;
   } else {
-    const branch = await readBranchName(runCommand, params.root, params.timeoutMs);
+    const branch = await readBranchName(runCommand, root, params.timeoutMs);
     const resolved = await resolveCurrentRemoteBranchRevision({
       runCommand,
-      root: params.root,
+      root,
       timeoutMs: params.timeoutMs,
       useDevDefault: branch !== DEV_BRANCH,
     });
@@ -257,7 +241,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   }
   const target = await readGitTargetSchemaVersions({
     runCommand,
-    root: params.root,
+    root,
     revision,
     timeoutMs: params.timeoutMs,
   });
