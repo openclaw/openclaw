@@ -175,8 +175,9 @@ user's own words. Each accepted item keeps its supplied `text` as the claim body
 For user-sourced claims, Knowledge refuses the whole save when an item directly
 reverses an unqualified English statement in its cited passage, such as “The pump
 is running” against “The pump is not running.” The refusal identifies the item so
-the caller can resubmit the supported claims. Role swaps, antonyms, and changed
-numbers fall outside this check.
+the caller can resubmit the supported claims. The guard skips qualified passages
+and competing clauses. Role swaps, antonyms, and changed numbers fall outside
+this check.
 
 For a workspace file, pass `attribution: { filePath, start_line, end_line }`.
 One save retains the original, checks the excerpt against those inclusive lines,

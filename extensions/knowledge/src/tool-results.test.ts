@@ -62,7 +62,7 @@ it("checks the excerpt source independently of its display attribution and repla
   expect(detail.evidence[0].excerpt).toBe(excerpt);
   context.resolveUserMessageExcerpt = () => undefined;
   expect(await save(request)).toEqual(accepted);
-  const correction = "The hall is not open. Scratch that. It is open after all.";
+  const correction = "The hall is not open; it is open after all.";
   context.resolveUserMessageExcerpt = (text: string) =>
     text === correction ? correction : undefined;
   const revised = await save({

@@ -5,20 +5,24 @@ const finiteClause =
 
 const prepositions = new Set(["with", "from", "to", "on", "in", "for", "of", "by"]);
 
-function proposition(text: string) {
-  const match = finiteClause.exec(
+function matchClause(text: string) {
+  return finiteClause.exec(
     text
       .trim()
       .replace(/[.!]+$/u, "")
       .replace(/n[’']t\b/giu, " not"),
   );
+}
+
+function proposition(text: string) {
+  const match = matchClause(text);
   if (!match) {
     return undefined;
   }
   const subject = match[1]!;
   const predicate = match[4]!;
   if (
-    /\b(?:no|not|never|some|few|every|all|any|many|most|either|each|nobody|everyone|someone|people who)\b/iu.test(
+    /^(?:an?|another)\s|\b(?:no|not|never|some|few|every|all|any|many|most|either|each|nobody|everyone|someone|people who)\b/iu.test(
       subject,
     ) ||
     /\b(?:no|not|never|without|who|which|that|since|because|before|after|when|while|may|might|could|would|should|always|ever|both|either|neither|nor)\b/iu.test(
@@ -43,42 +47,27 @@ export function contradictsCitedPassage(claim: string, passage: string): boolean
   ) {
     return false;
   }
-  const item = proposition(claim);
-  if (!item) {
-    return false;
-  }
-  const parts = sentence.split(";");
+  const [first = "", ...rest] = sentence.split(";");
   if (
-    parts
-      .slice(1)
-      .some((part) =>
+    rest.some(
+      (part) =>
+        matchClause(part) ||
         /[,—]|\b(?:that|this|otherwise|previous|first|earlier|retract|disregard)\b/iu.test(part),
-      )
+    )
   ) {
     return false;
   }
-  let opposite = false;
-  for (const part of parts) {
-    const clause = proposition(part);
-    if (!clause || clause.anchor !== item.anchor) {
-      continue;
-    }
-    if (clause.negative === item.negative) {
-      if (clause.words.join(" ") === item.words.join(" ")) {
-        return false;
-      }
-      continue;
-    }
-    const positive = item.negative ? clause.words : item.words;
-    const negative = (item.negative ? item.words : clause.words).filter(
-      (word, index, words) => word !== "any" || !prepositions.has(words[index - 1] ?? ""),
-    );
-    if (
-      negative.length === positive.length &&
-      negative.every((word, i) => word === positive[i] || (word === "or" && positive[i] === "and"))
-    ) {
-      opposite = true;
-    }
+  const item = proposition(claim);
+  const source = proposition(first);
+  if (!item || !source || source.anchor !== item.anchor || source.negative === item.negative) {
+    return false;
   }
-  return opposite;
+  const positive = item.negative ? source.words : item.words;
+  const negative = (item.negative ? item.words : source.words).filter(
+    (word, index, words) => word !== "any" || !prepositions.has(words[index - 1] ?? ""),
+  );
+  return (
+    negative.length === positive.length &&
+    negative.every((word, i) => word === positive[i] || (word === "or" && positive[i] === "and"))
+  );
 }
