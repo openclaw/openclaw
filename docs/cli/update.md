@@ -1238,9 +1238,9 @@ from its configured release remote. You can omit the leading `v`. An invalid
 release version or a missing tag stops the update. Use either `--tag` or
 `--sha` to pin a Git update.
 
-For a pinned Git release, `--dry-run` reports the version from the tagged
-commit and whether it is a downgrade. Installing an older version requires
-confirmation or `--yes`.
+For a pinned Git release, `--dry-run` compares the tagged commit's version with
+the release selected for the Gateway, even when you run the command from another
+worktree. Installing an older version requires confirmation or `--yes`.
 
 `--tag` applies to one update. The saved `update.channel` continues to govern
 later foreground and automatic updates. Use `--channel` to change that policy.

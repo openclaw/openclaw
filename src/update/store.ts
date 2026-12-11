@@ -7,6 +7,7 @@ import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { readPackageVersion } from "../infra/package-json.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -52,6 +53,10 @@ export type UpdateLock = {
 
 export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
+}
+
+export function readSelectedGitReleaseVersion(env: NodeJS.ProcessEnv = process.env) {
+  return readPackageVersion(servingGitReleaseSlot(resolvePrefix(env)));
 }
 
 /** A published release or trial keeps the resident owner, including before first activation. */

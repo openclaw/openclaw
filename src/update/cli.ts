@@ -52,7 +52,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { readSelectedGitReleaseVersion, readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -357,12 +357,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     const kind = switchingToPackage ? "package" : status.installKind;
     if (kind === "package" || (kind === "git" && opts.tag)) {
+      const currentVersion =
+        (kind === "git" ? await readSelectedGitReleaseVersion() : null) ?? VERSION;
       const selected = await resolveTarget({
         kind,
         checkout: opts.runningRoot,
         channel: resolveEffectiveUpdateChannel({
           configChannel: channel ?? opts.storedChannel,
-          currentVersion: VERSION,
+          currentVersion,
           installKind: kind,
           git: status.git,
         }).channel,
@@ -372,10 +374,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (selected.kind === "git") {
         preparationSha = selected.sha;
       }
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      if ((compareSemverStrings(currentVersion, selected.version) ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
-          currentVersion: VERSION,
+          currentVersion,
           targetVersion: selected.version,
           tag: opts.tag ?? selected.version,
         });

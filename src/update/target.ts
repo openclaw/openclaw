@@ -52,7 +52,7 @@ export function resolveGitReleaseTag({
   sha?: string;
 }): string | undefined {
   const input = tag?.trim();
-  if (!input || !/^v?\d{4}\b/iu.test(input) || !canResolveRegistryVersionForPackageTarget(input)) {
+  if (!input || !/^v?\d{4}/iu.test(input)) {
     return undefined;
   }
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));

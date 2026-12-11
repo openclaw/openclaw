@@ -278,11 +278,14 @@ it.each([
   expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: expected }));
 });
 
-it("rejects a malformed Git release instead of updating the channel", async () => {
-  facts.kind = "git";
-  await expect(updateCommand({ ...options(), tag: "v2026.13.7" })).rejects.toThrow("v2026.13.7");
-  expect(release).not.toHaveBeenCalled();
-});
+it.each(["v2026.13.7", "v2026x12.7", "v2026.12.7#"])(
+  "rejects malformed Git release %s before updating the channel",
+  async (tag) => {
+    facts.kind = "git";
+    await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
+    expect(release).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["service", "foreground"])(
   "refuses a second root before first conversion (%s)",
