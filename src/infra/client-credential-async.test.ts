@@ -26,7 +26,7 @@ import {
   storedDeviceIdentityToRow,
 } from "./device-identity-material.js";
 import type { ExecApprovalsSnapshot } from "./exec-approvals-core.js";
-import { attachExecApprovalsSocket } from "./exec-approvals-socket.js";
+import { attachExecApprovalsSocket, ensureExecApprovalsSocket } from "./exec-approvals-socket.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import * as workerCpu from "./worker-cpu.js";
@@ -235,6 +235,20 @@ it("waits for a short-lived offline owner when no app endpoint exists", async ()
     clearTimeout(timer);
     await (released ?? releaseStore(child));
   }
+});
+
+it("stores the default approval socket under an environment-only profile root", async () => {
+  const home = dirs.make("cc-profile-");
+  const root = path.join(home, ".openclaw-work");
+  fs.mkdirSync(root, { mode: 0o700 });
+  const env = { HOME: home, USERPROFILE: home, OPENCLAW_PROFILE: "work" };
+
+  await ensureExecApprovalsSocket(env);
+
+  expect(runClientCredentialOperation(env, { kind: "socket.read" })).toMatchObject({
+    kind: "socket",
+    socket: { socket_path: path.join(root, "exec-approvals.sock") },
+  });
 });
 
 mac("routes approval socket ensure through the captured named-profile app", async () => {

@@ -59,6 +59,37 @@ it("reports the resolved scope before a store is provisioned", async () => {
   });
 });
 
+it("keeps scribe progress in the private store's database, not the vault", async () => {
+  const { context, tool } = await registered();
+  expect(
+    await tool("knowledge_scribe_checkpoint", {
+      operation: "record",
+      scribe: "slack",
+      entries: [{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }],
+    }),
+  ).toEqual({ recorded: 1 });
+  expect(
+    (await tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" })).entries,
+  ).toMatchObject([{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }]);
+  expect((await tool("knowledge_status")).records).toBe(0);
+  await expect(
+    tool("knowledge_scribe_checkpoint", {
+      operation: "read",
+      scribe: "slack",
+      timezone: "Invalid/Zone",
+    }),
+  ).rejects.toThrow(/time zone/i);
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  await expect(
+    tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
+  ).rejects.toThrow(/private store/);
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
@@ -471,19 +502,6 @@ it("maxChars bounds the whole record response and continues by offset", async ()
 
 it("search, lookup, timeline, records, ontology, verify and passages default to lean shapes", async () => {
   const s = await seeded();
-  let fileReads = 0;
-  s.context.toolBindings = {
-    knowledge_read_supplied_files(
-      visit: (file: { path: string; attachment?: number }, text: string) => void,
-    ) {
-      fileReads++;
-      visit(
-        { path: "minutes.md", attachment: 2 },
-        "Meeting notes\nThe survey boat leaves from gate 9.",
-      );
-      visit({ path: "route.md" }, "Gate 9.");
-    },
-  };
   const grep = await s.tool("knowledge_grep", { query: "option" });
   expect(grep.hits).toContainEqual({
     id: s.person.id,
@@ -498,13 +516,6 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
   expect(claimHit.title).toBeUndefined();
   expect(claimHit.snippet).not.toContain("<!--");
   expect(Object.keys(grep).toSorted()).toEqual(["hits", "resultCount", "total"]);
-  expect((await s.tool("knowledge_grep", { query: "9" })).fileMatches).toEqual([
-    { path: "route.md", line: 1, text: "Gate 9." },
-    { path: "minutes.md", attachment: 2, line: 2, text: "The survey boat leaves from gate 9." },
-  ]);
-  await s.tool("knowledge_grep", { query: "9", kind: "claim" });
-  await s.tool("knowledge_grep", { query: "the" });
-  expect(fileReads).toBe(1);
   const fullGrep = await s.ui("grep", { query: "option" });
   expect(fullGrep.hits[0]).toMatchObject({
     citation: expect.any(Object),

@@ -8,7 +8,7 @@ import {
   persistDeviceBootstrapTokenRecords,
   persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
-import { rejectDevicePairing, requestDevicePairing } from "./device-pairing.js";
+import { rejectDevicePairing, removePairedDevice, requestDevicePairing } from "./device-pairing.js";
 import type { PairedDevice } from "./device-pairing.types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -100,38 +100,57 @@ it.each(["replaced identity", "retired authority", "expired credential"] as cons
   },
 );
 
-it("rejecting a pending request revokes only bootstrap tokens bound to its exact identity", async () => {
-  const baseDir = tempDirs.make("openclaw-device-bootstrap-reject-");
-  const issued = await bootstrap.issueDeviceBootstrapToken({ baseDir });
-  const device = { deviceId: "bootstrap-reject-device", publicKey: "bootstrap-reject-public-key" };
+it.each(["rejecting a pending request", "removing a paired device"] as const)(
+  "%s revokes only bootstrap tokens bound to its exact identity",
+  async (mutation) => {
+    const baseDir = tempDirs.make("openclaw-device-bootstrap-reject-");
+    const issued = await bootstrap.issueDeviceBootstrapToken({ baseDir });
+    const device = {
+      deviceId: "bootstrap-reject-device",
+      publicKey: "bootstrap-reject-public-key",
+    };
 
-  await expect(verify(baseDir, issued.token, device)).resolves.toEqual({ ok: true });
+    await expect(verify(baseDir, issued.token, device)).resolves.toEqual({ ok: true });
 
-  const record = loadDeviceBootstrapTokenRecords(baseDir)[issued.token]!;
-  const { deviceId: _deviceId, publicKey: _publicKey, ...unbound } = record;
-  const retained = {
-    "other-device": { ...record, token: "other-device", deviceId: "another-device" },
-    "other-key": { ...record, token: "other-key", publicKey: "another-public-key" },
-    unbound: { ...unbound, token: "unbound" },
-  };
-  persistDeviceBootstrapTokenRecords(
-    {
-      [issued.token]: record,
-      "synthetic-matching": { ...record, token: "synthetic-matching" },
-      ...retained,
-    },
-    baseDir,
-  );
+    const record = loadDeviceBootstrapTokenRecords(baseDir)[issued.token]!;
+    const { deviceId: _deviceId, publicKey: _publicKey, ...unbound } = record;
+    const retained = {
+      "other-device": { ...record, token: "other-device", deviceId: "another-device" },
+      "other-key": { ...record, token: "other-key", publicKey: "another-public-key" },
+      unbound: { ...unbound, token: "unbound" },
+    };
+    persistDeviceBootstrapTokenRecords(
+      {
+        [issued.token]: record,
+        "synthetic-matching": { ...record, token: "synthetic-matching" },
+        ...retained,
+      },
+      baseDir,
+    );
 
-  const pending = await requestDevicePairing({ ...device, ...node, roles: ["node"] }, baseDir);
-
-  await expect(rejectDevicePairing(pending.request.requestId, baseDir)).resolves.toEqual({
-    requestId: pending.request.requestId,
-    deviceId: device.deviceId,
-  });
-  await expect(verify(baseDir, issued.token, device)).resolves.toEqual({
-    ok: false,
-    reason: "bootstrap_token_invalid",
-  });
-  expect(loadDeviceBootstrapTokenRecords(baseDir)).toEqual(retained);
-});
+    if (mutation === "rejecting a pending request") {
+      const pending = await requestDevicePairing({ ...device, ...node, roles: ["node"] }, baseDir);
+      await expect(rejectDevicePairing(pending.request.requestId, baseDir)).resolves.toEqual({
+        requestId: pending.request.requestId,
+        deviceId: device.deviceId,
+      });
+    } else {
+      persistDevicePairingStoreState(
+        {
+          pendingById: {},
+          pairedByDeviceId: { [device.deviceId]: { ...device, createdAtMs: 1, approvedAtMs: 1 } },
+        },
+        baseDir,
+        "paired",
+      );
+      await expect(removePairedDevice(device.deviceId, baseDir)).resolves.toEqual({
+        deviceId: device.deviceId,
+      });
+    }
+    await expect(verify(baseDir, issued.token, device)).resolves.toEqual({
+      ok: false,
+      reason: "bootstrap_token_invalid",
+    });
+    expect(loadDeviceBootstrapTokenRecords(baseDir)).toEqual(retained);
+  },
+);

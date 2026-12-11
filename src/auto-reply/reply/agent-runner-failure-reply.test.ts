@@ -431,8 +431,9 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
       provider: "google",
       model: "gemini-4-argon",
       reason: "rate_limit",
-      error: "429 Daily plan limit reached",
+      error: "429 Monthly plan allowance exhausted",
       status: 429,
+      rateLimitResetAt: Date.now() + 1_051_200_000,
     };
     const origin = (attempt: FallbackAttempt) =>
       (shape === "billing route requested") === (attempt === billing)
@@ -451,7 +452,8 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
         lastError: new FailoverError(planLimit.error, {
           ...planLimit,
           reason: "rate_limit",
-          userMessage: "⚠️ Your Google AI plan reached its daily limit. It resets tomorrow.",
+          userMessage:
+            "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.",
           providerAuthoredUserMessage: true,
         }),
         label: "models",
@@ -502,3 +504,32 @@ it("keeps a single provider's own billing copy", () => {
     ).text,
   ).toBe(copy);
 });
+
+it.each([1_000, 1_051_200_000])(
+  "keeps provider allowance copy ahead of a generic reset summary (%i ms)",
+  (retryAfterMs) => {
+    const copy =
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.";
+    const err = new FailoverError("429 Request cannot be served", {
+      reason: "rate_limit",
+      provider: "google",
+      model: "gemini-4-carbon",
+      status: 429,
+      rateLimitResetAt: Date.now() + retryAfterMs,
+      userMessage: copy,
+      providerAuthoredUserMessage: true,
+    });
+    const failoverFacts = resolveReplyFailoverFacts(err, err.message);
+    const failureSummary = resolveReplyFailureSummary({
+      error: err,
+      message: err.message,
+      facts: failoverFacts,
+    });
+    expect(
+      buildExternalRunFailureReply(
+        { message: err.message, error: err },
+        { failoverFacts, failureSummary },
+      ),
+    ).toEqual({ text: copy, isGenericRunnerFailure: false, summaryAsTitle: true });
+  },
+);

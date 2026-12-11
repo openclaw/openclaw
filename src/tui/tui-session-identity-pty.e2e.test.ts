@@ -144,6 +144,29 @@ it("previews and restores the exact remembered session behind six newer prefix a
     });
   });
 }, 65_000);
+it("sends after reconnect when a live message identifies a recreated chat before history", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    env: {
+      OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
+      OPENCLAW_TUI_PTY_RECONNECT_OUTCOME: "recreated",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.output("local ready");
+    await fixture.write("/followup queued message\r");
+    await fixture.output("Your message is queued");
+    await fixture.write("/gateway-status\r");
+    await fixture.output("gateway reconnected after transport loss");
+    await fixture.write("next message\r");
+    const rows = await fixture.rows((frame) =>
+      frame.some((row) => /agent is busy|PTY_RESPONSE: next message/.test(row)),
+    );
+    expect(rows.join("\n")).toContain("PTY_RESPONSE: next message");
+    expect((await fixture.call("recreatedHistory", signal)).payload).toEqual({ inputRunIds: [] });
+  });
+}, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
   const stateDir = tempDirs.make("openclaw-tui-identity-");
   await seedRememberedSession(stateDir);
@@ -421,6 +444,45 @@ it("clears the provisional label after a remembered lookup error and retries wit
       sessionKey: "main",
     });
     expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toHaveLength(1);
+  });
+}, 65_000);
+it("does not send a deferred launch to Home when reconnect finds the remembered chat deleted", async ({
+  signal,
+}) => {
+  const stateDir = tempDirs.make("openclaw-tui-deleted-launch-");
+  const initialMessage = "launch only for the deleted chat";
+  const notice = "initial message not sent — remembered chat deleted; choose a chat and resend";
+  await seedRememberedSession(stateDir, "agent:main:deleted-target");
+  const fixture = await sessionFixture(
+    stateDir,
+    {
+      OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+      OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
+      OPENCLAW_TUI_PTY_DISCONNECT_REASON: "fixture deleted chat reconnect",
+      OPENCLAW_TUI_PTY_DISCONNECT_COUNT: "2",
+    },
+    { holdReconnect: true },
+  );
+  await withFixture(fixture, async () => {
+    await fixture.containing("local ready", "session main");
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+    await fixture.write("/gateway-status\r");
+    await fixture.call("disconnect", signal);
+    await fixture.releaseReconnect();
+    const settled = await fixture.rows((rows) =>
+      rows.some((row) => row.includes(notice) || row.includes(`PTY_RESPONSE: ${initialMessage}`)),
+    );
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+    expect(settled.join("\n")).toContain(notice);
+    await sendTo(fixture, signal, "manual Home control", "main");
+    await fixture.output("PTY_RESPONSE: manual Home control");
+    await fixture.write("/session agent:main:picker-target\r");
+    await fixture.containing("session picker-target");
+    await fixture.write("/gateway-status\r");
+    await waitForLogCount(fixture, signal, (entry) => entry.method === "disconnect", 2);
+    await fixture.containing("local ready", "session picker-target");
+    await sendTo(fixture, signal, "manual restored chat control", REMEMBERED_SESSION_KEY);
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
   });
 }, 65_000);
 it.for([

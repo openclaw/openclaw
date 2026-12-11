@@ -23,7 +23,7 @@ by the earlier installed-Template lifecycle can be
 [released to ordinary agents](#agents-from-the-earlier-lifecycle).
 
 Templates are available by default, with no Labs or replacement settings switch.
-Open **Customize → Templates** to browse and review them. The historical
+Open **ClawHub → Templates** to browse and review them. The historical
 `gateway.controlUi.experimental.templates` setting remains an advanced opt-out:
 an explicit `false` stays off on upgrade; unset or `true` permits discovery and Add.
 Set it to `true` or remove an existing `false` to enable Templates again.
@@ -41,7 +41,7 @@ path whose filename is `CLAW.md`, such as `CLAW.md` or `nested/CLAW.md`. Local
 If inspection reports an encoding error, re-encode the source file as UTF-8 and retry;
 Add refuses it before creating an agent or workspace.
 Publishing and searching Templates through ClawHub use the separate registry
-surface. The Control UI can browse official and community Templates from **Customize → Templates** at `/templates`
+surface. The Control UI can browse official and community Templates from **ClawHub → Templates** at `/templates`
 without a Labs opt-in.
 
 ## Add an unpublished local project to a running Gateway
@@ -73,7 +73,7 @@ apply. Paths refer to directories on the Gateway host, not the caller's machine.
 
 ## Import a Template archive in the Control UI
 
-With Templates enabled, open **Customize → Templates**, click **+ Import** (the Import
+With Templates enabled, open **ClawHub → Templates**, click **+ Import** (the Import
 icon in the header on mobile), and select a `.tgz` built with
 `openclaw templates build`. The file is read from your
 browser's computer, not from a path on the Gateway. Uploads are limited to 1 MiB
@@ -194,7 +194,7 @@ its result into later helper turns; users do not need to paste the review JSON.
 The host uses the requesting session's existing setup-change approval policy;
 an agent-supplied `approved: true` does not authorize installation. Trust warnings require exact human approval even under Full Access. Review and
 installation retain the original administrator connection, cancellation, and
-revocation checks and use the same installer as **Customize → Templates**. Templates
+revocation checks and use the same installer as **ClawHub → Templates**. Templates
 must already be enabled in **Settings → Labs**. The helper does not enable Labs,
 install local paths, publish Templates, or gain shell access.
 
@@ -513,7 +513,9 @@ Template release requires `--acknowledge-clawhub-risk` when adding it. Template
 approval never approves its skill or plugin dependencies: their existing trust
 acknowledgments and `--accept-capabilities` checks still apply independently.
 
-Each Add chooses an unused agent ID. The CLI reports that ID so you can open
+Each Add chooses an unused agent ID. Like `openclaw agents add`, Add rejects
+reserved system agent IDs such as `openclaw`; choose another ID with
+`--agent-id` or in the Template manifest. The CLI reports the chosen ID so you can open
 or configure the agent afterward. The first assistant response is a normal
 personality/SOUL greeting, not a saved canned greeting or a message sent on your
 behalf. Later setup failure retains the exposed agent and conversation;
@@ -624,9 +626,9 @@ A Template release that ClawHub flagged for review still needs your confirmation
 The catalog shows the ClawHub warning with **Add anyway** before any agent is kept.
 
 `--dry-run --json` remains available for automation or local-source inspection.
-`--agent-id` selects an unused ID, or names an agent that a failed Gateway Add
-kept so Add continues its setup. `--workspace` selects a new path for local
-preview or offline Add. Ordinary Add binds its review internally and does not
+`--agent-id` selects an unused, non-reserved ID, or names an agent that a failed
+Gateway Add kept so Add continues its setup. `--workspace` selects a new path for
+local preview or offline Add. Ordinary Add binds its review internally and does not
 require a separate plan token. Trust warnings and plugin capabilities still
 require their separate explicit acknowledgements.
 

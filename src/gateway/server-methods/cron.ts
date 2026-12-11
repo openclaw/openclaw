@@ -469,6 +469,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
             resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
+            (!sealed &&
+              client?.internal?.authenticatedOperator === true &&
+              (nextJob.payload.kind === "script" || nextJob.trigger !== undefined) &&
+              (patch.enabled === true ||
+                resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+                  resolveCronOperatorExecutionRevision(currentJob))) ||
             // Explicit UI enable also reauthorizes historical jobs that predate source capture.
             // The capture owner still validates the live direct-device authority.
             (!sealed &&

@@ -1,4 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
@@ -35,10 +36,14 @@ import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wra
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
-import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
+import {
+  buildRepetitionRecoveryReminder,
+  TRANSCRIPT_CONTINUATION_PROMPT,
+} from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
+  sessionManager?: AgentSession["sessionManager"];
   messages: AgentMessage[];
   readonly isCompacting: boolean;
   [agentSessionQueuePromptContext]: AgentSession[typeof agentSessionQueuePromptContext];
@@ -67,6 +72,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
+    | "afterRepetition"
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
@@ -145,8 +151,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
-    const persistThenStream: StreamFn = async (model, context, options) =>
-      runWithSessionSourceScope(
+    const persistThenStream: StreamFn = async (model, context, options) => {
+      const assembledView =
+        captureCurrentPromptForModel &&
+        input.compactBeforeRequest &&
+        !activeSession.isCompacting &&
+        activeSession.sessionManager
+          ? captureSessionModelContextView(activeSession.sessionManager)
+          : undefined;
+      return runWithSessionSourceScope(
         input.assertHostActive,
         async () => {
           const assertRequestCurrent = () => {
@@ -158,8 +171,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           await input.persistToolResultProjections();
           assertRequestCurrent();
-          const requestContext = context;
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const requestContext =
+            foregroundRequest &&
+            !attemptDispatched &&
+            attempt.afterRepetition &&
+            attempt.skipPreparedUserTurnMessage
+              ? { ...context, messages: [...context.messages, buildRepetitionRecoveryReminder()] }
+              : context;
           // Observe before V2 decides: only this observation can anchor the request's
           // measured prefix. A checkpoint request is observed again as its own request.
           const fixedTokenPressure = foregroundRequest
@@ -188,10 +207,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
-              requestContext,
+              context,
               options,
-              requestAnchor,
+              requestContext === context ? requestAnchor : undefined,
               fixedTokenPressure,
+              assembledView,
             );
             assertRequestCurrent();
           }
@@ -223,6 +243,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
         },
         { checkAfter: false },
       );
+    };
     const providerPromptStreamFn = wrapStreamFnWithMessageTransform(
       persistThenStream,
       (messages, model) => {

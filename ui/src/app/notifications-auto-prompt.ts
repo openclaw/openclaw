@@ -131,7 +131,7 @@ export function promptComposerNotifications(
     void permission
       .then((next) => {
         if (next === "granted") {
-          void context.webPush.run({ kind: "enable" }).catch(() => {});
+          void context.webPush.run({ kind: "enable", origin: "composer" }).catch(() => {});
         }
       })
       .catch(() => {});

@@ -33,7 +33,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
+                .sheet(item: self.$systemReview) { ApprovalReviewSheet(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -517,7 +517,8 @@ extension SettingsProTab {
                 }
             } else {
                 Button {
-                    self.openGatewayQRScanner()
+                    self.showPairingCode()
+                    self.showGatewayPairing = true
                 } label: {
                     Text(limited ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)
@@ -543,11 +544,24 @@ extension SettingsProTab {
             } else {
                 ForEach(self.gatewayRegistry.entries) { entry in
                     self.pairedGatewayRow(entry)
+                    if self.appModel.hasHeldWatchMessages(for: entry.stableID) {
+                        NavigationLink {
+                            WatchMessageJournalView(recoveringFor: entry.stableID)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Recover Watch messages").font(SettingsType.label)
+                                Text("Review older Watch data before forgetting this connection.")
+                                    .font(SettingsType.description)
+                                    .foregroundStyle(SettingsInk.secondary)
+                            }
+                        }
+                    }
                 }
             }
         } header: {
             SettingsSectionTitle("Saved connections")
         }
+        .task { _ = try? await self.appModel.watchMessageJournal() }
     }
 
     /// Offered for the selected Gateway when it is reached through Tailscale Serve.
@@ -645,6 +659,7 @@ extension SettingsProTab {
                 } label: {
                     Label { Text("Forget").font(OpenClawType.body) } icon: { Image(systemName: "trash") }
                 }
+                .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(SettingsType.label.weight(.semibold))
@@ -669,6 +684,7 @@ extension SettingsProTab {
                     Image(systemName: "trash")
                 }
             }
+            .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
         }
     }
 

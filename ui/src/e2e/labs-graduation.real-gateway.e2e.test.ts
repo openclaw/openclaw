@@ -204,7 +204,7 @@ suite.define(() => {
           const beforeTemplates = captures.length;
           expect(catalogRequests).toHaveLength(0);
           await page.getByRole("button", { name: "Back to app", exact: true }).click();
-          await page.getByRole("link", { name: "Customize", exact: true }).click();
+          await page.getByRole("link", { name: "ClawHub", exact: true }).click();
           const templateLink = page.getByRole("link", { name: "Templates", exact: true });
           await templateLink.click();
           await page.getByRole("heading", { name: "Research Briefing", exact: true }).waitFor();
