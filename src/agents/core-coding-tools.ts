@@ -48,7 +48,12 @@ import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
 import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
-import { createReadTool, createSkillRootReadTool } from "./sessions/tools/read.js";
+import {
+  createReadTool,
+  createSkillRootReadTool,
+  wrapReadSourceCapture,
+  type SourceReadPage,
+} from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -168,6 +173,7 @@ function wrapWorkspaceSkillRead(
 }
 
 type CoreCodingToolsOptions = {
+  observeFileRead?: (page: SourceReadPage) => Promise<unknown>;
   abortSignal?: AbortSignal;
   spillOwner?: SpillOwner;
   attachmentReadRoot?: string;
@@ -376,13 +382,16 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       : read;
     // Relative read semantics (including optional daily journals) run before
     // the guard forwards its checked absolute path to the filesystem reader.
-    const wrapped = sandboxRoot
+    const workspaceRead = sandboxRoot
       ? guarded
       : createOpenClawReadTool(guarded, {
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           cwd: options.codingRoot,
         });
+    const wrapped = options.observeFileRead
+      ? wrapReadSourceCapture(workspaceRead, options.codingRoot, options.observeFileRead)
+      : workspaceRead;
     base.push(
       bindAgentToolReplaySafety(
         wrapReadToolWithSkillContent(

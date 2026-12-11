@@ -54,7 +54,6 @@ export type OpenClawPluginToolOptions = Pick<
   | "allowGatewaySubagentBinding"
   | "toolBindings"
   | "sandbox"
-  | "runBoundPluginSandbox"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"

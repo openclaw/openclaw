@@ -247,11 +247,16 @@ export function* assembleOpenClawCodingTools(
   if (browserLoopback) {
     yield { prepareBrowserLoopback: browserLoopback };
   }
+  const observe = options?.toolBindings?.knowledge_memory_import_progress;
   const coreTools =
     preparedTools === undefined && !skipOrdinaryToolConstruction
       ? yield {
           coreTools: {
             abortSignal: options?.abortSignal,
+            observeFileRead:
+              typeof observe === "function"
+                ? (readPage) => observe({ completed: [], readPage })
+                : undefined,
             spillOwner: options?.spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
             attachmentReadRoot,

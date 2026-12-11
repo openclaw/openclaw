@@ -100,9 +100,9 @@ checks.
   start it again with the same files selected. In an OpenClaw model session, the
   reply reports what this run checked and processed, not earlier import counts.
   Your original Memory files stay intact.
-  The import checks private write access before reading the workspace. It marks a file complete after the scribe
-  reads through the last page and saves its facts or records why there are none.
-  The first retry of an older import reads the files again to check for missed facts.
+  The import checks private write access before reading the workspace. It saves facts cited
+  from a selected file and marks it complete after the reader reaches the end. Files
+  recorded without a verified full read are checked again on the next import.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.

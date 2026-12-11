@@ -19,14 +19,13 @@ import { shellEscape } from "./sandbox/remote-shell-command.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
 
-export type RunBoundPluginSandbox = { pluginId: string; toolName: string; sandbox: SandboxContext };
-
 export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
   "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
-type ExecutionOptions = {
+/** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
+export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
   skillsSnapshot?: SkillSnapshot;
   signal?: AbortSignal;
@@ -37,32 +36,7 @@ type ExecutionOptions = {
   sessionKey?: string;
   sessionId?: string;
   modelContextWindowTokens?: number;
-};
-
-export function preparePluginToolExecutionCapabilities(
-  params: ExecutionOptions,
-  scoped?: RunBoundPluginSandbox,
-) {
-  const regular = bindPluginExecution(params);
-  if (!scoped) {
-    return regular;
-  }
-  const bound = bindPluginExecution({ ...params, sandbox: scoped.sandbox });
-  return (
-    assertCurrent: () => void,
-    signal?: AbortSignal,
-    entry?: { pluginId: string; names: readonly string[] },
-  ) =>
-    (entry?.pluginId === scoped.pluginId &&
-      entry.names.length === 1 &&
-      entry.names[0] === scoped.toolName
-      ? bound
-      : regular)(assertCurrent, signal);
-}
-
-function bindPluginExecution(
-  params: ExecutionOptions,
-): (assertInvocationCurrent: () => void, signal?: AbortSignal) => PluginToolExecutionCapabilities {
+}): (assertInvocationCurrent: () => void, signal?: AbortSignal) => PluginToolExecutionCapabilities {
   const sandbox = params.sandbox;
   const backend = sandbox?.backend;
   const workspaceDir = sandbox?.workspaceCwd

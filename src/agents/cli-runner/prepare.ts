@@ -732,18 +732,7 @@ async function prepareCliRunContextWithinReadFence(
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
       ? {
           ...buildCliMcpGrantContext({
-            run: {
-              ...params,
-              workspaceDir,
-              ...(memoryScribe
-                ? {
-                    toolBindings: {
-                      ...params.toolBindings,
-                      knowledge_memory_import_context_tokens: contextWindowInfo.tokens,
-                    },
-                  }
-                : {}),
-            },
+            run: { ...params, workspaceDir },
             config: runConfig,
             requireExplicitMessageTarget,
             agentId: sessionAgentId,
@@ -975,47 +964,6 @@ async function prepareCliRunContextWithinReadFence(
     bootstrapTruncationNotice,
     contextFiles,
   });
-  let runBoundPluginSandbox:
-    | import("../plugin-tool-execution.js").RunBoundPluginSandbox
-    | undefined;
-  if (
-    memoryScribe &&
-    params.admittedRunContext &&
-    mcpGrant &&
-    mcpLoopbackRuntime &&
-    projectedTools.some((tool) => tool.name === "knowledge_memory_import_progress")
-  ) {
-    const { resolveSandboxContext } = await import("../sandbox/context.js");
-    const { resolveSandboxRuntimeStatusAsync } = await import("../sandbox/runtime-status.js");
-    const preparedRuntimeStatus = await resolveSandboxRuntimeStatusAsync({
-      cfg: runConfig,
-      agentId: sessionAgentId,
-      sessionKey: mcpGrant.context.sessionKey,
-      classificationSessionKey:
-        mcpGrant.context.runtimePolicySessionKey ?? mcpGrant.context.sessionKey,
-      classificationAgentId: mcpGrant.context.runtimePolicyAgentId ?? sessionAgentId,
-    });
-    const sandbox = await resolveSandboxContext({
-      preparedRuntimeStatus,
-      config: runConfig,
-      agentId: sessionAgentId,
-      sessionKey: mcpGrant.context.sessionKey,
-      workspaceDir,
-      skillsSnapshot: params.skillsSnapshot,
-      admittedRunContext: params.admittedRunContext,
-      assertCurrent: params.assertCurrent,
-      abortSignal: params.abortSignal,
-      execOverrides: params.execOverrides,
-    });
-    if (sandbox) {
-      callerToolAuthorityResources.defer(() => sandbox[Symbol.dispose]?.());
-      runBoundPluginSandbox = {
-        pluginId: "knowledge",
-        toolName: "knowledge_memory_import_progress",
-        sandbox,
-      };
-    }
-  }
   // A retired live child takes its bearer with it. Mint from this turn's original
   // projection and request scope, with a separate capture and on-disk overlay per child.
   const prepareProcessGrant = async (
@@ -1035,7 +983,6 @@ async function prepareCliRunContextWithinReadFence(
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
         observeMemoryImport: memoryScribe?.observe,
-        runBoundPluginSandbox,
         turnAudience: mcpProjection.grantAudience,
       },
     );

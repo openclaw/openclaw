@@ -31,7 +31,7 @@ it("accepts reset-note filenames for checks and checkpoints", () => {
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const factories = new Map<string, OpenClawPluginToolFactory<2>["create"]>();
+  const factories = new Map<string, OpenClawPluginToolFactory>();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -39,8 +39,8 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) {
-          factories.set(options.name, typeof factory === "function" ? factory : factory.create);
+        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
+          factories.set(options.name, factory);
         },
       },
     }).api,
@@ -56,7 +56,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
       .flatMap(
         (factory) =>
           factory({
-            assertInvocationCurrent() {},
             sessionKey,
             runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
             toolBindings: scope ? { knowledge_scribe: scope } : undefined,
@@ -364,43 +363,29 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
   const text = "Orchidglass release notes require two signatures.";
-  const contents = Buffer.concat([
-    Buffer.from(text + "\r\n"),
-    Buffer.from([0xff]),
-    Buffer.from("☕".repeat(4750)),
-  ]);
   const file = {
     path: "memory/2026-12-07.md",
-    sha256: createHash("sha256").update(contents).digest("hex"),
+    sha256: createHash("sha256").update(text).digest("hex"),
   };
   await mkdir(path.join(workspace, "memory"));
-  await writeFile(path.join(workspace, file.path), contents);
+  await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
   const checkpoints = new Map<string, string>();
-  const lookup = checkpoints.get.bind(checkpoints);
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
-      lookup,
-      lookupMany: async (keys: string[]) => keys.map((key) => ({ ok: true, value: lookup(key) })),
+      lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
       register: checkpoints.set.bind(checkpoints),
     }),
   });
-  let activeRead: (() => string | undefined) | undefined;
+  let readThroughEnd = false;
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
     toolBindings: {
       knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
-      knowledge_memory_import_progress(
-        _progress: unknown,
-        _file: unknown,
-        _paths: unknown,
-        _list: unknown,
-        action?: () => string | undefined,
-      ) {
-        if (action) {
-          activeRead = action;
-        }
-      },
+      knowledge_memory_import_progress: (progress: { requireRead?: unknown }) =>
+        progress.requireRead && (readThroughEnd || "Continue reading."),
     },
   });
   const check = { operation: "check" } as const;
@@ -426,72 +411,33 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/does not occur/);
-  const read = (offset = 0) =>
-    f.service.memory_import_progress({ operation: "read", file, offset }, f.tool);
-  await expect(f.service.memory_import_progress({ ...complete, result }, f.tool)).rejects.toThrow(
-    /not read all/,
-  );
-  const first = await read();
-  await expect(
-    f.service.memory_import_progress(
-      { ...complete, result: { noDurableFacts: "Routine output" } },
-      f.tool,
-    ),
-  ).rejects.toThrow(/not read all/);
-  await expect(read(contents.length - 1)).rejects.toThrow(/in order/);
   expect(checkpoints.size).toBe(0);
-  expect(activeRead?.()).toContain(file.path);
-  let restarted = first;
-  for (const verify of [
-    () => read(),
-    () => f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
-  ]) {
-    await writeFile(path.join(workspace, file.path), text);
-    await expect(verify()).rejects.toThrow(/has changed/);
-    expect(activeRead?.()).toBeUndefined();
-    await writeFile(path.join(workspace, file.path), contents);
-    restarted = await read();
-  }
+  await expect(
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [], saved: 1, nextAction: "Continue reading." });
+  expect(checkpoints.size).toBe(0);
   await expect(
     f.service.memory_import_progress(
-      {
-        operation: "review",
-        page: restarted.page!,
-        items: [{ text }, { text: "From another note." }],
-      },
+      { ...complete, result: { noDurableFacts: "Routine text." } },
       f.tool,
     ),
-  ).resolves.toMatchObject({ page: restarted.page, saved: 1, completed: [] });
-  const advance = (page: string) =>
-    f.service.memory_import_progress(
-      { operation: "review", page, noDurableFacts: "Only calibration output remains." },
-      f.tool,
-    );
-  const last = await advance(restarted.page!);
-  expect(restarted.text! + last.text).toBe(contents.toString("utf8"));
-  await expect(advance(last.page!)).resolves.toMatchObject({ completed: [file.path] });
+  ).resolves.toMatchObject({ completed: [] });
+  readThroughEnd = true;
+  await expect(
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [file.path] });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
   );
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
-  const [key] = checkpoints.keys();
-  checkpoints.set(key!, file.sha256);
+  for (const key of checkpoints.keys()) {
+    checkpoints.set(key, file.sha256);
+  }
   await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
     completed: [],
   });
-  f.tool.tool.sandboxed = true;
-  await expect(
-    f.service.memory_import_progress(
-      {
-        ...complete,
-        file: { ...file, sha256: createHash("sha256").update(text).digest("hex") },
-        result,
-      },
-      f.tool,
-    ),
-  ).rejects.toThrow(/workspace reader is unavailable/);
 });
 
 it("continues a selected directory after the last returned filename", async () => {

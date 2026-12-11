@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { opendir as fsOpendir, readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import * as os from "node:os";
@@ -14,10 +15,12 @@ import {
   normalizeMediaReferenceSource,
   resolveMediaReferenceLocalPath,
 } from "../../../media/media-reference.js";
+import { AsyncContext } from "../../../shared/async-context.js";
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
+import { getToolParamsRecord } from "../../agent-tools.params.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -30,6 +33,7 @@ import type { AgentTool } from "../../runtime/index.js";
 import { sanitizeBinaryOutput } from "../../shell-utils.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import type { ToolResultBudget } from "../../tool-result-limits.js";
+import type { AnyAgentTool } from "../../tools/common.js";
 import { processImage } from "../../utils/image-resize.js";
 import { detectSupportedImageMimeType } from "../../utils/mime.js";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.js";
@@ -516,6 +520,9 @@ function createReadToolDefinitionInternal(
             let note: string | undefined;
             let buffer: Buffer;
             let capturedText: ReadTextCapture | undefined;
+            const capture = readSourceCapture.getStore();
+            let version: string | undefined;
+            let sha256: string | undefined;
             try {
               // Share write/edit ordering through capture, retaining only a bounded
               // text snapshot before releasing the path queue for rendering.
@@ -565,6 +572,7 @@ function createReadToolDefinitionInternal(
                                 ? undefined
                                 : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
                             maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
+                            verifySource: capture !== undefined,
                           },
                           signal,
                         )
@@ -576,7 +584,7 @@ function createReadToolDefinitionInternal(
                 },
                 signal,
               );
-              ({ absolutePath, note, buffer, text: capturedText } = snapshot);
+              ({ absolutePath, note, buffer, text: capturedText, version, sha256 } = snapshot);
             } catch (error) {
               if (
                 signal?.aborted ||
@@ -712,6 +720,13 @@ function createReadToolDefinitionInternal(
                   }
                 }
               }
+              if (capture && (textDetails || totalFileLines === 0)) {
+                if (!version) {
+                  sha256 = createHash("sha256").update(buffer).digest("hex");
+                  version = sha256;
+                }
+                capture.record(absolutePath, version, sha256);
+              }
               if (textDetails) {
                 // A full-fit selection can still have a continuation and borrow the decoded file.
                 // Detach both bounded channels regardless of EOF, preserving exact UTF-16 units.
@@ -795,4 +810,52 @@ export function createReadTool(
   options?: ReadToolOptions,
 ): AgentTool<typeof readToolInputSchema, ReadToolDetails> {
   return wrapToolDefinition(createReadToolDefinition(cwd, options));
+}
+
+type Source = { path: string; version: string; sha256?: string };
+export type SourceReadPage = Source & {
+  offset: number;
+  cursor: number;
+  next?: { offset: number; cursor?: number };
+};
+
+const readSourceCapture = new AsyncContext<{
+  record: (absolutePath: string, version: string, sha256?: string) => void;
+}>(Symbol.for("openclaw.readSourceCapture"));
+
+export function wrapReadSourceCapture(
+  tool: AnyAgentTool<ReadToolDetails>,
+  workspace: string,
+  observe: (page: SourceReadPage) => Promise<unknown>,
+): AnyAgentTool<ReadToolDetails> {
+  return {
+    ...tool,
+    async execute(...args) {
+      let source: Source | undefined;
+      let changed = false;
+      const result = await readSourceCapture.run(
+        {
+          record(absolutePath, version, sha256) {
+            const file = relative(workspace, absolutePath).split(sep).join("/");
+            changed ||=
+              source !== undefined && (source.path !== file || source.version !== version);
+            source = { path: file, version, sha256 };
+          },
+        },
+        () => tool.execute(...args),
+      );
+      const details = result.details;
+      if (!changed && source && (details.kind === "text" || details.kind === "truncated")) {
+        const params = getToolParamsRecord(args[1]);
+        const next = details.kind === "truncated" ? details.continuation : undefined;
+        await observe({
+          ...source,
+          offset: typeof params?.offset === "number" ? params.offset : 1,
+          cursor: typeof params?.cursor === "number" ? params.cursor : 0,
+          next,
+        });
+      }
+      return result;
+    },
+  };
 }

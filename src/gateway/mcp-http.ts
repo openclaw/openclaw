@@ -347,7 +347,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   memoryAudience: boundClientGrant?.memoryAudience,
                   skillsSnapshot: boundClientGrant?.skillsSnapshot,
                   observeMemoryImport: boundClientGrant?.observeMemoryImport,
-                  runBoundPluginSandbox: boundClientGrant?.runBoundPluginSandbox,
                   cfg: boundClientGrant?.toolPolicyConfig ?? cfg,
                   signal: requestAbort.signal,
                   authProfileStore: boundClientGrant?.toolAuth?.store,

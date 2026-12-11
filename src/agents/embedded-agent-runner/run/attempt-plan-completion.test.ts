@@ -556,23 +556,12 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
 });
 
-it("continues the same Memory scribe turn at the pending page once", async () => {
+it("returns the unread daily note to the same Memory scribe turn once", async () => {
   const work = new MemoryScribeWork(["daily-notes"]);
   const note = { path: "memory/2026-10-04.md", sha256: "a".repeat(64) };
-  const untouched = { path: "memory/2026-10-03.md", sha256: "b".repeat(64) };
-  const inventory = { files: [untouched, note], completed: [] };
-  await work.observe(inventory, undefined, undefined, async () =>
-    inventory.files.map((file) => file.path),
-  );
-  const nextPage = `Read ${note.path} at offset 12000.`;
-  await work.observe(
-    { completed: [], nextAction: nextPage },
-    note,
-    undefined,
-    undefined,
-    () => nextPage,
-  );
-  await work.observe(inventory);
+  await work.observe({ files: [note], completed: [] }, undefined, [note.path], async () => [
+    note.path,
+  ]);
   const { session } = await createTestSession();
   const prepared = prepare({
     activeSession: session,
@@ -581,7 +570,8 @@ it("continues the same Memory scribe turn at the pending page once", async () =>
   const premature = work.formatReport("Scribe status: done")!;
   const requests = mockTurns(premature, (model, context) => {
     const followUp = JSON.stringify(context.messages.at(-1));
-    expect(followUp).toContain(nextPage);
+    expect(followUp).toContain(note.path);
+    expect(followUp).toContain(note.sha256);
     return respond(model, premature);
   });
   await session.prompt("Import my daily notes.");

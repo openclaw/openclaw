@@ -142,7 +142,6 @@ export type OpenClawToolsOptions = {
   githubPublicationPreview?: true;
   /** Actual prepared sandbox passed only by the coding-tool assembly owner. */
   sandbox?: import("./sandbox/types.js").SandboxContext | null;
-  runBoundPluginSandbox?: import("./plugin-tool-execution.js").RunBoundPluginSandbox;
   abortSignal?: AbortSignal;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   /** Captured installation identities, independent of prompt-facing sandbox paths. */

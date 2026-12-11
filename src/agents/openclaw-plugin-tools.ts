@@ -501,21 +501,18 @@ function* resolveOpenClawPluginToolSteps(
   const assertRequestCurrent = params.options?.assertInvocationCurrent;
   const resolution = {
     ...pluginToolInputs,
-    bindExecutionCapabilities: preparePluginToolExecutionCapabilities(
-      {
-        sandbox: params.options?.sandbox?.enabled ? params.options.sandbox : undefined,
-        skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
-        signal: params.options?.abortSignal,
-        authority: params.options?.pluginExecutionAuthority,
-        modelContextWindowTokens: params.options?.modelContextWindowTokens,
-        preparedModelRuntime,
-        config: availabilityConfig,
-        agentId: pluginToolInputs.context.agentId,
-        sessionKey: pluginToolInputs.context.sessionKey,
-        sessionId: pluginToolInputs.context.sessionId,
-      },
-      params.options?.runBoundPluginSandbox,
-    ),
+    bindExecutionCapabilities: preparePluginToolExecutionCapabilities({
+      sandbox: params.options?.sandbox?.enabled ? params.options.sandbox : undefined,
+      skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
+      signal: params.options?.abortSignal,
+      authority: params.options?.pluginExecutionAuthority,
+      modelContextWindowTokens: params.options?.modelContextWindowTokens,
+      preparedModelRuntime,
+      config: availabilityConfig,
+      agentId: pluginToolInputs.context.agentId,
+      sessionKey: pluginToolInputs.context.sessionKey,
+      sessionId: pluginToolInputs.context.sessionId,
+    }),
     context: {
       ...pluginToolInputs.context,
       ...(delivery ? { delivery } : {}),

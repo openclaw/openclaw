@@ -20,14 +20,14 @@ export function createToolResultsFixture() {
   // Drive the registered agent tools and session actions: the real feature entry,
   // its schema validation and the model-visible JSON text.
   return async function registered(memoryFlush?: { flushId: string }) {
-    const factories = new Map<string, OpenClawPluginToolFactory<2>["create"]>();
+    const factories = new Map<string, OpenClawPluginToolFactory>();
     const actions = new Map<string, any>();
     const f = await storeFixture(dirs.make("knowledge-lean-"), {
       policy: { writesEnabled: true, operatorRead: true },
       extra: {
         ...sessionActions((action: any) => actions.set(action.id, action)),
-        registerTool(factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) {
-          factories.set(options.name, typeof factory === "function" ? factory : factory.create);
+        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
+          factories.set(options.name, factory);
         },
       },
     });

@@ -1,4 +1,5 @@
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import type { SourceReadPage } from "./sessions/tools/read.js";
 
 type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
@@ -6,7 +7,8 @@ type ImportProgress = {
   completed: readonly string[];
   noDurableFacts?: string;
   unchanged?: true;
-  nextAction?: string;
+  readPage?: SourceReadPage;
+  requireRead?: ImportFile;
 };
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
@@ -20,12 +22,9 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    {
-      sha256?: string;
-      state: "unverified" | "skipped" | "processed" | "reviewed";
-      readAction?: () => string | undefined;
-    }
+    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
+  private readonly reads = new Map<string, SourceReadPage>();
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
@@ -45,28 +44,43 @@ export class MemoryScribeWork {
 
   observe = async (
     progress: ImportProgress,
-    sourceFile?: ImportFile,
+    completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
-    readAction?: () => string | undefined,
-  ): Promise<string | undefined> => {
-    if (sourceFile) {
-      const checked = this.files.get(sourceFile.path);
+  ): Promise<string | true | undefined> => {
+    if (progress.readPage) {
+      const page = progress.readPage;
+      const previous = this.reads.get(page.path);
+      if (previous && previous.version !== page.version) {
+        this.reads.delete(page.path);
+      } else if (previous?.sha256 && !previous.next) {
+        return;
+      }
+      if (
+        (page.offset === 1 && page.cursor === 0) ||
+        (previous?.version === page.version &&
+          previous.next?.offset === page.offset &&
+          (previous.next.cursor ?? 0) === page.cursor)
+      ) {
+        this.reads.set(page.path, page);
+      }
+      return;
+    }
+    if (progress.requireRead) {
+      return this.remainingRead(progress.requireRead) ?? true;
+    }
+    if (completedFile) {
+      const checked = this.files.get(completedFile.path);
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
-        checked.sha256 === sourceFile.sha256
+        checked.sha256 === completedFile.sha256
       ) {
-        if (progress.completed.includes(sourceFile.path)) {
-          delete checked.readAction;
-          checked.state = progress.unchanged
-            ? "skipped"
-            : progress.noDurableFacts
-              ? "reviewed"
-              : "processed";
-        } else if (readAction) {
-          checked.readAction = readAction;
-        }
+        checked.state = progress.unchanged
+          ? "skipped"
+          : progress.noDurableFacts
+            ? "reviewed"
+            : "processed";
       }
     } else if (progress.files) {
       const paths = requestedPaths ?? progress.files.map((file) => file.path);
@@ -93,42 +107,49 @@ export class MemoryScribeWork {
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
+        if (previous && previous.sha256 !== sha256) {
+          this.reads.delete(path);
+        }
         if (
-          previous &&
-          previous.sha256 === sha256 &&
-          (previous.state === "processed" ||
-            previous.state === "reviewed" ||
-            (previous.state === "unverified" && !completed.has(path)))
+          (previous?.state === "processed" || previous?.state === "reviewed") &&
+          previous.sha256 === sha256
         ) {
           continue;
         }
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
       }
     }
-    return progress.nextAction ?? this.nextAction();
+    return this.nextAction();
   };
+
+  private remainingRead(file: ImportFile): string | undefined {
+    const page = this.reads.get(file.path);
+    if (page && !page.next && page.sha256 === file.sha256 && file.sha256) {
+      return;
+    }
+    const next = page?.next;
+    return `Read ${file.path} through the end before completing it. Call OpenClaw’s read tool with ${JSON.stringify({ path: file.path, ...(next ? { offset: next.offset, cursor: next.cursor } : {}) })}.`;
+  }
 
   private nextAction(): string | undefined {
     if (!this.sources) {
       return undefined;
     }
-    let first: ImportFile | undefined;
     for (const [path, file] of this.files) {
       if (file.state !== "unverified") {
         continue;
       }
-      const action = file.readAction?.();
-      if (action) {
-        return action;
-      }
-      first ??= { path, sha256: file.sha256 };
-    }
-    if (first) {
-      const { path, sha256 } = first;
-      if (!sha256) {
+      if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      return `Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "read", file: first })}. Follow the returned nextAction.`;
+      const read =
+        this.remainingRead({ path, sha256: file.sha256 }) ??
+        "Finish this source with its supported facts.";
+      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      if (path === "DREAMS.md") {
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
+      }
+      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
