@@ -410,6 +410,34 @@ async function settleRows(page: Page, withImages = true) {
     .toBe(true);
 }
 
+async function triggerGeometry(trigger: ReturnType<Page["locator"]>) {
+  return trigger.evaluate((button) => {
+    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+    let text: DOMRect | undefined;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = range.getBoundingClientRect();
+      if (node.textContent?.trim() && rect.width > 0) {
+        text = rect;
+      }
+    }
+    const icon = button.querySelector("svg")!.getBoundingClientRect();
+    return {
+      offset: icon.top + icon.height / 2 - (text!.top + text!.height / 2),
+      gap: icon.left - text!.right - Number.parseFloat(getComputedStyle(button).columnGap),
+    };
+  });
+}
+
+async function expectToolbarTriggersAligned(page: Page, triggers: string[]) {
+  for (const selector of triggers) {
+    const geometry = await triggerGeometry(page.locator(selector).first());
+    expect(Math.abs(geometry.offset), `${selector} icon center`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(geometry.gap), `${selector} gap`).toBeLessThanOrEqual(0.5);
+  }
+}
+
 async function settleUsage(page: Page) {
   await page.locator(".activity-profile__curve-line").waitFor();
   await page.mouse.move(2, 2);
@@ -456,6 +484,10 @@ suite.define(() => {
             .textContent(),
         ).toBe("2d");
         expect(await activity.locator('[role="tablist"], [role="tab"]').count()).toBe(0);
+        await expectToolbarTriggersAligned(page, [
+          ".activity-feed__people-trigger",
+          ".activity-feed__period-trigger",
+        ]);
         const titleBottom = (await activity.locator(".page-title").boundingBox())!;
         const searchTop = (await activity.locator(".activity-feed__search").boundingBox())!;
         expect(Math.round(searchTop.y - (titleBottom.y + titleBottom.height))).toBe(24);
@@ -573,6 +605,10 @@ suite.define(() => {
           await openProfile(page, null, themeMode);
           await settleRows(page, layout === "desktop");
           await page.locator(".session-row__unread").waitFor();
+          await expectToolbarTriggersAligned(page, [
+            ".activity-feed__people-trigger",
+            ".activity-feed__period-trigger",
+          ]);
           await page.mouse.move(2, 2);
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -705,6 +741,7 @@ suite.define(() => {
                 await page.locator(".session-row__unread").waitFor();
               }
               await settleUsage(page);
+              await expectToolbarTriggersAligned(page, [".activity-feed__period-trigger"]);
               if (layout === "phone") {
                 expect(
                   Math.round((await page.locator(".activity-profile__plot").boundingBox())!.height),
