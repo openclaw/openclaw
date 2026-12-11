@@ -354,7 +354,7 @@ export function activateCodexAttemptTurn(
       // transcript message and image references stay the user text alone.
       const currentInboundContext = options.currentInboundContext;
       const inputText = prependCurrentInboundContext(text, currentInboundContext);
-      const attachmentNote = await connection.prepareInputAttachments({
+      const attachment = await connection.prepareInputAttachments({
         maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
         turn: {
           media: options.media,
@@ -383,12 +383,14 @@ export function activateCodexAttemptTurn(
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
       return {
-        attachmentNote,
-        buildRequiredInput: () =>
-          buildCodexUserInput(
-            prependCurrentInboundContext(text, currentInboundContext),
+        attachmentNote: attachment?.required ? undefined : attachment?.text,
+        buildRequiredInput: () => {
+          const currentInputText = prependCurrentInboundContext(text, currentInboundContext);
+          return buildCodexUserInput(
+            attachment?.required ? `${currentInputText}\n\n${attachment.text}` : currentInputText,
             result.images,
-          ),
+          );
+        },
         message: {
           ...source,
           role: "user",

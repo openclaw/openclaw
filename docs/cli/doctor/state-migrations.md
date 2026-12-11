@@ -325,8 +325,7 @@ an empty replacement when it cannot select a held store. Doctor prints the exact
 restore and delete commands using the regular agent's ID, such as `main`.
 The reserved system agents `openclaw` and `crestodian` cannot be added or deleted;
 a deletion record for either is invalid and is quarantined. Doctor preserves
-their stores and any held internal SQLite coordination artifacts without
-recommending an impossible `agents add` command. Do not assign a preserved
+their stores without recommending an impossible `agents add` command. Do not assign a preserved
 system-agent database to a different agent ID.
 
 These holds are visible warnings, not update refusals: leaving the stores in

@@ -75,8 +75,6 @@ export function createSyntheticPublicationTransport(params: {
     commandResult,
   } = params;
   const replies: Record<string, [string?, number?]> = {
-    "git symbolic-ref --quiet --short HEAD": [`${branch}\n`],
-    [`git symbolic-ref --quiet refs/heads/${branch}`]: ["", 1],
     "git rev-parse --verify --quiet MERGE_HEAD": ["", 1],
     "git rev-parse --verify HEAD^{commit}": [`${oldHead}\n`],
     "git show -s --no-show-signature --format=%H%n%T%n%P%n%B HEAD": [

@@ -24,7 +24,7 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey } from "./orphan-paths.js";
+import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
 import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
@@ -194,7 +194,7 @@ export async function removeManagedCheckout(
           return await remove();
         }
         const link = await fs.readFile(path.join(record.path, ".git"));
-        const retired = path.join(path.dirname(record.path), `.openclaw-removing-${randomUUID()}`);
+        const retired = path.join(path.dirname(record.path), retiredCheckoutName(record.id));
         let renamed = false;
         let stub = false;
         try {

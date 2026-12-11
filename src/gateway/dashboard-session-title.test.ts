@@ -199,6 +199,23 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   });
 
   it.each([
+    ["follows the default route for a runtime stored without a user choice", undefined, undefined],
+    ["keeps a runtime the user chose", "user", "codex"],
+  ] as const)("%s", async (_case, agentRuntimeOverrideSource, runtime) => {
+    await expectTitleRoute(
+      {},
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-5.5",
+        agentRuntimeOverride: "codex",
+        ...(agentRuntimeOverrideSource ? { agentRuntimeOverrideSource } : {}),
+      },
+    );
+    expect(mocks.generate.mock.calls[0]?.[0]?.agentHarnessRuntimeOverride).toBe(runtime);
+  });
+
+  it.each([
     ["a chat-only harness with the agent's model", {}, "openai/gpt-5.5", "openai"],
     [
       "a harness with one-off completions with its own model",
