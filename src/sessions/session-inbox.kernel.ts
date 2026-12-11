@@ -18,12 +18,22 @@ export type SessionInboxInsert = {
   kind: SessionInboxKind;
   idempotencyKey: string;
   payload: unknown;
+  /** A legacy import may move an item whose input already reached history. */
+  state?: "pending" | "appended";
 };
 
-export type SessionInboxRow = SessionInboxInsert & {
+export type SessionInboxRow = Omit<SessionInboxInsert, "state"> & {
   id: number;
   state: SessionInboxState;
   createdAt: number;
+  attempts: number;
+  nextAttemptAt: number | null;
+};
+
+export type SessionInboxMark = {
+  ids: readonly number[];
+  state?: SessionInboxState;
+  failure?: { error: string; nextAttemptAt: number };
 };
 
 type InboxDatabase = Pick<DB, "session_inbox">;
@@ -65,7 +75,7 @@ export function insertSessionInboxRowsInDatabase(
           kind: row.kind,
           idempotency_key: row.idempotencyKey,
           payload_json: JSON.stringify(row.payload),
-          state: "pending",
+          state: row.state ?? "pending",
           created_at: now,
           updated_at: now,
         })),
@@ -87,7 +97,7 @@ export function listOpenSessionInboxRowsInDatabase(
     getNodeSqliteKysely<InboxDatabase>(db)
       .selectFrom("session_inbox")
       .select(["id", "target_agent_id", "target_session_key", "kind", "idempotency_key"])
-      .select(["payload_json", "state", "created_at"])
+      .select(["payload_json", "state", "created_at", "attempts", "next_attempt_at"])
       .where("target_session_key", "=", targetSessionKey)
       .where("state", "<>", "delivered")
       .orderBy("id"),
@@ -107,6 +117,67 @@ export function listOpenSessionInboxRowsInDatabase(
       payload,
       state,
       createdAt: coerceRequiredSqliteNumber(row.created_at),
+      attempts: coerceRequiredSqliteNumber(row.attempts),
+      nextAttemptAt:
+        row.next_attempt_at === null ? null : coerceRequiredSqliteNumber(row.next_attempt_at),
     };
   });
+}
+
+/** Every target that still has owed rows: the Gateway-start recovery set. */
+export function listOpenSessionInboxTargetsInDatabase(db: EngineConnection): string[] {
+  if (!tableExists(db, "session_inbox")) {
+    return [];
+  }
+  return executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<InboxDatabase>(db)
+      .selectFrom("session_inbox")
+      .select("target_session_key")
+      .distinct()
+      .where("state", "<>", "delivered"),
+  ).rows.map((row) => row.target_session_key);
+}
+
+export function markSessionInboxRowsInDatabase(
+  db: EngineConnection,
+  mark: SessionInboxMark,
+  now = Date.now(),
+): void {
+  if (mark.ids.length === 0 || !tableExists(db, "session_inbox")) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<InboxDatabase>(db)
+      .updateTable("session_inbox")
+      .set((eb) => ({
+        updated_at: now,
+        ...(mark.state ? { state: mark.state } : {}),
+        ...(mark.failure
+          ? {
+              attempts: eb("attempts", "+", 1),
+              last_error: mark.failure.error,
+              next_attempt_at: mark.failure.nextAttemptAt,
+            }
+          : {}),
+      }))
+      .where("id", "in", [...mark.ids]),
+  );
+}
+
+/** Delivered rows stay as idempotency tombstones until this retention passes. */
+const DELIVERED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function pruneDeliveredSessionInboxRowsInDatabase(db: EngineConnection, now = Date.now()) {
+  if (!tableExists(db, "session_inbox")) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<InboxDatabase>(db)
+      .deleteFrom("session_inbox")
+      .where("state", "=", "delivered")
+      .where("updated_at", "<", now - DELIVERED_RETENTION_MS),
+  );
 }

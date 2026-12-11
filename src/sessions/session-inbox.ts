@@ -3,16 +3,13 @@ import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singl
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../state/openclaw-state-worker-store.js";
 import type {
-  SessionInboxInsert,
   SessionInboxKind,
   SessionInboxMark,
   SessionInboxRow,
 } from "./session-inbox.kernel.js";
 
-export type { SessionInboxInsert, SessionInboxKind, SessionInboxRow };
-
 /**
- * A kind's deliverer receives every open row of its kind for one target, oldest first, and
+ * A kind's deliverer receives every due open row of its kind for one target, oldest first, and
  * returns the transitions it made durable. Rows it leaves out stay owed for the next drain.
  */
 export type SessionInboxDeliverer = (
@@ -39,11 +36,8 @@ export function registerSessionInboxDeliverer(
   deliverers.set(kind, deliverer);
 }
 
-export function retryDelayMs(attempts: number): number {
-  return Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS);
-}
-
-async function mark(marks: readonly SessionInboxMark[]): Promise<void> {
+/** Deliverers record a transition themselves when it must land before they return. */
+export async function markSessionInboxRows(marks: readonly SessionInboxMark[]): Promise<void> {
   for (const input of marks) {
     await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
       type: "sessionInbox.mark",
@@ -52,11 +46,14 @@ async function mark(marks: readonly SessionInboxMark[]): Promise<void> {
   }
 }
 
+const listOpen = (targetSessionKey: string): Promise<SessionInboxRow[]> =>
+  executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
+    type: "sessionInbox.listOpen",
+    input: { targetSessionKey },
+  });
+
 function scheduleRetry(rows: readonly SessionInboxRow[]): void {
-  const next = Math.min(
-    ...rows.map((row) => row.nextAttemptAt ?? Number.POSITIVE_INFINITY),
-    Number.POSITIVE_INFINITY,
-  );
+  const next = Math.min(...rows.map((row) => row.nextAttemptAt ?? Number.POSITIVE_INFINITY));
   if (!Number.isFinite(next) || next >= retry.at) {
     return;
   }
@@ -73,12 +70,8 @@ function scheduleRetry(rows: readonly SessionInboxRow[]): void {
 }
 
 async function drainTarget(targetSessionKey: string): Promise<void> {
-  const rows: SessionInboxRow[] = await executeOpenClawStateWorker(
-    captureOpenClawStateWorkerContext(),
-    { type: "sessionInbox.listOpen", input: { targetSessionKey } },
-  );
   const now = Date.now();
-  const due = rows.filter((row) => (row.nextAttemptAt ?? 0) <= now);
+  const due = (await listOpen(targetSessionKey)).filter((row) => (row.nextAttemptAt ?? 0) <= now);
   for (const kind of new Set(due.map((row) => row.kind))) {
     const deliverer = deliverers.get(kind);
     if (!deliverer) {
@@ -86,35 +79,30 @@ async function drainTarget(targetSessionKey: string): Promise<void> {
     }
     const batch = due.filter((row) => row.kind === kind);
     try {
-      await mark(await deliverer(batch));
+      await markSessionInboxRows(await deliverer(batch));
     } catch (error) {
       log.warn("Session inbox delivery failed; the rows stay owed", { kind, error });
-      await mark([
+      const attempts = Math.min(...batch.map((row) => row.attempts));
+      await markSessionInboxRows([
         {
           ids: batch.map((row) => row.id),
           failure: {
             error: error instanceof Error ? error.message : String(error),
-            nextAttemptAt: now + retryDelayMs(Math.min(...batch.map((row) => row.attempts))),
+            nextAttemptAt: now + Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS),
           },
         },
       ]);
     }
   }
-  scheduleRetry(
-    await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
-      type: "sessionInbox.listOpen",
-      input: { targetSessionKey },
-    }),
-  );
+  scheduleRetry(await listOpen(targetSessionKey));
 }
 
 /** Drain one target. Calls for the same target run one after another, never concurrently. */
 export function drainSessionInbox(targetSessionKey: string): Promise<void> {
   const previous = lanes.get(targetSessionKey) ?? Promise.resolve();
-  const next = previous.then(() => drainTarget(targetSessionKey));
-  const settled = next.catch((error: unknown) => {
-    log.warn("Session inbox drain failed", { error });
-  });
+  const settled = previous
+    .then(() => drainTarget(targetSessionKey))
+    .catch((error: unknown) => log.warn("Session inbox drain failed", { error }));
   lanes.set(targetSessionKey, settled);
   void settled.then(() => {
     if (lanes.get(targetSessionKey) === settled) {
@@ -126,13 +114,11 @@ export function drainSessionInbox(targetSessionKey: string): Promise<void> {
 
 /** Gateway start and the retry timer: every target with owed rows. This is restart recovery. */
 export async function drainAllSessionInboxes(): Promise<void> {
-  const rows: SessionInboxRow[] = await executeOpenClawStateWorker(
-    captureOpenClawStateWorkerContext(),
-    { type: "sessionInbox.listOpen", input: {} },
-  );
-  await Promise.all(
-    [...new Set(rows.map((row) => row.targetSessionKey))].map((key) => drainSessionInbox(key)),
-  );
+  const targets: string[] = await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
+    type: "sessionInbox.listOpenTargets",
+    input: {},
+  });
+  await Promise.all(targets.map((key) => drainSessionInbox(key)));
   await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
     type: "sessionInbox.prune",
     input: {},
