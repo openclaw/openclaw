@@ -52,7 +52,13 @@ describe.each(["codex.terminal.start.v1", "anthropic.claude.terminal.resume.v1"]
       });
       const respond = vi.fn();
       const isConnectionActive = vi.fn(() => true);
+      const requireCliAgents = command.includes(".start.");
       const opts = {
+        req: {
+          type: "req",
+          id: "open",
+          method: requireCliAgents ? "sessions.catalog.startTerminal" : "terminal.open",
+        },
         client: { connId: "conn-1", connect: {} },
         respond,
         context: {
@@ -65,7 +71,6 @@ describe.each(["codex.terminal.start.v1", "anthropic.claude.terminal.resume.v1"]
           logGateway: { info: vi.fn() },
         },
       } as unknown as Parameters<typeof openTerminalSession>[0];
-      const requireCliAgents = command.includes(".start.");
       const opening = openTerminalSession(opts, {
         agentId: "main",
         cols: 80,
