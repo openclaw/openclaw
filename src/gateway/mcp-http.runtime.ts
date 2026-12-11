@@ -19,6 +19,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -90,6 +91,7 @@ type McpLoopbackScopeParams = {
   messageActionTurnCapability?: string;
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
+  observeMemoryImport?: MemoryScribeWork["observe"];
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -330,7 +332,7 @@ async function constructMcpLoopbackTools(
   params.assertCurrent();
   // Retain the row identity so construction cannot publish facts from before an awaited read.
   const sessionFacts = captureMcpCatalogSessionFacts(params);
-  const { toolsAllow, webSearchDisabled, ...context } = params.context;
+  const { toolsAllow, webSearchDisabled, excludedToolNames, ...context } = params.context;
   const excludeToolNames = new Set(NATIVE_TOOL_EXCLUDE);
   if (webSearchDisabled) {
     excludeToolNames.add("web_search");
@@ -357,10 +359,21 @@ async function constructMcpLoopbackTools(
   if (includeNodeExecTool) {
     excludeToolNames.delete("exec");
   }
+  for (const toolName of excludedToolNames ?? []) {
+    excludeToolNames.add(normalizeToolPolicyName(toolName));
+  }
   const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
     ...context,
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
+    ...(params.observeMemoryImport
+      ? {
+          toolBindings: {
+            ...context.toolBindings,
+            knowledge_memory_import_progress: params.observeMemoryImport,
+          },
+        }
+      : {}),
     toolsAllow,
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,

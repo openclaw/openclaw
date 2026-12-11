@@ -17,6 +17,7 @@ const AWS_PROFILE_ENV = "AWS_PROFILE";
 export type ResolvedProviderAuth = {
   apiKey?: string;
   profileId?: string;
+  accountId?: string;
   source: string;
   mode: "api-key" | "oauth" | "token" | "aws-sdk";
   /** Provider-owned OAuth grant family; distinct from credential renewal mode. */

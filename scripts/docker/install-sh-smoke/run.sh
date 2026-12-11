@@ -403,12 +403,14 @@ NODE
 # candidate; the next Gateway start activates it. Require the same update run
 # to settle, then check an ordinary restart before returning the container to idle.
 activate_prepared_update() {
-  local run_id="$1"
+  local run_id="$1" expected_build="$2"
+  local gateway_token
+  gateway_token="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
   local gateway_log gateway_pid gateway_port status_json settled=""
   gateway_log="$(mktemp)"
   gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
   echo "==> Activate prepared release with one Gateway start (run $run_id)"
-  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+  OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
     >"$gateway_log" 2>&1 &
   gateway_pid=$!
   local attempt
@@ -418,15 +420,27 @@ activate_prepared_update() {
       cat "$gateway_log" >&2
       return 1
     fi
-    status_json="$(OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
+    status_json="$(OPENCLAW_GATEWAY_PORT="$gateway_port" OPENCLAW_GATEWAY_TOKEN="$gateway_token" \
+      OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
     settled="$(
-      RUN_ID="$run_id" STATUS_JSON="$status_json" node -e '
+      RUN_ID="$run_id" EXPECTED_BUILD="$expected_build" EXPECTED_VERSION="$UPDATE_EXPECT_VERSION" \
+        STATUS_JSON="$status_json" node -e '
 const fs = require("node:fs");
 const path = require("node:path");
-let lastRun;
-try { lastRun = JSON.parse(process.env.STATUS_JSON).lastRun; } catch {}
+let lastRun, releaseStatus;
+try { ({ lastRun, releaseStatus } = JSON.parse(process.env.STATUS_JSON)); } catch {}
 if (lastRun?.runId === process.env.RUN_ID && lastRun.phase === "finished") {
-  process.stdout.write(String(lastRun.status));
+  if (lastRun.status !== "succeeded") {
+    process.stdout.write(String(lastRun.status));
+  } else if (releaseStatus?.gateway?.kind === "responding") {
+    const { selectedRelease, gateway } = releaseStatus;
+    const { EXPECTED_BUILD, EXPECTED_VERSION } = process.env;
+    process.stdout.write(
+      selectedRelease?.build === EXPECTED_BUILD && selectedRelease.version === EXPECTED_VERSION &&
+      gateway.buildId === EXPECTED_BUILD && gateway.version === EXPECTED_VERSION
+        ? "succeeded" : "selected or serving build did not match prepared candidate",
+    );
+  }
   process.exit(0);
 }
 // The launcher restores the baseline before its Gateway records the failure.
@@ -496,6 +510,7 @@ run_update_candidate() {
   UPDATE_JSON="$(
     run_with_heartbeat "openclaw update" \
       env npm_config_omit=optional NPM_CONFIG_OMIT=optional OPENCLAW_ALLOW_ROOT=1 \
+      OPENCLAW_UPDATE_PACKAGE_SPEC="$UPDATE_TAG_URL" \
       openclaw update --channel stable --tag "$UPDATE_TAG_URL" --yes --json "$@" 2>"$update_stderr_file"
   )"
   update_status=$?
@@ -640,7 +655,12 @@ if (!noOp && typeof payload.runId === "string" && payload.phase === "activating"
       throw new Error(`prepared update did not complete ${name}`);
     }
   }
-  require("node:fs").writeFileSync(String(process.env.PREPARED_RUN_FILE || ""), payload.runId);
+  if (typeof payload.after.buildId !== "string" || !payload.after.buildId) {
+    throw new Error("prepared update omitted candidate build identity");
+  }
+  require("node:fs").writeFileSync(
+    String(process.env.PREPARED_RUN_FILE || ""), [payload.runId, payload.after.buildId].join("\t"),
+  );
   console.log("Verified prepared update: candidate staged and validated, activation pending");
   process.exit(0);
 }
@@ -714,11 +734,11 @@ if (!doctorSucceeded && !doctorWasAdvisory) {
 }
 NODE
 
-  local prepared_run_id
-  prepared_run_id="$(cat "$prepared_run_file")"
+  local prepared_run_id prepared_build_id
+  IFS=$'\t' read -r prepared_run_id prepared_build_id < "$prepared_run_file" || true
   rm -f "$prepared_run_file"
   if [[ -n "$prepared_run_id" ]]; then
-    activate_prepared_update "$prepared_run_id"
+    activate_prepared_update "$prepared_run_id" "$prepared_build_id"
   fi
 
   echo "==> Verify updated version"

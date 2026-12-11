@@ -1,4 +1,6 @@
 import { beforeEach, expect, it } from "vitest";
+import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 async function createHarness() {
@@ -171,19 +173,50 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "finishes a tool from committed history after its turn ended offline (error=%s)",
-  async (isError) => {
-    await h.tool("read", "start");
+it.each(["complete", "error", "partial", "omitted", "nested", "nested-offline"])(
+  "finishes a tool from committed history after its turn ended offline (%s)",
+  async (outcome) => {
+    const isError = outcome === "error";
+    const partial = outcome === "partial";
+    const omitted = outcome === "omitted";
+    if (outcome !== "nested-offline") {
+      await h.tool("read", "start");
+    }
     const content = [{ type: "text", text: isError ? "File not found" : "File contents" }];
     const metadata = { runId: h.runId };
-    const savedResult = isError
+    let savedResult: unknown = isError
       ? { role: "toolResult", toolCallId: "read", isError, content, __openclaw: metadata }
       : {
-          role: "assistant",
-          content: [{ type: "tool_result", tool_use_id: "read", content, is_error: isError }],
-          __openclaw: metadata,
+          role: partial || omitted ? "user" : "assistant",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "read",
+              content: omitted ? "Omitted by the importer" : content,
+              is_error: isError,
+              ...(omitted ? { __openclaw: { truncated: true, reason: "oversized" } } : {}),
+            },
+          ],
+          __openclaw: partial ? { ...metadata, id: "result", truncated: true } : metadata,
         };
+    if (outcome.startsWith("nested")) {
+      [savedResult] = prepareChatHistoryRecoveryMessages([
+        createNestedToolActivity({
+          runId: h.runId,
+          scopeId: "cell",
+          afterEntryId: null,
+          startOrder: 0,
+          parentToolCallId: "exec",
+          toolCallId: "read",
+          toolName: "read",
+          input: { path: "colors.txt" },
+          result: { content },
+          isError,
+          startedAt: 1,
+          timestamp: 2,
+        }),
+      ]);
+    }
     h.request.mockImplementation(async (method) => {
       if (method === "agent.wait") {
         return { status: "ok", terminalReply: { disposition: isError ? "silent" : "visible" } };
@@ -206,16 +239,99 @@ it.each([false, true])(
       isError ? "read:failed" : "read:completed",
       ...(isError ? [] : ["Finished."]),
     ]);
+    const displayed = omitted ? [] : [...content];
+    if (partial || omitted) {
+      displayed.push({ type: "text", text: "The full output is unavailable." });
+    }
     expect(h.sessionUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         update: expect.objectContaining({
           toolCallId: "read",
-          content: [{ type: "content", content: content[0] }],
+          ...(partial || omitted ? { rawOutput: undefined } : {}),
+          content: displayed.map((block) => ({ type: "content", content: block })),
         }),
       }),
     );
   },
 );
+
+it("replays tools completed offline from committed history without duplicating live tools", async () => {
+  const narration = "Reading the file.";
+  const answer = "The file names two colors.";
+  const content = [{ type: "text", text: "blue and green" }];
+  const args = { path: "colors.txt" };
+  const metadata = { runId: h.runId };
+  const toolStart = (id: string) => ({ type: "toolCall", id, name: "read", arguments: args });
+  const toolResult = (toolCallId: string) => ({
+    role: "toolResult",
+    toolCallId,
+    content,
+    __openclaw: metadata,
+  });
+  await h.round("live");
+  await h.chat(narration);
+  h.request.mockImplementation(async (method, params) => {
+    if (method === "agent.wait") {
+      return { status: "ok", terminalReply: { disposition: "visible" } };
+    }
+    if (method === "chat.history" && params?.limit === 200) {
+      return {
+        messages: [
+          { role: "user", __openclaw: { idempotencyKey: h.runId + ":user" } },
+          {
+            role: "assistant",
+            content: [toolStart("foreign")],
+            __openclaw: { runId: "another-run" },
+          },
+          {
+            role: "assistant",
+            content: [toolStart("live"), toolStart("offline"), toolStart("parallel")],
+            __openclaw: metadata,
+          },
+          toolResult("live"),
+          toolResult("offline"),
+          toolResult("parallel"),
+          toolResult("foreign"),
+          { role: "assistant", content: narration + "\n\n" + answer, __openclaw: metadata },
+        ],
+      };
+    }
+    // The entire turn settled before reconnect, so there is no in-flight snapshot.
+    return {};
+  });
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "live:in_progress",
+    "live:completed",
+    narration,
+    "offline:in_progress",
+    "parallel:in_progress",
+    "offline:completed",
+    "parallel:completed",
+    "\n\n" + answer,
+  ]);
+  expect(h.sessionUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      update: expect.objectContaining({
+        sessionUpdate: "tool_call",
+        toolCallId: "offline",
+        rawInput: args,
+      }),
+    }),
+  );
+  expect(h.sessionUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      update: expect.objectContaining({
+        toolCallId: "offline",
+        status: "completed",
+        content: [{ type: "content", content: content[0] }],
+      }),
+    }),
+  );
+});
 
 it("finishes an offline tool before reporting an empty timeout", async () => {
   await h.tool("read", "start");

@@ -1038,6 +1038,6 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
             peopleSessionCount: container.decodeIfPresent(Int.self, forKey: .peopleSessionCount),
             involvingProfileId: container.decodeIfPresent(String.self, forKey: .involvingProfileId),
             defaults: container.decodeIfPresent(OpenClawChatSessionsDefaults.self, forKey: .defaults),
-            sessions: container.decode([OpenClawChatSessionEntry].self, forKey: .sessions))
+            sessions: ChatSessionSharedFacts.decodeRows(from: decoder))
     }
 }

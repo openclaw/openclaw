@@ -294,6 +294,7 @@ struct ChatToolGroupSheet: View {
                     .navigationDestination(for: String.self) { id in
                         if let step = steps.first(where: { $0.id == id }), case let .tool(_, tool) = step {
                             ChatToolStepDetail(step: tool, openChat: self.openChat)
+                                .containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
                         }
                     }
                 }
@@ -488,19 +489,14 @@ private struct ChatToolStepDetail: View {
     }
 
     private func block(title: LocalizedStringKey, copyLabel: LocalizedStringKey, text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(OpenClawChatTypography.footnote)
-                Spacer()
-                ChatCopyButton(text: text, label: copyLabel, symbolSize: 15)
-            }
-            .foregroundStyle(.secondary)
+        ChatSection(title) {
+            ChatCopyButton(text: text, label: copyLabel, symbolSize: 15).padding(.trailing, -14)
+        } content: {
             Text(verbatim: text)
                 .font(OpenClawChatTypography.mono(size: 14, relativeTo: .footnote))
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .chatReadingText()
+                .chatSectionSurface()
         }
     }
 }

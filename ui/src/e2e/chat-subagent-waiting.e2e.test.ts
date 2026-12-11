@@ -10,6 +10,7 @@ import {
   controlUiSessionUrl,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import { chatEvent } from "./chat-flow-fixtures.test-support.ts";
 import { textContent } from "./chat-flow.test-support.ts";
@@ -19,6 +20,75 @@ import { sessionsListResponse } from "./session-management.test-support.ts";
 const suite = createControlUiE2eSuite({ name: "Chat waiting on subagents" });
 
 suite.define(() => {
+  it("marks a yielded parent, not an idle parent with equally busy visible children", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        const now = Date.now();
+        const parents = ["yielded", "idle"].map(
+          (state) =>
+            ({
+              key: "agent:main:dashboard:" + state,
+              sessionId: state,
+              kind: "direct",
+              label: state === "yielded" ? "Waiting parent" : "Idle parent",
+              hasActiveRun: false,
+              hasActiveSubagentRun: true,
+              yieldWaitReasons: state === "yielded" ? ["children"] : undefined,
+              childSessions: ["agent:main:dashboard:" + state + "-child"],
+              updatedAt: now - 1_000,
+              startedAt: now - 5_000,
+              endedAt: now - 1_000,
+            }) satisfies ControlUiSessionFixture,
+        );
+        const children: ControlUiSessionFixture[] = parents.map((parent) => ({
+          key: parent.childSessions![0]!,
+          sessionId: parent.sessionId + "-child",
+          kind: "direct",
+          label: parent.label + " worker",
+          spawnedBy: parent.key,
+          parentSessionKey: parent.key,
+          hasActiveRun: true,
+          status: "running",
+          startedAt: now - 2_000,
+          updatedAt: now,
+        }));
+        const parent = parents[0]!;
+        await installMockGateway(page, {
+          sessionKey: parent.key,
+          sessions: [...parents, ...children],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
+        await page
+          .locator(".chat-thread")
+          .getByText("Waiting for subagents", { exact: true })
+          .waitFor();
+        const ring =
+          ":scope > .sidebar-recent-session__link .sidebar-session-indicator .session-glyph__ring";
+        for (const [index, row] of parents.entries()) {
+          const toggle = page.locator(`[data-child-session-toggle="${row.key}"]`);
+          const parentRing = page.locator(`[data-session-key="${row.key}"]`).locator(ring);
+          const childRing = page
+            .locator(`[data-session-key="${children[index]!.key}"]`)
+            .locator(ring);
+          await toggle.waitFor();
+          if ((await toggle.getAttribute("aria-expanded")) === "true") {
+            await toggle.click();
+          }
+          if (index === 0) {
+            expect(await parentRing.getAttribute("aria-label")).toBe("Waiting for subagents");
+          } else {
+            expect(await parentRing.count()).toBe(0);
+          }
+          await toggle.click();
+          await childRing.waitFor();
+          expect(await childRing.getAttribute("aria-label")).toBe("Active run");
+          expect(await parentRing.count()).toBe(index === 0 ? 1 : 0);
+        }
+      },
+    );
+  });
+
   it("shows native subagents in compact Details without reading child histories", async () => {
     const artifactParent = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
     const artifactDir = artifactParent
@@ -414,6 +484,7 @@ suite.define(() => {
           hasActiveRun: false,
           activeRunIds: [],
           endedAt: now + 2,
+          yieldWaitReasons: ["children"],
         });
         await gateway.setSessionsListResponse(sessionsListResponse([waitingParent, runningChild]));
         await gateway.setMethodResponse("chat.history", {
@@ -562,6 +633,7 @@ suite.define(() => {
         });
         const settledParent = snapshot(waitingParent, 64_000, {
           hasActiveSubagentRun: false,
+          yieldWaitReasons: undefined,
         });
         await changeSession(settledChild, settledParent, "run-settled");
         await indicator.waitFor({ state: "detached" });
@@ -571,6 +643,7 @@ suite.define(() => {
         });
         const waitingAgain = snapshot(settledParent, 64_500, {
           hasActiveSubagentRun: true,
+          yieldWaitReasons: ["children"],
         });
         const childReads = (await gateway.getRequests("sessions.list", childRosterQuery)).length;
         await gateway.setSessionsListResponse(sessionsListResponse([waitingAgain, restartedChild]));
@@ -596,6 +669,7 @@ suite.define(() => {
         const resumedParent = snapshot(waitingAgain, 65_000, {
           hasActiveRun: true,
           activeRunIds: ["parent-resumed-run"],
+          yieldWaitReasons: undefined,
           startedAt: now + 65_000,
         });
         await changeSession(resumedParent, null, "run-start", [restartedChild]);

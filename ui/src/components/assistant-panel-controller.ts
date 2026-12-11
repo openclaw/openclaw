@@ -433,6 +433,11 @@ export function createAssistantPanel(
         claimInput("page");
         if (destination === "home") {
           openHomePage();
+        } else if (typeof destination !== "string" && destination.params.context) {
+          const pane = props.getPrimaryChatPane?.(props.pageSessionKey);
+          if (pane) {
+            pane.workContextAttachment = destination.params.context;
+          }
         }
       }
     }

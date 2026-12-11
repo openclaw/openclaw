@@ -239,6 +239,8 @@ editors, Memory Import selections, Activity history, Dreaming results, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
+When the connection is healthy, hovering over the avatar does not repeat the green
+dot's status. Screen readers still announce the connection state with the avatar.
 While automatic reconnection is running, the indicator shows **Reconnecting…**
 with the sidebar's standard spinner and without a Retry button. **Retry** remains available when automatic recovery stops.
 A required page refresh keeps its separate refresh action.
@@ -280,9 +282,9 @@ page in your default browser. Update the browser or operating system if that
 browser also shows the update screen.
 
 In **Settings → Appearance → Browser tab icon**, choose **Agent avatar** to use
-the selected agent’s image with a centered circular crop. Activity badges remain
-visible. Earlier saved square or rounded-avatar choices now use the same circle;
-you do not need to reset your preference.
+the selected agent’s image. **Favicon shape** controls the browser tab crop;
+activity badges remain visible in the tab. The previews show the favicon and
+the matching Home Screen icon. See [Browser tab icon](/web/control-ui/settings#browser-tab-icon).
 
 After a Gateway restart, an agent may need a few minutes to prepare its database. The chat view shows "Starting up" and the sidebar stays quiet while preparation is pending. Both reload automatically when the agent is ready; an actual preparation failure still shows its diagnostic and repair instructions.
 
@@ -314,7 +316,7 @@ The saved Details snapshot also retains the running-process preview while reconn
 
 A chat without saved history opens with up to 24 messages. Scroll up or choose **Show earlier** to read older messages, even if the transcript fits on screen. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
 
-If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action checks up to three consecutive pages when entries are empty, overlapping, or hidden by display preferences; longer hidden intervals remain available through another action. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
+If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action can take up to three paging steps to get past empty, overlapping, or hidden entries. Repeat the action if older history remains. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 
@@ -436,6 +438,8 @@ Closed Terminal, Browser, and Desktop panels initialize when you open them rathe
 
 Minimizing and reopening the Dashboard side panel preserves loaded MCP Apps and their unsaved in-app input while the app lease remains valid.
 
+When the conversation moves into a side panel narrower than 768 px, its messages drop the avatar column and fill the panel, as they do in a narrow window.
+
 MCP Apps and Canvas previews also retain their loaded frames through a connection
 blip to the same Gateway. Gateway-backed actions pause until reconnection; they
 are not queued for replay. MCP discovery keeps its last results while offline.
@@ -550,7 +554,10 @@ failed-run diagnostics without adding a retry notice to an already successful
 conversation. When a background subagent result could not be delivered, it
 appears under **Couldn’t deliver subagent result** (or **Couldn’t deliver subagent results**). Expand
 the entry to read it. If the reply itself was waiting for that subagent and
-could not finish, its failure notice stays in the conversation.
+could not finish, its failure notice stays in the conversation. Other text-only notices
+the Gateway posts into a conversation, such as a task result that could not
+reach the chat or a model that was reverted after a failure, appear as
+**System** rows.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -824,7 +831,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and
