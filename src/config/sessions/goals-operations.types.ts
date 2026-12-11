@@ -21,16 +21,8 @@ export type SessionGoalOperation = SessionGoalOperationIdentity &
         expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
       }
     | { action: "edit"; goalId: string; objective: string }
-    /** Internal completed-interruption receipt; preserves the Goal unchanged. */
-    | { action: "replace"; goalId: string; expectedRunId: string }
-    | {
-        action: "resume";
-        goalId: string;
-        note?: string;
-        preserveBudget?: true;
-        /** Receipt-derived postimage, checked by the continuation writer before its own transition. */
-        replacementSource?: { runId: string; goal: SessionGoal };
-      }
+    | { action: "replace"; goalId: string; objective: string; expectedGoalUpdatedAt: number }
+    | { action: "resume"; goalId: string; note?: string }
     | { action: "pause" | "block" | "complete"; goalId: string; note?: string }
     | { action: "clear"; goalId: string }
   );

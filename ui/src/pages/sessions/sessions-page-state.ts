@@ -86,6 +86,7 @@ export function createSessionsPage(
     roster: null,
     loading: false,
     refreshing: false,
+    preparingArchivedDelete: false,
     error: null,
     activeMinutes: "",
     limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),

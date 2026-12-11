@@ -20,9 +20,8 @@ const enChatGoalsOptional = {
       replaceTitle: "Replace goal objective?",
       replaceCompletedMessage: "Do you want to replace the current goal with the new goal?",
       replaceMessage: "Update the objective without changing the goal’s status.",
-      replaceRunningMessage: "Interrupt this reply, replace the objective, and resume the goal.",
       goalChanged:
-        "OpenClaw left your draft unchanged because the goal or the active reply changed. Review this chat before trying again.",
+        "OpenClaw left your draft unchanged because the goal changed. Review this chat before trying again.",
       edit: "Edit goal",
       editUnavailable: "Goal editing is unavailable. Your draft is unchanged.",
       editFailed: "Couldn’t save the goal. Review its current status and try again.",

@@ -519,7 +519,9 @@ describe("buildAgentSystemPrompt", () => {
     );
     expect(prompt.includes('- "demo"') && !prompt.includes("<location>")).toBe(scenario.listed);
     if (!scenario.listed) {
-      expect(prompt).toContain("For specialized, unfamiliar, or reusable workflows");
+      expect(prompt).toContain(
+        "Only when the task needs workflow instructions or domain knowledge you lack",
+      );
       expect(prompt).toContain("search with `skills.search(query)` inside `exec`");
       expect(prompt).toContain('`skills.read("<name>")` inside `exec`');
     }
