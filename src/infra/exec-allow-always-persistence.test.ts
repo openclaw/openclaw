@@ -67,8 +67,8 @@ describe("resolveAllowAlwaysPersistenceDecision", () => {
 
   it.each([
     { binaries: [], executable: "git", command: "git status" },
-    { binaries: ["pnpm", "npm"], executable: "tsx", command: "pnpm exec -- npm x -- tsx ./run.ts" },
-    { binaries: ["yarn"], executable: "tsx", command: "yarn dlx tsx ./run.ts" },
+    { binaries: ["npm", "tsx"], executable: "pnpm", command: "pnpm exec -- npm x -- tsx ./run.ts" },
+    { binaries: ["tsx"], executable: "yarn", command: "yarn dlx tsx ./run.ts" },
   ])("persists $command against $executable", async ({ binaries, executable, command }) => {
     const { dir, decide } = createPersistenceFixture(binaries);
     const executablePath = makeExecutable(dir, executable);
