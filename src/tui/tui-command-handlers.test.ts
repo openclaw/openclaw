@@ -358,10 +358,6 @@ describe("tui command handlers", () => {
       const h = localHarness({
         currentSessionKey: "global",
         currentAgentId: "work",
-        runUsageCostCommand: vi.fn().mockResolvedValue({
-          text: "💸 Usage cost",
-          readUpdate: async () => "Last 30d $3.00",
-        }),
         runGoalCommand: vi
           .fn()
           .mockResolvedValue({ text: "Goal started: ship", continuationPrompt: "ship" }),
@@ -383,7 +379,6 @@ describe("tui command handlers", () => {
           agentId: "work",
         });
         expect(h.addSystem).toHaveBeenCalledWith("💸 Usage cost");
-        expect(h.addSystem).toHaveBeenLastCalledWith("Last 30d $3.00");
         expectUnused(h.sendChat, h.patchSession, h.addPendingUser);
       }
     },

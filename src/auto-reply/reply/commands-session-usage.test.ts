@@ -24,7 +24,6 @@ const resolveSessionAgentIdMock = vi.hoisted(() => vi.fn(() => "main"));
 const loadSessionCostSummaryMock = vi.hoisted(() =>
   vi.fn<() => Promise<SessionCostSummary | null>>(),
 );
-const loadCostUsageSummaryMock = vi.hoisted(() => vi.fn<() => Promise<CostUsageSummary>>());
 const loadCachedCostMock = vi.hoisted(() => vi.fn<() => Promise<CostUsageSummary>>());
 type FastModeStateMockResult = {
   mode: boolean | "auto" | undefined;
@@ -47,7 +46,6 @@ vi.mock("../../agents/agent-scope.js", async () => {
 vi.mock(import("../../infra/session-cost-usage.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
-  loadCostUsageSummary: loadCostUsageSummaryMock,
   loadCostUsageSummaryFromCache: loadCachedCostMock,
 }));
 
@@ -118,7 +116,7 @@ describe("handleUsageCommand", () => {
     loadSessionCostSummaryMock.mockResolvedValue(
       buildCostTotals({ totalCost: 1.23, totalTokens: 100 }),
     );
-    loadCostUsageSummaryMock.mockResolvedValue({
+    loadCachedCostMock.mockResolvedValue({
       updatedAt: 0,
       days: 30,
       daily: [],
@@ -134,8 +132,8 @@ describe("handleUsageCommand", () => {
       agentId: "target",
       sessionId: "session-1",
     });
-    expect(loadCostUsageSummaryMock).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "target" }),
+    expect(loadCachedCostMock).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "target", requestRefresh: "background" }),
     );
   });
 
@@ -155,7 +153,7 @@ describe("handleUsageCommand", () => {
       vi.useFakeTimers();
       try {
         const report = { updatedAt: Date.now(), days: 30, daily: [] };
-        loadCostUsageSummaryMock.mockResolvedValueOnce({
+        loadCachedCostMock.mockResolvedValueOnce({
           ...report,
           totals: buildCostTotals({ totalCost: 1 }),
           cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },

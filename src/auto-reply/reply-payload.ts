@@ -296,7 +296,7 @@ export type ReplyPayloadMetadata = {
   replyDispatcherNormalizationOwner?: object;
   /** The command owner produced this terminal reply without starting an agent run. */
   commandReply?: true;
-  replacesCommandStatus?: true;
+  commandStatus?: "provisional" | "replacement";
   /** Inline acknowledgements accompany a model turn and do not own another command input. */
   inlineCommandReply?: true;
   /** A status or fast approval exchange belongs in history, not model context. */

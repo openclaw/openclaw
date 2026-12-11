@@ -227,7 +227,10 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
       if (!report.readUpdate || !sendPartial) {
         return sessionCommandReply(report.text);
       }
-      const partial = { text: report.text, isStatusNotice: true };
+      const partial = setReplyPayloadMetadata(
+        { text: report.text, isStatusNotice: true },
+        { commandStatus: "provisional" },
+      );
       markCommandReplyForDelivery(partial);
       const delivery = await deliverBlockReply(() => sendPartial(partial));
       if (delivery.outcome !== "delivered" || delivery.pending) {
@@ -239,7 +242,7 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
       const update = await report.readUpdate(params.opts?.abortSignal);
       return sessionCommandReply(
         update
-          ? setReplyPayloadMetadata({ text: update }, { replacesCommandStatus: true })
+          ? setReplyPayloadMetadata({ text: update }, { commandStatus: "replacement" })
           : undefined,
       );
     }

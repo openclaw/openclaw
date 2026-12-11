@@ -234,17 +234,18 @@ export function selectChatSendFinalReplyInputs(params: {
     .filter((entry) => entry.kind === "final")
     .map((entry) => entry.input);
   const replacesStatus = finalInputs.some(
-    (input) => getReplyPayloadMetadata(readChatSendReplyPayload(input))?.replacesCommandStatus,
+    (input) =>
+      getReplyPayloadMetadata(readChatSendReplyPayload(input))?.commandStatus === "replacement",
   );
   let commandBlockInputs: ReplyDispatchOperation[] = foldCommandBlocks
     ? deliveredReplies
-        .filter(({ kind, input }) => {
-          if (kind !== "block" || !replacesStatus) {
-            return kind === "block";
-          }
-          const payload = readChatSendReplyPayload(input);
-          return !(payload.isStatusNotice && getReplyPayloadMetadata(payload)?.commandReply);
-        })
+        .filter(
+          ({ kind, input }) =>
+            kind === "block" &&
+            (!replacesStatus ||
+              getReplyPayloadMetadata(readChatSendReplyPayload(input))?.commandStatus !==
+                "provisional"),
+        )
         .map(({ input }) =>
           input.kind === "raw"
             ? { kind: "raw", payload: canonicalizeReplyMedia(input.payload) }

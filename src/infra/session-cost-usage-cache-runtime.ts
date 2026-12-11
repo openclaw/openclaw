@@ -217,7 +217,7 @@ export async function loadCostUsageSummaryFromCache(params: {
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
   agentId: string;
-  requestRefresh?: boolean;
+  requestRefresh?: boolean | "background";
 }): Promise<CostUsageSummary> {
   return loadAggregateCostUsageSummary(params, false);
 }
@@ -305,7 +305,7 @@ export async function runUsageReportAfterRefresh<
   T extends { staleSessionFiles: string[]; invalidRows: SessionCostUsageRollupRow[] },
 >(
   prepared: PreparedUsageCostWorker,
-  params: { config?: OpenClawConfig; agentId: string },
+  params: { config?: OpenClawConfig; agentId: string; requestRefresh?: boolean | "background" },
   run: () => Promise<T>,
 ): Promise<T> {
   const deadline = monotonicNow() + USAGE_REPORT_REFRESH_WAIT_MS;
@@ -321,12 +321,15 @@ export async function runUsageReportAfterRefresh<
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
-  await flushPendingUsageCostRefresh(prepared, undefined, remaining());
+  const waitForRefresh = params.requestRefresh !== "background";
+  if (waitForRefresh) {
+    await flushPendingUsageCostRefresh(prepared, undefined, remaining());
+  }
   const first = await run();
   if (first.staleSessionFiles.length === 0 && first.invalidRows.length === 0) {
     return first;
   }
-  if (!request(first)) {
+  if (!request(first) || !waitForRefresh) {
     return first;
   }
   await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());

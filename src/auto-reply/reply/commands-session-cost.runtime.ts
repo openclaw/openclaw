@@ -5,7 +5,6 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recentUsageCostWindow } from "../../infra/session-cost-usage-cache-runtime.js";
 import {
-  loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
   loadSessionCostSummary,
   type CostUsageSummary,
@@ -65,9 +64,14 @@ export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
 export async function getSessionUsageCostReport(params: SessionCostTarget) {
   const agentId = resolveSessionCostAgentId(params);
   const session = await loadCurrentSessionCostSummary(params);
-  const query = { config: params.cfg, agentId, ...recentUsageCostWindow() };
+  const query = {
+    config: params.cfg,
+    agentId,
+    ...recentUsageCostWindow(),
+    requestRefresh: "background" as const,
+  };
   const today = new Date(query.endMs).toLocaleDateString("en-CA");
-  const initial = await loadCostUsageSummary(query);
+  const initial = await loadCostUsageSummaryFromCache(query);
   const text = formatSessionUsageCostSummary(session, initial, today);
   if (!initial.cacheStatus || initial.cacheStatus.status === "fresh") {
     return { text };

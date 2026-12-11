@@ -46,6 +46,7 @@ import {
   registerEmbeddedSessionReaderTests,
 } from "./embedded-session-reader.test-support.js";
 import type { TuiModelChoice } from "./tui-backend.js";
+import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 
 type EmbeddedAgentResult = {
   payloads: Array<{ text: string }>;
@@ -1074,6 +1075,20 @@ describe("EmbeddedTuiBackend", () => {
       sessionKey: "global",
       storePath: "/tmp/openclaw-work-sessions.json",
     });
+  });
+
+  it("displays the correction from the embedded cost backend", async () => {
+    const backend = new EmbeddedTuiBackend();
+    getSessionUsageCostReportMock.mockResolvedValueOnce({
+      text: "Partial total",
+      readUpdate: async () => "Updated total",
+    });
+    const tui = createTuiCommandHandlersHarness({
+      opts: { local: true },
+      runUsageCostCommand: vi.fn(backend.runUsageCostCommand.bind(backend)),
+    });
+    await tui.handleCommand("/usage cost");
+    expect(tui.addSystem.mock.calls).toEqual([["Partial total"], ["Updated total"]]);
   });
 
   it.each(selectedGlobalSessionCases)(

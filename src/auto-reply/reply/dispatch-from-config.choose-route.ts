@@ -68,6 +68,7 @@ import {
   createSessionWriterDeliveryPreparation,
   isDispatchFinalReplySessionWriterAuthorized,
 } from "./session-writer-delivery-authority.js";
+import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
 
 export async function chooseDispatchRoute(state: PrepareDispatchOperationReadyState) {
   const {
@@ -184,6 +185,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     );
     if (
       ctx.CommandInterpretationSuppressed ||
+      (metadata?.commandStatus === "provisional" &&
+        !shouldRouteToOriginating &&
+        isInternalSourceReplyChannel(ctx)) ||
       !commandText?.startsWith("/") ||
       !commandId ||
       Boolean(metadata?.inlineCommandReply || metadata?.assistantTranscriptOwned) ||
