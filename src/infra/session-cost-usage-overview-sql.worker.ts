@@ -47,7 +47,7 @@ import {
 import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-codec.js";
 import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
 
@@ -179,6 +179,7 @@ type UsageOverviewSqlMatched = Pick<
 
 /** Why a store keeps the per-session overview path. */
 type UsageOverviewSqlRefusal =
+  | "unsupported-engine"
   | "no-fact-columns"
   | "foreign-keys"
   | "split-quarters"
@@ -1305,6 +1306,9 @@ export async function readUsageOverviewSqlInWorker(params: {
   const files = await params.listFiles();
   const read = await params.readCache(
     (db) => {
+      if (isPostgresSqlConnection(db)) {
+        return "unsupported-engine" as const;
+      }
       const overview = readUsageOverviewSqlInDatabase(db, {
         agentId: params.agentId,
         startMs: operation.startMs,
