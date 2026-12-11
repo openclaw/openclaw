@@ -680,7 +680,7 @@ it.each(["none", "ollama"])(
 );
 
 it("describes an unset provider as the default and keyword-only recall", async () => {
-  stubMemorySearchConfig("openai");
+  stubMemorySearchConfig("openai", { fallback: "none" });
   await noteMemorySearchHealth(cfg);
   expectFirstNoteContains(
     'No memory search provider is set, and the default provider "openai" has no API key',
@@ -689,6 +689,15 @@ it("describes an unset provider as the default and keyword-only recall", async (
     "Set OPENAI_API_KEY",
   );
   expectFirstNoteExcludes('is set to "openai"');
+});
+
+it("keeps a configured fallback in the unset-provider warning", async () => {
+  stubMemorySearchConfig("openai", { fallback: "ollama" });
+  await noteMemorySearchHealth(cfg);
+  expectFirstNoteContains(
+    'Memory search uses keyword-only recall unless the fallback provider "ollama" works.',
+    "until primary or fallback embeddings work again",
+  );
 });
 
 it("resolves provider auth from the default agent directory", async () => {

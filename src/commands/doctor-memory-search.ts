@@ -626,8 +626,12 @@ async function inspectMemorySearchHealthForAgent(
     [
       ...(usesDefaultProvider
         ? [
-            `No memory search provider is set, and the default provider "${provider}" has no API key. Memory search uses keyword-only recall.`,
-            "If this agent already has a vector index, new and changed memory files aren't indexed until embeddings work again.",
+            `No memory search provider is set, and the default provider "${provider}" has no API key. ${
+              resolved.fallback === "none"
+                ? "Memory search uses keyword-only recall."
+                : `Memory search uses keyword-only recall unless the fallback provider "${resolved.fallback}" works.`
+            }`,
+            "If this agent already has a vector index, new and changed memory files aren't indexed until primary or fallback embeddings work again.",
           ]
         : [
             `Memory search provider is set to "${provider}" but no API key was found.`,
