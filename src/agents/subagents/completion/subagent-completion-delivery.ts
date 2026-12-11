@@ -9,6 +9,7 @@ import {
   type QueuedSessionDeliveryPayload,
   type SessionDeliverySettledOutcome,
 } from "../../../infra/session-delivery-queue.records.js";
+import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
   ensureDeliveryState,
@@ -16,11 +17,15 @@ import {
 } from "../registry/subagent-delivery-state.js";
 import { SESSION_DELIVERY_DEADLINE_MS } from "../registry/subagent-registry-helpers.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
-import { assertSubagentRegistryWriteSourceCurrent } from "../registry/subagent-registry-persistence.js";
+import {
+  mutateSubagentRuns,
+  assertSubagentRegistryWriteSourceCurrent,
+} from "../registry/subagent-registry-persistence.js";
 import {
   assertSubagentReadContext,
   readFullSubagentRuns,
 } from "../registry/subagent-registry-read-cache.js";
+import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import {
   admitSubagentCompletionDelivery,
@@ -28,6 +33,36 @@ import {
   settleSubagentCompletionDelivery,
   SubagentCompletionSourceChangedError,
 } from "./subagent-completion-admission.store.js";
+
+export async function claimSubagentCompletionTimeoutNotice(
+  completions: readonly SubagentCompletion[],
+  requesterSessionKey: string,
+  assertCurrent: () => void,
+): Promise<boolean> {
+  return mutateSubagentRuns(
+    completions.map((child) => child.runId),
+    (rows) => {
+      const postimages = new Map<string, SubagentRunRecord>();
+      for (const child of completions) {
+        const row = rows.get(child.runId);
+        if (
+          !row ||
+          row.childSessionKey !== child.sessionKey ||
+          row.requesterSessionKey !== requesterSessionKey
+        ) {
+          return { value: false };
+        }
+        if (!row.delivery?.timeoutNoticeAttempted && row.delivery?.status !== "delivered") {
+          const next = { ...row, delivery: row.delivery && { ...row.delivery } };
+          ensureDeliveryState(next).timeoutNoticeAttempted = true;
+          postimages.set(row.runId, next);
+        }
+      }
+      return { value: postimages.size > 0, postimages };
+    },
+    { assertCurrent },
+  );
+}
 
 const CLAIM_LEASE_MS = 125_000;
 

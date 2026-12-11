@@ -241,6 +241,7 @@ describe("subagent registry archive behavior", () => {
     await settleRootWork(true);
     expect(mod.listSubagentRunsForRequester("agent:main:main")[0]).toMatchObject({
       execution: { status: "terminal", endedAt },
+      cleanupCompletedAt: expect.any(Number),
       archiveAtMs: endedAt + 60_000,
     });
   });

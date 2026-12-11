@@ -40,6 +40,7 @@ export type SubagentCompletionDeliveryState = {
   enqueuedAt?: number;
   deliveredAt?: number;
   announcedAt?: number;
+  timeoutNoticeAttempted?: true;
   /** Requester transcript custody, independent of an external reply or retry policy. */
   requesterDelivery?: (
     | { state: "waiting"; runId?: string }

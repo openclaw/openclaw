@@ -2916,9 +2916,15 @@ describe("subagent registry lifecycle hardening", () => {
       endedReason: SUBAGENT_ENDED_REASON_KILLED,
       outcome: undefined,
     },
+    {
+      name: "killed with an existing requester wake",
+      endedReason: SUBAGENT_ENDED_REASON_KILLED,
+      outcome: undefined,
+      requesterSettleWake: { status: "pending" as const, attemptCount: 0, batchRunIds: ["run-1"] },
+    },
   ])(
     "keeps $name completion cleanup terminal when settling in history",
-    async ({ endedReason, outcome }) => {
+    async ({ endedReason, outcome, requesterSettleWake }) => {
       let finalPostimage: SubagentRunRecord | undefined;
       const beforeWrite = vi.fn(({ postimages }: LifecycleFixtureWrite) => {
         for (const row of postimages.values()) {
@@ -2930,6 +2936,7 @@ describe("subagent registry lifecycle hardening", () => {
       const entry = createRunEntry({
         endedAt: 4_000,
         endedReason,
+        requesterSettleWake,
         expectsCompletionMessage: true,
         delivery: { status: "pending", lastError: "gateway request timeout for agent" },
         outcome,
@@ -2944,6 +2951,7 @@ describe("subagent registry lifecycle hardening", () => {
         captureSubagentCompletionReply: vi.fn(async () => undefined),
       });
 
+      const wake = vi.spyOn(controller.options, "maybeWakeRequesterAfterAllChildrenSettled");
       const join = observeRootWork();
       await controller.finalizeResumedAnnounceGiveUp({
         entry,
@@ -2953,9 +2961,15 @@ describe("subagent registry lifecycle hardening", () => {
       expect(finalPostimage?.delivery?.payload).toBeUndefined();
       expect(finalPostimage?.delivery?.suspendedAt).toBeUndefined();
       expect(finalPostimage?.delivery?.suspendedReason).toBeUndefined();
-      if (endedReason === SUBAGENT_ENDED_REASON_KILLED) {
+      if (requesterSettleWake) {
+        expect(wake).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            settledEntry: expect.objectContaining({ requesterSettleWake }),
+          }),
+        );
         expect(runs.has(entry.runId)).toBe(false);
       } else {
+        expect(wake).not.toHaveBeenCalled();
         expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
       }
       expect(beforeWrite).toHaveBeenCalled();

@@ -1,9 +1,13 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
+import { sendMessage } from "../../../infra/outbound/message.js";
+import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
@@ -35,9 +39,11 @@ import {
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
 import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import { claimSubagentCompletionTimeoutNotice } from "../completion/subagent-completion-delivery.js";
 import {
   deliverCompletionDirect,
   runAnnounceAgentCall,
+  SubagentAnnounceDeadlineError,
 } from "./subagent-announce-completion-delivery.js";
 import {
   hasAnnounceSendEvidence,
@@ -64,6 +70,8 @@ import {
 } from "./subagent-announce-obligation.js";
 import { resolveCompletionDeliveryOrigins } from "./subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
+
+const log = createSubsystemLogger("agents/subagent-announce");
 
 /** Another owner (a yielded requester or an idle cron turn) settles this completion. */
 function completionHandoffPendingResult(): SubagentAnnounceDeliveryResult {
@@ -511,6 +519,68 @@ async function sendSubagentAnnounceDirectlyBound(
       }
       if (hasAnnounceSendEvidence(err)) {
         throw err;
+      }
+      const completions = params.subagentCompletions;
+      if (
+        err instanceof SubagentAnnounceDeadlineError &&
+        params.notifyOnAnnounceDeadline &&
+        completions?.length &&
+        !participating &&
+        requesterAgentId &&
+        requesterSessionId &&
+        deliveryTarget.channel &&
+        deliveryTarget.to &&
+        isDeepStrictEqual(
+          deliveryTarget,
+          resolveExternalBestEffortDeliveryTarget(requesterSessionOrigin ?? {}),
+        ) &&
+        isCompletionAdmissionAllowed()
+      ) {
+        const deadline = AbortSignal.timeout(10_000);
+        const noticeSignal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+        const { channel, to, accountId, threadId } = deliveryTarget;
+        const assertCurrent = () => {
+          noticeSignal.throwIfAborted();
+          if (!isCompletionAdmissionAllowed()) {
+            throw new SourceOwnerChangedError();
+          }
+        };
+        await racePromiseWithAbortSignal(async () => {
+          if (
+            !(await claimSubagentCompletionTimeoutNotice(
+              completions,
+              params.requesterSessionKey,
+              assertCurrent,
+            ))
+          ) {
+            return;
+          }
+          assertCurrent();
+          await sendMessage({
+            cfg,
+            channel,
+            to,
+            accountId,
+            threadId,
+            requesterSessionKey: canonicalRequesterSessionKey,
+            agentId: requesterAgentId,
+            content:
+              "A helper finished, but its automatic follow-up timed out. Ask me for the result.",
+            idempotencyKey: `${params.directIdempotencyKey}:timeout-notice`,
+            gatewayOwnedDelivery: true,
+            skipQueue: true,
+            abortSignal: noticeSignal,
+            assertDirectAdapterHandoff: assertCurrent,
+            onPlatformSendDispatch: async () => assertCurrent(),
+            transcriptExpectedGeneration: { sessionKey: canonicalRequesterSessionKey },
+            transcriptProvenance: { kind: "subagent-completion" },
+          });
+        }, noticeSignal).catch((noticeError: unknown) => {
+          log.warn("Could not deliver the completion timeout notice", {
+            runId: params.directIdempotencyKey,
+            error: summarizeDeliveryError(noticeError),
+          });
+        });
       }
       const decision = resolveFailedAnnounceResponse(
         {

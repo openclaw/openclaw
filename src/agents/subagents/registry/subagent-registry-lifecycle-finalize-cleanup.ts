@@ -324,6 +324,7 @@ export const finalizeResumedAnnounceGiveUp = async (
   await finishSubagentCleanup(context, {
     entry,
     cleanup: cleanup ?? entry.cleanup,
+    resultSettledInHistory: true,
     cleanupGeneration,
     completedAt,
     stateContext,
@@ -342,6 +343,7 @@ async function finishSubagentCleanup(
     stateContext: OpenClawStateWorkerContext;
     isCurrent: () => boolean;
     skipRequesterSettleWake?: boolean;
+    resultSettledInHistory?: true;
     completionReason?: SubagentLifecycleEndedReason;
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
@@ -371,6 +373,7 @@ async function finishSubagentCleanup(
     cleanup,
     completedAt: args.completedAt ?? Date.now(),
     skipRequesterSettleWake: args.skipRequesterSettleWake,
+    resultSettledInHistory: args.resultSettledInHistory,
     stateContext,
     isCurrent: cleanupOwnerCurrent,
     finalizeDelivery: args.finalizeDelivery,

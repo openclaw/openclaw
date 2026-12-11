@@ -620,12 +620,12 @@ function planCleanupBookkeeping(
         (entry.delivery?.status === "discarded" && entry.delivery.discardReason === "expired"))) ||
       (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
         entry.suppressAnnounceReason !== "killed"));
-  const retireImmediately =
-    retireAfterSettle &&
-    params.skipRequesterSettleWake === true &&
-    params.retainForCleanup !== true;
+  const retireImmediately = retireAfterSettle && params.skipRequesterSettleWake === true;
   const wakeRequester =
-    !params.provisionalKill && !entry.collect && !params.skipRequesterSettleWake;
+    !params.provisionalKill &&
+    !entry.collect &&
+    !params.skipRequesterSettleWake &&
+    (!params.resultSettledInHistory || entry.requesterSettleWake !== undefined);
   if (!params.provisionalKill && !retireImmediately) {
     entry.cleanupCompletedAt = params.completedAt;
     if (suppressSessionEffects) {
@@ -644,9 +644,7 @@ function planCleanupBookkeeping(
     retireImmediately,
     retireAfterSettle,
     wakeRequester,
-    retireBinding:
-      !params.provisionalKill &&
-      (retireImmediately || Boolean(entry.collect) || Boolean(params.skipRequesterSettleWake)),
+    retireBinding: !params.provisionalKill && !wakeRequester,
     clearPendingError: isDeleteCleanup || retireAfterSettle,
     removeTranscript: !params.preserveTranscript && !entry.completion?.preserveTranscript,
     retireMcp: entry.spawnMode !== "session",

@@ -136,6 +136,7 @@ it("does not replay an announcement settled in requester history", async ({ sign
     await settle(() => waitForGatewayRootWorkIdle({ signal }));
     const stored = loadSubagentRegistryFromSqlite().get(input.subagent.runId)!;
     expect(stored.execution).toMatchObject({ status: "terminal", outcome: { status: "ok" } });
+    expect(stored.cleanupCompletedAt).toEqual(expect.any(Number));
     expect(stored.delivery).toMatchObject(expectedDelivery);
     expect(stored.delivery?.payload).toBeUndefined();
     const history = (await loadTranscriptEvents(scope)).filter(

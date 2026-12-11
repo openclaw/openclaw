@@ -523,7 +523,18 @@ async function mutateCompletion(
         for (const runId of receipt.retiredRunIds) {
           postimages.set(runId, null);
         }
-        for (const { subagent, cleanupHandled } of receipt.records) {
+        for (const record of receipt.records) {
+          const { subagent } = record;
+          let cleanupHandled = record.cleanupHandled;
+          if (
+            planned.mutation.kind === "settleInHistory" &&
+            subagent.cleanupCompletedAt === undefined
+          ) {
+            const live = subagentRuns.get(subagent.runId);
+            if (live && isSameSubagentRunOwner(live, planned.mutation.subagent)) {
+              cleanupHandled = live.cleanupHandled;
+            }
+          }
           postimages.set(subagent.runId, { ...subagent, cleanupHandled });
         }
         if (receipt.applied === true && postimages.size !== runIds.length) {
