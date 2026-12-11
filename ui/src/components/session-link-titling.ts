@@ -78,6 +78,7 @@ export class SessionLinkTitler {
   private readonly waiting = new Map<RegisteredTitle, (admitted: boolean) => void>();
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
+  private readonly registeredByKey = new Map<string, Set<RegisteredTitle>>();
   private shownTitles = new WeakMap<object, Map<string, Set<ShownTitle>>>();
   private stampOrder = 0;
   private refreshQueued = false;
@@ -143,6 +144,7 @@ export class SessionLinkTitler {
     const previous = this.registered.get(element);
     if (previous) {
       this.cancelQueuedLookup(previous);
+      this.unindexEntry(previous);
     }
     const entry: RegisteredTitle = {
       element,
@@ -155,6 +157,7 @@ export class SessionLinkTitler {
       ),
     };
     this.registered.set(element, entry);
+    this.indexEntry(entry);
     if (!this.refreshQueued) {
       this.refreshQueued = true;
       queueMicrotask(() => {
@@ -165,6 +168,7 @@ export class SessionLinkTitler {
     return () => {
       if (this.registered.get(entry.element) === entry) {
         this.registered.delete(entry.element);
+        this.unindexEntry(entry);
         this.cancelQueuedLookup(entry);
         const shown = this.titledAnchors.get(entry.element);
         if (shown && this.ownsTitle(shown)) {
@@ -216,7 +220,7 @@ export class SessionLinkTitler {
     }
     let stamped = titles !== undefined;
     if (!shown) {
-      for (const entry of this.registered.values()) {
+      for (const entry of this.registeredByKey.get(key) ?? []) {
         const current =
           entry.sourceKey === key &&
           (!source || entry.display?.source === source) &&
@@ -247,6 +251,23 @@ export class SessionLinkTitler {
 
   private titleKey(sessionKey: string, href: string): string {
     return href ? (this.sessionPath(href)?.url.href ?? href) : sessionKey;
+  }
+
+  private indexEntry(entry: RegisteredTitle): void {
+    const entries = this.registeredByKey.get(entry.sourceKey) ?? new Set<RegisteredTitle>();
+    entries.add(entry);
+    this.registeredByKey.set(entry.sourceKey, entries);
+  }
+
+  private unindexEntry(entry: RegisteredTitle): void {
+    const entries = this.registeredByKey.get(entry.sourceKey);
+    if (!entries) {
+      return;
+    }
+    entries.delete(entry);
+    if (entries.size === 0) {
+      this.registeredByKey.delete(entry.sourceKey);
+    }
   }
 
   private ownsTitle(shown: ShownTitle): boolean {

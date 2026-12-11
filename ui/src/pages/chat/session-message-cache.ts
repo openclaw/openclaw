@@ -186,13 +186,7 @@ export function createChatDisplayFacts(
       const currentSnapshot = current();
       const cached = currentSnapshot && cache.get(key);
       let source = cached?.displaySources?.get(messageId);
-      if (
-        cached &&
-        !source &&
-        currentSnapshot.messages.some(
-          (message) => readChatThreadMessageIdentity(message)?.id === messageId,
-        )
-      ) {
+      if (cached && !source && loadedMessageIds(currentSnapshot.messages).has(messageId)) {
         source = {};
         (cached.displaySources ??= new Map()).set(messageId, source);
       }
@@ -625,6 +619,24 @@ export function readChatSessionSnapshot(
   target: ChatMessageCacheTarget,
 ): ChatSessionSnapshot | null {
   return getSessionCacheValue(cache, resolveChatSnapshotKey(host, target))?.snapshot ?? null;
+}
+
+const loadedMessageIdsByMessages = new WeakMap<ChatSessionSnapshot["messages"], Set<string>>();
+
+function loadedMessageIds(messages: ChatSessionSnapshot["messages"]): Set<string> {
+  const cached = loadedMessageIdsByMessages.get(messages);
+  if (cached) {
+    return cached;
+  }
+  const ids = new Set<string>();
+  for (const message of messages) {
+    const id = readChatThreadMessageIdentity(message)?.id;
+    if (id) {
+      ids.add(id);
+    }
+  }
+  loadedMessageIdsByMessages.set(messages, ids);
+  return ids;
 }
 
 function retainChatDisplaySources(
