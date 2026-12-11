@@ -45,7 +45,9 @@ import {
 import { isTrustedOfficialInstallRecordForCandidate } from "./missing-configured-plugin-install.records.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-export type InstallCandidateRepairReason = "stale-version-bound-runtime";
+export type InstallCandidateRepairReason =
+  | "stale-version-bound-runtime"
+  | "source-checkout-replacement";
 type InstallContext = Awaited<ReturnType<typeof resolveConfiguredPluginInstallContext>>;
 
 export function resolveConfiguredPluginRepairVersions(params: {
@@ -192,6 +194,7 @@ export function resolveConfiguredPluginCandidateRepair(params: {
     | "installedPluginIdsWithStaleVersionBoundRuntimePackages"
     | "installedPluginIdsWithRepairablePackageDiagnostics"
     | "configuredPluginIdsWithStaleDescriptors"
+    | "sourceCheckoutReplacements"
   >;
 }):
   | { shouldReplaceBrokenOfficialInstall: boolean; repairReason?: InstallCandidateRepairReason }
@@ -199,6 +202,12 @@ export function resolveConfiguredPluginCandidateRepair(params: {
   const { candidate, context } = params;
   if (context.bundledPluginsById.has(candidate.pluginId)) {
     return undefined;
+  }
+  if (context.sourceCheckoutReplacements.has(candidate.pluginId)) {
+    return {
+      shouldReplaceBrokenOfficialInstall: false,
+      repairReason: "source-checkout-replacement",
+    };
   }
   const shouldReplaceBrokenOfficialInstall = context.officialReplacementPluginIds.has(
     candidate.pluginId,

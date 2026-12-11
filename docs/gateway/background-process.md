@@ -232,8 +232,10 @@ Stdout and stderr append to a per-process log under
 records the process, owning agent and session generation, unit identity, cwd, log
 path, start time, notification policy, terminal outcome, and the requester's saved
 source (the same record a queued message keeps; never a grant). It contains no
-environment values, credentials, command arguments, or output. After restart, the
-displayed command is a generic summary rather than the original command text.
+environment values, credentials, command arguments, or output. The Processes panel
+keeps the title supplied at launch across restarts. Without a usable title, it
+shows a recognized executable name and the process ID, or a generic label and
+the ID. Older records without a saved title keep their generic name.
 Logs are named local artifacts and can contain whatever the command prints. The
 in-memory output caps do not limit a running command's log file size.
 
@@ -491,6 +493,39 @@ For `action: "log"`, `output` contains the requested log page, including paging,
 retention, and input-recovery hints. Invalid actions and unknown session IDs include
 an `error` message alongside `status: "failed"`. Terminal process failures retain
 their exit facts, including `finalizationFailed: true` when cleanup failed.
+
+## Preserving diagnostic output
+
+For a build or service startup that you may need to investigate later, redirect
+stdout and stderr to a file before starting it. `process log` can only read the
+retained in-memory output; increasing the TTL does not preserve it across a
+Gateway restart.
+
+Use the project's directory as `exec.workdir`. For a POSIX shell:
+
+```bash
+mkdir -p .dev-runtime && npm run build > .dev-runtime/build.log 2>&1
+```
+
+For PowerShell on Windows:
+
+```powershell
+New-Item -ItemType Directory -Force .dev-runtime -ErrorAction Stop | Out-Null
+npm.cmd run build > .dev-runtime/build.log 2>&1
+exit $LASTEXITCODE
+```
+
+The Windows example uses `npm.cmd` and preserves its exit code so a failed build
+still reports failure. These examples overwrite `build.log`; choose a distinct
+filename for each run you want to keep. Redirection follows the existing
+[exec approval policy](/tools/exec-approvals) and may require approval.
+
+Use `yieldMs` for ordinary long-running work, then collect the returned process
+handle when needed. Redirected commands can be quiet while running. Read the log
+file to investigate a failure and include its path with the result. On a persistent
+Gateway workspace, the file remains after process-result expiry or a Gateway
+restart; sandbox or worker workspace cleanup can still remove it. Log files are
+user-managed and can contain sensitive output: remove them when no longer needed.
 
 ## Examples
 

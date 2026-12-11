@@ -9,6 +9,7 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
+import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import * as workerStore from "../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { holdStateDatabaseWriteTransaction } from "../../test-utils/state-database-contention.js";
@@ -104,6 +105,57 @@ it("services Gateway events and settles the original run after writer contention
       const persisted = (await loadCronStore(storePath)).jobs[0];
       expect(persisted?.state.lastRunStatus).toBe("ok");
       expect(persisted?.state.runningAtMs).toBeUndefined();
+    } finally {
+      mutation.mockRestore();
+      stop(state);
+      await state.op;
+    }
+  });
+});
+
+it("settles the original run after an uncertain disk-full finalization reply", async () => {
+  await withOpenClawTestState({ label: "cron-finalization-disk-full" }, async (fixture) => {
+    const now = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({
+      id: "disk-full-finalization",
+      nowMs: now - 2000,
+      nextRunAtMs: now - 1000,
+    });
+    job.payload = { kind: "command", argv: ["echo", "synthetic"] };
+    const runner = vi.fn(async () => ({ status: "ok" as const }));
+    const state = createCronRegressionState({
+      storePath,
+      nowMs: () => now,
+      defaultAgentId: "main",
+      isAgentAvailable: () => true,
+      runCommandJob: runner,
+      runIsolatedAgentJob: runner,
+    });
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    await list(state);
+    const execute = workerStore.executeOpenClawStateWorker;
+    let observed = 0;
+    const mutation = vi
+      .spyOn(workerStore, "executeOpenClawStateWorker")
+      .mockImplementation((context, command) => {
+        if (command.type === "cron.finalizeRuns" && ++observed === 1) {
+          return Promise.reject(
+            wrapSqliteWorkerError(
+              "SQLite worker transaction outcome is unknown",
+              "outcome-unknown",
+              Object.assign(new Error("database or disk is full"), { errcode: 13 }),
+            ),
+          );
+        }
+        return execute(context, command);
+      });
+    try {
+      expect(await run(state, job.id, "force")).toMatchObject({ ok: true, ran: true });
+      expect(observed).toBe(2);
+      expect((await loadCronStore(storePath)).jobs[0]?.state.runningAtMs).toBeUndefined();
+      expect(await run(state, job.id, "force")).toMatchObject({ ok: true, ran: true });
+      expect(runner).toHaveBeenCalledTimes(2);
     } finally {
       mutation.mockRestore();
       stop(state);
