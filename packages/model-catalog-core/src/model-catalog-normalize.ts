@@ -280,6 +280,7 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     "supportsDeveloperRole",
     "supportsReasoningEffort",
     "supportsTemperature",
+    "supportsTopP",
     "supportsInstructions",
     "cachesInstructions",
     "supportsUsageInStreaming",

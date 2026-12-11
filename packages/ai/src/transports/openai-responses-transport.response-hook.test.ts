@@ -229,31 +229,35 @@ afterEach(() => {
 });
 
 it.each([
-  { baseUrl: openAIModel.baseUrl, expected: undefined },
-  { baseUrl: "", expected: undefined },
-  { baseUrl: "https://compatible.example/v1", expected: 0.5 },
-])("sends GPT-6.3 Astra top_p only where supported ($baseUrl)", async ({ baseUrl, expected }) => {
-  vi.stubEnv("OPENAI_BASE_URL", undefined);
-  const fetchMock = vi.fn<typeof fetch>(async () => completedResponse());
-  configureAiTransportHost({ buildModelFetch: () => fetchMock });
-  const stream = createManagedFixtureStream(
-    managedOpenAIStream,
-    { ...openAIModel, id: "gpt-6.3-astra", baseUrl },
-    { topP: 0.5 },
-  );
-  await stream.result();
-  const call = fetchMock.mock.calls[0];
-  if (!call) {
-    throw new Error("missing request");
-  }
-  const body: unknown = await new Request(...call).json();
-  expect(body).toMatchObject({ model: "gpt-6.3-astra" });
-  if (expected === undefined) {
-    expect(body).not.toHaveProperty("top_p");
-  } else {
-    expect(body).toHaveProperty("top_p", expected);
-  }
-});
+  { baseUrl: openAIModel.baseUrl, supportsTopP: false, expected: undefined },
+  { baseUrl: "", supportsTopP: false, expected: undefined },
+  { baseUrl: "https://compatible.example/v1", supportsTopP: false, expected: 0.5 },
+  { baseUrl: openAIModel.baseUrl, supportsTopP: true, expected: 0.5 },
+])(
+  "respects top_p compatibility on $baseUrl (supportsTopP: $supportsTopP)",
+  async ({ baseUrl, supportsTopP, expected }) => {
+    vi.stubEnv("OPENAI_BASE_URL", undefined);
+    const fetchMock = vi.fn<typeof fetch>(async () => completedResponse());
+    configureAiTransportHost({ buildModelFetch: () => fetchMock });
+    const stream = createManagedFixtureStream(
+      managedOpenAIStream,
+      { ...openAIModel, id: "gpt-6.3-astra", baseUrl, compat: { supportsTopP } },
+      { topP: 0.5 },
+    );
+    await stream.result();
+    const call = fetchMock.mock.calls[0];
+    if (!call) {
+      throw new Error("missing request");
+    }
+    const body: unknown = await new Request(...call).json();
+    expect(body).toMatchObject({ model: "gpt-6.3-astra" });
+    if (expected === undefined) {
+      expect(body).not.toHaveProperty("top_p");
+    } else {
+      expect(body).toHaveProperty("top_p", expected);
+    }
+  },
+);
 
 it.each([{ id: "gpt-6-sol", api: "azure-openai-responses" }] as const)(
   "preserves $id sampling on the managed $api route",

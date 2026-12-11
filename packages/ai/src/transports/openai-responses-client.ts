@@ -42,6 +42,7 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   normalizeOpenAIServiceTier,
+  readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
@@ -208,7 +209,7 @@ function createResponsesTransportExecutor(config: {
           ) as typeof params;
           if (
             params.top_p !== undefined &&
-            model.id === "gpt-6.3-astra" &&
+            readCompatPayloadBoolean(model.compat, "supportsTopP") === false &&
             supportsNativeOpenAIResponsesEndpoint({
               provider: model.provider,
               api: model.api,
@@ -266,12 +267,12 @@ function createResponsesTransportExecutor(config: {
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         // Custom routes require an explicit capability; native routes retain
         // their existing eligibility and final request storage checks below.
+        const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
         const httpContinuationEligible =
           config.httpContinuation &&
           !websocketMode &&
           !getAiTransportHost().requiresManagedTransport(model) &&
-          (supportsNativeOpenAIResponsesEndpoint(model) ||
-            resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
+          (nativeEndpoint || resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -529,7 +530,7 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && supportsNativeOpenAIResponsesEndpoint(model)) {
+          if (terminal && admitted && nativeEndpoint) {
             recordResponsesReasoningState(
               output,
               model,

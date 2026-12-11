@@ -345,6 +345,7 @@ describe("buildOpenAIProvider", () => {
         input: ["text", "image"],
         compat: {
           supportedServiceTiers: ["default", "priority"],
+          supportsTopP: false,
           cachesInstructions: false,
         },
       },
