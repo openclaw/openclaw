@@ -76,7 +76,7 @@ export async function seedDeferredWorkspaceDefaults(
     ].filter((file) => !skipped.has(file))) {
       await publishBootstrapFile(
         path.join(workspace, name),
-        () => loadWorkspaceTemplate(name, config.plugins?.slots?.memory),
+        () => loadWorkspaceTemplate(name, config),
         {
           filesystem: [filesystem],
         },

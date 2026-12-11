@@ -5,6 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { normalizeSlotValue } from "../plugins/slots.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
@@ -90,7 +91,7 @@ export async function isGeneratedTemplateHash(fileName: string, hash: string): P
     }
     if (
       fileName === DEFAULT_AGENTS_FILENAME &&
-      hash === sha256Hex(await loadWorkspaceTemplate(fileName, "knowledge"))
+      hash === sha256Hex(renderWorkspaceMemorySection(await readWorkspaceTemplate(fileName), false))
     ) {
       return true;
     }
@@ -147,17 +148,29 @@ function readWorkspaceTemplate(name: string): Promise<string> {
   );
 }
 
+function renderWorkspaceMemorySection(template: string, fileMemory: boolean): string {
+  return template.replace(
+    /^<!-- workspace-file-memory -->\r?\n(?:\r?\n)?([\s\S]*?)^<!-- \/workspace-file-memory -->\r?\n(?:\r?\n)?/mu,
+    (_section, instructions: string) => (fileMemory ? instructions : ""),
+  );
+}
+
 export async function loadWorkspaceTemplate(
   name: string,
-  memoryPlugin?: string | null,
+  config?: OpenClawConfig,
 ): Promise<string> {
   const template = await readWorkspaceTemplate(name);
   if (name !== DEFAULT_AGENTS_FILENAME) {
     return template;
   }
-  return template.replace(
-    /^<!-- workspace-file-memory -->\r?\n(?:\r?\n)?([\s\S]*?)^<!-- \/workspace-file-memory -->\r?\n(?:\r?\n)?/mu,
-    (_section, instructions: string) =>
-      normalizeSlotValue(memoryPlugin) === "knowledge" ? "" : instructions,
-  );
+  if (normalizeSlotValue(config?.plugins?.slots?.memory) !== "knowledge") {
+    return renderWorkspaceMemorySection(template, true);
+  }
+  const { resolveEffectivePluginActivationState } = await import("../plugins/config-state.js");
+  const knowledge = resolveEffectivePluginActivationState({
+    id: "knowledge",
+    origin: "bundled",
+    rootConfig: config,
+  });
+  return renderWorkspaceMemorySection(template, !knowledge.enabled);
 }

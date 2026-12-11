@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Minimatch } from "minimatch";
 import type { ChatType } from "../channels/chat-type.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { retainMutationAuthority } from "../infra/mutation-authority.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -419,7 +420,7 @@ export async function isWorkspaceBootstrapPending(dir: string): Promise<boolean>
 type EnsureAgentWorkspaceParams = {
   dir?: string;
   ensureBootstrapFiles?: boolean;
-  memoryPlugin?: string | null;
+  config?: OpenClawConfig;
   /** Approved custom-agent instructions; never replaces an existing AGENTS.md. */
   purpose?: string;
   /** Creation-time role content; existing workspace files are still preserved. */
@@ -545,16 +546,15 @@ async function ensureAgentWorkspaceOwned(
     if (provided !== undefined) {
       return provided;
     }
-    let memoryPlugin = params.memoryPlugin;
-    if (memoryPlugin === undefined) {
+    let config = params.config;
+    if (!config) {
       const { getRuntimeConfigSnapshot, readBestEffortConfig } =
         await import("../config/config.js");
-      const config =
+      config =
         getRuntimeConfigSnapshot() ??
         (await readBestEffortConfig({ observe: false, skipPluginValidation: true }));
-      memoryPlugin = config.plugins?.slots?.memory;
     }
-    return loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME, memoryPlugin);
+    return loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME, config);
   };
   const purpose = params?.purpose?.trim();
   if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {

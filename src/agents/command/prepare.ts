@@ -455,6 +455,7 @@ export async function prepareAgentCommandExecution(
       // to finish it; subagent runs and their completion wakes are not user turns.
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
+        config: cfg,
         ensureBootstrapFiles:
           !agentCfg?.skipBootstrap &&
           !opts.deferWorkspaceBootstrap &&

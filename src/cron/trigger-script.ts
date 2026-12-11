@@ -210,6 +210,7 @@ async function prepareTriggerRuntime(
   });
   const workspace = await ensureAgentWorkspace({
     dir: workspaceDirRaw,
+    config,
     ensureBootstrapFiles: !agentDefaults.skipBootstrap,
     skipOptionalBootstrapFiles: agentDefaults.skipOptionalBootstrapFiles,
     provisioning: workspaceProvisioning,
