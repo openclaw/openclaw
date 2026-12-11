@@ -539,6 +539,31 @@ describe("Code Mode agent-loop error recovery", () => {
     });
   });
 
+  it("renders a returned exec value and its retained reference as shell text", async ({
+    onTestFinished,
+  }) => {
+    const { shell } = await nativeExecFixture("exec-value-text", onTestFinished);
+    const small = nodeCommand(`process.stdout.write("alpha\\nbeta\\n")`);
+    const large = nodeCommand(`for (let i = 1; i <= 40000; i++) process.stdout.write(i + "\\n")`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell],
+      programs: [
+        `return await exec({command:${JSON.stringify(small)}});`,
+        `return await exec({command:${JSON.stringify(large)}});`,
+      ],
+    });
+    const [first, second] = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(first).toBe("alpha\nbeta");
+    expect(second).toMatch(
+      /^\[earlier output omitted here; Full output: [^\n]+\]\n[\s\S]*\n… \d+ bytes cut; full result: results\.load\("result_[^"]+"\) in a later exec …\n[\s\S]*\n39999\n40000$/,
+    );
+    expect(second).not.toContain('\\"');
+  });
+
   it("shows a background command's nonzero exit after a process poll", async ({
     onTestFinished,
   }) => {

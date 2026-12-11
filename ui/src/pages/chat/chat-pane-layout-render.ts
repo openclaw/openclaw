@@ -44,6 +44,7 @@ import {
   activatePanel,
   sidebarActivePanel,
   sidebarMainPanel,
+  sidebarSidePanels,
   setSidebarExpanded,
   isSidebarSlotVisible,
   reorderPanel,
@@ -543,7 +544,13 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         if (slot === "discussion") {
           this.sessionDiscussion.forgetOpenUrl(state.sessionKey.trim());
         }
+        const reviewSource = slot === "detail" ? this.takeReviewReturn(state) : undefined;
         closePanelSlot(slot);
+        if (!mobileHost && sidebarSidePanels(state.sidebarLayout).length === 0) {
+          this.restoreReviewReturn(state, reviewSource, () =>
+            this.headerDetailsRef.value?.focusTrigger(),
+          );
+        }
       },
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
