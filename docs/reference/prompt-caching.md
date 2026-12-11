@@ -277,11 +277,13 @@ identity when available. Retiring earlier history therefore preserves the IDs of
 retained failed-turn markers. Error diagnostics remain transcript metadata and do
 not enter the provider request.
 
-OpenAI requests use the session ID and the authoritative transcript's reset and
-compaction boundary count as their cache key unless the caller supplies an
-explicit key. Operator, WebChat, private subagent completion, requester-settle,
-and recovery turns share this session-boundary identity. The current client and
-reply delivery route do not select a different cache key.
+OpenAI requests use one cache key per agent, provider, API, base URL, model and
+auth profile unless the caller supplies an explicit key. A new session of the
+same agent on the same route and credential therefore reads the system prompt and
+tools the previous session already cached; the session, host and history
+differences all follow that shared prefix. Operator, WebChat, private subagent
+completion, requester-settle, and recovery turns share this identity. The current
+client and reply delivery route do not select a different cache key.
 
 ## Warm compaction requests
 
@@ -363,6 +365,11 @@ session row's `promptCacheKeepWarm` record of the last prewarm (its time, route,
 the reply it warmed and the prewarm count since the last human turn). A Gateway
 restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
 same record as a cache touch, so a prewarmed cache is not pruned as expired.
+
+Each settled run and each prewarm also records `promptCacheExpiresAt` on the
+session row: the cache touch plus the lifetime the provider proved (Anthropic's
+observed 5-minute or 1-hour write tier, or the OpenAI Responses lifetime). The
+Control UI counts down to it in the context ring's Usage table and in `/usage`.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
@@ -589,7 +596,7 @@ cache billing are described in [Model Studio context caching](https://www.alibab
 - `cacheRetention: "long"` requests `prompt_cache_options: { ttl: "30m" }` for GPT-5.6 and later on both APIs. Earlier native models receive `prompt_cache_retention: "24h"` only for OpenAI's documented extended-retention models: GPT-5.5 / GPT-5.5 Pro, GPT-5.4, GPT-5.2, GPT-5.1 / Codex / Codex Max / Codex Mini / Chat Latest, GPT-5 / Codex, and GPT-4.1 (including dated snapshots). Other earlier native models receive no lifetime field. See [OpenAI cache lifetime](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime).
 - Lifetime fields require both cache-key support and `compat.supportsLongCacheRetention` (true by default; Together AI and Cloudflare profiles disable it). Opted-in proxies use the same GPT-5.6+ TTL mapping and otherwise receive `"24h"`; disable long-retention support if the proxy rejects lifetime fields.
 - `cacheRetention: "short"` sends the key without lifetime fields, leaving the provider's default lifetime in effect. `cacheRetention: "none"` suppresses the key and both lifetime fields; it does not disable OpenAI's automatic prompt caching.
-- Native ChatGPT-backed Responses routes keep the session cache key, honor `none`, and omit both OpenAI lifetime fields.
+- Native ChatGPT-backed Responses routes send the same agent-scoped cache key, honor `none`, and omit both OpenAI lifetime fields.
 - The Codex runtime signed in with ChatGPT: ChatGPT routes its cache by the `session-id` header, which Codex sets to its per-thread id, so each new thread starts cold. When a run has its own cache key (isolated automations, session forks), OpenClaw sends a session id derived from that key, the agent and the ChatGPT account instead, from the thread's first connection on, so the next run of the same automation reuses the earlier run's prefix; other runs keep Codex's per-thread id, and different agents or accounts never share one.
 - Azure OpenAI Responses sends the cache key by default and honors `none`; set `compat.supportsPromptCacheKey: false` on deployments that reject `prompt_cache_key`.
 - Cache hits surface via `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses API), mapped to `cacheRead`.
@@ -680,15 +687,15 @@ DeepSeek cache construction on OpenRouter is best-effort and can take a few seco
 
 ### Google Gemini (direct API)
 
-- Direct Gemini transport (`api: "google-generative-ai"`) reports cache hits through upstream `cachedContentTokenCount`, mapped to `cacheRead`.
-- Eligible model families: `gemini-2.5*` and `gemini-3*` (excludes Live/preview variants outside that prefix match, for example `gemini-live-2.5-flash-preview`).
-- When `cacheRetention` is set on an eligible model, OpenClaw automatically creates, reuses, and refreshes a `cachedContents` resource containing the stable system prefix above the cache boundary plus tools and tool configuration - no manual cached-content handle needed. TTL is `300s` for `cacheRetention: "short"` and `3600s` for `"long"`.
-- The volatile system suffix travels first inside the current turn's hidden runtime-context carrier, before other runtime facts. This carrier is transient, so suffix changes reuse the same resource without accumulating history. Stable-prefix or tool changes create a new resource. If creation fails or the prompt has no cache boundary, the complete system prompt stays inline.
+- Both `google-interactions` and `google-generative-ai` move the producer-marked `Runtime:` facts out of the inline system instruction into a dedicated first user item. New sessions with otherwise identical system instructions and tools can therefore reuse that prefix through Google's implicit caching. Actual cache hits still depend on Google's cache availability and minimum token thresholds.
+- The Runtime item is separate from conversation history: tool loops and follow-up turns append after it, and pruning or reloading history does not attach those facts to a different retained user message. Compaction still replaces history under the existing prompt-series rules.
+- Gemini 4 uses implicit caching only; OpenClaw does not create explicit `cachedContents` resources for it. Direct Gemini transport reports upstream `cachedContentTokenCount` as `cacheRead`.
+- Explicit cache management is available for `gemini-2.5*` and `gemini-3*` on `google-generative-ai` (not other model prefixes such as `gemini-live-2.5-flash-preview`). With `cacheRetention` set, OpenClaw creates, reuses, and refreshes a `cachedContents` resource containing the full pinned system prompt, including Runtime facts, plus tools and tool configuration. TTL is `300s` for `"short"` and `3600s` for `"long"`.
+- Explicit cached inference leaves Runtime in that resource instead of adding a second copy to history. Prompt or tool changes create a new resource. If creation fails, the request uses the inline system instruction and Runtime relocation described above.
 - Automatic resources also belong to the effective request credentials and headers. Changing credentials, project headers, or other request-header overrides creates a new resource. Cached inference uses the same credentials as resource creation; OAuth token refreshes conservatively rebuild the resource. Reissued secret placeholders for the same credential preserve its identity.
-- You can still pass a pre-existing Gemini cached-content handle through as `params.cachedContent` (or legacy `params.cached_content`); an explicit handle skips the automatic cache-management path entirely.
-- This is separate from Anthropic/OpenAI prompt-prefix caching: OpenClaw manages a provider-native `cachedContents` resource for Gemini instead of injecting inline cache markers.
+- A pre-existing handle in `params.cachedContent` (or legacy `params.cached_content`) skips automatic cache management. The referenced resource continues to own the system instruction and tools; OpenClaw does not rewrite it.
 
-Source: `src/agents/embedded-agent-runner/google-prompt-cache.ts`.
+Source: `packages/ai/src/providers/google-interactions-request.ts`, `extensions/google/transport-stream.ts`, and `src/agents/embedded-agent-runner/google-prompt-cache.ts`.
 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 
@@ -752,8 +759,9 @@ Key design choices:
 
 If you see unexpected `cacheWrite` spikes after a config or workspace change, check whether the change lands above or below the cache boundary. Moving volatile content below the boundary (or stabilizing it) usually resolves the issue.
 
-Chat Completions routes without an explicit message-cache breakpoint move the
-bounded Runtime facts line to the first emitted user message. This keeps session
+OpenAI Responses routes, and Chat Completions routes without an explicit
+message-cache breakpoint, move the bounded Runtime facts line to the first
+emitted user message. This keeps session
 identifiers behind the system-and-tools prefix on compatible local servers.
 The line stays on that first message during follow-ups. Behavioral instructions,
 including hook additions, permission notices, and Git coauthor guidance, retain
@@ -865,6 +873,13 @@ Observed on 2026-09-16 with `openai/gpt-5.6-luna` through the ChatGPT-backed Res
 - Consecutive request bodies were byte-identical up to the newly appended items, including replayed runtime-context carriers, ruling out history rewriting in those captures without establishing why every token was not reused.
 - Changing the host timezone mid-session (which rewrites the `## Temporal Context` lines inside `instructions`) dropped one turn from `32256` to `22016` cached tokens on a `32974`-token prompt; the following turn was back at `32256`.
 - A new session sometimes reused the shared instructions-and-tools prefix on its first request and sometimes started cold, with or without a shared `prompt_cache_key`; routing looked session-sticky rather than key-driven, which matches OpenAI's note that the key is not needed to optimize caching on GPT-5.6 and later.
+
+Observed on 2026-12-10 with `openai/gpt-6.2-sol` on the API-key Responses route, replaying an 11.7k-token first request across three new sessions:
+
+- A per-session `prompt_cache_key` gave the second and third sessions 0 cached tokens, even with byte-identical instructions and tools.
+- A shared key with a per-host Runtime line in the instructions also gave 0.
+- A shared key with the Runtime line inside the first user message gave 11.5k cached tokens. The same line as a separate developer item before the user message, or appended to the runtime-context carrier, still gave 0.
+- Sixteen concurrent sessions on one shared key kept 98% of turn-3 input cached, the same as sixteen separate keys.
 
 ## `diagnostics.cacheTrace` config
 

@@ -298,7 +298,7 @@ export async function prepareWorktreeTemplate(params: {
   backend: string;
   reuseOnly?: boolean;
   backgroundUsedAt?: number;
-  requireSpace: () => Promise<void>;
+  requireSpace: (options: WorktreeAllocationGuard) => Promise<void>;
   /** Immutable generations consume producer validation; mutable templates revalidate on reuse. */
   validate?: (
     record: WorktreeTemplateRecord,
@@ -541,7 +541,7 @@ export async function prepareWorktreeTemplate(params: {
           priorSourceCommit: existing?.sourceCommit.slice(0, 12),
           requestedSourceCommit: params.sourceCommit.slice(0, 12),
         });
-        await params.requireSpace();
+        await params.requireSpace(options);
         const id = randomUUID();
         const directory = path.join(params.worktreeRoot, WORKTREE_TEMPLATE_DIRECTORY);
         const record: WorktreeTemplateRecord & { status: "preparing" } = {

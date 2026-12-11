@@ -82,7 +82,6 @@ function publicationRecoveryPath(indexPath: string, requestId: string): string {
 export async function recoverGitHubPublicationBranchAndIndex(params: {
   cwd: string;
   requestId: string;
-  branch: string;
   sourceHeadCommit: string;
   workspaceTree: string;
   assertCustody: () => void;
@@ -108,10 +107,9 @@ export async function recoverGitHubPublicationBranchAndIndex(params: {
       "GitHub publication workspace recovery is waiting for another Git operation.",
     );
   }
-  const branchHead = await params.run(
-    ["git", "rev-parse", "--verify", `refs/heads/${params.branch}`],
-    { cwd: params.cwd },
-  );
+  const branchHead = await params.run(["git", "rev-parse", "--verify", "HEAD"], {
+    cwd: params.cwd,
+  });
   if (!ownsLock) {
     const indexTree = await params.run([...HARDENED_GIT, "write-tree"], { cwd: params.cwd });
     if (
@@ -164,7 +162,6 @@ async function publicationCommitMatches(
 export async function updateGitHubPublicationBranchAndIndex(params: {
   cwd: string;
   requestId: string;
-  branch: string;
   previousHead: string;
   sourceIndexTree: string;
   workspaceTree: string;
@@ -220,10 +217,9 @@ export async function updateGitHubPublicationBranchAndIndex(params: {
         }
       }
       if (recoveryIndex && !recoveryIndex.equals(replacement)) {
-        const branchHead = await params.run(
-          ["git", "rev-parse", "--verify", `refs/heads/${params.branch}`],
-          { cwd: params.cwd },
-        );
+        const branchHead = await params.run(["git", "rev-parse", "--verify", "HEAD"], {
+          cwd: params.cwd,
+        });
         if ((await sameFile(recoveryPath, lockPath)) || branchHead !== params.previousHead) {
           throw new GitHubPublicationRecoveryPendingError(
             "GitHub publication workspace recovery data changed.",
@@ -238,10 +234,9 @@ export async function updateGitHubPublicationBranchAndIndex(params: {
         await syncDirectory(path.dirname(indexPath));
       }
       if (await sameFile(recoveryPath, lockPath)) {
-        const branchHead = await params.run(
-          ["git", "rev-parse", "--verify", `refs/heads/${params.branch}`],
-          { cwd: params.cwd },
-        );
+        const branchHead = await params.run(["git", "rev-parse", "--verify", "HEAD"], {
+          cwd: params.cwd,
+        });
         if (branchHead === params.headCommit) {
           refMayHaveMoved = true;
           ownsLock = true;
