@@ -271,7 +271,7 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
         }
         if (exe.endsWith("taskkill.exe")) {
           const pid = Number(args?.[args.indexOf("/PID") + 1]);
-          if (pid === 4242 && alive.has(5151)) {
+          if ((pid === 4242 || pid === 5353) && alive.has(5151)) {
             restarted = true;
           }
           alive.delete(pid);
