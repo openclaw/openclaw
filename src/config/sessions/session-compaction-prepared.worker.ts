@@ -101,11 +101,16 @@ export async function readPreparedSessionCompaction(
       throw new SessionTranscriptStorageUnavailableError(result.reason);
     }
     const { entries, eventCount, preparation } = result.value;
-    const prepared = prepareCompactionEntryFacts(entries, {
-      enabled: true,
-      reserveTokens: 0,
-      keepRecentTokens: 0,
-    });
+    const prepared = prepareCompactionEntryFacts(
+      entries,
+      {
+        enabled: true,
+        reserveTokens: 0,
+        keepRecentTokens: 0,
+      },
+      undefined,
+      { preserveLatestTurn: true },
+    );
     // Malformed preparation still reaches the normal execution error owner.
     const reason =
       prepared.ok && !prepared.value

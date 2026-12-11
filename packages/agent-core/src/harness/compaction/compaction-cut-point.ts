@@ -150,6 +150,8 @@ export interface CompactionRetentionConstraints {
     entryId: string;
     preserve: boolean;
   };
+  /** Keep the newest turn start verbatim when manual zero-token fallback compacts a small session. */
+  preserveLatestTurn?: boolean;
   /** Automatic callers supply the remaining foreground budget and its message estimator. */
   budget?: {
     maxTokens: number;
@@ -280,6 +282,7 @@ export function findCutPointFromFacts(
   constraints:
     | {
         requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
+        preserveLatestTurn?: CompactionRetentionConstraints["preserveLatestTurn"];
         budget?: Pick<
           NonNullable<CompactionRetentionConstraints["budget"]>,
           "maxTokens" | "reserveTokens"
@@ -290,6 +293,7 @@ export function findCutPointFromFacts(
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
+  let latestTurnStart: number | undefined;
   let lastAllowedCut = endIndex - 1;
   const toolMessages: ToolPairingMessageFact[] = [];
   const toolEntryIndexes: number[] = [];
@@ -301,6 +305,9 @@ export function findCutPointFromFacts(
       entry.id === constraints.requestBoundary.entryId
     ) {
       lastAllowedCut = i;
+    }
+    if (entry?.isTurnStart) {
+      latestTurnStart = i;
     }
     if (entry?.isCutPoint) {
       cutIndex = i;
@@ -316,6 +323,9 @@ export function findCutPointFromFacts(
   }
   if (cutIndex === undefined) {
     return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
+  }
+  if (constraints?.preserveLatestTurn && latestTurnStart !== undefined) {
+    lastAllowedCut = Math.min(lastAllowedCut, latestTurnStart);
   }
   const resolveCutPoint = createToolPairCutResolver(toolMessages, toolEntryIndexes);
   cutIndex = resolveCutPoint(cutIndex);
