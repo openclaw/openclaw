@@ -12,7 +12,14 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { EvidenceInspector, settledStamp } from "./evidence-files.js";
-import { GitHistory, GitUnavailable, type GitBatch, type GitChange } from "./git-history.js";
+import {
+  checkpointOriginal,
+  GitHistory,
+  GitUnavailable,
+  type GitBatch,
+  type GitChange,
+} from "./git-history.js";
+import { checkpointOriginalReader } from "./git-originals.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { SourceIdentity } from "./ingestion-contract.js";
 import { applyLifecycleGuards } from "./lifecycle.js";
@@ -23,7 +30,14 @@ import { RealVault, type StoreConfig } from "./real-vault.js";
 import { observeWithdrawals } from "./retrieval.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
-import { canonical, scopeKey, blocked, type Row, type PublicationHook } from "./storage-types.js";
+import {
+  decodeClaimPlan,
+  canonical,
+  scopeKey,
+  blocked,
+  type Row,
+  type PublicationHook,
+} from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import { digest, type SampleVault, type ScanCache } from "./vault.js";
 /** Storage state, identity fencing, Git checkpointing and external-change observation shared by every storage layer. */
@@ -32,12 +46,6 @@ export class StorageBase {
   // Content hash per authored file, valid while its stamp is unchanged, so Git
   // observation re-reads only files that changed since the last scan.
   private readonly observedHashes = new Map<string, { stamp: string; hash: string }>();
-  // Source descriptors each record depends on, valid while the record keeps its
-  // hash and every descriptor keeps the settled stamp this scan observed.
-  private readonly observedSources = new Map<
-    string,
-    { hash: string; sources: [path: string, stamp: string, hash: string][] }
-  >();
   private readonly git: GitHistory;
   constructor(
     readonly config: StoreConfig,
@@ -98,17 +106,54 @@ export class StorageBase {
     }
   }
   assertReadable() {
-    this.store.withDatabase((db) => {
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
-    });
+    this.store.withDatabase((db) => this.assertNoPendingPublication(db));
+  }
+  protected assertNoPendingPublication(db: DatabaseSync) {
+    if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+      throw blocked();
+    }
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
     // SAFETY: mutation rows are written only by this storage layer, with Receipt states.
     return db.prepare("SELECT * FROM mutations WHERE scope=? AND request=?").get(scope, request) as
       | Row
       | undefined;
+  }
+  protected claimMembers(db: DatabaseSync, scope: string, publication: string): string[] {
+    return db
+      .prepare(
+        "SELECT request FROM claim_publications_v1 WHERE scope=? AND publication=? ORDER BY ordinal",
+      )
+      .all(scope, publication)
+      .map((row) => String(row.request));
+  }
+  protected claimOwner(db: DatabaseSync, scope: string, request: string): string {
+    const row = db
+      .prepare("SELECT publication FROM claim_publications_v1 WHERE scope=? AND request=?")
+      .get(scope, request)!;
+    return String(row.publication);
+  }
+  protected claimPlan(db: DatabaseSync, scope: string, publication: string) {
+    const row = db
+      .prepare("SELECT plan FROM claim_publications_v1 WHERE scope=? AND request=?")
+      .get(scope, publication)!;
+    return decodeClaimPlan(String(row.plan), this.claimMembers(db, scope, publication));
+  }
+  protected sourceReceipt(db: DatabaseSync, scope: string, raw: string): Receipt {
+    const receipt: Receipt = JSON.parse(raw);
+    if (receipt.state === "published" && receipt.git?.state !== "committed") {
+      // The group owner acknowledges the shared Git job for every source.
+      const owner = db
+        .prepare(`SELECT m.receipt FROM claim_publications_v1 c
+        JOIN mutations m ON m.scope=c.scope AND m.request=c.publication
+        WHERE c.scope=? AND c.request=? AND c.publication!=c.request`)
+        .get(scope, receipt.requestId);
+      if (owner) {
+        const group: Receipt = JSON.parse(String(owner.receipt));
+        receipt.git = group.git;
+      }
+    }
+    return receipt;
   }
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
@@ -157,7 +202,12 @@ export class StorageBase {
     if (!changes.length || !this.config.writesEnabled) {
       return;
     }
-    const batch: GitBatch = { token, changes, actor, at: new Date().toISOString() };
+    const batch: GitBatch = {
+      token,
+      changes,
+      actor,
+      at: new Date().toISOString(),
+    };
     const kysely = getNodeSqliteKysely<StorageTables>(db);
     executeSqliteQuerySync(
       db,
@@ -172,22 +222,29 @@ export class StorageBase {
         })
         .onConflict((oc) => oc.doNothing()),
     );
-    for (const c of changes) {
-      if (c.raw === null && !c.fileHash) {
-        executeSqliteQuerySync(
-          db,
-          kysely.deleteFrom("git_files").where("scope", "=", scope).where("path", "=", c.path),
-        );
-      } else {
-        const hash = c.fileHash ?? digest(c.raw!);
-        executeSqliteQuerySync(
-          db,
-          kysely
-            .insertInto("git_files")
-            .values({ scope, path: c.path, hash })
-            .onConflict((oc) => oc.columns(["scope", "path"]).doUpdateSet({ hash })),
-        );
-      }
+    const byPath = [...new Map(changes.map((c) => [c.path, c])).values()];
+    const removed = byPath.filter((c) => c.raw === null && !c.fileHash).map((c) => c.path);
+    if (removed.length) {
+      executeSqliteQuerySync(
+        db,
+        kysely
+          .deleteFrom("git_files")
+          .where("scope", "=", scope)
+          .where("path", "in", sqliteStringSet(removed)),
+      );
+    }
+    const retained = byPath.filter((c) => c.raw !== null || c.fileHash);
+    for (let offset = 0; offset < retained.length; offset += 100) {
+      const files = retained.slice(offset, offset + 100);
+      executeSqliteQuerySync(
+        db,
+        kysely
+          .insertInto("git_files")
+          .values(files.map((c) => ({ scope, path: c.path, hash: c.fileHash ?? digest(c.raw!) })))
+          .onConflict((oc) =>
+            oc.columns(["scope", "path"]).doUpdateSet((eb) => ({ hash: eb.ref("excluded.hash") })),
+          ),
+      );
     }
   }
   protected gitStatus(db: DatabaseSync, scope: string) {
@@ -256,10 +313,6 @@ export class StorageBase {
       const updateJob = db.prepare(
         "UPDATE git_jobs SET state=?,commit_id=?,message=?,batch=COALESCE(?,batch) WHERE sequence=? AND state!='committed'",
       );
-      const receiptAt = db.prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?");
-      const updateReceipt = db.prepare(
-        "UPDATE mutations SET receipt=? WHERE scope=? AND request=?",
-      );
       for (const { sequence } of pending) {
         const job = jobAt.get(sequence!)!;
         if (job.state === "committed") {
@@ -271,7 +324,11 @@ export class StorageBase {
         let settledBatch: string | null = null;
         try {
           const batch: GitBatch = JSON.parse(String(job.batch));
-          const commit = this.git.checkpoint(batch, this.hook);
+          const commit = this.git.checkpoint(
+            batch,
+            this.hook,
+            checkpointOriginalReader(db, scope, batch.token),
+          );
           // The checkpoint owns the exact blob now. Retain its hash in the outbox;
           // pending jobs must be able to commit even if the vault file changes.
           const excerpt =
@@ -306,10 +363,17 @@ export class StorageBase {
             ) {
               return;
             }
-            if (request !== undefined) {
-              const receipt: Receipt = JSON.parse(String(receiptAt.get(scope, request)!.receipt));
+            if (typeof request === "string") {
+              const owner = db
+                .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
+                .get(scope, request)!;
+              const receipt: Receipt = JSON.parse(String(owner.receipt));
               receipt.git = result;
-              updateReceipt.run(JSON.stringify(receipt), scope, request);
+              db.prepare("UPDATE mutations SET receipt=? WHERE scope=? AND request=?").run(
+                JSON.stringify(receipt),
+                scope,
+                request,
+              );
             }
           },
           { operationLabel: "knowledge.git.settle" },
@@ -320,63 +384,47 @@ export class StorageBase {
       }
     });
   }
-  protected recordObservation(
+  protected recordObservations(
     db: DatabaseSync,
     scope: string,
-    r: LoadedRecord,
+    records: LoadedRecord[],
     provenance: string,
     agentId?: string,
   ) {
-    executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<StorageTables>(db)
-        .insertInto("history")
-        .values({
+    const sql = getNodeSqliteKysely<StorageTables>(db);
+    const at = new Date().toISOString();
+    for (let offset = 0; offset < records.length; offset += 100) {
+      const rows = records
+        .slice(offset, offset + 100)
+        .map(({ id, path: recordPath, hash, revision, raw }) => ({
           scope,
-          id: r.id,
-          provenance,
-          at: new Date().toISOString(),
-          path: r.path,
-          revision: r.revision,
-          hash: r.hash,
-          raw: r.raw,
-          agent_id: agentId ?? null,
-        }),
-    );
-    const observed = { path: r.path, hash: r.hash, revision: r.revision, raw: r.raw };
-    executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<StorageTables>(db)
-        .insertInto("observations")
-        .values({ scope, id: r.id, ...observed })
-        .onConflict((oc) => oc.columns(["scope", "id"]).doUpdateSet(observed)),
-    );
-  }
-  /** Content hashes of the source descriptors one record cites. Reuses the last
-   * result while the record is unchanged and the scan saw each descriptor with
-   * the same settled stamp; descriptor bytes are then the bytes hashed before. */
-  private sourceDependencies(
-    r: LoadedRecord,
-    key: string,
-    evidence: EvidenceInspector,
-  ): [string, string, string][] {
-    const relative = `${key}/${r.path}`,
-      known = this.observedSources.get(relative);
-    if (
-      known?.hash === r.hash &&
-      known.sources.every(([p, stamp]) => evidence.stamps.get(p) === stamp && settledStamp(stamp))
-    ) {
-      return known.sources;
+          id,
+          path: recordPath,
+          hash,
+          revision,
+          raw,
+        }));
+      executeSqliteQuerySync(
+        db,
+        sql
+          .insertInto("history")
+          .values(rows.map((r) => ({ ...r, at, provenance, agent_id: agentId ?? null }))),
+      );
+      executeSqliteQuerySync(
+        db,
+        sql
+          .insertInto("observations")
+          .values(rows)
+          .onConflict((oc) =>
+            oc.columns(["scope", "id"]).doUpdateSet((eb) => ({
+              path: eb.ref("excluded.path"),
+              hash: eb.ref("excluded.hash"),
+              revision: eb.ref("excluded.revision"),
+              raw: eb.ref("excluded.raw"),
+            })),
+          ),
+      );
     }
-    const sources = Object.entries(
-      recordSourceDependencies(r, (p) => readSourceDescriptor(path.join(this.config.root, key), p)),
-    ).map(([p, raw]): [string, string, string] => [p, evidence.stamps.get(p) ?? "", digest(raw)]);
-    if (sources.every(([, stamp]) => settledStamp(stamp))) {
-      this.observedSources.set(relative, { hash: r.hash, sources });
-    } else {
-      this.observedSources.delete(relative);
-    }
-    return sources;
   }
   private observe(
     records: LoadedRecord[],
@@ -394,9 +442,7 @@ export class StorageBase {
       if (canonical(before) !== canonical(manifest)) {
         throw new Error("Knowledge vault identity changed during scan; retry the read.");
       }
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
+      this.assertNoPendingPublication(db);
       const key = scopeKey(scope);
       let changes: GitChange[] = [];
       if (this.config.writesEnabled) {
@@ -437,18 +483,28 @@ export class StorageBase {
             this.observedHashes.delete(relative);
           }
         }
-        const present = new Set(records.map((r) => `${key}/${r.path}`));
-        for (const relative of this.observedSources.keys()) {
-          if (relative.startsWith(`${key}/`) && !present.has(relative)) {
-            this.observedSources.delete(relative);
-          }
-        }
         for (const r of records) {
           if (current.get(`${key}/${r.path}`) !== r.hash) {
             throw new Error("Vault changed during Git observation.");
           }
-          for (const [p, , hash] of this.sourceDependencies(r, key, evidence)) {
-            current.set(`${key}/${p}`, hash);
+          const known = parsed?.get(r.path);
+          if (
+            known?.record?.hash === r.hash &&
+            [...known.descriptors].every(
+              ([p, stamp]) => settledStamp(stamp) && evidence.stamps.get(p) === stamp,
+            )
+          ) {
+            // Hydration checked the descriptor bytes against their content-addressed names.
+            for (const p of known.descriptors.keys()) {
+              current.set(`${key}/${p}`, path.posix.basename(p, ".json"));
+            }
+          } else {
+            const sources = recordSourceDependencies(r, (p) =>
+              readSourceDescriptor(path.join(this.config.root, key), p),
+            );
+            for (const [p, raw] of Object.entries(sources)) {
+              current.set(`${key}/${p}`, digest(raw));
+            }
           }
           for (const file of [...(r.metadata.evidence ?? []), ...annotationEvidence(r.metadata)]) {
             if (!file.path.startsWith("artifacts/")) {
@@ -457,12 +513,7 @@ export class StorageBase {
             const relative = `${key}/${file.path}`;
             try {
               const checked = evidence.inspect(file);
-              // Match gbrain's Git sidecar routing threshold; media/large originals
-              // remain in the local vault, outside automatic Git snapshots.
-              const media =
-                /^(image|audio|video)\//.test(file.mediaType ?? "") ||
-                /\.(png|jpe?g|gif|webp|mp[34]|mov|wav|ogg|flac)$/i.test(file.filename ?? file.path);
-              if (!media && checked.size < 100 * 1024 * 1024) {
+              if (checkpointOriginal(file, checked.size)) {
                 originals.set(relative, file.sha256);
               }
             } catch {
@@ -602,7 +653,7 @@ export class StorageBase {
               r.revision = Math.max(r.revision, prior.revision);
             }
             if (!prior || prior.hash !== r.hash || prior.path !== r.path) {
-              this.recordObservation(db, key, r, prior ? "external-edit" : "observed");
+              this.recordObservations(db, key, [r], prior ? "external-edit" : "observed");
               // This revision was just recorded as non-agent; its writer is already known.
               continue;
             }
