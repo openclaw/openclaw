@@ -119,6 +119,12 @@ case-insensitive. If `allowedChatIds` is non-empty and OpenClaw cannot
 resolve a conversation id for the session, active memory skips the turn
 instead of guessing.
 
+For Telegram forum groups, either list accepts a group ID such as
+`-1001234567890` (the group and all its topics, including future topics) or
+an exact topic ID such as `-1001234567890:topic:42` (only that topic).
+You can allow a group and deny individual topics. Allowing a topic does not
+override a denial of its group.
+
 For WebChat Home and dashboard chats, add the chat's exact session key to
 `allowedChatIds`. Find **Key** in the Control UI's session details. For example,
 `agent:main:main` allows the default Home chat for the `main` agent. To allow a

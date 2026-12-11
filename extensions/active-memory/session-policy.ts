@@ -270,38 +270,30 @@ export function resolveChatType(ctx: {
   return undefined;
 }
 
-// Canonical peer keys end with <chatType>:<peerId...>, after optional channel
-// and account prefixes. Main sessions have no embedded peer; legacy dm is accepted.
-function resolveConversationId(ctx: {
-  sessionKey?: string;
-  messageProvider?: string;
-}): string | undefined {
-  const rawSessionKey = ctx.sessionKey?.trim();
-  if (!rawSessionKey) {
-    return undefined;
-  }
-  // Strip generic threads while retaining provider-specific topics inside the peer id.
-  const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
-  const baseKey = (baseSessionKey ?? rawSessionKey).trim();
-  if (!baseKey) {
-    return undefined;
-  }
-  const parsed = parseAgentSessionKey(baseKey);
-  if (!parsed) {
-    return undefined;
-  }
-  const restParts = parsed.rest.split(":").filter(Boolean);
+function resolveChatFilterIds(ctx: { sessionKey?: string; channelId?: string }): string[] {
+  const { baseSessionKey } = parseThreadSessionSuffix(ctx.sessionKey);
+  const rest = parseAgentSessionKey(baseSessionKey)?.rest ?? "";
+  const restParts = rest.split(":").filter(Boolean);
   for (let index = 0; index < restParts.length - 1; index += 1) {
     const token = restParts[index];
     if (token === "direct" || token === "dm" || token === "group" || token === "channel") {
-      const tail = restParts
+      const peerId = restParts
         .slice(index + 1)
         .join(":")
-        .trim();
-      return tail || undefined;
+        .trim()
+        .toLowerCase();
+      if (peerId) {
+        const parentId =
+          token === "group"
+            ? /^telegram:(?:[^:]+:)?group:(-\d+):topic:\d+$/i.exec(rest)?.[1]
+            : undefined;
+        return parentId ? [peerId, parentId] : [peerId];
+      }
+      break;
     }
   }
-  return undefined;
+  const fallback = ctx.channelId?.trim().toLowerCase();
+  return fallback ? [fallback] : [];
 }
 
 export function isAllowedChatId(
@@ -312,20 +304,12 @@ export function isAllowedChatId(
     channelId?: string;
   },
 ): boolean {
-  const hasAllowlist = config.allowedChatIds.length > 0;
-  const hasDenylist = config.deniedChatIds.length > 0;
-  if (!hasAllowlist && !hasDenylist) {
+  if (!config.allowedChatIds.length && !config.deniedChatIds.length) {
     return true;
   }
-  // dmScope=main direct sessions omit the peer id from the key. Fall back to
-  // the trusted hook chat id so allow/deny lists still apply.
-  const conversationId =
-    (resolveConversationId(ctx) ?? ctx.channelId?.trim())?.toLowerCase() || undefined;
-  if (hasAllowlist && (!conversationId || !config.allowedChatIds.includes(conversationId))) {
-    return false;
-  }
-  if (hasDenylist && conversationId && config.deniedChatIds.includes(conversationId)) {
-    return false;
-  }
-  return true;
+  const ids = resolveChatFilterIds(ctx);
+  return (
+    !ids.some((id) => config.deniedChatIds.includes(id)) &&
+    (!config.allowedChatIds.length || ids.some((id) => config.allowedChatIds.includes(id)))
+  );
 }

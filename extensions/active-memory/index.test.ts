@@ -1386,6 +1386,41 @@ describe("active-memory plugin", () => {
     }
   });
 
+  const forumGroup = "-1001234567890";
+  const topic = `${forumGroup}:topic:42`;
+  const sibling = `${forumGroup}:topic:43`;
+  const topicKey = `telegram:group:${topic}`;
+  const siblingKey = `telegram:group:${sibling}`;
+  it.each([
+    ["allows a topic in an allowed group", topicKey, [forumGroup], [], true],
+    ["denies every topic in a denied group", siblingKey, [], [forumGroup], false],
+    ["cannot allow a topic in a denied group", topicKey, [topic], [forumGroup], false],
+    ["denies a group on both lists", topicKey, [forumGroup], [forumGroup], false],
+    ["denies one topic in an allowed group", topicKey, [forumGroup], [topic], false],
+    ["allows a sibling of a denied topic", siblingKey, [forumGroup], [topic], true],
+    ["allows an exact topic", topicKey, [topic], [], true],
+    ["does not allow siblings of that topic", siblingKey, [topic], [], false],
+    ["matches the group root exactly", `telegram:group:${forumGroup}`, [forumGroup], [], true],
+    ["does not expand a DM topic", "telegram:direct:123:topic:42", ["123"], [], false],
+    ["does not expand other providers", `feishu:group:${topic}`, [forumGroup], [], false],
+    ["matches other providers exactly", `feishu:group:${topic}`, [topic], [], true],
+  ] as const)(
+    "chat ID policy: %s",
+    async (_name, peer, allowedChatIds, deniedChatIds, eligible) => {
+      registerPluginConfig({
+        allowedChatTypes: ["group", "direct"],
+        allowedChatIds,
+        deniedChatIds,
+      });
+      await runRecall({
+        sessionKey: `agent:main:${peer}`,
+        messageProvider: peer.split(":")[0],
+        channelId: peer.split(":").slice(2).join(":"),
+      });
+      expect(runEmbeddedAgent).toHaveBeenCalledTimes(eligible ? 1 : 0);
+    },
+  );
+
   it.each(
     // prettier-ignore
     [
