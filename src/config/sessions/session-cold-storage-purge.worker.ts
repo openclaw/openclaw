@@ -16,8 +16,26 @@ import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import {
   readRetainedSessionColdFiles,
   SESSION_PURGE_COLD_FILES_SCOPE,
+  SESSION_RESET_COLD_FILES_SCOPE,
   sessionColdResetStoreBinding,
 } from "./session-cold-storage-reset-files.js";
+
+export function hasSessionColdResetCustody(
+  database: OpenClawAgentDatabase,
+  archiveName?: string,
+): boolean {
+  const rows = getNodeSqliteKysely<DB>(database.db)
+    .selectFrom("cache_entries")
+    .select("key")
+    .where("scope", "=", SESSION_RESET_COLD_FILES_SCOPE)
+    .limit(1);
+  return Boolean(
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      archiveName === undefined ? rows : rows.where("key", "=", archiveName),
+    ),
+  );
+}
 
 function ownsColdDirectory(databasePath: string, cold: string, env?: NodeJS.ProcessEnv): boolean {
   const registry = readRegisteredAgentDatabases(
@@ -111,6 +129,7 @@ export function drainSessionColdPurgeInTransaction(
         .where("value_json", "=", binding)
         .where("key", "=", name);
       if (
+        hasSessionColdResetCustody(database, name) ||
         referenced.some((table) =>
           executeSqliteQueryTakeFirstSync(
             database.db,

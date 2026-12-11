@@ -69,7 +69,10 @@ import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { embedSessionColdArchivesInSnapshotInWorker } from "./session-cold-storage-backup.worker.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
-import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
 import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
@@ -567,6 +570,30 @@ describe("cold current transcript lifecycle", () => {
     }
     expect(await publication).toMatchObject({ externalizedTranscripts: 1 });
     expect(await loadTranscriptEvents({ ...scope, storePath: peerPath })).toEqual(original);
+  });
+
+  it("keeps purge pending when a previously restored file remains in reset custody", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, scope, target, original } = fixture;
+    const bytes = await fs.readFile(archivePath);
+    await restoreSessionColdTranscript(scope);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(loadTranscriptEventsSync(scope)).toEqual(original);
+    expect(previewSessionStoreReset(scope).artifactPaths).toContain(archivePath);
+
+    await expect(
+      deleteSessionEntryLifecycle({
+        ...scope,
+        target,
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+        reclaimColdWithoutArchive: true,
+        expectedSessionId: scope.sessionId,
+      }),
+    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [], coldFilesPending: true });
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(previewSessionStoreReset(scope).artifactPaths).toContain(archivePath);
   });
 
   it("deletes without reading cold payloads and keeps their scoped reset custody", async () => {
