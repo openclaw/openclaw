@@ -203,6 +203,47 @@ it("does not hide a withdrawn tier from the provider guard during an active cool
   expect(tier).toBe("ultrafast");
 });
 
+it("does not turn a blocked alias tier into paid Fast during a previous cooldown", async () => {
+  const { wrapOpenAIResponsesStream } =
+    await import("../../../../extensions/openai/responses-stream.runtime.js");
+  const selected = {
+    ...model,
+    id: "gpt-daybreak-blue-latest",
+    compat: { supportedServiceTiers: ["default", "priority", "ultrafast"] },
+  };
+  const scope = { ...attribution, accountRoute: "profile:openai:alias-cooldown" };
+  const transport = createOpenAIResponsesTransportStreamFn();
+  const observe = (base: StreamFn) =>
+    createOpenAIServiceTierObservationWrapper(
+      base,
+      () => true,
+      scope,
+      selected.compat.supportedServiceTiers,
+    );
+  const policy = (base: StreamFn) =>
+    wrapOpenAIResponsesStream({
+      provider: "openai",
+      modelId: selected.id,
+      model: selected,
+      streamFn: base,
+      nativeWebSearchAllowedByToolPolicy: false,
+      extraParams: { fastMode: "ultrafast" },
+    });
+  for (let turn = 0; turn < 2; turn++) {
+    const result = await observe(createOpenAIFastModeWrapper(transport, "ultrafast"))(
+      selected,
+      { messages: [] },
+      { apiKey: "synthetic-key" },
+    );
+    expect((await result.result()).stopReason).toBe("stop");
+  }
+  expect(provider.tiers).toEqual([...retry, ...retry]);
+  const send = policy(observe(transport));
+  const result = await send(selected, { messages: [] }, { apiKey: "synthetic-key" });
+  expect((await result.result()).errorMessage).toContain("does not support Ultrafast");
+  expect(provider.tiers).toEqual([...retry, ...retry]);
+});
+
 it("probes after ten minutes, resets on success, and keeps the cooldown for later runs", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(1_000);

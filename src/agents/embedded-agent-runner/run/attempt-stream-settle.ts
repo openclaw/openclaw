@@ -656,6 +656,29 @@ export async function prepareEmbeddedAttemptTransport(input: {
     credential,
     route: attempt.runtimePlan?.auth.modelRoute,
   });
+  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
+    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
+      session.agent.streamFn,
+      (model, observation) =>
+        !input.abortSignal.aborted &&
+        recordServiceTier({
+          modelId: model.id,
+          runtimeId: "openclaw",
+          api: model.api,
+          baseUrl: model.baseUrl,
+          ...observation,
+        }),
+      {
+        runId: attempt.runId,
+        sessionId: attempt.sessionId,
+        authScope: input.agentDir,
+        accountRoute: selectedCredential.identityKey,
+      },
+      policyModel.compat && "supportedServiceTiers" in policyModel.compat
+        ? policyModel.compat.supportedServiceTiers
+        : undefined,
+    );
+  }
   const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -717,29 +740,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   // Agent turns carry no credential, and provider wrappers classify auth from
   // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
-  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
-    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
-      session.agent.streamFn,
-      (model, observation) =>
-        !input.abortSignal.aborted &&
-        recordServiceTier({
-          modelId: model.id,
-          runtimeId: "openclaw",
-          api: model.api,
-          baseUrl: model.baseUrl,
-          ...observation,
-        }),
-      {
-        runId: attempt.runId,
-        sessionId: attempt.sessionId,
-        authScope: input.agentDir,
-        accountRoute: selectedCredential.identityKey,
-      },
-      policyModel.compat && "supportedServiceTiers" in policyModel.compat
-        ? policyModel.compat.supportedServiceTiers
-        : undefined,
-    );
-  }
   return {
     serverToolClearingEnabled,
     effectiveAgentTransport,
