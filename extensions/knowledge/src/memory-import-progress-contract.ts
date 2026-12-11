@@ -1,3 +1,4 @@
+import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
@@ -18,12 +19,14 @@ const occurrenceRoleHint =
 const claim = Type.Object(
   {
     ...rememberItems.items.properties,
-    occurred_at: Type.With(rememberItems.items.properties.occurred_at, {
-      description: occurrenceRoleHint,
-    }),
-    due_at: Type.With(rememberItems.items.properties.due_at, {
-      description: "When a commitment must be fulfilled, even if its deadline has passed.",
-    }),
+    occurred_at: Type.Optional(Type.String({ description: occurrenceRoleHint })),
+    due_at: Type.Optional(
+      Type.String({
+        description: "When a commitment must be fulfilled, even if its deadline has passed.",
+      }),
+    ),
+    valid_from: Type.Optional(Type.String()),
+    expires_at: Type.Optional(Type.String()),
     date_clause: Type.Optional(
       Type.String({
         minLength: 1,
@@ -141,15 +144,92 @@ type DateMention = {
   end: number;
 };
 
-function dateMentions(text: string): DateMention[] {
+type CalendarWords = { day: string; pattern: string };
+
+async function readWordedCalendarDays(quote: string): Promise<CalendarWords | undefined> {
+  const { ar, de, en, es, fi, fr, id, it, ja, nl, pt, ru, sv, uk, vi, zh } =
+    await import("chrono-node");
+  const spellings = new Set<string>();
+  const reference = { instant: new Date(0), timezone: 0 };
+  let day: string | undefined;
+  for (const locale of [ar, de, en, es, fi, fr, id, it, ja, nl, pt, ru, sv, uk, vi, zh]) {
+    for (const match of locale.strict.parse(quote, reference)) {
+      const { start, text } = match;
+      if (
+        match.end ||
+        !start.isCertain("year") ||
+        !start.isCertain("month") ||
+        !start.isCertain("day") ||
+        !text.includes(String(start.get("year"))) ||
+        !/\p{L}/u.test(text) ||
+        /\d[^\p{L}\d]+\d+[^\p{L}\d]+\d/u.test(text)
+      ) {
+        continue;
+      }
+      const value = [
+        start.get("year"),
+        String(start.get("month")).padStart(2, "0"),
+        String(start.get("day")).padStart(2, "0"),
+      ].join("-");
+      if (validSourceDate(value)) {
+        if (day && day !== value) {
+          return undefined;
+        }
+        day = value;
+        spellings.add(text);
+      }
+    }
+  }
+  if (!day) {
+    return undefined;
+  }
+  const names = [...spellings]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join("|");
+  return {
+    day,
+    pattern: String.raw`(?<![\p{L}\p{N}_-])(?<worded>${names})(?![\p{L}\p{N}_-])|${datePattern}`,
+  };
+}
+
+export async function workspaceImportClaimDates(claims: MemoryImportClaim[], excerpt: string) {
+  const calendars = new Map<string, Promise<CalendarWords | undefined>>();
+  return await Promise.all(
+    claims.map(async (claim) => {
+      const initial = importClaimDates(claim, excerpt);
+      const quote = claim.date_clause ?? claim.text;
+      if (
+        !initial.unresolvedDate ||
+        !excerpt.includes(quote) ||
+        !dateFields.some((field) => {
+          const value = claim[field];
+          return (
+            validClaimDate(field, value, claim.kind) &&
+            value.length === 10 &&
+            quote.includes(value.slice(0, 4))
+          );
+        })
+      ) {
+        return initial;
+      }
+      const pending = calendars.get(quote) ?? readWordedCalendarDays(quote);
+      calendars.set(quote, pending);
+      const calendar = await pending;
+      return calendar ? importClaimDates(claim, excerpt, calendar) : initial;
+    }),
+  );
+}
+
+function dateMentions(text: string, calendar?: CalendarWords): DateMention[] {
   const dates: DateMention[] = [];
-  for (const match of text.matchAll(new RegExp(datePattern, "giu"))) {
+  for (const match of text.matchAll(new RegExp(calendar?.pattern ?? datePattern, "giu"))) {
     const g = match.groups!;
     const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
     const role = (["due_at", "valid_from", "expires_at"] as const).find((key) =>
       dateRoles[key].test(prefix),
     );
-    let value = g.iso;
+    let value = g.worded ? calendar?.day : g.iso;
     const name = (g.monthFirst ?? g.monthLast)?.toLowerCase();
     if (g.calendarYear && name) {
       const month = monthWords.findIndex((word) => word.toLowerCase().startsWith(name)) + 1;
@@ -205,7 +285,7 @@ function compatibleSummaryDate(stated: string, selected: string) {
 function validClaimDate(field: ClaimDateField, value: unknown, kind: unknown): value is string {
   return (
     typeof value === "string" &&
-    Check(claim.properties[field], value) &&
+    Check(rememberItems.items.properties[field], value) &&
     (field !== "due_at" || kind === "commitment") &&
     (validSourceDate(value) || (field === "occurred_at" && isOccurrencePeriod(value)))
   );
@@ -213,9 +293,14 @@ function validClaimDate(field: ClaimDateField, value: unknown, kind: unknown): v
 
 const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
-function workspaceDateEvidence(excerpt: string, statement: string, clause?: string) {
-  const source = dateMentions(excerpt);
-  const body = dateMentions(statement);
+function workspaceDateEvidence(
+  excerpt: string,
+  statement: string,
+  clause?: string,
+  calendar?: CalendarWords,
+) {
+  const source = dateMentions(excerpt, calendar);
+  const body = dateMentions(statement, calendar);
   const assertion = eventWords(statement, body);
   const literalEvent =
     assertion && (" " + words(clause ?? excerpt) + " ").includes(" " + assertion + " ");
@@ -297,7 +382,7 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
 
 export function importClaimDates<
   T extends Partial<Record<ClaimDateField | "kind" | "text" | "owner" | "date_clause", unknown>>,
->(item: T, excerpt?: string) {
+>(item: T, excerpt?: string, calendar?: CalendarWords) {
   let result: T | undefined;
   const clause =
     typeof item.date_clause === "string" && item.date_clause.trim() ? item.date_clause : undefined;
@@ -314,8 +399,10 @@ export function importClaimDates<
     }
   }
   const text = typeof item.text === "string" ? item.text : "";
-  const evidence = excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause);
-  let needsClause = false;
+  const evidence =
+    excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause, calendar);
+  let needsClause = Boolean(clause && excerpt !== undefined && !excerpt.includes(clause));
+  let unresolvedDate = false;
   let usedClause = false;
   const submitted = dateFields.flatMap((field) => {
     const value = item[field];
@@ -331,8 +418,9 @@ export function importClaimDates<
     const supplied = submitted.find((proposal) => proposal.field === field);
     const inferred =
       item[field] === undefined &&
-      (field !== "occurred_at" || item.kind === "event") &&
-      dates.length === 1
+      dates.length === 1 &&
+      (field !== "occurred_at" ||
+        (item.kind === "event" && !clause && dates[0]!.value.length >= 10))
         ? dates[0]?.value
         : undefined;
     const value =
@@ -348,7 +436,8 @@ export function importClaimDates<
       }
       needsClause ||= supported === "need-clause";
     }
-    if (item[field] !== undefined) {
+    if (item[field] !== undefined && (excerpt !== undefined || typeof item[field] !== "string")) {
+      unresolvedDate ||= typeof item[field] === "string";
       result ??= { ...item };
       delete result[field];
     }
@@ -377,11 +466,17 @@ export function importClaimDates<
       needsClause ||= support === "need-clause";
     }
   }
+  unresolvedDate ||= Boolean(
+    excerpt !== undefined &&
+    (clause || item.kind === "event") &&
+    !dateFields.some((field) => (result ?? item)[field] !== undefined),
+  );
   return {
     item: result ?? item,
+    unresolvedDate,
     needsClause: needsClause || unsupportedTextDate !== undefined,
     unsupportedTextDate,
-    clause: usedClause ? clause : undefined,
+    clause: usedClause || unresolvedDate ? clause : undefined,
   };
 }
 const timestampHint =

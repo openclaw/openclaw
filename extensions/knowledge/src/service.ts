@@ -26,7 +26,7 @@ import {
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
-  importClaimDates,
+  workspaceImportClaimDates,
   type CheckedMemorySource,
   type MemoryImportClaim,
   type MemoryImportItem,
@@ -429,7 +429,7 @@ export function createKnowledgeService(
         const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning = claims?.length
-          ? claims.map((claim) => importClaimDates(claim, suppliedPassage ?? ""))
+          ? await workspaceImportClaimDates(claims, suppliedPassage ?? "")
           : undefined;
         const reviewReason = (
           decision && "noDurableFacts" in decision && decision.noDurableFacts
@@ -681,7 +681,9 @@ export function createKnowledgeService(
                         ...result,
                         expectsLanceDb: tool.toolBindings?.knowledge_memory_import_expects_lancedb,
                       }
-                    : result,
+                    : "saved" in result && learning?.some((claim) => claim.unresolvedDate)
+                      ? { ...result, unresolvedDate: true }
+                      : result,
                 observedFile,
                 requestedFiles?.map((file) => file.path),
                 listDaily,

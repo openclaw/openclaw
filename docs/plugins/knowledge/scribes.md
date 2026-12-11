@@ -110,7 +110,7 @@ checks.
   is retained in numbered files whose contents, in order, reproduce the whole row.
   A lookup can return the relevant passage from a long row. Facts, preferences and decisions
   keep their kinds. The source attribution includes the row’s saved time. For a dated workspace summary, the Scribe quotes the clause about that event.
-  Knowledge checks the quote, date, precision, and whether it describes an occurrence, deadline, or validity period. Long IDs and categories
+  Knowledge checks the quote, date, precision, and whether it describes an occurrence, deadline, or validity period. If a date is unresolved, the claim keeps the exact source quotation and the import report says so. Long IDs and categories
   may appear as SHA-256 digests in citations. Importance scores and embedding vectors stay
   in LanceDB.
 - **Learn from Notion** reads Notion pages, read-only, through the

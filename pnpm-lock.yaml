@@ -1565,6 +1565,9 @@ importers:
       '@openclaw/fs-safe':
         specifier: 0.28.2
         version: 0.28.2
+      chrono-node:
+        specifier: 2.10.3
+        version: 2.10.3
       dompurify:
         specifier: 3.5.0
         version: 3.5.0
@@ -7657,6 +7660,10 @@ packages:
         optional: true
       '@toon-format/toon':
         optional: true
+
+  chrono-node@2.10.3:
+    resolution: {integrity: sha512-MOfrzXgSMZTH4SZ5gyRKQCVwiCrCKY+uYkSJiWoRLXS88DA6WGJm8UjgS+VVEuUQeew/UUXaxrO+SeDn/WCisg==}
+    engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
 
   cjs-module-lexer@2.3.0:
     resolution: {integrity: sha512-lmNyBzi6iYiqyrExTctfmjd8tInx+dHu9PBomTfH5RXS53c27JMFJgzNv5TyAnm3PgGf+MLy0+Ws41/HlVxdKQ==}
@@ -15633,6 +15640,8 @@ snapshots:
     optional: true
 
   chrome-devtools-mcp@1.12.0(patch_hash=f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44): {}
+
+  chrono-node@2.10.3: {}
 
   cjs-module-lexer@2.3.0: {}
 

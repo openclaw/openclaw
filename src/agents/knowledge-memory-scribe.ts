@@ -11,6 +11,7 @@ type ImportProgress = {
   lanceDbPreview?: boolean;
   completed: readonly string[];
   saved?: number;
+  unresolvedDate?: true;
   nextCursor?: string;
   expectsLanceDb?: boolean;
   lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
@@ -66,6 +67,7 @@ export class MemoryScribeWork {
     }
   >();
   private workspaceChecked = false;
+  private unresolvedDate = false;
   private savedMemoriesPending = false;
   private workspaceOnly = false;
   private lanceDbStatus?: ImportProgress["lanceDbStatus"];
@@ -106,6 +108,7 @@ export class MemoryScribeWork {
       return { sha256: file.sha256 };
     }
     this.lastError = undefined;
+    this.unresolvedDate ||= progress.unresolvedDate === true;
     const imported = progress.completed.includes("lancedb");
     if (imported || progress.lanceDbStatus || progress.lanceDbPreview) {
       this.lanceDbStatus = progress.lanceDbStatus;
@@ -379,7 +382,12 @@ export class MemoryScribeWork {
         .filter(Boolean)
         .join(" ");
     }
-    const summary = [counts, issues].filter((part) => part && !failure?.includes(part)).join(" ");
+    const dateNote = this.unresolvedDate
+      ? "A date was unresolved. The original quotation was kept."
+      : undefined;
+    const summary = [counts, dateNote, issues]
+      .filter((part) => part && !failure?.includes(part))
+      .join(" ");
     const needsRetry =
       !this.workspaceChecked ||
       missing.length > 0 ||

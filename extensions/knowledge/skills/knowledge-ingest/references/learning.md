@@ -129,7 +129,9 @@ completed path with the same hash is already covered. Leave all originals intact
    `occurred_at` at the stated precision. Use `due_at` for a commitment’s
    deadline and `valid_from` or `expires_at` for validity. In each dated item,
    quote just the clause that dates that event from `result.excerpt` in `date_clause`.
-   Include what happened and its date. Keep dates from other events or the filename
+   Include what happened and its date. If you cannot establish the calendar date,
+   keep the exact time or date wording in the claim and quote the source clause
+   in `date_clause`. Leave the uncertain date field empty. Keep dates from other events or the filename
    out of both the claim text and its date fields.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned file reference, and

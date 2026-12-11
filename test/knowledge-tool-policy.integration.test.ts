@@ -482,6 +482,50 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   }
 });
 
+it.each([
+  ["The Orchard committee met on the second of March, 2022.", "2022-03-02", "2022-03-02"],
+  ["Le comité Orchard s’est réuni le 2 mars 2022.", "2022-03-02", "2022-03-02"],
+  ["The Orchard committee met on the last Friday of March 2022.", "2022-03-25", undefined],
+  ["The Orchard committee meets at noon.", "2022-03-02", undefined],
+  ["The Orchard committee meets at noon.", "12:00", undefined],
+  ["The Orchard committee met on the fourth of May, 2021.", "2021-05-03", undefined],
+  ["The Orchard committee met on the last Friday of March 2022.", undefined, undefined],
+] as const)(
+  "retains the cited words and reports an unresolved date when needed: %s / %s",
+  async (quote, proposed, expected) => {
+    const { f, work, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
+    const excerpt = `A separate event took place on March 2, 2022.\n${quote}`;
+    await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
+    const [file] = (await check("workspace")).files;
+    const input = {
+      operation: "complete",
+      file,
+      result: {
+        excerpt,
+        items: [
+          {
+            kind: "event",
+            text: quote,
+            date_clause: quote,
+            ...(proposed && { occurred_at: proposed }),
+          },
+        ],
+      },
+    };
+    await expect(run(input)).resolves.toMatchObject({ completed: ["MEMORY.md"], saved: 1 });
+    const [hit] = await hits("Orchard");
+    const view = await f.ui("record_detail", {
+      id: hit.record.id,
+      metadataView: "full",
+      includeEvidence: true,
+    });
+    expect(view.record.metadata.occurred_at).toBe(expected);
+    expect(view.evidence[0]).toMatchObject({ verified: true, excerpt: quote });
+    expect(work.report().includes("date was unresolved")).toBe(expected === undefined);
+    await expect(run(input)).resolves.toMatchObject({ unchanged: true });
+  },
+);
+
 it("keeps dates in their cited temporal roles", async () => {
   const { f, run, check } = await registerMemoryImport(() => ({ entries: [] }));
   const due = "The Rowan committee committed to filing its application by 2026-12-15.";
