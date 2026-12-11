@@ -370,6 +370,7 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
     },
     false,
   );
+  context.runtimeConfig.patch = vi.fn(async () => true);
   let supported = false;
   const firstRead = deferred<null>();
   vi.spyOn(context.runtimeConfig, "lookupSchemaPath")
@@ -403,6 +404,19 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
     expect(element.querySelector("[role='switch']")).not.toBeNull();
     expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
   });
+  vi.mocked(context.runtimeConfig.lookupSchemaPath).mockRejectedValueOnce(
+    new Error("Disconnected"),
+  );
+  publishPluginGeneration(3);
+  const confirm = await waitForSolid(() => {
+    expect(element.querySelector("[role='switch']")).toBeNull();
+    const button = element.querySelector<HTMLButtonElement>(".oc-dialog__footer button:last-child");
+    expect(button?.disabled).toBe(false);
+    return button!;
+  });
+  confirm.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {

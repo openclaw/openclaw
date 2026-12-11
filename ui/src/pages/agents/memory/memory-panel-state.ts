@@ -93,6 +93,10 @@ export function createAgentMemory(
     );
   });
   const showSwitch = () => schema()() === "supported";
+  const canConfirmSwitch = () => {
+    const support = schema()();
+    return support === "supported" || support === "unknown";
+  };
   const knowledgeConfirmation = createMemo(
     () => schemaOwner() === "knowledge" && schema()() !== "unsupported",
   );
@@ -413,7 +417,7 @@ export function createAgentMemory(
   }
 
   function confirmToggle(): Promise<void> | undefined {
-    const enabled = showSwitch() ? pendingToggle().enabled : null;
+    const enabled = canConfirmSwitch() ? pendingToggle().enabled : null;
     if (
       enabled == null ||
       toggleRequest?.pending ||
@@ -813,7 +817,7 @@ export function createAgentMemory(
         toggle: {
           ...model.toggle,
           open: pendingToggle().enabled !== null,
-          disabled: model.toggle.disabled || !showSwitch(),
+          disabled: model.toggle.disabled || !canConfirmSwitch(),
           enabling: pendingToggle().enabled === true,
         },
         dreaming: {
