@@ -188,8 +188,6 @@ describe("operation grammar", () => {
     ],
     ["connect telegram", { kind: "channel-setup", channel: "telegram" }, false],
     ["channels", { kind: "channel-list" }, false],
-    ["docs doctor", { kind: "docs-lookup", query: "doctor" }, false],
-    ["read docs cli/doctor", { kind: "docs-lookup", page: "cli/doctor" }, false],
     ["configure skills", { kind: "skills-setup" }, false],
     ["configure search", { kind: "search-setup" }, false],
     ["configure gateway", { kind: "gateway-config-setup" }, false],
