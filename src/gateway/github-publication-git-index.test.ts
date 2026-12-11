@@ -105,7 +105,6 @@ async function createFixture() {
     workspaceTree: sourceIndexTree,
     headCommit,
     requestId: REQUEST_ID,
-    branch: "main",
     env: process.env,
     assertCurrent: () => undefined,
     assertCustody: () => undefined,
@@ -422,7 +421,7 @@ describe("GitHub publication index update", () => {
       f.update({
         env: hookEnv,
         updateRef: async () => {
-          await run(githubPublicationUpdateRefArgs("main", f.headCommit, f.previousHead));
+          await run(githubPublicationUpdateRefArgs(f.headCommit, f.previousHead));
           throw new Error("response lost");
         },
       }),
