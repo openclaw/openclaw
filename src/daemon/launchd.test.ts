@@ -28,7 +28,10 @@ import {
 } from "./launchd-ancestry.test-support.js";
 import * as currentService from "./launchd-current-service.js";
 import * as launchdExec from "./launchd-exec.js";
-import { stageLaunchAgent } from "./launchd-install.js";
+import {
+  installLaunchAgent as installNativeLaunchAgent,
+  stageLaunchAgent,
+} from "./launchd-install.js";
 import {
   captureOutput,
   createDefaultLaunchdEnv,
@@ -40,7 +43,10 @@ import {
 import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
-import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
+import {
+  captureLaunchAgentInstallFiles,
+  resolveLaunchAgentPlistPath,
+} from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
 import {
   isLaunchAgentEnabled,
@@ -485,6 +491,27 @@ describe("launchd install", () => {
       expect(handoff).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the direct service definition when launchd refuses to unload it for repair", async () => {
+    const previous = setGatewayPlist(PREVIOUS_ARGS);
+    const args = defaultLaunchAgentFixture(ENV);
+    const files = await captureLaunchAgentInstallFiles(ENV);
+    state.bootoutError = "fixture bootout refusal";
+    state.bootoutCode = 78;
+
+    await expect(
+      installNativeLaunchAgent(args, {
+        files,
+        stage: async () => {
+          await stageLaunchAgent({ ...args, definitionTransaction: files.hooks });
+        },
+        commitPin: vi.fn(),
+      }),
+    ).rejects.toThrow("fixture bootout refusal");
+
+    expect(state.files.get(PLIST)).toBe(previous);
+    expect(state.serviceRunning).toBe(true);
+  });
 
   it("keeps loaded reinstall deactivation failures fatal", async () => {
     setGatewayPlist();

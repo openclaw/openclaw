@@ -223,8 +223,14 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     );
     vi.spyOn(supervision, "resolveGatewayServiceMutationError").mockReturnValue(null);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    let enabled = false;
     vi.spyOn(launchdExec, "execLaunchctl").mockImplementation(async ([command]) => {
-      if (command === "enable") {
+      if (command === "print-disabled") {
+        const stdout = `"${env.OPENCLAW_LAUNCHD_LABEL}" => ${enabled ? "enabled" : "disabled"}`;
+        return { code: 0, stdout, stderr: "", termination: "exit" };
+      }
+      if (command === "enable" || command === "disable") {
+        enabled = command === "enable";
         return { code: 0, stdout: "", stderr: "", termination: "exit" };
       }
       if (command === "bootstrap") {
@@ -247,6 +253,7 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
       }),
     );
     expect(await fs.readFile(plistPath)).toEqual(original);
+    expect(enabled).toBe(false);
     expect(readDaemonRuntimePin(scope, { programArguments })).toEqual(previousPin);
     await expect(publishAppRelease(env)).resolves.toEqual(trial);
     expect(await readTrial(prefix)).toEqual(trial);
