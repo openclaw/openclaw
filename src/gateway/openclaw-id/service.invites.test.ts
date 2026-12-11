@@ -50,6 +50,40 @@ describe("Gateway invites (spec section 6.3)", () => {
     expect(JSON.stringify(link)).not.toContain(bytesToBase64url(invite.proofKey));
   });
 
+  it("publishes a previously registered invitation when the Gateway loads it", async () => {
+    const { claw, invite } = await invitedClaw();
+    const requests: Request[] = [];
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      requests.push(new Request(url, init));
+      return new Response(null, { status: 204 });
+    });
+    try {
+      const { service } = serviceFor(claw.authority, {
+        enabled: true,
+        issuerUrl: "https://issuer.example.test/api/auth",
+      });
+      await service.linkStatus();
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      const [request] = requests;
+      expect(request.url).toBe(`https://issuer.example.test/invite-recipients/${claw.clawId}`);
+      const publication = await request.json();
+      expect(publication.recipients).toEqual({
+        [invite.inviteId + "." + invite.cap.body.secret_hash]: {
+          email: "bob@example.com",
+          expires: invite.cap.body.expires_at,
+        },
+      });
+      expect(request.headers.get("openclaw-signature")).toBeTruthy();
+      expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
+      const denied = await claw.sign({ op: "deny_invite", invite_id: invite.inviteId });
+      expect(await service.submitStatement("tunnel", denied)).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
+      expect((await requests[1].json()).recipients).toEqual({});
+    } finally {
+      send.mockRestore();
+    }
+  });
+
   it.each(["mailbox", undefined] as const)(
     "refuses to register an invite over %s",
     async (channel) => {

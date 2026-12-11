@@ -1,0 +1,100 @@
+import {
+  bytesToHex,
+  sha256,
+  signDiscoveryRequest,
+  type StatementSigner,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { StoredClaw } from "./claw-store.js";
+
+export function createInviteRecipientPublisher(params: {
+  current: () => StoredClaw | undefined;
+  issuer: () => string | undefined;
+  signer: () => Promise<{ signer: StatementSigner }>;
+  signal: () => AbortSignal;
+  warn: (message: string) => void;
+}) {
+  let sent: string | undefined;
+  let inFlight: Promise<void> | undefined;
+  let retry: NodeJS.Timeout | undefined;
+  let changed = false;
+  let publishedAt = 0;
+
+  async function drain() {
+    do {
+      changed = false;
+      const record = params.current();
+      const issuer = params.issuer();
+      if (!issuer || !record?.authority || !record.binding) return;
+      const signal = params.signal();
+      const recipients: Record<string, { email: string | null; expires: number }> = {};
+      for (const { cap, status } of Object.values(record.authority.invites)) {
+        if (status !== "consumed" && cap.expires_at > Date.now() / 1000) {
+          recipients[cap.invite_id + "." + cap.secret_hash] = {
+            email: cap.audience.kind === "email" ? cap.audience.value : null,
+            expires: cap.expires_at,
+          };
+        }
+      }
+      const url = new URL(`/invite-recipients/${record.claw_id}`, issuer);
+      const identity = JSON.stringify([url.href, record.binding.body.binding_seq, recipients]);
+      if (identity === sent) continue;
+      const { signer } = await params.signer();
+      publishedAt = Math.max(Date.now(), publishedAt + 1);
+      const body = JSON.stringify({ at: publishedAt, recipients });
+      const digest = bytesToHex(await sha256(new TextEncoder().encode(body)));
+      const signature = await signDiscoveryRequest(
+        {
+          method: "GET",
+          path: `/v1/claws/${record.claw_id}/registration?invite_recipients=${digest}`,
+          body: new Uint8Array(),
+          ts: Math.floor(publishedAt / 1000),
+        },
+        signer,
+      );
+      const response = await fetch(url, {
+        method: "PUT",
+        body,
+        headers: { "content-type": "application/json", "openclaw-signature": signature },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+        redirect: "error",
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!signal.aborted) sent = identity;
+    } while (changed);
+  }
+
+  function sync(): Promise<void> {
+    changed = true;
+    if (!inFlight) {
+      const signal = params.signal();
+      inFlight = Promise.resolve()
+        .then(drain)
+        .catch(() => {
+          if (signal.aborted) return;
+          params.warn("openclaw-id: could not publish private invite recipients");
+          if (!retry) {
+            retry = setTimeout(() => {
+              retry = undefined;
+              void sync();
+            }, 30_000);
+            retry.unref();
+          }
+        })
+        .finally(() => {
+          inFlight = undefined;
+          if (changed && !retry && !params.signal().aborted) void sync();
+        });
+    }
+    return inFlight;
+  }
+
+  return {
+    sync,
+    stop() {
+      clearTimeout(retry);
+      retry = undefined;
+      sent = undefined;
+      changed = false;
+    },
+  };
+}

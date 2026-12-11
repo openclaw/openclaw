@@ -30,6 +30,7 @@ import { createOwnerAttentionAlerts, type OwnerAttention } from "./owner-attenti
 import { createOwnerExpiryTimer } from "./owner-expiry.js";
 import { armLocalExpiry, createPeopleExpiry, ownerLifecycleEvents } from "./owner-lifecycle.js";
 import { createPublicationRetry } from "./publication-retry.js";
+import { createInviteRecipientPublisher } from "./publish-invite-recipients.js";
 import type { PublishOutcome } from "./publisher.js";
 import { createRebindPublication } from "./rebind-publication.js";
 import { signOutTunnelPeer } from "./remote-signout.js";
@@ -210,6 +211,7 @@ export function createOpenClawIdService(params: {
       stopAuthorityChanges = current.onPeopleChanged(() => {
         peopleChanged();
         peopleExpiry.arm();
+        void inviteRecipients.sync();
       });
     }
     // Installing a listener is not hydration: every concurrent consumer joins the same load.
@@ -218,6 +220,7 @@ export function createOpenClawIdService(params: {
     ownerAttention.baseline();
     // Reads must not replace a due People timer with the next, still-future deadline.
     if (firstObserver && observing === stopAuthorityChanges) {
+      void inviteRecipients.sync();
       peopleExpiry.arm();
       await armOwnerExpiry(current);
     }
@@ -225,6 +228,14 @@ export function createOpenClawIdService(params: {
   };
 
   const gatewayKey = createServiceGatewayKey({ getStateDir: params.getStateDir, getAuthority });
+
+  const inviteRecipients = createInviteRecipientPublisher({
+    current: () => authority?.current(),
+    issuer: () => (enabled() ? params.getConfig()?.issuerUrl : undefined),
+    signer: gatewayKey.load,
+    signal: () => lifecycle.signal,
+    warn: params.log.warn,
+  });
 
   // Local membership needs inactivity upkeep even when remote access cannot start.
   const armOwnerExpiry = (owner: OpenClawIdAuthority) =>
@@ -238,6 +249,7 @@ export function createOpenClawIdService(params: {
     runtime = undefined;
     homeRelayUrl = undefined;
     publicationRetry.stop();
+    inviteRecipients.stop();
     mailbox?.stop();
     mailbox = undefined;
     await current?.stop();
@@ -317,6 +329,7 @@ export function createOpenClawIdService(params: {
       await getEffects();
       // A token issued over the tunnel must find its binding writer, so it exists first.
       await publishTokenBindings();
+      void inviteRecipients.sync();
       const { startTunnelRuntime } = await import("./tunnel-runtime.js");
       homeRelayUrl = settings.relayUrl;
       const runtimeSignal = lifecycle.signal;
@@ -414,6 +427,7 @@ export function createOpenClawIdService(params: {
     const settled = (update: Partial<StoredClaw["discovery"]>) =>
       owner.recordDiscovery(update, record.claw_id);
     if (outcome.state === "published") {
+      void inviteRecipients.sync();
       const bindingSeq = record.binding?.body.binding_seq ?? 0;
       if (rebindPublication.published(bindingSeq, record.discovery.published_binding_seq)) {
         const event = { type: "notify_owners", event: "rebind", ref: `${bindingSeq}` } as const;
@@ -630,6 +644,7 @@ export function createOpenClawIdService(params: {
         const result = await owner.registerInvite(input, "tunnel");
         if (result.ok) {
           await applyEvents(result.events);
+          await inviteRecipients.sync();
         }
         return result;
       },
@@ -839,6 +854,7 @@ export function createOpenClawIdService(params: {
       const result = await (await getAuthority()).registerInvite(input, channel);
       if (result.ok) {
         await applyEvents(result.events);
+        await inviteRecipients.sync();
       }
       return result;
     },
