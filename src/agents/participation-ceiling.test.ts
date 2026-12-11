@@ -23,6 +23,7 @@ import { resolveExecDefaults } from "./exec-defaults.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
+  createParticipationToolGate,
   DEFAULT_PARTICIPATION_TOOLS,
   filterParticipationTools,
   intersectParticipationCeilings,
@@ -128,12 +129,38 @@ it("enforces admitted-only permission, filesystem and exact-ID tool policy", asy
     registerHeadlessToolSearchCatalog({ catalogRef, tools: [read, write] });
     const writeId = catalogRef.current!.entries.find((entry) => entry.name === "write")!.id;
     const runtime = new ToolSearchRuntime({ catalogRef, ...options }, resolveToolSearchConfig());
-    expect(runtime.all().map((entry) => entry.name)).toEqual(["read"]);
-    await expect(runtime.callExactId(writeId, {})).rejects.toThrow();
+    // Discovery lists the session's catalog; dispatch outside the ceiling is refused.
+    expect(runtime.all().map((entry) => entry.name)).toEqual(["read", "write"]);
+    const refused = await runtime.callExactId(writeId, {});
+    expect(JSON.stringify(refused)).toContain("requestable");
     expect(write.execute).not.toHaveBeenCalled();
   } finally {
     admission.close();
   }
+});
+
+it("refuses a gated participant call before preparation, naming whether it is grantable", async () => {
+  const prepare = vi.fn();
+  const execute = vi.fn();
+  const browser = { ...createStubTool("browser"), prepareArguments: prepare, execute };
+  const gate = createParticipationToolGate(ceiling, () => undefined);
+  expect(gate(createStubTool("read"))).toBeUndefined();
+  const gated = gate(browser)!;
+  expect(gated.prepareArguments).toBeUndefined();
+  expect((await gated.execute("call", { url: "https://example.com" })).details).toEqual({
+    gated: true,
+    participation: { status: "requestable", tool: "browser", sessionKey: ceiling.sessionKey },
+  });
+  expect(prepare).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+  const owner = gate({ ...createStubTool("openclaw"), execute })!;
+  expect((await owner.execute("call", {})).details).toMatchObject({
+    participation: { status: "not_grantable", tool: "openclaw" },
+  });
+  const allowsAll = createParticipationToolGate({ ...ceiling, tools: ["*"] }, () => undefined);
+  expect(allowsAll(createStubTool("browser"))).toBeUndefined();
+  expect(allowsAll(createStubTool("openclaw"))).toBeDefined();
+  expect(execute).not.toHaveBeenCalled();
 });
 
 describe("participation permission intersection", () => {
@@ -341,7 +368,7 @@ it.each([
     allowed: ["fixture__read", "knowledge_record"],
   },
 ])(
-  "filters discovery and exact-ID dispatch for $name without forbidden effects",
+  "lists discovery and refuses exact-ID dispatch for $name without forbidden effects",
   async (scenario) => {
     const tools = [
       "read",
@@ -382,15 +409,19 @@ it.each([
       { catalogRef, ...prepareParticipationTestRun({ ...ceiling, tools: scenario.tools }) },
       resolveToolSearchConfig(),
     );
-    expect(runtime.all().map((entry) => entry.name)).toEqual(scenario.allowed);
-    expect(await runtime.search("message")).toEqual([]);
+    expect(runtime.all().map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(tools.map((tool) => tool.name)),
+    );
+    expect((await runtime.search("message")).map((entry) => entry.name)).toContain("message");
     for (const entry of catalogRef.current!.entries) {
       if (scenario.allowed.includes(entry.name)) {
         await runtime.call(entry.name, {});
         await runtime.callExactId(entry.id, {});
       } else {
-        await expect(runtime.describe(entry.id)).rejects.toThrow();
-        await expect(runtime.callExactId(entry.id, {})).rejects.toThrow();
+        await runtime.describe(entry.id);
+        expect(JSON.stringify(await runtime.callExactId(entry.id, {}))).toContain(
+          entry.name === "openclaw" ? "not_grantable" : "requestable",
+        );
       }
     }
     for (const tool of tools) {
@@ -484,8 +515,10 @@ it("discovers and reads eligible installed skills without widening participant f
     resolveToolSearchConfig(),
   );
   for (const name of ["skills_read", "skills_search"]) {
-    await expect(narrowed.describe(name)).rejects.toThrow();
-    await expect(narrowed.call(name, { name: "guide", query: "guide" })).rejects.toThrow();
+    await narrowed.describe(name);
+    const refused = await narrowed.call(name, { name: "guide", query: "guide" });
+    expect(JSON.stringify(refused)).toContain("requestable");
+    expect(JSON.stringify(refused)).not.toContain("Use the installed procedure");
   }
 });
 

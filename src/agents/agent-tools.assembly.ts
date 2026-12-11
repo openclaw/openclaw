@@ -68,7 +68,7 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
-import { filterParticipationTools } from "./participation-ceiling.js";
+import { createParticipationToolGate, filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
@@ -652,18 +652,22 @@ export function* assembleOpenClawCodingTools(
     turnTools: participatingTools.filter(
       (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
-    // Participation narrows the provider schema as well as executable authority.
+    // A participant lists the session's tools; its participation ceiling gates the calls.
     sessionTools:
-      !participationCeiling && (handoff || fixedListing)
+      participationCeiling || handoff || fixedListing
         ? completeTurnTools(
             messageInvocationPolicy.filter(
               capabilityProfile,
               undefined,
               handoff ? "session" : "turn",
               fixedListing,
+              participationCeiling === undefined,
             ),
           )
         : undefined,
+    outsideTurnGate: participationCeiling
+      ? createParticipationToolGate(participationCeiling, getPluginToolMeta)
+      : undefined,
     outsideTurnReason: handoff
       ? undefined
       : (name) =>

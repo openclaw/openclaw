@@ -34,6 +34,7 @@ import {
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { participationAllowsTool } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
@@ -815,9 +816,22 @@ it("keeps one owner list across a participant turn in a shared session", async (
     pluginExecutionAuthority: participant.pluginExecutionAuthority,
   });
   const ownerAfter = createOpenClawCodingTools(operator);
-  // An owner's turns share one hash; a participant has its own requester-class list.
+  // Owner and participant turns share one list; the participation ceiling gates calls.
   expect(surface(ownerAfter)).toEqual(surface(ownerBefore));
-  const ownerNames = new Set(ownerBefore.map((tool) => tool.name));
-  expect(guestTurn.length).toBeLessThan(ownerNames.size);
-  expect(guestTurn.filter((tool) => !ownerNames.has(tool.name))).toEqual([]);
+  expect(surface(guestTurn)).toEqual(surface(ownerBefore));
+  const gated = guestTurn.filter((tool) => !isAgentToolExecutionAvailable(tool));
+  const outside = gated.find(
+    (tool) =>
+      !participationAllowsTool(
+        participant.pluginExecutionAuthority.participationCeiling!,
+        tool.name,
+      ),
+  );
+  expect(outside).toBeDefined();
+  const refusal = await outside!.execute("participant-call", {});
+  expect(refusal.details).toMatchObject({
+    gated: true,
+    participation: { status: "requestable", tool: outside!.name, sessionKey },
+  });
+  expect(isAgentToolExecutionAvailable(guestTurn.find((tool) => tool.name === "read")!)).toBe(true);
 });
