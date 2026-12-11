@@ -102,6 +102,7 @@ import {
   formatToolExecutionErrorMessage,
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
+  observeToolImplementation,
 } from "./tool-execution-error.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
@@ -533,7 +534,9 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return (execute as ForwardedToolExecution)(...args);
+                  return observeToolImplementation(() =>
+                    (execute as ForwardedToolExecution)(...args),
+                  );
                 });
               });
             });

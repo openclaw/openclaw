@@ -33,6 +33,7 @@ import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "./subagents/swarm/swarm-config.js";
 import { getToolContractFailure } from "./tool-contract-error.js";
+import { toolFailureOrigin } from "./tool-execution-error.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { formatToolExecutionGatedMessage, isToolExecutionAllowed } from "./tool-policy-shared.js";
 import { omitDescribedOutputSchema } from "./tool-search-catalog.js";
@@ -219,7 +220,7 @@ export function requiresCodeModeCompletion(
   });
 }
 
-export async function runBridgeRequest(params: {
+type BridgeRequestParams = {
   runtime: ToolSearchRuntime;
   catalogProjection: CodeModeCatalogProjection;
   namespaceRuntime: CodeModeNamespaceRuntime;
@@ -237,7 +238,17 @@ export async function runBridgeRequest(params: {
   request: PendingBridgeRequest;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
-}): Promise<void> {
+};
+
+export function runBridgeRequest(params: BridgeRequestParams): Promise<void> {
+  const errors = new Set<unknown>();
+  return toolFailureOrigin.run(errors, () => dispatchBridgeRequest(params, errors));
+}
+
+async function dispatchBridgeRequest(
+  params: BridgeRequestParams,
+  toolErrors: Set<unknown>,
+): Promise<void> {
   const catalogProjection = params.catalogProjection;
   const sessionStoreRequest = isCodeModeSessionStoreRequest(params.request);
   let calledName: string | undefined;
@@ -521,12 +532,16 @@ export async function runBridgeRequest(params: {
             typeof detail === "string"
               ? detail
               : result.content.find((part) => part.type === "text")?.text;
-          throw new Error(
+          const error = new Error(
             `Installed skill request failed: ${truncateUtf16Safe(
               redactToolPayloadText(message || "missing structured result details"),
               1_024,
             )}`,
           );
+          if (isRecord(result) && result.isError === true) {
+            toolErrors.add(error);
+          }
+          throw error;
         }
         if (params.request.method === "skillsRead") {
           const { name, location, locationNote, relativePath, content } = result.details;
@@ -584,7 +599,7 @@ export async function runBridgeRequest(params: {
       codeModeRunId: params.activeRunId,
       workerId: params.workerId,
       failurePhase: "bridge",
-      failureCode: code,
+      failureCode: code === "tool_error" && !toolErrors.has(error) ? "bridge_error" : code,
       bridgeDispatchStarted: true,
       bridgeRequestId: params.request.id,
       bridgeMethod: params.request.method,

@@ -8,6 +8,7 @@ import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { execSchema } from "./bash-tools.schemas.js";
+import { bindCodeModeSessionStore } from "./code-mode-session-store.js";
 import {
   createCatalogCodeModeHarness,
   expectFailure,
@@ -18,7 +19,9 @@ import {
   testing,
 } from "./code-mode.test-support.js";
 import { createAgentRunDirectAbortError } from "./run-termination.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
+import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { jsonResult, ToolInputError } from "./tools/common.js";
 
 afterEach(resetCodeModeTestState);
@@ -54,29 +57,6 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
   }
 });
 
-it("warns on inner-tool errors but keeps infrastructure and output-contract failures at error", async () => {
-  const file = path.join(tempDirs.make("code-mode-severity-"), "gateway.log");
-  setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
-  try {
-    for (const [failurePhase, failureCode] of [
-      ["bridge", "tool_error"],
-      ["bridge", "output_contract"],
-      ["bridge", undefined],
-      ["host", "runtime_unavailable"],
-    ] as const) {
-      diagnostics.logCodeModeFailure(new Error("failure"), { failurePhase, failureCode });
-    }
-    await flushLogger();
-    const levels = (await fs.readFile(file, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line)._meta.logLevelName);
-    expect(levels).toEqual(["WARN", "ERROR", "ERROR", "ERROR"]);
-  } finally {
-    setLoggerOverride(null);
-  }
-});
-
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
     if (reject) {
@@ -86,6 +66,52 @@ function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   });
   return { target, ...createCatalogCodeModeHarness([target], { codeMode: { executor } }) };
 }
+
+it("logs a rejected inner tool at warn and a session-store replay failure at error", async () => {
+  const file = path.join(tempDirs.make("code-mode-severity-"), "gateway.log");
+  const { catalogRef, ctx, run, target } = phaseHarness("node", true);
+  const raw = fakeTool("raw_failure", "Client failure fixture");
+  raw.execute = vi.fn(async () => {
+    throw new Error("client failed");
+  });
+  addClientToolsToToolCatalog({ enabled: true, ...ctx, tools: [raw] });
+  const manager = SessionManager.inMemory();
+  await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
+    set: { key: "x".repeat(256 * 1024) },
+    delete: [],
+    networkContent: { key: false },
+  });
+  bindCodeModeSessionStore(catalogRef, manager);
+  setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+  try {
+    expectFailure(await run("await phase_fixture({});", "tool"), "bridge");
+    expect(target.execute).toHaveBeenCalledOnce();
+    expectFailure(await run("await raw_failure({});", "client"), "bridge");
+    expect(raw.execute).toHaveBeenCalledOnce();
+    const replay = await run('await load("key");', "replay");
+    expectFailure(replay, "bridge");
+    expect(replay.error).toContain("session store replay failed");
+    await flushLogger();
+    const records = (await fs.readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((record) => record["1"]?.failurePhase === "bridge");
+    expect(
+      records.map((record) => [
+        record["1"].toolCallId,
+        record["1"].failureCode,
+        record._meta.logLevelName,
+      ]),
+    ).toEqual([
+      ["tool", "tool_error", "WARN"],
+      ["client", "tool_error", "WARN"],
+      ["replay", "bridge_error", "ERROR"],
+    ]);
+  } finally {
+    setLoggerOverride(null);
+  }
+});
 
 describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (executor) => {
   it.each(["add", "delete", "values", "next"])(

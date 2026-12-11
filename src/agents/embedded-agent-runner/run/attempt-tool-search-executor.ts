@@ -179,6 +179,9 @@ export function createSubscribedToolSearchExecutor(params: {
                 const preparer = getInternalToolExecutionPreparer(toolParams.tool);
                 if (!preparer) {
                   onImplementationStart();
+                  if (toolParams.invokeRawTool) {
+                    return await toolParams.invokeRawTool(input, signal);
+                  }
                   // SAFETY: toClientToolDefinitions pre-binds client dispatch to the native execution contract.
                   return await (toolParams.tool as AnyAgentTool).execute(
                     toolParams.toolCallId,
