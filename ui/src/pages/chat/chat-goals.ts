@@ -375,7 +375,6 @@ export async function replaceExistingChatGoal(
     connectionIsCurrent() &&
     host.currentSessionId === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  // Capture the revision before loading the confirmation dialog.
   const capture = { goal: { ...goal }, scopeIsCurrent, sessionKey, agentId };
   try {
     const { confirmChatGoalReplacement } = await retryControlUiImport(
