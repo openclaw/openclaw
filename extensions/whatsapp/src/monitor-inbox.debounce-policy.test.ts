@@ -1,20 +1,15 @@
-import fsSync from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
 import type { proto } from "baileys";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
-import { editGroupHistory, type GroupHistoryEntry } from "./auto-reply/monitor/inbound-context.js";
 import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
-  getAuthDir,
   installWebMonitorInboxUnitTestHooks,
   settleInboundWork,
   startInboxMonitor,
@@ -172,128 +167,6 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
   ]);
 });
 
-it("applies only admitted corrections from the author to pending and retained rows", async () => {
-  const authDir = getAuthDir();
-  const cfg: OpenClawConfig = {
-    channels: {
-      whatsapp: {
-        groupPolicy: "open",
-        groups: { "*": { requireMention: true } },
-        accounts: { default: { authDir } },
-      },
-    },
-  };
-  let current = cfg;
-  const histories = new Map<string, GroupHistoryEntry[]>();
-  const backgroundTasks = new Set<Promise<unknown>>();
-  const captured: Array<{ body: string }> = [];
-  const turns: Array<string | undefined> = [];
-  const handler = createWebOnMessageHandler({
-    cfg,
-    verbose: false,
-    connectionId: "quiet-edit",
-    maxMediaBytes: 1024,
-    groupHistoryLimit: 10,
-    groupHistories: histories,
-    groupMemberNames: new Map(),
-    backgroundTasks,
-    replyLogger: getChildLogger({ module: "quiet-edit" }),
-    buildContext: buildChannelInboundEventContext,
-    replyResolver: async () => undefined,
-    dispatchReplyFromConfig: async ({ ctx }) => {
-      captured.push(...(ctx.InboundHistory ?? []));
-      turns.push(ctx.MessageSid);
-      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
-    },
-  });
-  const { sock, listener } = await startInboxMonitor(
-    async (msg) => {
-      current =
-        msg.payload.body === "Denied"
-          ? { channels: { whatsapp: { groupPolicy: "disabled" } } }
-          : cfg;
-      if (msg.payload.body === "Denied") {
-        expect(msg.admission.ingress.admission).toBe("dispatch");
-      }
-      await handler(msg);
-      current = cfg;
-    },
-    { cfg, loadConfig: () => current, debounceMs: 0 },
-  );
-  sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue(null);
-  const emit = async (msg: proto.IWebMessageInfo) => {
-    sock.ev.emit("messages.upsert", { type: "notify", messages: [msg] });
-    await waitForInboundWorkDrained();
-  };
-  const edit = (body: string, sender = "15550101001") =>
-    emit({
-      ...groupMessage(body, "", 1, sender),
-      message: {
-        protocolMessage: {
-          type: 14,
-          key: { id: "original" },
-          editedMessage: { conversation: body },
-        },
-      },
-    });
-  try {
-    const original = groupMessage("original", "Thursday", 0);
-    await emit({ ...original, key: { ...original.key, participant: "88000000001@lid" } });
-    const [key, window] = [...histories][0]!;
-    expect(window[0]?.senderE164).toBeFalsy();
-    await fs.writeFile(
-      path.join(authDir, "lid-mapping-88000000001_reverse.json"),
-      JSON.stringify("+15550101001"),
-    );
-    await edit("Denied");
-    expect(window[0]?.body).toBe("Thursday");
-    expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "123@g.us", "original")?.body).toBe(
-      "Thursday",
-    );
-    await emit({
-      ...groupMessage("question", "", 2, "222"),
-      message: {
-        extendedTextMessage: {
-          text: "@123 which day?",
-          contextInfo: { mentionedJid: ["123@s.whatsapp.net"] },
-        },
-      },
-    });
-    expect(captured.map((entry) => entry.body)).toEqual(["Thursday"]);
-    expect(histories.get(key)).toHaveLength(0);
-    const unrelated = groupMessage("other", "Another note", 3);
-    await emit({ ...unrelated, key: { ...unrelated.key, participant: "88000000002@lid" } });
-    using reads = vi.spyOn(fsSync, "readFileSync");
-    await edit("Wrong member", "15550101002");
-    expect(
-      editGroupHistory(
-        histories,
-        key,
-        authDir + "-other",
-        { e164: "+15550101001" },
-        "original",
-        "Wrong account",
-      ),
-    ).toBe(false);
-    expect(captured[0]!.body).toBe("Thursday");
-    await edit("Friday");
-    expect(captured.map((entry) => entry.body)).toEqual(["Friday"]);
-    expect(turns).toEqual(["question"]);
-    expect(
-      reads.mock.calls.filter(([file]) =>
-        String(file).endsWith("lid-mapping-88000000002_reverse.json"),
-      ),
-      "unrelated sender mapping reads",
-    ).toHaveLength(0);
-    expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "123@g.us", "original")?.body).toBe(
-      "Friday",
-    );
-  } finally {
-    await listener.close();
-    await Promise.allSettled(backgroundTasks);
-  }
-});
-
 it("keeps linked-number and participant edits current without admitting outbound echoes", async () => {
   const cfg: OpenClawConfig = {
     channels: {
@@ -304,6 +177,9 @@ it("keeps linked-number and participant edits current without admitting outbound
       },
     },
   };
+  let current = cfg;
+  const until = new AbortController();
+  let read = () => "";
   const turns: Array<[string | undefined, string[]]> = [];
   const backgroundTasks = new Set<Promise<unknown>>();
   const handler = createWebOnMessageHandler({
@@ -318,12 +194,33 @@ it("keeps linked-number and participant edits current without admitting outbound
     groupMemberNames: new Map(),
     backgroundTasks,
     replyResolver: async () => undefined,
-    dispatchReplyFromConfig: async ({ ctx }) => {
+    dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+      if (ctx.MessageSid === "mention-502") {
+        const entries = ctx.InboundHistory!;
+        const readBody = replyOptions!.pendingGroupHistory!.retainQueuedRows!(
+          () => entries,
+          until.signal,
+        );
+        read = () => readBody(entries[0]!);
+      }
       turns.push([ctx.MessageSid, ctx.InboundHistory?.map((entry) => entry.body) ?? []]);
       return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
     },
   });
-  const { sock, listener } = await startInboxMonitor(handler, { cfg, debounceMs: 0 });
+  const { sock, listener } = await startInboxMonitor(
+    async (msg) => {
+      if (msg.payload.body === "Denied") {
+        expect(msg.admission.ingress.admission).toBe("dispatch");
+        current = { channels: { whatsapp: { groupPolicy: "disabled" } } };
+      }
+      try {
+        await handler(msg);
+      } finally {
+        current = cfg;
+      }
+    },
+    { cfg, loadConfig: () => current, debounceMs: 0 },
+  );
   try {
     for (const [sender, group] of [
       ["123", "501"],
@@ -333,27 +230,30 @@ it("keeps linked-number and participant edits current without admitting outbound
       original.key.fromMe = sender === "123";
       sock.ev.emit("messages.upsert", { type: "notify", messages: [original] });
       await waitForInboundWorkDrained();
-      sock.ev.emit("messages.upsert", {
-        type: "notify",
-        messages: [
-          {
-            ...original,
-            key: { ...original.key, id: "edit" },
-            message: {
-              editedMessage: {
-                message: {
-                  protocolMessage: {
-                    type: 14,
-                    key: original.key,
-                    editedMessage: { conversation: "The delivery is Friday." },
+      const edit = async (day: string, participant = original.key.participant) => {
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [
+            {
+              ...original,
+              key: { ...original.key, participant, id: "edit-" + day },
+              message: {
+                editedMessage: {
+                  message: {
+                    protocolMessage: {
+                      type: 14,
+                      key: original.key,
+                      editedMessage: { conversation: day },
+                    },
                   },
                 },
               },
             },
-          },
-        ],
-      });
-      await waitForInboundWorkDrained();
+          ],
+        });
+        await waitForInboundWorkDrained();
+      };
+      await edit("The delivery is Friday.");
       const sent = await listener.sendMessage(group + "@g.us", "Gateway outbound text");
       sock.ev.emit("messages.upsert", {
         type: "notify",
@@ -386,6 +286,18 @@ it("keeps linked-number and participant edits current without admitting outbound
         ],
       });
       await waitForInboundWorkDrained();
+      if (group === "502") {
+        await edit("Denied");
+        await edit("Wrong sender", "222@s.whatsapp.net");
+        expect(read()).toBe("The delivery is Friday.");
+        await edit("Saturday");
+        expect(read()).toBe("Saturday");
+        until.abort();
+        await edit("Sunday");
+        expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body).toBe(
+          "Saturday",
+        );
+      }
     }
   } finally {
     await listener.close();

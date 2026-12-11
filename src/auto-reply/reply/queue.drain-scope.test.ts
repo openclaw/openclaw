@@ -3,11 +3,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import {
-  appendCurrentInboundContext,
-  attachSteeringRuntimeContext,
-  getSteeringRuntimeContext,
-} from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
@@ -26,41 +21,22 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
-import {
-  collectRuntimeMetadata,
-  consumeCollectedInboundContext,
-} from "./queue/delivery-context.js";
+import { consumeCollectedInboundContext } from "./queue/delivery-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
-import { queuedSteeringContext } from "./queue/group-history.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-function withHistory(run: FollowupRun, body: () => string, getRevision: () => number) {
-  bindQueuedGroupHistory(run, {
-    owner: Symbol("history"),
-    key: "history",
-    includesSender: () => true,
-    getRevision,
-    renderedRevision: getRevision(),
-    own: [{ senderIds: ["Alice"], renderLine: body }],
-    ownText: body(),
-    carried: [],
-    spare: 0,
-  });
-  return run;
-}
-
 it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
-  let revision = 0;
+  const changes = new Map<string, string>();
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
-    const entries = bodies.map((_, index) => ({
+    const entries = bodies.map((captured) => ({
       sender: "Room",
       get body() {
-        return bodies[index]!;
+        return changes.get(captured) ?? captured;
       },
     }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
@@ -70,11 +46,13 @@ it("carries visible quiet rows across speakers without replacing the queued repl
       {
         owner,
         key,
-        getRevision: () => revision,
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
+        ...(senderId === "Alice" && {
+          retainQueuedRows: () => (entry: { body: string }) => entry.body,
+        }),
       },
     );
     const run = createRun(
@@ -85,15 +63,18 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         originatingChatType: "group",
         currentInboundContext: { text },
       },
-      { agentId: "main", sessionKey: key, senderId, sourceReplyDeliveryMode: "message_tool_only" },
+      {
+        agentId: "main",
+        sessionKey: key,
+        senderId,
+        sourceReplyDeliveryMode: "message_tool_only",
+      },
     );
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const older = ["too-old", "quiet draft", "hidden"];
-  const newer = ["newest draft"];
-  const evicted = makeRequest("Alice", older, 3);
-  const survivor = makeRequest("Bob", newer, 2);
+  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
+  const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
   const operation = createReplyOperation({
@@ -112,21 +93,18 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
-    older[1] = "quiet corrected";
-    newer[0] = "newest corrected";
-    revision++;
+    changes.set("quiet", "changed A");
+    changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
+      consumeCollectedInboundContext([run]);
       calls.push(run);
     });
     operation.complete();
     await survivor.controllerInput!.settlement.promise;
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
-    expect(context.text).toMatch(
-      /messages omitted[\s\S]*Room: quiet corrected[\s\S]*Room: newest corrected/,
-    );
-    expect(context.text).not.toContain("draft");
+    expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
@@ -138,28 +116,6 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     operation.complete();
     clearFollowupQueue(key, "reset");
   }
-});
-
-it("keeps identical text in distinct collected slots when only one source is edited", () => {
-  let second = "Thursday";
-  let revision = 0;
-  const sources = [() => "Thursday", () => second].map((body) =>
-    withHistory(
-      createRun({ prompt: "Which day?", currentInboundContext: { text: body() } }),
-      body,
-      () => revision,
-    ),
-  );
-  const initial = collectRuntimeMetadata(sources).currentInboundContext!;
-  second = "Friday";
-  revision++;
-  const submitted = consumeCollectedInboundContext(sources)!;
-  second = "Saturday";
-  expect(initial.text).toBe("Queued #1 context:\nThursday\n\nQueued #2 context:\nThursday");
-  expect(submitted.text).toBe("Queued #1 context:\nThursday\n\nQueued #2 context:\nFriday");
-  expect(
-    submitted.fragments?.filter((f) => f.kind === "conversation-data").map((f) => f.text),
-  ).toEqual(["Thursday", "Friday"]);
 });
 
 it.each([
@@ -341,45 +297,4 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
     previous.complete();
     clearFollowupQueue(key, "reset");
   }
-});
-
-it("reads only this steer's live rows and freezes the submitted input", () => {
-  const shared = { kind: "runtime-instruction" as const, text: "Shared instructions" };
-  let day = "Thursday",
-    other = "Unrelated";
-  let revision = 0;
-  const make = (read: () => string) =>
-    withHistory(
-      createRun({
-        prompt: "Which day?",
-        currentInboundContext: appendCurrentInboundContext({ text: read() }, [shared]),
-      }),
-      read,
-      () => revision,
-    );
-  const readDay = vi.fn(() => day);
-  const a = make(readDay),
-    b = make(() => other);
-  const context = queuedSteeringContext(a)!;
-  const otherContext = queuedSteeringContext(b)!;
-  const message = { role: "user" as const, content: "Which day?", timestamp: 0 };
-  attachSteeringRuntimeContext(message, context);
-  readDay.mockClear();
-  expect(context.text).toContain("Thursday");
-  expect({ ...context }.fragments).toEqual(context.fragments);
-  expect(readDay).not.toHaveBeenCalled();
-  day = "Friday";
-  revision++;
-  expect(context.text).toBe("Friday\n\nShared instructions");
-  expect(context.fragments?.[0]?.text).toBe("Friday");
-  expect(readDay).toHaveBeenCalledTimes(1);
-  expect(otherContext.text).toBe("Unrelated\n\nShared instructions");
-  const submitted = getSteeringRuntimeContext(message)!;
-  day = "Saturday";
-  other = "Still separate";
-  revision++;
-  expect(submitted.content).toContain("Friday");
-  expect(getSteeringRuntimeContext(message)).toBe(submitted);
-  expect(context.text).toBe("Friday\n\nShared instructions");
-  expect(otherContext.text).toContain("Still separate");
 });

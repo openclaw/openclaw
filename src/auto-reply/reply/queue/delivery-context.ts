@@ -17,7 +17,7 @@ import {
   resolveReplyPersonalToolTargets,
   resolveReplyToolAuthorityContext,
 } from "../reply-tool-authority.js";
-import { consumePendingGroupHistory } from "./group-history.js";
+import { consumePendingGroupHistory } from "./ambient-context.js";
 import {
   FollowupRunDeferredError,
   isFollowupRunAborted,

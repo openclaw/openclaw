@@ -511,10 +511,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         params.queued.controllerClaim?.sources ?? sources;
       if (
         kind === "queued_followup" &&
-        historySources.some(
-          ({ pendingGroupHistory: history }) =>
-            history && (history.own.length || history.carried.length || history.truncated),
-        )
+        historySources.some((source) => source.pendingGroupHistory?.active)
       ) {
         turn.consumePendingHistory = () =>
           selectParticipationContext(

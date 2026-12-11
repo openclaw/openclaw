@@ -5,7 +5,12 @@ import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
-import { isFollowupRunAborted, type InternalFollowupRun } from "./types.js";
+import { markInboundContextLabel } from "../inbound-context-marker.js";
+import {
+  isFollowupRunAborted,
+  type InternalFollowupRun,
+  type QueuedGroupHistory,
+} from "./types.js";
 
 function roomKey(source: InternalFollowupRun): string {
   return JSON.stringify([
@@ -35,6 +40,7 @@ export function carryPendingGroupHistory(
   const target = candidates.find(
     (item) =>
       item.pendingGroupHistory?.owner === history.owner &&
+      !item.pendingGroupHistory.attached &&
       item.pendingGroupHistory.key === history.key &&
       item.run.agentId === source.run.agentId &&
       item.operatorAuthority === source.operatorAuthority &&
@@ -58,12 +64,138 @@ export function carryPendingGroupHistory(
     if (combined.length > target.spare) {
       target.truncated = true;
     }
-    target.renderedRevision = undefined;
     target.carried = target.spare ? combined.slice(-target.spare) : [];
   } catch {
     // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
+}
+
+function carriedHistoryBlock(history: QueuedGroupHistory) {
+  return [
+    markInboundContextLabel("Earlier unread group history:"),
+    ...(history.truncated
+      ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+      : []),
+    ...history.carried.map(({ line }) => line),
+  ].join("\n");
+}
+
+export function retainQueuedHistory(source: InternalFollowupRun): void {
+  const history = source.pendingGroupHistory;
+  const input = source.controllerInput;
+  if (!input || !history?.retainQueuedRows || history.active) {
+    return;
+  }
+  const controller = new AbortController();
+  const close = () => {
+    history.active = undefined;
+    controller.abort();
+  };
+  try {
+    const readBody = history.retainQueuedRows(
+      () =>
+        input.retirementRequested || input.custody.completed || isFollowupRunAborted(source)
+          ? []
+          : [...history.own, ...history.carried].flatMap(({ editable }) =>
+              editable ? [editable.entry] : [],
+            ),
+      controller.signal,
+    );
+    history.active = { readBody, close };
+    void input.settlement.promise.then(close, close);
+  } catch {
+    close();
+    diagnosticLogger.warn("followup queue could not retain editable group history");
+  }
+}
+
+export function consumePendingGroupHistory(source: InternalFollowupRun): void {
+  const history = source.pendingGroupHistory;
+  const current = source.currentInboundContext;
+  if (!history?.active) {
+    return;
+  }
+  const { readBody, close } = history.active;
+  try {
+    if (!current || source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
+      return;
+    }
+    const replacements = new Map<string, string>();
+    const refresh = (block: string | undefined, rows: QueuedGroupHistory["own"]) => {
+      if (!block || !rows.length) {
+        return;
+      }
+      const lines = rows.map(({ line, editable }) => {
+        try {
+          return editable ? (editable.format(readBody(editable.entry)) ?? "") : line;
+        } catch {
+          diagnosticLogger.warn(
+            "followup queue kept a captured group history line after a read failure",
+          );
+          return line;
+        }
+      });
+      if (lines.some((line, i) => line !== rows[i]!.line)) {
+        const captured = rows.map((row) => row.line).join("\n");
+        replacements.set(block, block.slice(0, -captured.length) + lines.join("\n"));
+      }
+    };
+    refresh(history.ownBlock, history.own);
+    if (history.attached) {
+      refresh(carriedHistoryBlock(history), history.carried);
+    }
+    if (!replacements.size) {
+      return;
+    }
+    const replace = (text: string) => {
+      for (const [before, after] of replacements) {
+        text = text.replace(before, () => after);
+      }
+      return text;
+    };
+    const project = <T extends { text: string; fragments?: typeof current.fragments }>(
+      context: T,
+    ) => ({
+      ...context,
+      text: replace(context.text),
+      ...(context.fragments && {
+        fragments: context.fragments.map((f) => ({ ...f, text: replace(f.text) })),
+      }),
+    });
+    source.currentInboundContext = {
+      ...project(current),
+      ...(current.resumableText !== undefined && { resumableText: replace(current.resumableText) }),
+      ...(current.participationAssessed && {
+        participationAssessed: project(current.participationAssessed),
+      }),
+    };
+  } finally {
+    close();
+  }
+}
+
+/** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
+export function attachPendingGroupHistory(run: InternalFollowupRun): void {
+  const history = run.pendingGroupHistory;
+  const current = run.currentInboundContext;
+  if (!current || !history || history.attached || (!history.carried.length && !history.truncated)) {
+    return;
+  }
+  const block = carriedHistoryBlock(history);
+  const prepend = (text: string) => [block, text].filter(Boolean).join("\n\n");
+  run.currentInboundContext = {
+    ...current,
+    text: prepend(current.text),
+    ...(current.resumableText !== undefined
+      ? { resumableText: prepend(current.resumableText) }
+      : {}),
+    fragments: [
+      { kind: "conversation-data", text: block },
+      ...(current.fragments ?? [{ kind: "conversation-data" as const, text: current.text }]),
+    ],
+  };
+  history.attached = true;
 }
 
 export function preview(text: string, limit: number): string {

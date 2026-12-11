@@ -102,50 +102,59 @@ describe("executeFollowupTurn", () => {
   it("consumes single-source history through its claim after preparation", async () => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
-    let revision = 0;
+    const entries = [
+      { sender: "Ada", body: "Thursday" },
+      { sender: "Lin", body: "Dock 3" },
+    ];
+    const readBody = vi.fn((entry: (typeof entries)[number]) => {
+      if (entry === entries[1]) {
+        throw new Error("reader unavailable");
+      }
+      return body;
+    });
     const source = createTurn().queued;
     source.run.sessionKey = q.key;
     source.run.sessionId = q.key;
-    source.currentInboundContext = { text: body };
+    source.currentInboundContext = { text: "Thursday\nDock 3" };
     bindQueuedGroupHistory(source, {
       owner: Symbol("history"),
       key: "history",
       includesSender: () => true,
-      own: [{ senderIds: ["sender"], renderLine: () => body }],
+      own: entries.map((entry) => ({
+        senderIds: [entry.sender],
+        line: entry.body,
+        editable: { entry, format: (value: string) => value },
+      })),
       carried: [],
       spare: 0,
-      ownText: body,
-      getRevision: () => revision,
+      ownBlock: source.currentInboundContext.text,
+      retainQueuedRows: () => readBody,
     });
     const execution = createDeferred();
     try {
       expect(q.add(source)).toBe(true);
-      q.start(async (queued) => {
-        try {
-          await executeQueuedFollowupTurnForTest(queued, {
-            runId: "history-followup",
-            admit: true,
-            opts: {
-              onQueuedFollowupAdmitted: async () => {
-                body = "Friday";
-                revision++;
-                enqueueSystemEvent(
-                  "Late notice",
-                  withSystemEventOwner({ sessionKey: q.key }, source.run.agentId),
-                );
-              },
+      q.start((queued) =>
+        executeQueuedFollowupTurnForTest(queued, {
+          runId: "history-followup",
+          admit: true,
+          opts: {
+            onQueuedFollowupAdmitted: async () => {
+              body = "Friday";
+              expect(readBody).not.toHaveBeenCalled();
+              enqueueSystemEvent(
+                "Late notice",
+                withSystemEventOwner({ sessionKey: q.key }, source.run.agentId),
+              );
             },
-          });
-          execution.resolve();
-        } catch (error) {
-          execution.reject(error);
-        }
-      });
+          },
+        }).then(() => execution.resolve(), execution.reject),
+      );
       await execution.promise;
       await source.controllerInput!.settlement.promise;
       expect(state.execute).toHaveBeenCalledOnce();
       const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
-      expect(input.currentInboundContext?.text).toMatch(/^Friday[\s\S]+Late notice/);
+      expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
+      expect(input.currentInboundContext?.text).toMatch(/^Friday\nDock 3[\s\S]+Late notice/);
     } finally {
       clearFollowupQueue(q.key, "reset");
     }

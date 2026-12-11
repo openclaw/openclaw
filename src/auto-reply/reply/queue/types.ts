@@ -5,6 +5,7 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -43,21 +44,21 @@ export function bindReplyOperationQueueDisposition(
 }
 
 type QuietGroupRow = {
-  renderLine: () => string;
+  line: string;
   senderIds: readonly string[];
+  editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender" | "getRevision"
+  "owner" | "key" | "includesSender" | "retainQueuedRows"
 > & {
   own: QuietGroupRow[];
-  ownText?: string;
-  renderedRevision?: number;
-  carriedText?: string;
+  ownBlock?: string;
+  active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;
-  consumed?: true;
+  attached?: true;
 };
 
 /** A synthetic continuation or serialized run must not inherit the source's quiet rows. */
@@ -66,11 +67,6 @@ export function bindQueuedGroupHistory(
   history: QueuedGroupHistory | undefined,
 ): void {
   if (history) {
-    if (run.currentInboundContext && !run.currentInboundContext.fragments) {
-      run.currentInboundContext.fragments = [
-        { kind: "conversation-data", text: run.currentInboundContext.text },
-      ];
-    }
     Object.defineProperty(run, "pendingGroupHistory", { value: history });
   }
 }

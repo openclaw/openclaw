@@ -570,8 +570,7 @@ export function buildInboundUserContext(
       ? {
           owner: pending.owner,
           key: pending.key,
-          getRevision: pending.getRevision,
-          renderedRevision: pending.getRevision?.() ?? 0,
+          retainQueuedRows: pending.retainQueuedRows,
           includesSender: pending.includesSender,
           own: [],
           carried: [],
@@ -599,8 +598,7 @@ export function buildInboundUserContext(
           },
           envelope,
         );
-      const body = entry.body;
-      const line = formatLine(body);
+      const line = formatLine(entry.body);
       if (
         line &&
         pendingGroupHistory &&
@@ -609,10 +607,8 @@ export function buildInboundUserContext(
         index >= boundedHistory.length - window
       ) {
         pendingGroupHistory.own.push({
-          renderLine() {
-            const latestBody = entry.body;
-            return latestBody === body ? line : (formatLine(latestBody) ?? "");
-          },
+          line,
+          ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
           senderIds: pending.senders.get(entry)!,
         });
       }
@@ -621,8 +617,8 @@ export function buildInboundUserContext(
     if (historyLines.length > 0) {
       const historyText = [markInboundContextLabel(historyLabel), ...historyLines].join("\n");
       blocks.push(historyText);
-      if (pendingGroupHistory) {
-        pendingGroupHistory.ownText = historyText;
+      if (pendingGroupHistory?.retainQueuedRows) {
+        pendingGroupHistory.ownBlock = historyText;
       }
       hasHistory = true;
     }

@@ -23,73 +23,55 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
 };
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
-type HistoryRowReference = WeakRef<GroupHistoryEntry>;
-type RetainedGroupHistory = { references: Set<HistoryRowReference>; revision: number };
+type PendingWindow = () => readonly HistoryEntry[];
 type GroupHistoryOwner = {
   id: symbol;
-  rows: Map<string, RetainedGroupHistory>;
-  cleanup: FinalizationRegistry<{ scope: string; reference: HistoryRowReference }>;
+  sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
+  windows: Map<string, Set<PendingWindow>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
-
-function getGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): GroupHistoryOwner {
-  let owner = historyOwners.get(histories);
-  if (!owner) {
-    const rows = new Map<string, RetainedGroupHistory>();
-    owner = {
-      id: Symbol("whatsapp-group-history"),
-      rows,
-      cleanup: new FinalizationRegistry(({ scope, reference }) => {
-        const entries = rows.get(scope);
-        entries?.references.delete(reference);
-        if (!entries?.references.size) {
-          rows.delete(scope);
-        }
-      }),
-    };
-    historyOwners.set(histories, owner);
-  }
-  return owner;
-}
 
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  authDir?: string,
-) {
-  const owner = getGroupHistoryOwner(histories);
-  const scope = JSON.stringify([key, authDir]);
-  return { owner: owner.id, key: scope, getRevision: () => owner.rows.get(scope)?.revision ?? 0 };
-}
-
-export function bindGroupHistoryRows(
-  histories: Map<string, GroupHistoryEntry[]>,
-  key: string,
   authDir: string | undefined,
   entries: HistoryEntry[],
-  rows: GroupHistoryEntry[],
-): void {
-  if (!entries.length) {
-    return;
-  }
-  const owner = getGroupHistoryOwner(histories);
+  visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+) {
   const scope = JSON.stringify([key, authDir]);
-  const retained = owner.rows.get(scope) ?? {
-    references: new Set<HistoryRowReference>(),
-    revision: 0,
+  let owner = historyOwners.get(histories);
+  if (!owner) {
+    owner = { id: Symbol("whatsapp-group-history"), sources: new WeakMap(), windows: new Map() };
+    historyOwners.set(histories, owner);
+  }
+  const { id, sources, windows } = owner;
+  const senders = new WeakMap(
+    entries.map((entry, i) => {
+      sources.set(entry, visible[i]!.entry);
+      return [entry, visible[i]!.senderIds] as const;
+    }),
+  );
+  return {
+    owner: id,
+    key: scope,
+    senders,
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
+      const active = windows.get(scope) ?? new Set<PendingWindow>();
+      windows.set(scope, active);
+      active.add(pending);
+      until.addEventListener(
+        "abort",
+        () => {
+          active.delete(pending);
+          if (!active.size) {
+            windows.delete(scope);
+          }
+        },
+        { once: true },
+      );
+      return (entry: HistoryEntry) => sources.get(entry)?.body ?? entry.body;
+    },
   };
-  owner.rows.set(scope, retained);
-  entries.forEach((entry, index) => {
-    const row = rows[index]!;
-    const reference = new WeakRef(row);
-    retained.references.add(reference);
-    owner.cleanup.register(entry, { scope, reference });
-    Object.defineProperty(entry, "body", {
-      enumerable: true,
-      configurable: true,
-      get: () => row.body,
-    });
-  });
 }
 
 function matchesGroupHistoryEdit(
@@ -116,30 +98,26 @@ export function editGroupHistory(
   body: string,
 ): boolean {
   const rows = new Set(histories.get(key));
-  const retained = historyOwners.get(histories)?.rows.get(JSON.stringify([key, authDir]));
-  for (const reference of retained?.references ?? []) {
-    const row = reference.deref();
-    if (row) {
-      rows.add(row);
+  const owner = historyOwners.get(histories);
+  for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+    for (const entry of pending()) {
+      const row = owner?.sources.get(entry);
+      if (row) {
+        rows.add(row);
+      }
     }
   }
   let changed = false;
   for (const row of rows) {
     if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      editGroupHistoryEntry(row, messageId, body, retained);
+      editGroupHistoryEntry(row, messageId, body);
       changed = true;
     }
   }
   return changed;
 }
 
-function editGroupHistoryEntry(
-  entry: GroupHistoryEntry,
-  messageId: string,
-  body: string,
-  retained?: RetainedGroupHistory,
-): void {
-  const before = entry.body;
+function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): void {
   if (!entry.batchedMessages) {
     entry.body = body;
   } else {
@@ -149,9 +127,6 @@ function editGroupHistoryEntry(
       }
     }
     entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
-  }
-  if (retained && entry.body !== before) {
-    retained.revision++;
   }
 }
 
@@ -179,12 +154,7 @@ export function snapshotGroupHistory(
     if (!row) {
       return undefined;
     }
-    editGroupHistoryEntry(
-      row,
-      messageId,
-      edit.payload.body,
-      historyOwners.get(histories)?.rows.get(JSON.stringify([key, authDir])),
-    );
+    editGroupHistoryEntry(row, messageId, edit.payload.body);
     const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling

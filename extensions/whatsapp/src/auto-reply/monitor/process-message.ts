@@ -32,7 +32,6 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
-  bindGroupHistoryRows,
   groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
@@ -370,15 +369,6 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  if (turnAdmission.kind === "dispatch" && visibleGroupHistory?.length) {
-    bindGroupHistoryRows(
-      params.groupHistories,
-      params.groupHistoryKey,
-      historyVisibility.authDir,
-      inbound.message.inboundHistory ?? [],
-      visibleGroupHistory,
-    );
-  }
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
@@ -517,15 +507,11 @@ export async function processMessage(params: {
                       params.groupHistories,
                       params.groupHistoryKey,
                       historyVisibility.authDir,
+                      inbound.message.inboundHistory ?? [],
+                      visibleRows,
                     ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
-                    senders: new WeakMap(
-                      (inbound.message.inboundHistory ?? []).map((entry, i) => [
-                        entry,
-                        visibleRows[i]!.senderIds,
-                      ]),
-                    ),
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,

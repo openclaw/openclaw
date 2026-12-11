@@ -21,6 +21,7 @@ import {
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
   carryPendingGroupHistory,
+  retainQueuedHistory,
   preserveAmbientOverflowContext,
   preview,
 } from "./ambient-context.js";
@@ -184,6 +185,7 @@ export function enqueueFollowupRun(
     queue.lastRun = run.run;
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
+    retainQueuedHistory(run);
     queuedInput.payload = "ready";
     if (front) {
       queue.priority = queuedInput;
