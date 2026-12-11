@@ -86,8 +86,7 @@ export async function requestChatSend(
   const client = state.client!;
   try {
     if (
-      row?.cyberAccessProgram &&
-      row.cyberAccessProgram !== "standard" &&
+      row &&
       (!sessionId || row.sessionId === sessionId) &&
       visibleSessionMatches(state, sessionKey, selectedAgentId)
     ) {

@@ -3047,6 +3047,7 @@
     "native.apple.47d0bb98a973fe2f": "上一个匹配项 (⇧⌘G)",
     "native.apple.47d47c596b7f0118": "连接已更改。请关闭此窗口，然后重新打开。",
     "native.apple.47d5149c549edb49": "正在启动",
+    "native.apple.47d85f984a3c8e63": "登录使用的是此网址，而非你的 SSH 连接。请将这台 Mac 连接到能够访问此网址的网络，然后选择“重新加载”。",
     "native.apple.47ef13e45af3c51e": "最近的对话",
     "native.apple.48188d5f5cd7da45": "稍后重试",
     "native.apple.481fe78c79433753": "详细日志 (主进程): 关闭",
