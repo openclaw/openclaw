@@ -4,10 +4,10 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 ## Decide authority once
 
-`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes a `TurnGrant` that tools, methods and continuations use. Verify saved credentials and IDs through their admission owners. Details: [Gateway operator admission](src/gateway/AGENTS.md#operator-admission).
+`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes a `TurnGrant` that tools, methods, continuations and in-place retries use. Verify saved credentials and IDs through their admission owners. Details: [Gateway operator admission](src/gateway/AGENTS.md#operator-admission).
 
-- Authority is evaluated in three places only: admission when work starts, including queued, retried, recovered or scheduled work; [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss), requested by the access writer; the next request.
-- Never add a fourth: no role, owner, scope, source, device or policy re-reads, authority `assertCurrent()`/`hasCurrentClientAuthority` checks, revocation generations or tool-local owner checks. Data fences (revision, `expectedHead`, `requestId`, CAS), run liveness and abort signals stay. Reject review findings asking for a mid-run re-check.
+- Time-of-use checks go through the admitted authority's owner, never a fresh role, owner, scope, source, device or policy derivation. Check before the effect, never after a post, commit or one-use consume. A refusal is visible and names a next step; never drop results silently.
+- Running work ends on access loss through [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss). Queued, retried, recovered or scheduled work is admitted when it starts.
 
 ## Choose good compromises
 
