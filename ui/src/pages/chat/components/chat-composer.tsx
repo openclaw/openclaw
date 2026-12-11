@@ -23,7 +23,7 @@ import { createComposerPrediction } from "./chat-composer-prediction.ts";
 import { createComposerQuestionPanel } from "./chat-composer-question.tsx";
 import type { ComposerQuestions } from "./chat-composer-questions.ts";
 import { composerDraftKey, getChatComposerState } from "./chat-composer-state.ts";
-import type { ChatComposerProps } from "./chat-composer-types.ts";
+import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 import { renderChatComposerView } from "./chat-composer-view.tsx";
 
 export { resetChatComposerState } from "./chat-composer-state.ts";
@@ -221,7 +221,14 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   );
   onSettled(() => {
     const stop = () => context().stopRunFromEscape();
-    const send = () => context().runControlsProps.onSend();
+    const send: NonNullable<ChatComposerState["sendDraft"]> = (firstMessage) => {
+      const current = context();
+      return firstMessage
+        ? !goalComposer.active &&
+            current.canSubmitDraft(firstMessage.text) &&
+            firstMessage.submit(currentProps, state)
+        : current.runControlsProps.onSend();
+    };
     state.stopRunFromEscape = stop;
     state.sendDraft = send;
     return () => {

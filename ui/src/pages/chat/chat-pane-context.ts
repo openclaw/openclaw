@@ -47,10 +47,8 @@ import {
   syncSelectedSessionMessageSubscription,
 } from "./chat-history-subscription.ts";
 import { applyChatAgentsList, resumePendingChatHistoryLoad } from "./chat-history.ts";
-import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLifecycle } from "./chat-pane-lifecycle.ts";
 import { resolvePlacementComposer } from "./chat-pane-placement.ts";
-import { readChatPaneRouteMutationAccess } from "./chat-pane-session-controls.ts";
 import { dismissChatError } from "./chat-pane-state.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
@@ -60,7 +58,6 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   refreshChatModelAuthStatus,
   readChatRequiredWorkerInferenceProfileId,
-  readChatModelCatalogState,
   refreshPageChat,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
@@ -122,65 +119,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       onReclaim: () => row && void this.changeHeaderPlacement(row, "reclaim"),
       onRetryMove: () => row && void this.changeHeaderPlacement(row, "move"),
     });
-  }
-
-  protected canStartExplicitAgentChat(): boolean {
-    const state = this.state;
-    if (!state || parseCatalogSessionKey(state.sessionKey)) {
-      return false;
-    }
-    const selectedSession = selectedChatSessionRow(state);
-    const access = readChatPaneRouteMutationAccess(
-      this.context.gateway.snapshot,
-      state,
-      selectedSession,
-    );
-    const agentId = resolveChatAgentId(state);
-    const selectedAgent = this.context.agents.state.agentsList?.agents.find(
-      (agent) => agent.id === agentId,
-    );
-    const model = resolveChatModelSetup({
-      catalog: false,
-      connected: state.connected,
-      selectedAgent,
-      activeSession: selectedSession,
-      chatModelCatalog: state.chatModelCatalog,
-      modelCatalogState: readChatModelCatalogState(state),
-      modelAuthStatusResult: state.modelAuthStatusResult,
-      modelOverrides: state.sessions.state.modelOverrides,
-      sessionKey: state.sessionKey,
-      sessionsResult: state.sessionsResult,
-      onSetup: () => undefined,
-      onOpenModels: () => undefined,
-    });
-    const archived = this.isCurrentSessionArchived(state);
-    const disabledBanner = this.sessionDisabledBanner({
-      catalogDisabledReason: undefined,
-      selectedSessionArchived: archived,
-      selectedSessionId: selectedSession?.sessionId,
-      selectedSession,
-      sessionKey: state.sessionKey,
-      unarchiveAccess: access.unarchive,
-    });
-    // This action starts a real turn, never a suggestion or a catalog continuation.
-    return (
-      access.composeScope.allowed &&
-      !model.requiredReason &&
-      !selectedSession?.providerReview &&
-      !selectedSession?.sendDisabledReason &&
-      !archived &&
-      disabledBanner?.kind !== "composer-replacement" &&
-      !this.sessionParticipationTracker.resolve({
-        catalog: false,
-        listLoading: state.sessionsLoading,
-        sessionKey: `${agentId ?? ""}\0${state.sessionKey}`,
-        session: selectedSession,
-      }) &&
-      !this.placementComposerPresentation(
-        selectedSession,
-        this.context.placementStartup.get(state.sessionKey) !== null,
-      ).blocksSend
-    );
   }
 
   override dispose() {

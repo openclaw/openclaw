@@ -14,7 +14,6 @@ import {
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
-import { t } from "../../i18n/index.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -84,11 +83,7 @@ import {
   resetThreadPresentation,
 } from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
-import {
-  cancelExplicitAgentStart,
-  claimExplicitAgentStart,
-  subscribeExplicitAgentStart,
-} from "./explicit-agent-start.ts";
+import type { ExplicitAgentStartReaders } from "./explicit-agent-start-action.ts";
 import {
   admitInitialChatTurn,
   admitInitialTurnHandoff,
@@ -102,57 +97,24 @@ import { closeSlot } from "./sidebar-layout.ts";
 // Hosts pass one object per explicit attach, so a remounted pane never stages it twice.
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
+const explicitAgentStartReaders: ExplicitAgentStartReaders = {
+  history: getChatHistoryLoadState,
+  pending: getChatPendingInputs,
+  leaf: resolveDisplayedLeafEntryId,
+  directRun: hasDirectSessionRun,
+  composer: getChatComposerState,
+  setError: setChatError,
+  formatError: formatUiError,
+};
+
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
-  protected abstract canStartExplicitAgentChat(): boolean;
+  readonly explicitAgentStartReaders = explicitAgentStartReaders;
 
-  private readonly startExplicitAgentChat = () => {
-    const state = this.state;
-    if (
-      !state ||
-      !this.active ||
-      !this.presented ||
-      getChatHistoryLoadState(state).phase !== "committed"
-    ) {
-      return;
-    }
-    const start = claimExplicitAgentStart(this.context, state.sessionKey, state.client);
-    if (!start) {
-      return;
-    }
-    void (async () => {
-      await this.chatState.composerPersistence.restoring;
-      if (
-        !start.isCurrent() ||
-        this.state !== state ||
-        !this.active ||
-        !this.presented ||
-        resolveDisplayedLeafEntryId(state) !== null ||
-        state.chatMessages.length ||
-        state.chatMessage ||
-        state.chatAttachments.length ||
-        this.chatState.attachmentReads.pendingReads ||
-        state.chatReplyTarget ||
-        state.chatGoalDraftMode ||
-        state.chatQueue.length ||
-        getChatPendingInputs(state)?.page.items.length ||
-        state.chatSending ||
-        hasDirectSessionRun(state) ||
-        !this.canStartExplicitAgentChat()
-      ) {
-        return;
-      }
-      await state.handleSendChat(t("custodian.hatchDraft"), { firstTurnOnly: true });
-    })()
-      .catch((error: unknown) => {
-        if (start.isCurrent() && this.state === state) {
-          setChatError(state, formatUiError(error));
-        }
-      })
-      .finally(start.finish);
-  };
+  private readonly startExplicitAgentChat = () =>
+    chatInputOwnerForContext(this.context).firstChat?.resume(this);
 
   protected flushPendingPanelToggles(): void {
     this.panelActions?.flush();
@@ -499,24 +461,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       }
     }
     chatState.attach(pageState);
-    chatState.addCleanup(subscribeExplicitAgentStart(this.context, this.startExplicitAgentChat));
     chatState.addCleanup(() =>
-      cancelExplicitAgentStart(this.context, pageState.sessionKey, pageState.client),
+      chatInputOwnerForContext(this.context).firstChat?.cancelFor(pageState),
     );
-    chatState.addCleanup(
-      chatState.composerDraft.subscribe(() => {
-        const draft = chatState.composerDraft.read();
-        if (
-          draft.draft ||
-          draft.attachments.length ||
-          draft.pendingAttachmentReads ||
-          draft.goalDraftMode
-        ) {
-          cancelExplicitAgentStart(this.context, pageState.sessionKey, pageState.client);
-        }
-      }),
-    );
-    this.startExplicitAgentChat();
     chatState.addCleanup(() => this.retireSessionObservation());
     chatState.addCleanup(
       subscribeInitialTurnHandoff(() => {

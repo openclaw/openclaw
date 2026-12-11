@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
@@ -92,7 +93,11 @@ it("does not repeat a first turn retained during an interrupted dispatch", async
   }
   expect((await listSessionPendingInputs(fixture.scope)).items).toEqual([]);
   const retained = fixture.readTranscript();
-  expect(retained.filter((entry) => entry.message?.role === "user")).toHaveLength(1);
+  expect(
+    retained.filter(
+      (entry) => isRecord(entry) && isRecord(entry.message) && entry.message.role === "user",
+    ),
+  ).toHaveLength(1);
   const replay = await fixture.send();
   expect(replay.mock.calls[0]?.[1]).not.toMatchObject({ status: "started" });
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();

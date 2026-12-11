@@ -18,7 +18,7 @@ export type AssistantDockOwner = {
 /** Application-local adapter. The mounted assistant panel owns all dock state. */
 export class AssistantDock {
   private owner: AssistantDockOwner | undefined;
-  private navigationClosing = false;
+  declare closingForNavigation?: boolean;
   private homeSelectionTarget: HomeSelectionTarget | undefined;
   private readonly listeners = createChangeListeners();
 
@@ -53,19 +53,6 @@ export class AssistantDock {
 
   close(activation?: object): void {
     this.owner?.closeSession(activation);
-  }
-
-  prepareNavigationClose(): () => void {
-    this.navigationClosing = true;
-    return () => {
-      this.navigationClosing = false;
-    };
-  }
-
-  consumeNavigationClose(): boolean {
-    const closing = this.navigationClosing;
-    this.navigationClosing = false;
-    return closing;
   }
 
   get openSessionKey(): string | null {

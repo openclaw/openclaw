@@ -17,6 +17,7 @@ import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.j
 const plannerMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Runner admission tests must not launch an interactive terminal.
 vi.mock("./tui-backend.js", () => ({ runSystemAgentTui: vi.fn() }));
+// mock-isolation: One-shot runner requests must not acquire terminal input or start a chat.
 vi.mock("../tui/tui.js", () => ({ runTui: vi.fn() }));
 vi.mock("./assistant.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./assistant.js")>()),

@@ -271,7 +271,7 @@ export class ShellNavigationOwner {
       if (
         this.host.lastConcreteRouteId === "custodian" &&
         routeState.routeId !== "custodian" &&
-        !this.host.context?.assistantDock.consumeNavigationClose()
+        !this.host.context?.assistantDock.closingForNavigation
       ) {
         this.host.custodianMinimizeRequestId += 1;
       }

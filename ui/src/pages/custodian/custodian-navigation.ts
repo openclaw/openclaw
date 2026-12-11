@@ -12,7 +12,7 @@ import {
   buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
-import { requestExplicitAgentStart } from "../chat/explicit-agent-start.ts";
+import { requestExplicitAgentStart } from "../chat/explicit-agent-start-action.ts";
 import type { CustodianConfiguredInferenceState } from "./custodian-session-variant.ts";
 
 registerPluginManagementEnglish();
@@ -88,11 +88,11 @@ export async function performCustodianAgentHandoff(params: {
   };
   const client = context.gateway.snapshot.client;
   if (params.startFirstTurn) {
-    const finishClose = context.assistantDock.prepareNavigationClose();
+    context.assistantDock.closingForNavigation = true;
     try {
       await context.navigateAndWait("chat", navigation);
     } finally {
-      finishClose();
+      context.assistantDock.closingForNavigation = false;
     }
     if (
       context.gateway.snapshot.client !== client ||

@@ -244,6 +244,7 @@ export function createChatComposerContext(
   // Offline slash commands need live state, except /stop: its send owner captures
   // an exact-run intent and revalidates authority after reconnect.
   const canSubmitDraft = (draft: string) =>
+    state.composerDraftScope === draftScope &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
@@ -295,7 +296,7 @@ export function createChatComposerContext(
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
+    if (!canSubmitDraft(draft)) {
       return false;
     }
     state.composerComposing = false;
@@ -620,6 +621,7 @@ export function createChatComposerContext(
     attachmentReadRevision: props.attachmentReadRevision ?? props.attachmentReads?.revision,
     canCompose,
     showAbortableUi,
+    canSubmitDraft,
     visibleDraft,
     slashArgsHint,
     submitQueued: queuedSubmit.submitQueued,
