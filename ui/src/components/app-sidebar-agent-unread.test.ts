@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
+import { createSessionCapability } from "../lib/sessions/index.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -227,8 +228,41 @@ it("retains an inactive agent's already-unread session across agent switches", a
     ],
   ]);
 
-  const gateway = createGatewayHarness(createTestGatewayClient(createAgentRequestMock(rowsByKey)));
-  const sessions = createTestSessionCapability(gateway.gateway);
+  let releaseHarborList: (() => void) | null = null;
+  let holdNextHarborList = false;
+  const baseRequest = createAgentRequestMock(rowsByKey);
+  const requestMock = vi.fn(async (method: string, params?: unknown) => {
+    const agentId = (params as { agentId?: string } | undefined)?.agentId;
+    if (method === "sessions.list" && agentId === "main" && holdNextHarborList) {
+      holdNextHarborList = false;
+      await new Promise<void>((resolve) => {
+        releaseHarborList = resolve;
+      });
+    }
+    return await baseRequest(method, params);
+  });
+
+  const gateway = createGatewayHarness(createTestGatewayClient(requestMock));
+  let selectedAgentId: string | null = "scout";
+  const selectionListeners = new Set<() => void>();
+  const selection = {
+    get state() {
+      return { selectedId: selectedAgentId };
+    },
+    subscribe(listener: () => void) {
+      selectionListeners.add(listener);
+      return () => {
+        selectionListeners.delete(listener);
+      };
+    },
+  };
+  const setSelectedAgent = (nextId: string) => {
+    selectedAgentId = nextId;
+    for (const listener of selectionListeners) {
+      listener();
+    }
+  };
+  const sessions = createSessionCapability(gateway.gateway, selection);
   const { sidebar, context } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
   const find = <T extends Element = Element>(selector: string) =>
     sidebar.querySelector<T>(selector);
@@ -239,15 +273,36 @@ it("retains an inactive agent's already-unread session across agent switches", a
     await sessions.refresh({ agentId: "scout", force: true });
     await sidebar.updateComplete;
 
-    // Switching away clears sessionResultsByAgent, but Scout's unread session stays flagged.
+    // Switching away synchronously retires presentation.result to null before Harbor loads.
+    // Scout's already-unread session must remain flagged both during and after the switch.
+    holdNextHarborList = true;
+    setSelectedAgent("main");
     context.agentSelection.set("main");
     sidebar.sessionKey = "agent:main:main";
-    await sessions.refresh({ agentId: "main", force: true });
+    const harborRefresh = sessions.refresh({ agentId: "main", force: true });
+
+    await vi.waitFor(() => {
+      expect(sessions.presentation.result).toBeNull();
+      expect(releaseHarborList).not.toBeNull();
+    });
+    await sidebar.updateComplete;
+    expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+
+    releaseHarborList!();
+    await harborRefresh;
     await sidebar.updateComplete;
 
     await vi.waitFor(() => {
       expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
     });
+
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    expect(
+      find<HTMLElement>('[data-value="agent:scout"]')?.querySelector(
+        ".sidebar-agent-menu__agent-status .session-unread-dot",
+      ),
+    ).not.toBeNull();
   } finally {
     sessions.dispose();
   }

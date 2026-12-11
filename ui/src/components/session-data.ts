@@ -536,7 +536,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const presentation = sessions.presentation;
     if (!sessions.presentation.result && this.sessionsResult) {
       this.clearSessionCache();
-      this.otherAgentUnread.clear();
     }
     publishSidebarSessionList(this, { ...snapshot, ...presentation });
     if (presentation.agentId && presentation.result) {
