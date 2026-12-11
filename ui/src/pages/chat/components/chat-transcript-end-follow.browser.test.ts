@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
@@ -712,4 +712,30 @@ it("holds the canceled viewport after a smooth journey's automatic final approac
   await expect.poll(() => extent.offsetHeight).toBe(1390);
   await settleFrames();
   expect(thread.scrollTop).toBe(offset);
+});
+
+it("finishes an end command after its virtualizer deadline and late row growth", async () => {
+  const { host, thread, extent, distance } = await mountEndFollowFixture(0);
+  await expect.poll(() => thread.scrollTop).toBe(0);
+  const now = performance.now.bind(performance);
+  let clockAdvance = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + clockAdvance);
+  onTestFinished(() => clock.mockRestore());
+  let issued = false;
+  observeNativeScroll(thread, (options, scroll) => {
+    scroll();
+    if (options?.behavior === "smooth" && !issued) {
+      issued = true;
+      clockAdvance = 5100;
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          host.lastRowHeight += 10;
+          host.requestRender();
+        }),
+      );
+    }
+  });
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  await expect.poll(() => extent.offsetHeight).toBe(1310);
+  await expect.poll(distance).toBe(0);
 });

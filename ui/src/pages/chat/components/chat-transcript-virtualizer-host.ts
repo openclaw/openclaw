@@ -94,6 +94,14 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       // Initial layout owns positioning until the visible range is measured.
       if (!this.initialRange.pending) {
         const held = offsetState.pendingScrollOffset !== null || offsetState.touchActive;
+        if (
+          !held &&
+          this.canFollowEnd &&
+          !this.virtualizer.isScrolling &&
+          offsetState.scrollCommand?.target === "end"
+        ) {
+          this.#followEnd();
+        }
         this.#endAnchor.reconcile(this.scrollElement, this.canFollowEnd, held, this.#followEnd);
       }
     }
@@ -226,7 +234,11 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         );
         // A caller render can replace the queued redraw without replacing this geometry receipt.
         // Retiring a reader correction can grow the native extent without changing row totals.
-        this.#scheduleEndReconcile(view.getTotalSize() + top - this.layout.rowShift);
+        this.#scheduleEndReconcile(
+          !view.isScrolling && offsetState.scrollCommand?.target === "end"
+            ? undefined
+            : view.getTotalSize() + top - this.layout.rowShift,
+        );
         this.#position.syncVirtual();
         this.#position.queueReconcile();
         if (!view.isScrolling) {
