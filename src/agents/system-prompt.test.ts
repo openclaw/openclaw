@@ -142,6 +142,12 @@ describe("buildAgentSystemPrompt", () => {
     ],
     ["adds reasoning tag hint when enabled", { reasoningTagHint: true }, ["## Reasoning Format"]],
     [
+      "lists supported Canvas actions",
+      { toolNames: ["canvas"] },
+      ["- canvas: Present/hide/navigate Canvas"],
+      ["eval/snapshot"],
+    ],
+    [
       "includes docs guidance when docsPath is provided",
       {
         docsPath: "/tmp/openclaw/docs",
@@ -438,6 +444,28 @@ describe("buildAgentSystemPrompt", () => {
     );
   });
 
+  it.each([
+    { callable: ["portal", "dashboard"] },
+    { callable: ["portal", "dashboard", "screen", "show_widget"] },
+    { callable: [] },
+  ])("uses callable presentation facts regardless of direct listing: $callable", ({ callable }) => {
+    const prompts = [
+      ["screen", "show_widget", "dashboard", "portal"],
+      ["tool_search", "tool_describe", "dispatch_action"],
+    ].map((toolNames) => renderPrompt({ toolNames, capabilityToolNames: callable }));
+    const presentation = (prompt: string) =>
+      prompt.split("## UI Presentation\n")[1]?.split("\n## ")[0] ?? "";
+    expect(new Set(prompts.map(presentation)).size).toBe(1);
+    for (const prompt of prompts) {
+      expect(presentation(prompt).includes("Control UI panels:")).toBe(callable.includes("screen"));
+      expect(presentation(prompt).includes("Use `show_widget`")).toBe(
+        callable.includes("show_widget"),
+      );
+      expect(prompt.includes("web/app turn may drive UI")).toBe(callable.includes("screen"));
+    }
+    expect(prompts[0]).toContain("- screen: Drive operator web UI");
+  });
+
   it("includes bootstrap instructions in system prompt when bootstrap is pending", () => {
     const prompt = renderPrompt({
       bootstrapMode: "full",
@@ -491,7 +519,9 @@ describe("buildAgentSystemPrompt", () => {
     );
     expect(prompt.includes('- "demo"') && !prompt.includes("<location>")).toBe(scenario.listed);
     if (!scenario.listed) {
-      expect(prompt).toContain("For specialized, unfamiliar, or reusable workflows");
+      expect(prompt).toContain(
+        "Only when the task needs workflow instructions or domain knowledge you lack",
+      );
       expect(prompt).toContain("search with `skills.search(query)` inside `exec`");
       expect(prompt).toContain('`skills.read("<name>")` inside `exec`');
     }

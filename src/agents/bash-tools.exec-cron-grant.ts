@@ -100,13 +100,17 @@ export async function prepareCronStandingGrantConsumption(
       policy.release();
     }
   };
-  const assertCurrent = () => {
+  const grantExpired = () => consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now();
+  const assertLaunchActive = () => {
     if (terminal || !ready) {
       throw new Error("Cron standing-grant launch is no longer active");
     }
     assertOccurrence();
     launchSignal?.throwIfAborted();
-    if (consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now()) {
+  };
+  const assertCurrent = () => {
+    assertLaunchActive();
+    if (grantExpired()) {
       throw new Error("Cron standing grant expired before launch");
     }
   };
@@ -128,11 +132,14 @@ export async function prepareCronStandingGrantConsumption(
       }
       releaseSpawn("retry");
       launchSignal = signal;
+      let refusedExpiredGrant = false;
       try {
         const assertAttempt = () => {
           assertOccurrence();
           signal?.throwIfAborted();
-          if (consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now()) {
+          if (grantExpired()) {
+            // This attempt refused a previously accounted grant before commit admission.
+            refusedExpiredGrant = true;
             throw new Error("Cron standing grant expired before launch");
           }
         };
@@ -147,10 +154,17 @@ export async function prepareCronStandingGrantConsumption(
         }
         consumed = result.grant;
         ready = true;
-        assertCurrent();
+        assertLaunchActive();
+        if (grantExpired()) {
+          releaseSpawn();
+          return { outcome: "expired" };
+        }
         return result;
       } catch (error) {
         releaseSpawn();
+        if (refusedExpiredGrant) {
+          return { outcome: "expired" };
+        }
         throw error;
       }
     },

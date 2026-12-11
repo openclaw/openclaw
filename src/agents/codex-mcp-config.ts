@@ -268,8 +268,7 @@ export async function loadCodexBundleMcpThreadConfigCore(
       return override !== false && (override === true || server.enabled !== false);
     }),
   );
-  // The native thread projection has separate bundle and owner-config paths,
-  // but scheduled ownership covers their one merged static execution surface.
+  // Scheduled ownership covers the one merged static execution surface.
   const { staticServers: configuredStaticServers } = partitionMcpServersByConnectionScope({
     ...effectiveConfig.mcpServers,
     ...enabledConfiguredMcp,
@@ -287,9 +286,9 @@ export async function loadCodexBundleMcpThreadConfigCore(
       "Native fork preparation cannot provision plugin data directories. Complete plugin setup before retrying.",
     );
   }
-  // Enabled configured servers reach Codex through the user-server projection
-  // and win a name collision there, as in the merged surface above. Sending the
-  // bundled copy too makes Codex merge both into one invalid entry.
+  // Turns project bundle servers through the policy-filtered user MCP projection;
+  // this bundle-only copy serves app-session preparation and approval-mode reads.
+  // Configured servers win a name collision, as in the merged surface above.
   const bundleOnlyConfig = {
     mcpServers: Object.fromEntries(
       Object.entries(effectiveConfig.mcpServers).filter(

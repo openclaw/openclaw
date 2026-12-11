@@ -5,6 +5,7 @@ import { createBridgeCallbacks } from "./realtime-quicksilver-bridge.test-suppor
 import { delegation } from "./realtime-quicksilver-events.test-support.js";
 import { OpenAIQuicksilverGatewayBridge } from "./realtime-quicksilver-gateway-bridge.js";
 import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
+import { OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS } from "./realtime-quicksilver-instructions.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,
   OpenAIQuicksilverAudioPeerContract,
@@ -355,8 +356,9 @@ describe("GPT-Live gateway relay bridge", () => {
       "Content-Type": expect.stringMatching(/^multipart\/form-data; boundary=/),
     });
     expect(body).toContain('"delegation":{"type":"client","ack_filler":false}');
-    expect(body).toContain("Wait for the host control result");
-    expect(body).toContain("Do not invent acknowledgments or progress claims.");
+    expect(body).toContain(
+      JSON.stringify(OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS).slice(1, -1),
+    );
     expect(peer.createOffer).toHaveBeenCalledOnce();
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(peer.applyAnswer).toHaveBeenCalledWith("v=answer\r\n");

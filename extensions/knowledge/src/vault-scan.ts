@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { Check } from "typebox/value";
+import { isMainThread } from "node:worker_threads";
+import { openRootFileSync, readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
+import { Compile } from "typebox/compile";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { isOccurrencePeriod, readClaimOccurrence } from "./claim-occurrence.js";
 import {
@@ -38,12 +40,15 @@ import type { ScanResult } from "./scan-result.js";
 import {
   hydrateMetadata,
   readSourceDescriptor,
+  recordSourceDependencies,
   sourceDescriptorStamper,
 } from "./source-records.js";
 import { temporalProblems } from "./temporal.js";
 export { digest };
+const compileScope = () => Compile(Envelope.properties.scope);
+let scopeValidator: ReturnType<typeof compileScope> | undefined;
 function sameScope(a: unknown, b: Scope): boolean {
-  if (!a || typeof a !== "object" || !Check(Envelope.properties.scope, a)) {
+  if (!a || typeof a !== "object" || !(scopeValidator ??= compileScope()).Check(a)) {
     return false;
   }
   const scope = a;
@@ -57,6 +62,7 @@ function sameScope(a: unknown, b: Scope): boolean {
 export type { ScanResult };
 /** A null stamp retains link ownership but never admits a cached record read. */
 type ParsedFile = {
+  validated?: boolean;
   stamp: string | null;
   descriptors: Map<string, string>;
   record?: LoadedRecord;
@@ -79,6 +85,37 @@ export type ScanCache = {
   files?: Map<string, ParsedFile>;
   evidence?: VerifiedEvidence;
 };
+/** Seed only the record parses whose installed document and descriptor bytes the journal verified. */
+export function cachePublishedRecords(
+  cache: ScanCache,
+  records: LoadedRecord[],
+  verified: Map<string, string>,
+  descriptorBytes: Record<string, string>,
+) {
+  const files = (cache.files ??= new Map());
+  for (const record of records) {
+    const stamp = verified.get(record.path);
+    if (!stamp) {
+      continue;
+    }
+    const sources = recordSourceDependencies(record, (p) => descriptorBytes[p]!);
+    const descriptors = new Map<string, string>();
+    for (const p of Object.keys(sources)) {
+      const sourceStamp = verified.get(p);
+      if (sourceStamp) {
+        descriptors.set(p, sourceStamp);
+      }
+    }
+    if (descriptors.size === Object.keys(sources).length) {
+      files.set(record.path, {
+        validated: record.valid,
+        stamp,
+        descriptors,
+        record: { ...record, metadata: freeze(record.metadata) },
+      });
+    }
+  }
+}
 export type Overlay = {
   record?: LoadedRecord;
   records?: LoadedRecord[];
@@ -95,15 +132,39 @@ export class VaultScanner {
       records: LoadedRecord[],
       scope: Scope,
       evidence: EvidenceInspector,
+      files: ScanCache["files"],
     ) => void,
     private readonly cache?: ScanCache,
   ) {}
-  private read(relative: string) {
-    return readText(
-      this.root,
-      relative,
-      relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
-    );
+  private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>) {
+    const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
+    if (isMainThread) {
+      return readText(directory, relative, { maxBytes });
+    }
+    const opened = openRootFileSync({
+      rootPath: directory.rootDir,
+      rootRealPath: directory.rootReal,
+      absolutePath: path.join(directory.rootDir, relative),
+      boundaryLabel: "Knowledge vault",
+      allowedType: "file",
+      maxBytes,
+      rejectHardlinks: true,
+      symlinks: "reject",
+    });
+    if (!opened.ok) {
+      throw new Error("Unsafe vault file", { cause: opened.error });
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        readFileDescriptorBoundedSync(opened.fd, maxBytes),
+      );
+    } finally {
+      if (opened.close) {
+        opened.close();
+      } else {
+        fs.closeSync(opened.fd);
+      }
+    }
   }
   /** Current catalog. Reuses the cached scan when no record, ontology or cited
    * file changed; otherwise scans, observes and caches a frozen result. Overlay
@@ -212,10 +273,17 @@ export class VaultScanner {
     const verifiedOccurrenceExcerpts = new Map<string, string>();
     const sources: OntologySource[] = [await bundledOntology(issues)];
     let visited = 0;
+    const visit = () => {
+      if (++visited > MAX_ENTRIES) {
+        throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
+      }
+    };
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
     // Record and auxiliary sizes are independently bounded by the guarded reader.
-    const read = async (file: string) => overlay?.artifacts[file] ?? (await this.read(file));
+    const read = async (file: string) =>
+      overlay?.artifacts[file] ?? (await this.read(file, directory!));
+
     const walk = async (dir = "", depth = 0): Promise<void> => {
       if (depth > 8) {
         throw new Error("Vault directory depth exceeds 8");
@@ -230,9 +298,7 @@ export class VaultScanner {
           symlinks: "reject",
         });
       for await (const entry of entries) {
-        if (++visited > MAX_ENTRIES) {
-          throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
-        }
+        visit();
         const file = dir + entry.name;
         if (entry.isSymbolicLink) {
           add(file, "unsafe-path", "Symbolic links are not read.");
@@ -247,6 +313,9 @@ export class VaultScanner {
           continue;
         }
         if (entry.isDirectory) {
+          if (overlay) {
+            seen.add(file);
+          }
           if (file !== "artifacts" && file !== ".knowledge-history") {
             await walk(file + "/", depth + 1);
           }
@@ -329,12 +398,12 @@ export class VaultScanner {
             if (!match) {
               throw new Error("Expected a closed YAML frontmatter block");
             }
-            let metadata = parseYaml(match[1]!);
+            const authored = parseYaml(match[1]!);
             // A moved/mislabeled record cannot acquire the containing partition's authority.
             const candidate =
-              metadata && typeof metadata === "object"
-                ? "scope" in metadata
-                  ? metadata.scope
+              authored && typeof authored === "object"
+                ? "scope" in authored
+                  ? authored.scope
                   : undefined
                 : undefined;
             if (!sameScope(candidate, this.scope)) {
@@ -344,7 +413,7 @@ export class VaultScanner {
               add(file, "invalid-record", issue);
               continue;
             }
-            metadata = hydrateMetadata(metadata, (p) => {
+            const metadata = hydrateMetadata(authored, (p) => {
               const observedStamp = descriptorStamp(p);
               descriptors.set(p, observedStamp);
               evidence.stamps.set(p, observedStamp);
@@ -357,9 +426,6 @@ export class VaultScanner {
                 throw error;
               }
             });
-            if (!Check(Envelope, metadata)) {
-              throw new Error("Record envelope is invalid");
-            }
             const record: LoadedRecord = {
               id: metadata.id,
               title: metadata.title,
@@ -410,11 +476,35 @@ export class VaultScanner {
       }
     }
     if (overlay) {
-      for (const record of overlay.records ?? (overlay.record ? [overlay.record] : [])) {
-        const old = records.findIndex((r) => r.path === record.path);
-        if (old >= 0) {
-          records.splice(old, 1);
+      // The next scan also sees the new records, their directories and the
+      // journal directory. Refuse a publication that would make its scope unreadable.
+      const countPath = (file: string) => {
+        for (
+          let entry = file;
+          entry !== "." && !seen.has(entry);
+          entry = path.posix.dirname(entry)
+        ) {
+          seen.add(entry);
+          visit();
         }
+      };
+      countPath(".knowledge-history");
+      if (Object.keys(overlay.artifacts).some((file) => file.startsWith("artifacts/"))) {
+        countPath("artifacts");
+      }
+      const replacements = new Map<string, LoadedRecord>();
+      for (const record of overlay.records ?? (overlay.record ? [overlay.record] : [])) {
+        countPath(record.path);
+        replacements.set(record.path, record);
+      }
+      for (let i = 0; i < records.length; i++) {
+        const replacement = replacements.get(records[i]!.path);
+        if (replacement) {
+          records[i] = replacement;
+          replacements.delete(replacement.path);
+        }
+      }
+      for (const record of replacements.values()) {
         records.push(record);
       }
     }
@@ -439,7 +529,10 @@ export class VaultScanner {
     }
     for (const r of records) {
       const m = r.metadata;
-      const metadataValidated = validatedMetadata.has(m);
+      const previouslyValidated = validatedMetadata.has(m);
+      const installed = parsed?.get(r.path);
+      const metadataValidated =
+        previouslyValidated || (installed?.validated && installed.record?.metadata === m);
       const problem = (code: string, message: string) => {
         r.valid = false;
         add(r.path, code, message);
@@ -554,7 +647,7 @@ export class VaultScanner {
       for (const message of annotationProblems(m, (id) => byId.get(id) ?? [])) {
         problem("invalid-annotation", message);
       }
-      const approval = metadataValidated ? previous?.recall.get(r.id) : approvedRecall(m.recall);
+      const approval = previouslyValidated ? previous?.recall.get(r.id) : approvedRecall(m.recall);
       if (approval) {
         recall.set(r.id, approval);
       } else if (m.recall !== undefined) {
@@ -637,7 +730,7 @@ export class VaultScanner {
       }
     }
     if (!overlay) {
-      this.observe?.(records, this.scope, evidence);
+      this.observe?.(records, this.scope, evidence, parsed);
     }
     const data = {
       records,

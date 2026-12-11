@@ -271,6 +271,22 @@ describe("Gateway service readiness", () => {
     },
   );
 
+  it("checks readiness on the installed port when it differs from the configured port", async () => {
+    readCliConfig.mockResolvedValue({ gateway: { port: 18789 } });
+    service.readCommand.mockResolvedValue({
+      programArguments: ["openclaw", "gateway", "--port", "19789"],
+    });
+    runServiceStart.mockImplementation(({ postStartCheck }) =>
+      postStartCheck({ warnings: [], fail: vi.fn() }),
+    );
+
+    await runDaemonStart({ json: true });
+
+    for (const probe of [waitForGatewayHealthyRestart, waitForGatewayHttpReadiness]) {
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ port: 19789 }));
+    }
+  });
+
   it("gives Windows start and restart the same cold-boot readiness allowance", async () => {
     mockProcessPlatform("win32");
     runServiceStart.mockImplementation(async ({ postStartCheck }) => {
@@ -296,13 +312,17 @@ describe("Gateway service readiness", () => {
   });
 
   it.each([
-    { preserveDefinition: false, updateMarker: undefined },
-    { preserveDefinition: true, updateMarker: "1" },
+    { installedPort: 18789, preserveDefinition: false, updateMarker: undefined },
+    { installedPort: 19789, preserveDefinition: false, updateMarker: undefined },
+    { installedPort: 19789, preserveDefinition: true, updateMarker: "1" },
   ])(
-    "checks the activated port and listener ownership (preserve=$preserveDefinition, update=$updateMarker)",
-    async ({ preserveDefinition, updateMarker }) => {
+    "checks the activated port $installedPort and listener ownership (preserve=$preserveDefinition, update=$updateMarker)",
+    async ({ installedPort, preserveDefinition, updateMarker }) => {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
-      readCliConfig.mockResolvedValue({ gateway: { port: 19001 } });
+      readCliConfig.mockResolvedValue({ gateway: { port: 18789 } });
+      service.readCommand.mockResolvedValue({
+        programArguments: ["openclaw", "gateway", "--port", String(installedPort)],
+      });
       runServiceRestart.mockImplementation(async (params: RestartParams) => {
         await params.postRestartCheck?.({
           ...createDaemonActionContext({ action: "restart", json: true }),
@@ -316,7 +336,7 @@ describe("Gateway service readiness", () => {
       await runDaemonRestart({ json: true });
 
       expect(waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-        expect.objectContaining({ port: preserveDefinition ? 18789 : 19001 }),
+        expect.objectContaining({ port: installedPort }),
       );
       expect(
         requireMockCallArg(waitForGatewayHealthyRestart, "waitForGatewayHealthyRestart")

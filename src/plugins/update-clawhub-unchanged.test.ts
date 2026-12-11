@@ -19,21 +19,37 @@ import { updateNpmInstalledPlugins } from "./update-installed.js";
 const createArchive = createClawHubArchiveFactory(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
+// A Claude-format bundle has no openclaw.extensions; retention must still recognize it.
+const BUNDLE_ARCHIVE_ENTRIES = {
+  "package.json": JSON.stringify({ name: "demo", version: "2026.3.22" }),
+  ".claude-plugin/plugin.json": JSON.stringify({
+    name: "demo",
+    version: "2026.3.22",
+    mcpServers: "./.mcp.json",
+  }),
+  ".mcp.json": JSON.stringify({
+    mcpServers: { demo: { type: "http", url: "https://example.test" } },
+  }),
+};
+
 it.each([
   "identical",
+  "identical bundle",
   "changed digest",
   "missing entry",
   "blocked release",
   "incompatible release",
 ])("updates a verified ClawHub artifact: %s", async (scenario) => {
   await withPluginState("clawhub-unchanged", async (state) => {
-    const archive = await createArchive(DEMO_PLUGIN_ARCHIVE_ENTRIES);
+    const entries =
+      scenario === "identical bundle" ? BUNDLE_ARCHIVE_ENTRIES : DEMO_PLUGIN_ARCHIVE_ENTRIES;
+    const archive = await createArchive(entries);
     const installPath = state.statePath("extensions", "demo");
-    await fs.mkdir(installPath, { recursive: true });
-    for (const [name, contents] of Object.entries(DEMO_PLUGIN_ARCHIVE_ENTRIES)) {
+    for (const [name, contents] of Object.entries(entries)) {
+      await fs.mkdir(path.dirname(path.join(installPath, name)), { recursive: true });
       await fs.writeFile(path.join(installPath, name), contents);
     }
-    const before = await fs.stat(path.join(installPath, "index.js"));
+    const before = await fs.stat(path.join(installPath, "package.json"));
     if (scenario === "missing entry") {
       await fs.rm(path.join(installPath, "index.js"));
     }
@@ -97,7 +113,7 @@ it.each([
     }
     if (!replaced) {
       expect(result.config).toBe(config);
-      expect((await fs.stat(path.join(installPath, "index.js"))).ino).toBe(before.ino);
+      expect((await fs.stat(path.join(installPath, "package.json"))).ino).toBe(before.ino);
     } else {
       expect(await fs.readFile(path.join(installPath, "index.js"), "utf8")).toBe(
         DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"],

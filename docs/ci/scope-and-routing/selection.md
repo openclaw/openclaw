@@ -113,9 +113,10 @@ modules, build inputs, missing files and full validation retain all unit rows.
 
 ### Published-driver update cell
 
-`scripts/lib/ci-published-driver-update-plan.mts` excludes ordinary PRs, even
-when an update owner or the cell itself changes. Current main-tier and ordinary
-manual/release CI select the cell independently of changed paths; frozen
+`scripts/lib/ci-published-driver-update-plan.mts` selects only the shell-installer
+lane for PRs that touch the installer, Linux service lifecycle, or the lane
+wiring. The heavier published-driver updater remains out of PR CI. Current
+main-tier and ordinary manual/release CI select that cell independently of changed paths; frozen
 targets predating the harness omit it. Exact-head `release_gate` planning keeps
 its existing updater, activation, handoff, canary, and startup-trace owner map,
 with an unavailable diff retaining the cell. Execution also requires the selected checkout revision to equal
@@ -123,7 +124,7 @@ the caller's `github.sha`. Exact-head dispatch fallbacks and other target-ref
 dispatches selecting a different revision skip this cell and record the reason
 in the CI gate summary; they do not provide published-driver proof for that target.
 
-The reusable workflow checks out only `github.sha`, with credentials disabled,
+The published-driver updater job checks out only `github.sha`, with credentials disabled,
 read-only contents permission, no inherited secrets, and dependency caching off. It cannot
 accept a caller-selected checkout ref in a different cache scope. The selected
 `build-artifacts` job packages its existing build with the standard integrity
@@ -134,6 +135,17 @@ reused when only the failed consumer job is rerun.
 The checksum gate prints both digests and rejects mismatches before starting
 the update. The download action's `digest-mismatch: error` input configures its
 archive verification policy; that input line is not a reported mismatch.
+
+The shell-installer job also runs when cross-OS release checks select Linux
+packaged upgrade. It uses the prepared release package and that package's source
+installer, without credentials or a shared cache. One npm 2026.10.34 seed under
+native user systemd supplies independent running and stopped snapshots. The
+running upgrade must serve the candidate build by RPC on the original port,
+pass readiness, and report no restart failure; the headless stopped upgrade
+must install the candidate without changing enablement or ever starting the unit.
+Unpublished candidates use the matching companion registry. The fixture verifies
+its source, version, manifest hash, and package hashes before installing; invalid
+registry artifacts fail the check.
 
 The published driver version is resolved once. Main uses npm `latest`; frozen
 `extended-stable/` targets use the existing release upgrade-baseline resolver and
@@ -185,6 +197,10 @@ journal in the shared-state database using the published 2026.10.1 schema, witho
 the later lazy boot-identity table. The update must preserve that launch alongside
 the existing session, transcript, search, and SQLite reclamation assertions. This
 is persisted-state upgrade proof; it does not exercise a running remote node.
+Only the candidate's Doctor converts reclamation. A driver that bridges through
+that Doctor must convert during the update. After a resident activation, which runs
+no Doctor, the stores must stay unchanged until the candidate's own Doctor converts
+them, and the candidate must then serve them again.
 
 `OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT=1` moves the installed driver into
 `releases/<version>/` under the prefix and leaves a relative link at the package
@@ -241,7 +257,7 @@ For selected ordinary app screenshot inputs, ios-screenshot-capture builds the D
 
 The combined capture job captures Watch from the Watch app compiled by its single screenshot build, after all four iPhone captures and all four iPad captures pass. It does not rebuild Watch or transfer simulator products between jobs. The standalone `watch_screenshot` lane still prepares and builds a fresh Watch app. A missing or invalid product fails capture without a rebuild fallback; completed iOS screenshots and result bundles remain available in the failure artifact.
 
-The combined macOS Periphery workflow owns automatic iOS and macOS dead-code checks, selecting each app and shared scan from its own scope on non-draft pull requests. App scans enforce zero findings; shared findings require the exact-USR intersection of both platform consumers. Manual iOS and shared OpenClawKit workflows call the same canonical workflow with their respective scan policies.
+The combined macOS Periphery workflow owns automatic iOS and macOS dead-code checks, selecting each app and shared scan from its own scope on non-draft pull requests. App scans enforce zero findings; shared findings require the exact-USR intersection of both platform consumers. The intersection uses the artifact ID and attempt from each platform upload, including reports retained across a partial rerun. Manual iOS and shared OpenClawKit workflows call the same canonical workflow with their respective scan policies.
 
 The shared PR commenter reads each producer's fixed run title to distinguish report admission, explicit `converted_to_draft` cleanup, passive draft events, and manual runs. Reports require a live open PR at the same repository and head with draft status off; draft cleanup requires draft status on. Passive runs cannot publish or supersede reports. Newer eligible runs and attempts supersede older results, including while pending. A report-admitted run that successfully detects no scan scope can clear an existing comment; draft cleanup names draft status instead of claiming scope loss. The commenter rechecks PR state, repository, head, and draft status immediately before writing, but separate REST calls are not atomic.
 

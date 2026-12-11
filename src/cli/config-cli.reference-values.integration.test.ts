@@ -22,20 +22,18 @@ import {
 const configRuntime = await import("../config/config.js");
 
 const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
+  logs,
+  errors,
   runRegisteredConfigCommand: invoke,
   withConfigFileHarness: withFile,
+  run,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const readJson = (file: string) => JSON.parse(read(file));
-const run = (...args: string[]) => invoke(["config", ...args]);
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 describe("config CLI explicit reference values", () => {
   it("does not retain config env ownership from a rejected read", async () => {
@@ -396,6 +394,27 @@ describe("config CLI file imports", () => {
 });
 
 describe("config CLI rejections", () => {
+  it.each(["ask", "allowlist"])(
+    "keeps the requested exec mode=%s in legacy-policy refusal guidance",
+    async (mode) => {
+      const raw = '{"tools":{"exec":{"security":"full","ask":"off"}}}\n';
+      await withConfig(raw, async ({ configPath }) => {
+        await reject(set("tools.exec.mode", mode));
+        const output = errors.join("\n");
+        expect(output).toContain("Config change declined. No settings were saved.");
+        expect(output).toContain(`Remove security/ask and keep mode="${mode}"`);
+        expect(output).not.toContain('mode="full"');
+        expect(read(configPath)).toBe(raw);
+        expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
+
+        errors.length = 0;
+        await set("tools.exec", JSON.stringify({ mode }), "--strict-json");
+        expect(errors).toEqual([]);
+        expect(readJson(configPath).tools.exec).toEqual({ mode });
+      });
+    },
+  );
+
   it("explains rejected settings without saving and accepts their correction", async () => {
     const setting = "channels.discord.guilds.123456789012345678.requireMention";
     const raw =

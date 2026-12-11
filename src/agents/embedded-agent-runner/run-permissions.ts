@@ -7,7 +7,6 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
-import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   getSessionControllerOperation,
   isCurrentSessionControllerOperation,
@@ -16,7 +15,8 @@ import type { SessionTarget } from "../../sessions/session-controller.target.js"
 import { getControllerEmbeddedAttachment } from "./run-state.js";
 import { withAuthorizedPermissionChange } from "./run/permission-change.js";
 
-/** Captures one exact live runtime; a later run must never inherit this update. */
+/** Captures one exact live runtime; a later run must never inherit this update. A runtime that
+ * cannot apply a mode keeps its own until its turn ends; the next turn starts on the saved mode. */
 export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
   const operation = getSessionControllerOperation(target.sessionKey, target);
   if (!operation || operation.result) {
@@ -27,12 +27,8 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
       ? getControllerEmbeddedAttachment(operation)?.handle
       : undefined;
   const handle = currentHandle();
-  if (operation.phase === "queued" && operation === getCurrentSessionControllerOwner()) {
-    // The caller's own unstarted turn (an inbound command): its run, if any, starts on the saved mode.
-    return { kind: "idle" as const };
-  }
   if (!handle?.applyPermissionMode) {
-    return { kind: "unsupported" as const };
+    return { kind: "idle" as const };
   }
   const applyPermissionMode = handle.applyPermissionMode;
   const generation = getAgentEventLifecycleGeneration();
@@ -56,6 +52,7 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
     apply: async (
       mode: Parameters<typeof applyPermissionMode>[0],
       revokeApprovals: (authority: AgentRunDelegatedAuthority) => void,
+      fullAccessConsentSessionId?: string,
     ): Promise<boolean> => {
       if (!ownsRuntime()) {
         return false;
@@ -69,7 +66,9 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
         }
       };
       const apply = () => applyPermissionMode(mode, revoke);
-      const applied = await (owner ? withAuthorizedPermissionChange(owner, mode, apply) : apply());
+      const applied = await (owner
+        ? withAuthorizedPermissionChange(owner, mode, apply, fullAccessConsentSessionId)
+        : apply());
       const currentOperation = getSessionControllerOperation(target.sessionKey, target);
       return (
         applied &&

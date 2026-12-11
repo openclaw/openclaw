@@ -118,8 +118,6 @@ export const resolveSupportedThinkingLevelMock = vi.fn();
 const supportsXHighThinkingMock = vi.fn();
 const setSessionRuntimeModelMock = vi.fn();
 export const registerAgentRunContextMock = vi.fn();
-export const buildSafeExternalPromptMock = vi.fn();
-const detectSuspiciousPatternsMock = vi.fn();
 const resolveHookExternalContentSourceMock = vi.fn();
 const getSkillsSnapshotVersionMock = vi.fn();
 export const loadModelCatalogMock = vi.fn();
@@ -133,6 +131,14 @@ vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/prepared-model-runtime.js")>()),
   acquireAgentRunPreparedModelRuntime: acquirePreparedModelRuntimeMock,
   loadPublishedGatewayReplyDispatchRuntime: loadPublishedReplyDispatchRuntimeMock,
+}));
+
+vi.mock("../../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/thinking-runtime.js")>()),
+  resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
+    params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
+      ? params.agentRuntime
+      : resolveEffectiveAgentRuntimeMock(params),
 }));
 
 vi.mock("./run.runtime.js", async (importOriginal) => ({
@@ -168,11 +174,6 @@ vi.mock("./run.runtime.js", async (importOriginal) => ({
   normalizeAgentId: vi.fn((id: string) => id),
   resolveHookExternalContentSource: resolveHookExternalContentSourceMock,
   getRemoteSkillEligibility: getRemoteSkillEligibilityMock,
-}));
-
-vi.mock("./run-external-content.runtime.js", () => ({
-  buildSafeExternalPrompt: buildSafeExternalPromptMock,
-  detectSuspiciousPatterns: detectSuspiciousPatternsMock,
 }));
 
 vi.mock("./run-context.runtime.js", () => ({
@@ -282,6 +283,33 @@ vi.mock("./run-execution.runtime.js", async (importOriginal) => ({
   registerAgentRunContext: registerAgentRunContextMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),
 }));
+
+vi.mock("../../agents/embedded-agent-runner/run-entry-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../agents/embedded-agent-runner/run-entry-runtime.js")
+    >();
+  const { resolveCliRuntimeExecutionProvider } =
+    await import("../../agents/model-runtime-aliases.js");
+  return {
+    ...actual,
+    resolveRunEntryCandidateRoute: (
+      params: Parameters<typeof actual.resolveRunEntryCandidateRoute>[0],
+    ) => {
+      const override = params.sessionRuntimeOverride;
+      const backend = override
+        ? override !== params.pinnedHarnessId && isCliProviderMock(override, params.config)
+          ? override
+          : undefined
+        : resolveCliRuntimeExecutionProvider({
+            provider: params.provider,
+            cfg: params.config,
+            modelId: params.model,
+          });
+      return backend ? { kind: "cli" as const, backend } : { kind: "embedded" as const };
+    },
+  };
+});
 
 vi.mock("../../agents/model-runtime-aliases.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/model-runtime-aliases.js")>()),
@@ -555,10 +583,6 @@ function resetRunConfigMocks(): void {
   isThinkingLevelSupportedMock.mockReturnValue(true);
   resolveSupportedThinkingLevelMock.mockImplementation(({ level }: { level?: unknown }) => level);
   supportsXHighThinkingMock.mockReturnValue(false);
-  buildSafeExternalPromptMock.mockImplementation(
-    ({ message }: { message?: string }) => message ?? "",
-  );
-  detectSuspiciousPatternsMock.mockReturnValue([]);
   resolveHookExternalContentSourceMock.mockReturnValue(undefined);
   getSkillsSnapshotVersionMock.mockReturnValue(42);
   loadModelCatalogMock.mockResolvedValue([]);
