@@ -18,7 +18,9 @@ const ring = [".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4"].map((suffix) => co
 const operatorBackup = configPath + ".bak.manual";
 const backups = [...ring, operatorBackup];
 const planPath = path.join(artifacts, "secrets-plan.json");
-const protectedCopies = [configPath + ".pre-update", path.join(root, "operator-config.json")];
+const preUpdateSnapshot = configPath + ".pre-update";
+const operatorSnapshot = path.join(root, "operator-config.json");
+const protectedCopies = [preUpdateSnapshot, operatorSnapshot];
 const read = (file) => fs.readFileSync(file, "utf8");
 const values = (file) => {
   const config = readJson(file);
@@ -120,9 +122,7 @@ if (process.argv[2] === "seed") {
     assert.deepEqual(values(file), [token, apiKey]);
   }
   fs.copyFileSync(ring[2], operatorBackup);
-  for (const file of protectedCopies) {
-    fs.copyFileSync(configPath, file);
-  }
+  fs.copyFileSync(configPath, operatorSnapshot);
   writeJson(path.join(artifacts, "secrets-baseline.json"), {
     version: readJson(path.join(process.argv[3], "package.json")).version,
     timezones: [configPath, ...ring].map((file) => readJson(file).agents.defaults.userTimezone),
@@ -150,6 +150,9 @@ if (process.argv[2] === "seed") {
     ).some((expected) => JSON.stringify(expected) === JSON.stringify(timezones)),
     "Updater changed recovery history beyond normal rotation",
   );
+  if (!fs.existsSync(preUpdateSnapshot)) {
+    fs.copyFileSync(operatorSnapshot, preUpdateSnapshot);
+  }
   const protectedBytes = protectedCopies.map(read);
   for (const bytes of protectedBytes) {
     assert(bytes.includes(token) && bytes.includes(apiKey));
