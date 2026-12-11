@@ -363,7 +363,7 @@ export async function supersedeUnservedGitRelease(params: {
 
 /**
  * Remove releases the link does not name that are past the 24 hour minimum age
- * and unleased (#198835's rule), never the one this updater runs from, then let Git
+ * and unleased, never the one this updater runs from, then let Git
  * forget their worktrees.
  */
 export async function collectGitReleases(params: {

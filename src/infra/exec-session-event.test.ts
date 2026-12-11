@@ -283,6 +283,7 @@ it.for(completionRoutingCases)(
           );
           await makeExec("user").execute("first-command", { command, background: true });
           await waitForExecScope(scope.sessionKey);
+          await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
           const first = expectDefined(receipts[0], "first ordinary completion");
           if (testCase.changeRoute) {
             await awaitGateBeforeSettlement(

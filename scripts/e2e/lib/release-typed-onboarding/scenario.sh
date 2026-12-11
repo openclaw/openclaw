@@ -93,7 +93,7 @@ drive_typed_onboarding() {
   send $'ollama\r' 0.4
 }
 
-# Packages with optional memory embedding setup (#163693) ask before the web
+# Packages with optional memory embedding setup ask before the web
 # search picker; older packages go straight to the picker. Accept the default No.
 skip_optional_memory_setup() {
   local timeout_s="${1:-60}"

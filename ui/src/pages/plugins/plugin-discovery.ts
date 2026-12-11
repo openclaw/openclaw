@@ -4,12 +4,15 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createPageRequest, type PageReadResult } from "../../lib/page-request.ts";
 import type {
+  PluginCatalogItem,
   PluginDiscoveryCategory,
   PluginDiscoveryEntry,
   PluginDiscoveryResult,
 } from "../../lib/plugins/index.ts";
+import type { PluginDiscoveryIntent, PluginDiscoverySelection } from "./discovery-selection.ts";
+import { createOverviewPreviews } from "./plugin-overview-previews.ts";
 
-export type PluginDiscoveryIntent = "all" | "bundled" | "trending" | "official" | "featured";
+export type { PluginDiscoveryIntent };
 export type PluginDiscoveryState = {
   result: PluginDiscoveryResult | null;
   readonly hasCurrentResult: boolean;
@@ -17,6 +20,7 @@ export type PluginDiscoveryState = {
   remoteError: string | null;
   categories: readonly PluginDiscoveryCategory[];
   categoriesError: string | null;
+  readonly continuablePreviews: readonly string[];
   featured: readonly PluginDiscoveryEntry[];
   trending: readonly PluginDiscoveryEntry[];
   loadMoreError: string | null;
@@ -49,6 +53,7 @@ type CatalogPageLoad = PluginDiscoveryResult & {
 };
 
 type PluginDiscoveryGateway = {
+  inventory?: () => readonly PluginCatalogItem[] | undefined;
   getClient: () => GatewayBrowserClient | null;
   isConnected: () => boolean;
 };
@@ -69,6 +74,13 @@ function rankedOverviewShelf(
 
 export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange: () => void) {
   let overview: CatalogPageLoad | null = null;
+  let previews: ReturnType<typeof createOverviewPreviews> | null = null;
+
+  function retireOverview() {
+    previews?.cancel();
+    previews = null;
+    overview = null;
+  }
   let resultSelection: CatalogPageLoad["selection"] | null = null;
   let categoriesReady = false;
   let categoriesStarted = false;
@@ -91,6 +103,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     remoteError: null,
     categories: [],
     categoriesError: null,
+    get continuablePreviews() {
+      return previews?.continuableCategories ?? [];
+    },
     featured: [],
     trending: [],
     loadMoreError: null,
@@ -153,7 +168,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
                 comparePluginCatalogEntries(left, right, state.category),
               )
             : items,
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        ...(page.nextCursor && (page.nextCursor !== page.requestedCursor || page.remoteError)
+          ? { nextCursor: page.nextCursor }
+          : {}),
       };
       state.loadMoreError = page.remoteError ?? null;
     },
@@ -162,8 +179,29 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     },
   });
   function applyPage(page: CatalogPageLoad): void {
+    if (
+      page.overview &&
+      !page.remoteError &&
+      page !== overview &&
+      page.categories?.some((category) => category.previewCursor)
+    ) {
+      const client = gateway.getClient();
+      if (client) {
+        previews = createOverviewPreviews({
+          overview: page,
+          inventory: () => gateway.inventory?.(),
+          presented: () => resultSelection === page.selection && state.hasCurrentResult,
+          load: (category, cursor, signal) =>
+            fetchAvailablePage({ client, intent: "all", category, cursor, query: "", signal }),
+          publish: (items) => {
+            state.result = { items };
+            onChange();
+          },
+        });
+      }
+    }
     state.result = {
-      items: page.items,
+      items: page.overview && previews ? previews.items : page.items,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
     resultSelection = page.selection;
@@ -181,6 +219,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       }
       state.featured = rankedOverviewShelf(page.items, "featured");
       state.trending = rankedOverviewShelf(page.items, "trending");
+      previews?.fill();
     }
   }
 
@@ -233,7 +272,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
   }
 
   function disconnect(): void {
-    overview = null;
+    retireOverview();
     browseTask.reset();
     categoriesStarted = false;
     categoriesTask.reset();
@@ -268,8 +307,18 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     await browseTask.run([client, state.intent, state.category, committedQuery, manual]);
   }
 
+  function setSelection(selection: PluginDiscoverySelection): boolean {
+    if (state.intent === selection.intent && state.category === selection.category) {
+      return false;
+    }
+    state.intent = selection.intent;
+    state.category = selection.category;
+    return true;
+  }
+
   onCleanup(cancelSearch);
   onCleanup(() => {
+    retireOverview();
     categoriesTask.cancel();
     browseTask.cancel();
     loadMoreTask.cancel();
@@ -300,15 +349,25 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       state.loadMoreError = null;
     },
     disconnect,
+    inventoryChanged: () => previews?.fill(),
     async refresh(): Promise<void> {
       // Inventory publication and explicit refresh retire cached local installation facts.
-      overview = null;
+      retireOverview();
       await loadSelection();
     },
     async loadMore(): Promise<void> {
       const client = gateway.getClient();
       const cursor = state.result?.nextCursor;
-      if (!client || !gateway.isConnected() || !cursor || committedQuery || isGroupedOverview()) {
+      if (
+        !client ||
+        !gateway.isConnected() ||
+        !state.hasCurrentResult ||
+        browseTask.pending ||
+        loadMoreTask.pending ||
+        !cursor ||
+        committedQuery ||
+        isGroupedOverview()
+      ) {
         return;
       }
       state.loadMoreError = null;
@@ -328,15 +387,11 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       categoriesStarted = true;
       await categoriesTask.run([client]);
     },
-    selectIntent(intent: PluginDiscoveryIntent): Promise<void> {
-      state.intent = intent;
-      state.category = null;
-      return loadSelection();
-    },
-    selectCategory(category: string | null): Promise<void> {
-      state.intent = "all";
-      state.category = category;
-      return loadSelection();
+    setSelection,
+    async select(selection: PluginDiscoverySelection): Promise<void> {
+      if (setSelection(selection)) {
+        await loadSelection();
+      }
     },
     updateQuery(query: string): void {
       const previousQuery = state.query.trim();

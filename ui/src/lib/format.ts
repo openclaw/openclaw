@@ -21,10 +21,14 @@ export function formatResourceBytes(bytes: number): string {
   });
 }
 
-export function formatCountdown(deadlineMs: number, nowMs: number, padMinutes = false): string {
+export function formatCountdown(deadlineMs: number, nowMs: number): string {
   const totalSeconds = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1_000));
-  const minutes = String(Math.floor(totalSeconds / 60));
-  return `${padMinutes ? minutes.padStart(2, "0") : minutes}:${String(totalSeconds % 60).padStart(2, "0")}`;
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
 }
 
 let localeFormatters:
@@ -110,7 +114,7 @@ export function formatRelativeTimestamp(
   return options.suffix === false ? formatUnit({ value, unit }) : formatRelative(signedValue, unit);
 }
 
-export function formatUnknownText(value: unknown): string {
+export function formatUnknownText(value: unknown, jsonIndent?: number): string {
   if (value == null) {
     return "";
   }
@@ -126,7 +130,7 @@ export function formatUnknownText(value: unknown): string {
     return String(value);
   }
   try {
-    const serialized = JSON.stringify(value);
+    const serialized = JSON.stringify(value, null, jsonIndent);
     if (serialized !== undefined) {
       return serialized;
     }

@@ -462,6 +462,25 @@ describe("chat.history cursor catch-up", () => {
     ]);
   });
 
+  test("offers backscroll without an unusable delta cursor after switching away from Claude", async () => {
+    const { context } = await createCursorSession(
+      [
+        transcriptEvent("first", null, "user", "First"),
+        transcriptEvent("last", "first", "assistant", "Last"),
+      ],
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-4.1",
+        cliSessionBindings: { "claude-cli": { sessionId: "prior-claude" } },
+      },
+    );
+    const page = await callChat(context, "chat.history", { limit: 1 });
+    expect(page).toMatchObject({ ok: true, payload: { olderCursor: expect.any(String) } });
+    expect(page.payload).not.toHaveProperty("deltaCursor");
+    const older = await callChat(context, "chat.history", { cursor: page.payload?.olderCursor });
+    expect(older.payload?.messages).toMatchObject([{ __openclaw: { id: "first" } }]);
+  });
+
   test("resets cached history after an appended leaf rewinds the active branch", async () => {
     const { context, storePath } = await createCursorSession([
       transcriptEvent("root", null, "user", "retained"),

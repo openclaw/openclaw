@@ -4,6 +4,7 @@ import { createMemo, createSignal } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createTestTranscript, stubSettledAnimationFrames } from "../chat-view.test-helpers.ts";
 import {
   mountChatThread as mountThread,
@@ -563,8 +564,7 @@ describe("conversation position rail", () => {
     expect(historyIntent).toHaveBeenCalledTimes(2);
     expect(preview()).toBeUndefined();
     markers()[4]!.focus();
-    flush();
-    expect(preview()).toContain("Checkpoint 4");
+    await waitForSolid(() => expect(preview()).toContain("Checkpoint 4"));
     markers()[2]!.dispatchEvent(new Event("pointerenter"));
     flush();
     expect(preview()).toContain("Checkpoint 2");
@@ -609,10 +609,10 @@ describe("conversation position rail", () => {
     expect(preview()).toBeUndefined();
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("Checkpoint 5");
+    state.search.setQuery(compileTranscriptSearch("Checkpoint 5"));
     rerender();
     expect(markers()).toHaveLength(1);
-    state.search.setQuery("not present");
+    state.search.setQuery(compileTranscriptSearch("not present"));
     rerender();
     expect(markers()).toHaveLength(0);
   });
@@ -622,9 +622,15 @@ describe("conversation position rail", () => {
     { role: "assistant", senderName: "Alice Example", label: "Molty" },
   ])(
     "renders safe Markdown and attribution in $role previews ($label)",
-    ({ role, senderName, label }) => {
+    async ({ role, senderName, label }) => {
       const messages = [
-        message("formatted", role, "**Important**\n<script>alert(1)</script>", 1),
+        message(
+          "formatted",
+          role,
+          "**Important** #178969\n<script>alert(1)</script>".padEnd(140) +
+            (role === "user" ? "\n\n#aabbcc" : "\n\n`#aabbcc`"),
+          1,
+        ),
         message("next", role === "user" ? "assistant" : "user", "Next turn", 2),
       ];
       Object.assign(messages[0]!["__openclaw"], { senderName });
@@ -637,9 +643,8 @@ describe("conversation position rail", () => {
       rerender();
       transcript.start();
       markers()[0]!.focus();
-      flush();
+      await waitForSolid(() => expect(part(container, "preview-label")?.textContent).toBe(label));
       const preview = part(container, "preview-copy")!;
-      expect(part(container, "preview-label")?.textContent).toBe(label);
       const avatar = () => query(".chat-position-rail__preview .chat-author-avatar");
       expect(avatar()?.getAttribute("aria-label") ?? null).toBe(
         role === "user" ? (senderName ?? null) : "Molty",
@@ -655,6 +660,10 @@ describe("conversation position rail", () => {
         expect(avatar()?.getAttribute("aria-label")).toBe("Roboclaw");
       }
       expect(preview.querySelector("strong")?.textContent).toBe("Important");
+      expect(preview.querySelector(".markdown-hex-color")?.textContent).toBe(
+        role === "user" ? "#178969" : undefined,
+      );
+      expect(preview.textContent).not.toContain("#aabbcc");
       expect(preview.querySelector("script")).toBeNull();
       expect(preview.closest("[inert]")).not.toBeNull();
     },
@@ -681,17 +690,21 @@ describe("conversation position rail", () => {
     rerender();
     const provisional = marker();
     provisional.focus();
-    flush();
-    expect(preview()).toContain("Draft response");
-    const streamBubble = [...container.querySelectorAll<HTMLElement>(".chat-bubble")].find(
-      (bubble) => bubble.textContent?.includes("Draft response"),
-    )!;
+    await waitForSolid(() => expect(preview()).toContain("Draft response"));
     const root = query(".chat-thread")!;
     const marks = part(container, "marks")!;
     measure(marks, { clientHeight: 600 });
     emitTranscriptResize(marks, 44, 600);
-    // Observer registration follows settled refs and queued layout, not a fixed frame budget.
-    await waitForSolid(() => expect(observed.has(streamBubble)).toBe(true));
+    // The rail preview can commit before the virtual transcript mounts its bubbles.
+    const waitForObservedBubble = (selector: string) =>
+      waitForSolid(() => {
+        const bubble = query(selector);
+        assert(bubble);
+        expect(observed.has(bubble)).toBe(true);
+        return bubble;
+      });
+    const streamBubble = await waitForObservedBubble(".chat-bubble.streaming");
+    expect(streamBubble.textContent).toContain("Draft response");
     const queryBubbles = vi.spyOn(root, "querySelectorAll");
     props.stream = "Draft **updated** response";
     rerender();
@@ -714,10 +727,9 @@ describe("conversation position rail", () => {
     expect(marker()).toBe(provisional);
     expect(document.activeElement).toBe(provisional);
     expect(preview()).toContain("Final response");
-    const persistedBubble = query('[data-entry-id="persisted-answer"]')!;
     // Ref retirement releases the old target before queued additions and layout.
     expect(observed.has(streamBubble)).toBe(false);
-    await waitForSolid(() => expect(observed.has(persistedBubble)).toBe(true));
+    const persistedBubble = await waitForObservedBubble('[data-entry-id="persisted-answer"]');
     marker().click();
     await settleFrames();
     expect(persistedBubble.classList.contains("chat-bubble--reply-target")).toBe(true);

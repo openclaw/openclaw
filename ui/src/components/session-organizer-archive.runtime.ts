@@ -25,7 +25,7 @@ import { holdArchive } from "./session-archive-hold.ts";
 import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
-} from "./session-automation-confirm.ts";
+} from "./session-automation-confirm.tsx";
 import { isSessionMutationScopeCurrent } from "./session-mutation-scope.ts";
 import {
   patchSessionRows,
@@ -448,7 +448,7 @@ export async function archiveSessionsWithUndo(
     return;
   }
   if (await confirmRunningSessionsArchive(rows, scope)) {
-    archiveConfirmedSessionsWithUndo(host, rows, scope);
+    return archiveConfirmedSessionsWithUndo(host, rows, scope);
   }
 }
 

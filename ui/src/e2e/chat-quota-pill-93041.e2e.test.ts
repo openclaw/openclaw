@@ -1,4 +1,4 @@
-// Regression #93041: provider usage stays in the desktop composer's context popover.
+// Provider usage stays in the desktop composer's context popover.
 import path from "node:path";
 import type { Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
@@ -365,7 +365,7 @@ suite.define(() => {
         expectTextExcludes(popoverText, "Est. cost", "Cost by Type");
         const latest = (await popover.locator(".context-usage__usage").textContent()) ?? "";
         // With no cache rate or cost to show, both rows carry token columns.
-        expect(latest).toMatch(/^In\s*Out\s*Latest run\s*2\.4k\s*830/);
+        expect(latest).toMatch(/^Usage\s*In\s*Out\s*Latest run\s*2\.4k\s*830/);
         expectTextExcludes(latest, "Cost", "$0.02");
       },
     );

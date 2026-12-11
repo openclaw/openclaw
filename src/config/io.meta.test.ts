@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { VERSION } from "../version.js";
 import { stampConfigWriteMetadata } from "./io.meta.js";
 import { computeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
@@ -56,6 +57,44 @@ describe("config write metadata stamping", () => {
     expect(stamped.meta?.lastTouchedVersion).toBe("2026.7.2");
     expect({ previous, next }).toEqual(original);
   });
+
+  it("keeps the implicit-model era version until a primary is configured", () => {
+    const previous: OpenClawConfig = { meta: { lastTouchedVersion: "2026.11.6" } };
+    const unrelated = { ...previous, gateway: { port: 18_880 } };
+    expect(stampConfigWriteMetadata(unrelated, undefined, previous).meta?.lastTouchedVersion).toBe(
+      "2026.11.6",
+    );
+    const chosen = { ...previous, agents: { defaults: { model: "openai/gpt-6-astra" } } };
+    expect(stampConfigWriteMetadata(chosen, undefined, previous).meta?.lastTouchedVersion).toBe(
+      VERSION,
+    );
+  });
+
+  it("keeps an unversioned existing config unstamped until a primary is configured", () => {
+    const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };
+    const first = stampConfigWriteMetadata(unrelated, undefined, {});
+    expect(first.meta?.lastTouchedVersion).toBeUndefined();
+    expect(
+      stampConfigWriteMetadata(first, undefined, first).meta?.lastTouchedVersion,
+    ).toBeUndefined();
+    const chosen = { ...first, agents: { defaults: { model: "local-fixture/chat" } } };
+    expect(stampConfigWriteMetadata(chosen, undefined, first).meta?.lastTouchedVersion).toBe(
+      VERSION,
+    );
+    expect(stampConfigWriteMetadata(unrelated, undefined, null).meta?.lastTouchedVersion).toBe(
+      VERSION,
+    );
+  });
+
+  it.each([undefined, {}, { meta: { lastTouchedVersion: "2026.11.6" } }])(
+    "honors an explicit version stamp without choosing a primary (previous: %j)",
+    (previous) => {
+      const stamped = stampConfigWriteMetadata({}, "9999.1.1", previous);
+      expect(stamped.meta?.lastTouchedVersion).toBe("9999.1.1");
+      expect(stamped.agents?.defaults?.model).toBeUndefined();
+      expect(stamped.meta?.migrations?.utilityModelSeparation).toBeUndefined();
+    },
+  );
 
   it("preserves a restriction containing wildcard, alias and selector refs", () => {
     const modelMap = {

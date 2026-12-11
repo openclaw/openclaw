@@ -8,13 +8,10 @@ import {
 
 const LIMIT_RULES = new Set([
   "cyclomatic_complexity",
-  "file_length",
-  "function_body_length",
   "function_parameter_count",
   "large_tuple",
   "line_length",
   "nesting",
-  "type_body_length",
 ]);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -101,13 +98,7 @@ function run(): number {
 
   const reported = parseReport(result.stdout);
   const violations = reported.filter(
-    (violation) =>
-      !(
-        release &&
-        ["file_length", "function_body_length", "line_length", "type_body_length"].includes(
-          violation.rule_id,
-        )
-      ),
+    (violation) => !(release && violation.rule_id === "line_length"),
   );
   const limits = violations.filter((violation) => advisory && isLimitViolation(violation));
   reportLimitViolations(

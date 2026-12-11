@@ -44,6 +44,8 @@ import {
   heldMutationBarrier,
   request,
   expectHello,
+  expectStatus,
+  expectNegotiatedIngressArchive,
   PNG_BYTES,
   usePeer,
   expectReadWriteWithoutAdmin,
@@ -222,6 +224,7 @@ describe("remote Control UI ingress production composition", () => {
         logGateway: logger,
         broadcastVoiceWakeChanged: () => {},
         forgetConnectionAncestors: () => {},
+        getSessionEventSubscriberConnIds: () => new Set<string>(),
         getMcpAppSandboxPort: () => 443,
         getGatewayMethodRegistry: () => methodRegistry,
         isConnectionActive: (connId: string) => Boolean(clients.getByConnectionId(connId)),
@@ -415,12 +418,6 @@ describe("remote Control UI ingress production composition", () => {
     roles?: NonNullable<OpenClawConfig["gateway"]>["roles"],
   ) => configure({ ...config, gateway: { ...config.gateway, roles, auth: nextAuth } }, nextAuth);
 
-  async function expectStatus(response: Promise<Response>, status: number) {
-    const result = await response;
-    expect(result.status).toBe(status);
-    await result.body?.cancel();
-  }
-
   const personOptions = (profileId: string) => ({
     ...principalOptions,
     principal: { kind: "person" as const, profileId },
@@ -455,6 +452,23 @@ describe("remote Control UI ingress production composition", () => {
       assistantAgentId: "main",
       assistantAvatar: expect.stringContaining("/claw/avatar/main"),
     });
+    const credentialed = await ingress!.request({
+      surface: "control-ui",
+      method: "HEAD",
+      pathAndQuery: configPath,
+      headers: [
+        ["authorization", "Basic cHJvb2Y6cHJvb2Y="],
+        ["x-openclaw-gateway-authorization", `Bearer ${SHARED_TOKEN}`],
+      ],
+      signal: grantLifetime.signal,
+    });
+    expect(credentialed.response.status).toBe(401);
+    expect(credentialed.response.headers.has("X-OpenClaw-Gateway-Authorization-Accepted")).toBe(
+      false,
+    );
+    expect(credentialed.response.headers.get("X-OpenClaw-Gateway-Authorization-Rejected")).toBe(
+      "v1",
+    );
     for (const pathname of [configPath, imagePaths[2]!]) {
       await expectStatus(fetch(`${directOrigin}${pathname}`), 401);
     }
@@ -546,6 +560,10 @@ describe("remote Control UI ingress production composition", () => {
       `frame-ancestors ${PUBLIC_ORIGIN} ${FRAME_ANCESTORS.join(" ")}`,
     );
     await response.body?.cancel();
+  });
+
+  it("lets a negotiated ingress browser archive without requesting a direct-only Undo receipt", async () => {
+    await usePeer(await openRemote(), (peer) => expectNegotiatedIngressArchive(peer, SCOPES));
   });
 
   it("delivers preview resources only through the issuing ingress grant and live connection", async () => {
@@ -649,7 +667,7 @@ describe("remote Control UI ingress production composition", () => {
         ? { ...principalOptions, recoveryId: "issued-transport-grant" }
         : undefined,
     );
-    const capture = vi.spyOn(operatorRunAuthority, "captureGatewayOperatorRunAuthority");
+    const capture = vi.spyOn(operatorRunAuthority, "prepareGatewayOperatorRunAuthority");
     const binding = await factory.bindPrincipal(principalOptions);
     try {
       await binding.request("voicewake.get", {});
@@ -834,7 +852,7 @@ describe("remote Control UI ingress production composition", () => {
             ? { ...options, recoveryId: `original-${role}-app` }
             : undefined,
         );
-        const capture = vi.spyOn(operatorRunAuthority, "captureGatewayOperatorRunAuthority");
+        const capture = vi.spyOn(operatorRunAuthority, "prepareGatewayOperatorRunAuthority");
         const ephemeral = await factory.bindPrincipal(options);
         try {
           await ephemeral.request("users.self", {});
@@ -850,7 +868,7 @@ describe("remote Control UI ingress production composition", () => {
         try {
           const durableCapture = vi.spyOn(
             operatorRunAuthority,
-            "captureGatewayOperatorRunAuthority",
+            "prepareGatewayOperatorRunAuthority",
           );
           let snapshot;
           try {
@@ -871,14 +889,17 @@ describe("remote Control UI ingress production composition", () => {
               context: gatewayContext,
               assertCurrent() {},
             });
-          recovered = await restore();
-          expect(recovered.authority.readCurrentRoleFacts?.().assignedRole).toBe(role);
-          expect(recovered.authority.rolePolicy?.sessionAccessCap).toBe(
-            role === "operator" ? "write" : "view",
-          );
-          expect(recovered.authority.scopes).not.toContain("operator.admin");
+          if (role === "operator") {
+            recovered = await restore();
+            expect(recovered.authority.readCurrentRoleFacts?.().assignedRole).toBe(role);
+            expect(recovered.authority.rolePolicy?.sessionAccessCap).toBe("write");
+            expect(recovered.authority.scopes).not.toContain("operator.admin");
+          } else {
+            // A read-only requester's saved source starts no new work.
+            await expect(restore()).rejects.toThrow("I did not run your queued request.");
+          }
           resumable = false;
-          await expect(restore()).rejects.toThrow("original ingress grant");
+          await expect(restore()).rejects.toThrow("The sign-in it was started with");
           resumable = true;
           await expect(binding.request("config.set", { raw: "{}" })).rejects.toThrow(
             "operator.admin",
@@ -918,7 +939,6 @@ describe("remote Control UI ingress production composition", () => {
             ).toMatchObject({ ok: true });
             setOpenClawIdTunnelPrincipalLookup((key) => claw.authority.currentPeer(key));
             await expect(binding.request("voicewake.get", {})).rejects.toThrow();
-            expect(recovered?.authority.assertCurrent).toThrow();
             await expect(restore()).rejects.toThrow();
             await expect(readRemote("/claw/control-ui-config.json", ui)).rejects.toThrow();
           });

@@ -2,6 +2,21 @@
 
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.
 
+`@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
+runtime in both ESM and CJS. The upstream release backport is `0c38cbb44b5e`.
+Configured array and set upper bounds reject before traversing elements; valid
+inputs, lower bounds, and the separate installed Zod dependency are unchanged.
+Remove the patch and exact-version guard once an upstream SDK passes
+`test/scripts/discord-sdk-zod.test.ts`, including the browser bundle, without it.
+
+The patch SHA-256 is
+`016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd`.
+
+| Target | Patched SHA-256 |
+| --- | --- |
+| `output/lib/zod/lib/index.mjs` | `c520fe1f39ce21e24425fdfc49ab7905e23a2be049450eb549649ef87faabe75` |
+| `output/lib/zod/lib/index.cjs` | `a7ad12c2c2f0cf5b5435d7b4232f4c78adc19812ec9c4ddada333518e06cd92a` |
+
 `acorn@8.19.0` has an approved optional-member token-context patch. Keywords
 and contextual names (`of` and generator `yield`) after `?.` end a property
 access, just as after `.`, so a following slash remains division. Both published
@@ -36,43 +51,19 @@ existing syntax/module-access controls without the patch. Upstream commit
 Acorn's contribution policy excludes AI-written code; do not submit this patch
 upstream as a generated contribution.
 
-`@solidjs/web@2.0.0-rc.18` has an approved retention patch in its production,
-development, and observe browser builds. The lazy select-insertion callback is
-declared at module scope so it cannot retain the first value-bound select through
-V8's shared closure context. Selection, option insertion, change listeners, and
-the same-turn microtask retry are unchanged. Upstream is `solidjs/solid`, branch
-`next`, package `packages/web`; this release was published from
-`225014bf8757421a2ea0a9c6ddc148b965eed000`.
+`chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the snapshot repair changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
 
-Remove this patch and its exact-version guard entry when a published upstream
-version passes `scripts/control-ui-retention/dependency-retention.test.ts` without
-the patch. That probe uses a fresh browser document per runtime build and checks
-that the first select and its enclosing form are collectible after disposal.
-
-`@solidjs/signals@2.0.0-rc.18`, from the same upstream revision, has an approved
-idle-disposal patch in production, development, and observe builds. Disposing a
-computation schedules the existing pending-queue drain when the queue has
-entries, including readers queued by an idle rejection without a staged flag.
-Already-drained nodes do not schedule empty flushes. This preserves the existing
-transaction and stale-reader scheduling conditions without a synchronous flush
-or queue scan during disposal.
-
-Remove this patch and its exact-version guard entry when the dependency probe
-passes with an upstream release. The idle case requires collection without
-subsequent reactive work. An explicit `flush()` is a no-op when no work is scheduled.
-
-`chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the patch changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
-
-The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92`.
+The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44`.
 
 | Target | Published SHA-256 | Patched SHA-256 |
 | --- | --- | --- |
 | `build/src/McpPage.js` | `70f22c6f6d4e721e001de5167d4dab7b012b4c024d5e5d89b480c85c1c2a163a` | `313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8` |
-| `build/src/OPENCLAW_PATCH_NOTICE.md` | Added | `c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5` |
+| `build/src/OPENCLAW_PATCH_NOTICE.md` | Added | `de34b51e24ddabd279d69288855f365d0116b52b000d3cea8d3ddafac14bd54b` |
 | `build/src/TextSnapshot.js` | `a8d830eebe70a4a0dda162d24e1ef5c83d334b09b72b6491e8ddd380da76e9c4` | `21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963` |
-| `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | Unchanged |
+| `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | `35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747` |
+| `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `e670219eb9982e320e6e47c40e16fcb00edb5df47899f5a11e5558e23f19a5ee` |
 
-The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, and snapshot → wait → action.
+The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, snapshot → wait → action, and exact file bytes/metadata through direct inputs and chooser triggers.
 
 `@novnc/novnc@1.7.0` has an approved temporary patch for ignored extended-clipboard payloads. The RFB owner consumes the remaining compressed bytes before returning for view-only clients or unsupported clipboard formats. It does not inflate or publish ignored clipboard data, and controlling text clipboard handling stays unchanged. This keeps clipboard bytes from becoming the next RFB message and disconnecting WebVNC.
 
@@ -86,19 +77,33 @@ The published integrity is `sha512-5wjcYMIX1aqhJC9hSUGjfSW+7SWEaLC8NUaek0xH5KGXq
 
 Remove the Matrix patch, its registration, and its exact-version guard exception when an upstream release passes `node scripts/run-vitest.mjs extensions/matrix/src/matrix/client/file-sync-store.test.ts` and the full Matrix QA catalog, including the original DM SAS-to-QR sequence. The regression exercises the real SQLite sync store, SDK cache hydration, and crypto event wiring; it observes crypto input rather than substituting for native verification proof.
 
+`tinyglobby@0.2.17` has an approved coordinate-matching repair in both published
+module formats. Absolute include and ignore patterns match absolute filesystem
+paths; relative patterns keep the caller's `cwd` as their origin. Traversal-root
+selection and directory pruning preserve those origins without changing the
+requested output format. POSIX backslashes remain literal filename characters.
+This prevents ancestor globs from omitting files inside `cwd` and prevents
+absolute exclusions from admitting files under a different discovery directory.
+
+Remove this patch, its registration, and exact-version guard when an upstream
+release passes `test/scripts/native-glob-coordinates.test.ts` without it. Preserve
+the fixed filesystem expectations for sync/async discovery, CJS/ESM, both output
+formats, ancestor patterns, exclusions, and literal POSIX backslashes. The native
+watch cases also require the paired Vitest behavior below.
+
 `vitest@5.0.5` has one approved exact-version pnpm patch. Vitest 5 bundles the
 runner, and `@vitest/runner@5.0.0` is not published, so no standalone runner
 dependency or patch remains. The published package integrity is
 `sha512-cPODOMF8YnkiiYtDdHo6n4wWmBrOBBbOIYH2d33M4l3CdNn72h+qMmO6uXffUN6A5AZFXNND/d+krS9mgkXRfg==`.
 The patch SHA-256 is
-`af34f8b20f312ef2483070dc17cd9ca5127e14947d9a8a190682daca360c13fc`
+`1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609`
 and it changes exactly these eleven published files:
 
 | Target | Published SHA-256 | Patched SHA-256 |
 | --- | --- | --- |
 | `dist/chunks/cac.CLrZKo1g.js` | `cbe6e023d5b1e5c8de648da0d43242e660d88676b172a022d2b95f22a88b78c0` | `5c429f733a64ee9a0de35db6fe15f5ee10d03ae784f664faf0afe940896ad7fb` |
 | `dist/chunks/cli-api.De07GUeT.js` | `8b75d08fd468ac1428ef5562e43883e2cf1953c8953a7eab95da17b30ed97945` | `39173bec8f75564cd8db538593973cdf101a8321fd2a9c26d9d5edfa6ac3af53` |
-| `dist/chunks/index.1TqnEahn.js` | `4e311af8b4db378a5c3d4e768b5210b0779d2ae0d0ec05f81a72378dbaf25412` | `5e145f05fb6a3626b30ecdb984b993380915b03c1ba580b60ee58d3603979d5b` |
+| `dist/chunks/index.1TqnEahn.js` | `4e311af8b4db378a5c3d4e768b5210b0779d2ae0d0ec05f81a72378dbaf25412` | `5c7d2ee840007b1c20122d3712daccbd3614674f2562934bc769a3eaf3082c09` |
 | `dist/chunks/index.CK-t0WMg.js` | `4712d1e9acaefca5d215c21f53007eeae30904768d45a10cd1fd09c01c6fd46e` | `605c675633a59166e5ca9b04108f4b34ca9f3cf2e3cc41a292f8277ec64aaa99` |
 | `dist/chunks/index.aTZaPVhf.js` | `381472b0170386acbc3f7d05b68ef05b3da53dcaa1058d2750d138648cd2933a` | `9fed49edda9cac115628ff4203ca307200ff721786925654044fbe4076be5ad9` |
 | `dist/chunks/init.PvxYpuCm.js` | `c0f37bd5e2230b47784675ecdb4d915a7df0a2100eadcc80fca99dab30013148` | `d844ad0dc35cc54bcad3041fa894fbc101de2c0d75193fb5dc4ce9842102c7f7` |
@@ -115,6 +120,14 @@ repairs. The split runtime keeps cache integrity initialization with upstream
 share the checked generation. The patch does not reintroduce the retired `_fsCache` owner.
 The patch owns these temporary invariants and removal gates:
 
+- **Watch discovery coordinates (`index.1TqnEahn.js`):** new-file matching uses
+  absolute module paths for absolute patterns and discovery-directory-relative
+  paths for relative patterns across include, exclude, and includeSource.
+  Cached test admission, exclusion precedence, and lazy source inspection stay
+  with their existing owners. Remove this hunk when unpatched Vitest passes the
+  native watch cases in `test/scripts/native-glob-coordinates.test.ts`: create
+  files after watcher readiness, then edit and unlink/recreate them while
+  preserving exact ordinary, isolated, and Docker project ownership.
 - **Mock resolution (`index.CK-t0WMg.js`):** module fetches join the mocker's
   serialized resolution before reading its registry, even after the pending-id
   queue is emptied by an in-flight pass. Resolution drains ids queued during a

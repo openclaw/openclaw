@@ -1,3 +1,4 @@
+import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
@@ -35,6 +36,7 @@ import {
   resolveTurnRunDurations,
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
+import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
@@ -164,6 +166,7 @@ export function projectTranscriptChain(
     sessionKey: string;
     runWorking: boolean;
     searchActive: boolean;
+    showToolCalls?: boolean;
     bubbleMode?: boolean;
     messages?: readonly unknown[];
     activeRunId?: string | null;
@@ -183,6 +186,7 @@ export function projectTranscriptChain(
     options.sessionKey,
     options.runWorking,
     options.searchActive,
+    options.showToolCalls,
     options.bubbleMode,
     options.messages,
     options.activeRunId,
@@ -215,6 +219,35 @@ export function projectTranscriptChain(
     // A handoff boundary only shapes the grouping above; it has no row of its own.
     if (isHandoffBoundaryItem(item)) {
       return false;
+    }
+    const activity =
+      item.kind === "activity-run"
+        ? item
+        : item.kind === "agent-run-frame" &&
+            item.outcome.kind === "completed" &&
+            !item.outcome.actionOwner &&
+            !item.detachedGroups &&
+            item.parts.length === 1 &&
+            item.parts[0]?.kind === "activity-run"
+          ? item.parts[0]
+          : undefined;
+    if (activity && !activity.groups.some((group) => group.isStreaming)) {
+      // Don't reserve a row when the activity body renders nothing, even if
+      // the prompt is outside the history window. Frames can also own sign-in cards.
+      return (
+        Boolean(
+          collectRenderableActivityGroup(activity.groups, {
+            showToolCalls: options.showToolCalls,
+            showReasoning: false,
+          }),
+        ) ||
+        (item.kind === "agent-run-frame" &&
+          activity.groups.some((group) =>
+            group.messages.some(({ message }) =>
+              extractToolCardsCached(message).some(readMcpConnectAction),
+            ),
+          ))
+      );
     }
     const previous = collapsedItems[index - 1];
     const activeStatusParts =
@@ -399,11 +432,13 @@ export function projectTranscriptIndex(
       // Settled items keep their identity across unrelated live-tail changes.
       // Reactions replace their map; active and continuation rows never enter this memo.
       const revision = rowRevisions(item, [key, props.messageReactions], () => {
-        const messages = groups.flatMap((group) =>
-          group.messages.map(({ message }) => [
-            message && typeof message === "object" ? messageRevision(message) : message,
-            props.messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
-          ]),
+        const messages = groups.flatMap<unknown>((group) =>
+          group.compaction
+            ? [group.compaction]
+            : group.messages.map(({ message }) => [
+                message && typeof message === "object" ? messageRevision(message) : message,
+                props.messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
+              ]),
         );
         const content = JSON.stringify(
           item.kind === "agent-run-frame"
@@ -643,23 +678,27 @@ export function expandReplyTargetWork(
   transcriptItems: readonly ChatRenderItem[],
   expandedToolCards: Map<string, boolean>,
   messageId: string,
+  messageKeys?: ReadonlySet<string>,
 ): void {
+  const matches = (source: MessageGroup["messages"][number]) =>
+    messageKeys
+      ? messageKeys.has(source.key)
+      : persistedMessageEntryId(source.message) === messageId;
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (
-        part.kind === "group" &&
-        isSessionActivityGroup(part) &&
-        part.messages.some((source) => persistedMessageEntryId(source.message) === messageId)
-      ) {
-        setExpansionState(expandedToolCards, "session-activity:" + part.key, true);
+      if (part.kind === "group" && isSessionActivityGroup(part)) {
+        for (const source of part.messages) {
+          if (matches(source)) {
+            setExpansionState(
+              expandedToolCards,
+              "session-activity:" + (isInterSessionMessage(source.message) ? source.key : part.key),
+              true,
+            );
+          }
+        }
       }
-      if (
-        part.kind === "work-group" &&
-        part.groups.some((group) =>
-          group.messages.some((source) => persistedMessageEntryId(source.message) === messageId),
-        )
-      ) {
+      if (part.kind === "work-group" && part.groups.some((group) => group.messages.some(matches))) {
         setExpansionState(expandedToolCards, part.key, true);
       }
     }
@@ -674,30 +713,57 @@ export type PlacedContentRow = Extract<TranscriptRow, { kind: "content" }> & {
 export function projectTranscriptRows(
   rows: readonly TranscriptRow<ChatRenderItem>[],
   contentRows: readonly PlacedContentRow[],
-): readonly TranscriptRow<ChatRenderItem>[] {
-  const key = contentRows.flatMap((row) => [row.key, row.after]);
+  compactActivity: boolean,
+) {
+  if (!compactActivity && !contentRows.length) {
+    return rows;
+  }
+  const key = [compactActivity, ...contentRows.flatMap((row) => [row.key, row.after])];
   return presentationRows(rows, key, () => {
-    if (!contentRows.length) {
-      return rows;
-    }
-    const placed = Map.groupBy(
-      contentRows.filter((row) => row.after !== undefined),
-      (row) => row.after,
-    );
-    const take = (after: string | null) => {
-      const found = placed.get(after) ?? [];
-      placed.delete(after);
-      return found;
-    };
-    const result: TranscriptRow<ChatRenderItem>[] = take(null);
-    for (const row of rows) {
-      result.push(row);
-      result.push(...take(row.key));
+    const placed = contentRows.length ? Map.groupBy(contentRows, (row) => row.after) : undefined;
+    const trailing = placed?.get(undefined);
+    let result: TranscriptRow<ChatRenderItem>[] | undefined = placed
+      ? (placed.get(null) ?? [])
+      : undefined;
+    placed?.delete(undefined);
+    placed?.delete(null);
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      const next = rows[index + 1];
+      const after = placed?.get(row.key);
+      const item = row.kind === "item" ? row.item : undefined;
+      const following = next?.kind === "item" ? next.item : undefined;
+      // Inserted content breaks visual adjacency; it never transfers run ownership.
+      if (
+        compactActivity &&
+        !after &&
+        row.kind === "item" &&
+        following?.kind === "group" &&
+        following.compaction &&
+        !following.runId &&
+        !following.startsActivityGroup &&
+        (item?.kind === "activity-run" ||
+          (item?.kind === "agent-run-frame" &&
+            (item.outcome.kind === "active" ||
+              (item.outcome.kind === "completed" && !item.outcome.actionOwner)) &&
+            item.parts.every((part) => part.kind === "activity-run")))
+      ) {
+        (result ??= rows.slice(0, index)).push({
+          ...row,
+          compactActivity: true,
+          revision: row.revision && row.revision + ":compact-activity",
+        });
+      } else {
+        result?.push(row);
+      }
+      if (after) {
+        result?.push(...after);
+        placed?.delete(row.key);
+      }
     }
     // An anchor outside these rows keeps its content visible at the end.
-    return result.concat(
-      [...placed.values()].flat(),
-      contentRows.filter((row) => row.after === undefined),
-    );
+    return placed
+      ? (result ?? []).concat([...placed.values()].flat(), trailing ?? [])
+      : (result ?? rows);
   });
 }

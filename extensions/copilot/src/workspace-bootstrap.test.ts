@@ -25,16 +25,15 @@ it("returns undefined instructions when workspaceDir is missing", async () => {
   await expect(load(undefined)).resolves.toBeUndefined();
 });
 
-it("orders persona context and renders the SOUL hint through the workspace boundary", async () => {
+it("orders persona context and excludes natively owned AGENTS.md", async () => {
   await write("AGENTS.md", "Follow AGENTS guidance.");
   await write("USER.md", "USER body");
   await write("SOUL.md", "SOUL body");
   const instructions = (await load(workspaceDir)) ?? "";
-  expect(instructions).toContain("SOUL.md: persona/tone");
+  expect(instructions).toContain("SOUL body");
   expect(instructions.indexOf("SOUL body")).toBeLessThan(instructions.indexOf("USER body"));
   expect(instructions).toContain(`## ${path.join(workspaceDir, "SOUL.md")}`);
   expect(instructions).toContain(`## ${path.join(workspaceDir, "USER.md")}`);
-  expect(instructions).toContain("Copilot SDK loads AGENTS.md natively");
   expect(instructions).not.toContain("Follow AGENTS guidance.");
 });
 
