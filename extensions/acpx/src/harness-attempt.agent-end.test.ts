@@ -505,7 +505,7 @@ it.each([undefined, "NO_REPLY"])(
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls[0]?.[0].message.content.at(-1)?.text).toContain(
+    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
       "reported a failed tool operation",
     );
   },
@@ -1729,4 +1729,68 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     expect(result.assistantTexts).toEqual([]);
     expect(result.replayMetadata).toMatchObject({ replaySafe: true });
   });
+});
+
+it("shows native tool calls live and records each call and result before the reply", async () => {
+  streamMock.consume.mockImplementation(
+    async (params: {
+      onPromptStarted?: () => void;
+      onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+    }) => {
+      params.onPromptStarted?.();
+      const read = {
+        type: "tool_call" as const,
+        toolCallId: "call-1",
+        kind: "read" as const,
+        title: "File note.txt",
+        rawInput: { Path: "/w/note.txt" },
+      };
+      await params.onOutputEvent({ ...read, text: "File note.txt", status: "in_progress" });
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "call-2",
+        kind: "execute",
+        title: "sleep 60",
+        text: "sleep 60",
+        status: "in_progress",
+      });
+      await params.onOutputEvent({
+        ...read,
+        text: "File note.txt (completed)",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "1: TOOLMARK" } }],
+      });
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "TOOLMARK" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  const onAgentEvent = vi.fn();
+  const result = await runAttempt(makeInput({ onAgentEvent }));
+  expect(result.terminal.kind).toBe("ok");
+  expect(
+    onAgentEvent.mock.calls
+      .filter(([event]) => event.stream === "tool")
+      .map(([event]) => [event.data.phase, event.data.toolCallId, event.data.isError]),
+  ).toEqual([
+    ["start", "call-1", undefined],
+    ["start", "call-2", undefined],
+    ["result", "call-1", false],
+    ["result", "call-2", true],
+  ]);
+  const written = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
+  expect(written).toEqual([
+    expect.objectContaining({
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "call-1", name: "read", arguments: { Path: "/w/note.txt" } },
+      ],
+    }),
+    expect.objectContaining({
+      role: "toolResult",
+      toolCallId: "call-1",
+      isError: false,
+      content: [{ type: "text", text: "1: TOOLMARK" }],
+    }),
+    expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
+  ]);
 });
