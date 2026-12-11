@@ -15,6 +15,8 @@ type ToolExecutionRefusal = Readonly<{
   kind: "gated" | "blocked";
   reason: string;
   pureGate?: true;
+  /** The gate may hold the call for a decision; this returns its refusal without holding. */
+  held?: () => object;
 }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
