@@ -16,6 +16,7 @@ import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annot
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -25,9 +26,10 @@ import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
 import * as chatAvatars from "./chat-avatar.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { exportCurrentChat } from "./chat-export.ts";
 import { CHAT_ROUTE_READY_EVENT } from "./chat-history-events.ts";
-import { retireInitialChatSnapshot } from "./chat-history-state.ts";
+import { getAcceptedChatHistorySession, retireInitialChatSnapshot } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
@@ -689,6 +691,51 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);
   }
 
+  private welcomeStartTarget?: () => boolean;
+
+  private startPresentedWelcome(): void {
+    const state = this.state;
+    if (
+      !this.conversationPresented ||
+      this.routeResolutionPending ||
+      document.visibilityState === "hidden" ||
+      !state?.client ||
+      !/^agent:[^:]+:dashboard:welcome$/.test(state.sessionKey) ||
+      state.chatMessages.length ||
+      this.welcomeStartTarget?.()
+    ) {
+      return;
+    }
+    const session = getAcceptedChatHistorySession(state);
+    if (!session || session.key !== state.sessionKey) {
+      return;
+    }
+    const ownsConnection = captureChatConnectionOwner(state);
+    const isCurrent = () =>
+      this.isConnected &&
+      this.state === state &&
+      ownsConnection() &&
+      state.sessionKey === session.key &&
+      state.currentSessionId === session.sessionId;
+    this.welcomeStartTarget = isCurrent;
+    void state.client
+      .request<{ started: boolean }>(
+        "openclaw.setup.welcome.start",
+        { sessionKey: session.key },
+        { timeoutMs: null },
+      )
+      .then(async ({ started }) => {
+        if (started && isCurrent()) {
+          await loadChatHistory(state, { supersedeInFlight: true });
+        }
+      })
+      .catch((error: unknown) => {
+        if (isCurrent()) {
+          state.setRecoverableChatError(formatUiError(error), error);
+        }
+      });
+  }
+
   override afterRender(focusComposerChanged: boolean) {
     this.panelActions?.syncLaunch();
     void chatAvatars.refreshSenderAgentAvatars(this.state);
@@ -738,6 +785,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         ),
       ),
     );
+    this.startPresentedWelcome();
   }
 
   override dispose() {
