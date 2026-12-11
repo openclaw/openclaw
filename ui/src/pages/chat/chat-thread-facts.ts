@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
@@ -48,6 +49,10 @@ export function displayChatHistory(props: {
   persistCommentary?: boolean;
 }): unknown[] {
   return composeTranscriptDisplay(
-    props.messages.filter((message) => !isAssistantHeartbeatAckForDisplay(message)),
+    props.messages.filter(
+      (message) =>
+        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity !== true &&
+        !isAssistantHeartbeatAckForDisplay(message),
+    ),
   );
 }

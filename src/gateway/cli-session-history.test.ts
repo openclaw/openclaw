@@ -686,6 +686,7 @@ describe("cli session history", () => {
       const command = merged.find(
         (row) => asOptionalRecord(readRecord(row)["__openclaw"])?.externalId === "cmd",
       );
+      expect(command).not.toHaveProperty("__openclaw.silentTurnActivity");
       for (const page of [[command], merged]) {
         expect(projectChatDisplayMessages(page)).toEqual(
           expect.arrayContaining([

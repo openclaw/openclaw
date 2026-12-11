@@ -111,6 +111,13 @@ suite.define(() => {
       };
       await gateway.setMethodResponse("chat.startup", finished);
       await gateway.setMethodResponse("chat.history", finished);
+      expect(finished.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            __openclaw: expect.objectContaining({ id: "native-check", silentTurnActivity: true }),
+          }),
+        ]),
+      );
       await gateway.emitGatewayEvent("chat", { sessionKey, runId, seq: 2, state: "final" });
       await stop.waitFor({ state: "hidden" });
       await expect.poll(() => pane.locator(".chat-activity-group").count()).toBe(0);

@@ -239,9 +239,14 @@ it.each(["silent", "visible", "error"] as const)(
       } else if (outcome === "error") {
         expect(visibleIds).toEqual(expect.arrayContaining(["failed-check-call", "failed-answer"]));
       }
-      expect(visibleIds).not.toContain("silent-check-call");
-      expect(ids(await read({ messageId: "silent-check-call" }))).not.toContain(
-        "silent-check-call",
+      for (const snapshot of [page, await read({ messageId: "silent-check-call" })]) {
+        expect(messageWithId(snapshot, "silent-check-call")).toMatchObject({
+          __openclaw: { silentTurnActivity: true },
+        });
+        expect(messageWithId(snapshot, "silent-check-call")).not.toHaveProperty("__openclaw.runId");
+      }
+      expect(messageWithId(page, "delivered-send-call")).not.toHaveProperty(
+        "__openclaw.silentTurnActivity",
       );
     }),
 );

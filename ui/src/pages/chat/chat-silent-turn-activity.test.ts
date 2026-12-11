@@ -1,0 +1,143 @@
+// @vitest-environment node
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it } from "vitest";
+import { projectChatDisplayMessagesWithState } from "../../../../src/gateway/chat-display-projection.ts";
+import { MemoryCliSessionHistoryIndex } from "../../../../src/gateway/cli-session-history-index-memory.ts";
+import { mergeImportedChatHistoryMessages } from "../../../../src/gateway/cli-session-history.test-support.ts";
+import { displayChatHistory } from "./chat-thread-facts.ts";
+it.each(["silent", "delivered", "error"] as const)(
+  "shows only activity outside a settled silent turn with a %s neighbor",
+  (neighbor) => {
+    const ts = 1700000000000;
+    const native = (id: string, turn: string) => ({
+      id,
+      externalId: id,
+      cliSessionId: "synthetic-cli",
+      importedFrom: "claude-cli",
+      turnExternalId: turn,
+    });
+    const final = (id: string, turn: string, offset: number) => ({
+      role: "assistant",
+      stopReason: "end_turn",
+      content: "NO_REPLY",
+      timestamp: ts + offset,
+      __openclaw: native(id, turn),
+    });
+    const sent = {
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: ts + 1,
+      __openclaw: native("sent", "send-wake"),
+      content: [
+        {
+          type: "toolcall",
+          id: "send",
+          name: "mcp__openclaw__message",
+          arguments: { action: "send", final: false, message: "Delivered answer" },
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "send",
+          name: "mcp__openclaw__message",
+          is_error: false,
+          content: [
+            {
+              type: "text",
+              text: "Recorded reply in the current chat history via internal-ui. This send did not deliver it to an external channel.",
+            },
+          ],
+        },
+      ],
+    };
+    const delivery = {
+      role: "assistant",
+      content: "Delivered answer",
+      timestamp: ts + 2,
+      provider: "openclaw",
+      model: "delivery-mirror",
+      __openclaw: { id: "delivered", runId: "delivery-run" },
+    };
+    const command = (turn: string) => ({
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: ts + 6,
+      __openclaw: native("cmd", turn),
+      content: [
+        { type: "toolcall", id: "check", name: "exec", arguments: { command: "git status" } },
+        {
+          type: "tool_result",
+          tool_use_id: "check",
+          name: "exec",
+          is_error: false,
+          content: "Clean",
+        },
+      ],
+    });
+    const session = {
+      key: "agent:main:main",
+      sessionId: "same-session",
+      status: "done",
+      lastRunId: "third-run",
+      startedAt: ts + 10,
+      endedAt: ts + 11,
+      hasActiveRun: false,
+    };
+    const response = (kind: "delivered" | "silent" | "error") => {
+      const split = kind !== "delivered";
+      const turn = split ? "silent-wake" : "send-wake";
+      const rows = [
+        sent,
+        ...(split ? [final("send-end", "send-wake", 3)] : []),
+        command(turn),
+        kind === "error"
+          ? { ...final("check-end", turn, 7), content: "The check failed.", stopReason: "error" }
+          : final("check-end", turn, 7),
+        final("third-end", "third-wake", 11),
+      ];
+      const merged = mergeImportedChatHistoryMessages(
+        { localMessages: [delivery], importedMessages: rows },
+        new MemoryCliSessionHistoryIndex(),
+      );
+      const projected = projectChatDisplayMessagesWithState(merged);
+      return { messages: projected.messages, activity: projected.activity, sessionInfo: session };
+    };
+
+    const messageId = (message: unknown) =>
+      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.externalId;
+    const commandOf = (rows: readonly unknown[]) => rows.find((row) => messageId(row) === "cmd");
+    const silent = response("silent");
+    const control = response(neighbor);
+    expect(commandOf(silent.messages)).toMatchObject({ __openclaw: { silentTurnActivity: true } });
+    expect(commandOf(silent.messages)).not.toHaveProperty("__openclaw.runId");
+    expect(silent.activity).toEqual(
+      expect.arrayContaining([expect.objectContaining({ messageId: "cmd" })]),
+    );
+    expect(
+      displayChatHistory({ messages: silent.messages }).some((row) => messageId(row) === "cmd"),
+    ).toBe(false);
+    expect(commandOf(control.messages)).toBeDefined();
+    if (neighbor !== "silent") {
+      const shown = displayChatHistory({ messages: control.messages });
+      expect(shown).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            content: neighbor === "error" ? "The check failed." : "Delivered answer",
+          }),
+        ]),
+      );
+      expect(commandOf(control.messages)).not.toHaveProperty("__openclaw.silentTurnActivity");
+      expect(commandOf(shown)).toBeDefined();
+    }
+    if (neighbor === "delivered") {
+      const legacyMessages = silent.messages.map((row) => {
+        const meta = asOptionalRecord(row["__openclaw"]);
+        if (!meta?.silentTurnActivity) {
+          return row;
+        }
+        const { silentTurnActivity: _marker, ...rest } = meta;
+        return { ...row, __openclaw: rest };
+      });
+      expect({ ...silent, messages: legacyMessages }).toEqual(control);
+    }
+  },
+);

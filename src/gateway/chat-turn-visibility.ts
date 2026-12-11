@@ -157,5 +157,5 @@ export class ChatTurnVisibility {
 
 export function isChatTurnActivity(message: unknown): boolean {
   const kind = turnRowKind(message);
-  return kind === "activity" || kind === "silent";
+  return kind === "activity";
 }
