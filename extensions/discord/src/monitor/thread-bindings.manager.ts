@@ -19,7 +19,7 @@ import { registerSessionBindingAdapterV2 } from "openclaw/plugin-sdk/thread-bind
 import { warnPluginSdkDeprecation } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { createDiscordRestClient } from "../client.js";
 import { getChannel } from "../internal/discord.js";
-import { getDiscordRuntime } from "../runtime.js";
+import { getOptionalDiscordRuntime } from "../runtime.js";
 import {
   createThreadForBinding,
   createWebhookForChannel,
@@ -114,7 +114,8 @@ function createLoadedThreadBindingManager(
     return existing;
   }
 
-  THREAD_BINDINGS_STATE.ownerRuntime = getDiscordRuntime();
+  THREAD_BINDINGS_STATE.ownerRuntime =
+    getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime;
   const persist = params.persist ?? shouldDefaultPersist();
   PERSIST_BY_ACCOUNT_ID.set(accountId, persist);
   const idleTimeoutMs = normalizeThreadBindingDurationMs(

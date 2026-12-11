@@ -205,24 +205,25 @@ type DiscordBindingManager = {
   getByThreadId: (threadId: string) => StoredDiscordBinding | undefined;
 };
 
-type DiscordThreadBindingTestHarness = {
-  createTestThreadBindingManager: (params: {
-    accountId?: string;
-    persist?: boolean;
+const { resetThreadBindingsForTests } = await loadBundledPluginFacade<{
+  resetThreadBindingsForTests: () => Promise<void>;
+}>({ pluginId: "discord", artifactBasename: "test-api.js" });
+const { createThreadBindingManager, setDiscordRuntime } = await loadBundledPluginFacade<{
+  createThreadBindingManager: (params: {
+    cfg: { channels: { discord: Record<string, never> } };
+    accountId: string;
+    persist: boolean;
+    enableSweeper: boolean;
   }) => Promise<DiscordBindingManager>;
-  installThreadBindingLifecycleTestHooks: () => void;
-};
-
-const { loadDiscordThreadBindingTestHarness, resetThreadBindingsForTests } =
-  await loadBundledPluginFacade<{
-    loadDiscordThreadBindingTestHarness: () => Promise<DiscordThreadBindingTestHarness>;
-    resetThreadBindingsForTests: () => Promise<void>;
-  }>({ pluginId: "discord", artifactBasename: "test-api.js" });
-const { setDiscordRuntime } = await loadBundledPluginFacade<{
   setDiscordRuntime: (runtime: PluginRuntime) => void;
 }>({ pluginId: "discord", artifactBasename: "runtime-api.js" });
-const { createTestThreadBindingManager, installThreadBindingLifecycleTestHooks } =
-  await loadDiscordThreadBindingTestHarness();
+const createDiscordManager = () =>
+  createThreadBindingManager({
+    cfg: { channels: { discord: {} } },
+    accountId: "default",
+    persist: true,
+    enableSweeper: false,
+  });
 
 const discordIdentity = {
   pluginId: "codex",
@@ -239,8 +240,6 @@ const discordStoreOptions = { namespace: "thread-bindings", maxEntries: 10_000 }
 const discordStoreAuthority = { assertCurrent() {} };
 
 describe("Discord thread binding ownership across plugin instances", () => {
-  installThreadBindingLifecycleTestHooks();
-
   async function setupDiscordBinding() {
     const state = await createOpenClawTestState({
       layout: "state-only",
@@ -285,9 +284,7 @@ describe("Discord thread binding ownership across plugin instances", () => {
     });
     discord.run(() => setDiscordRuntime(api.runtime));
 
-    const manager = await discord.run(() =>
-      createTestThreadBindingManager({ accountId: "default", persist: true }),
-    );
+    const manager = await discord.run(() => createDiscordManager());
     await discord.run(() =>
       bindConversationNow({
         identity: discordIdentity,
@@ -309,9 +306,7 @@ describe("Discord thread binding ownership across plugin instances", () => {
     const restart = async () => {
       // A Gateway restart drops process memory; the state store keeps the durable rows.
       await resetThreadBindingsForTests();
-      return await discord.run(() =>
-        createTestThreadBindingManager({ accountId: "default", persist: true }),
-      );
+      return await discord.run(() => createDiscordManager());
     };
     const resolveBinding = () =>
       getSessionBindingService().resolveByConversationAsync(discordConversation);
