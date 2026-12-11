@@ -457,7 +457,8 @@ export async function preflightDiscordMessage(
   const { hasTypedText, transcript: preflightTranscript } =
     await resolveDiscordPreflightAudioMentionContext({
       message,
-      isDirectMessage,
+      chatType: isGroupDm ? "group" : isDirectMessage ? "direct" : "channel",
+      sessionKey: boundSessionKey || effectiveRoute.sessionKey,
       shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
       mentionRegexes,
       cfg: params.cfg,
