@@ -77,6 +77,56 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("reclaims avatar space only in the Home sidebar transcript", async () => {
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            { key: sessionKey, label: "Release review", kind: "direct" },
+            { key: "agent:main:main", label: "Home", kind: "direct" },
+          ],
+          historyMessages: history,
+          presenceUsers: [self, peer].map((person) => ({
+            id: person.senderId,
+            name: person.senderName,
+            identity: person.senderIdentity,
+            self: person === self,
+          })),
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const avatars =
+          ".chat-avatar:visible, .chat-avatar-slot:visible, .chat-author-avatar:visible";
+        const thread = page.locator(".chat-thread").first();
+        await thread.locator(".chat-group.user .chat-avatar:visible").first().waitFor();
+        await thread.locator(".chat-group.assistant .chat-avatar:visible").first().waitFor();
+        await page.locator(".sidebar-footer-bar__home").click();
+        const panel = page.locator('openclaw-assistant-panel-content[destination="home"]');
+        await panel.locator(".chat-group.assistant .chat-group-messages").first().waitFor();
+        await replyButton(panel, "Replying to Jordan Lee").waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page
+            .locator(".assistant-panel")
+            .screenshot({ path: path.join(suite.artifactDir, "home-transcript.png") });
+        }
+        expect(await panel.locator(avatars).count()).toBe(0);
+        for (const role of ["assistant", "user"]) {
+          const group = panel.locator(`.chat-group.${role}`).first();
+          const inset = await group.evaluate((row, side) => {
+            const messages = row.querySelector(".chat-group-messages")!.getBoundingClientRect();
+            const bounds = row.getBoundingClientRect();
+            return side === "assistant"
+              ? messages.left - bounds.left
+              : bounds.right - messages.right;
+          }, role);
+          expect(inset).toBeLessThanOrEqual(4);
+        }
+        expect(await thread.locator(avatars).count()).toBeGreaterThan(0);
+      },
+    );
+  });
+
   it.each(["reduce", "no-preference"] as const)(
     "returns to the latest message after revealing a reply target with %s motion",
     async (reducedMotion) => {

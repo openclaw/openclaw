@@ -9,7 +9,6 @@ import {
   isPending,
   Loading,
   onSettled,
-  Repeat,
   Show,
 } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -25,6 +24,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
@@ -32,6 +32,7 @@ import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
 import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import { limitSessionList, projectSessionList, SessionList } from "./session-list.tsx";
+import { SessionSkeletonRows } from "./session-skeleton-rows.tsx";
 import { countActiveSessionFilters, SessionsAdvancedFilters } from "./sessions-filters.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
@@ -39,36 +40,9 @@ import type { SessionsProps } from "./view-types.ts";
 
 registerSessionMenuEnglish();
 
-const SKELETON_ROW_COUNT = 4;
 // Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
-
-function SkeletonRows() {
-  return (
-    <div class="session-list session-list--skeleton" aria-hidden="true">
-      <Repeat count={SKELETON_ROW_COUNT}>
-        {(index) => (
-          <div class="session-row session-row--skeleton">
-            <span class="session-row__lead">
-              <span class="session-skeleton session-skeleton--avatar" />
-            </span>
-            <span class="session-row__main">
-              <span
-                class="session-skeleton session-skeleton--title"
-                style={{ "animation-delay": index * 120 + "ms" }}
-              />
-              <span
-                class="session-skeleton session-skeleton--facts"
-                style={{ "animation-delay": index * 120 + "ms" }}
-              />
-            </span>
-          </div>
-        )}
-      </Repeat>
-    </div>
-  );
-}
 
 const STATUS_FILTERS = [
   ["active", "common.active"],
@@ -425,6 +399,47 @@ function SelectionControls(
   );
 }
 
+function SessionsLoadMore(props: {
+  page: string | undefined;
+  loading: boolean;
+  onRevealMore: () => void;
+}) {
+  let button!: HTMLButtonElement;
+  let requestedPage: string | undefined;
+  const readyPage = createMemo(() => (props.loading ? undefined : props.page));
+  function revealMore() {
+    requestedPage = props.page;
+    props.onRevealMore();
+  }
+  createIntersectionObserver(
+    () => {
+      const page = readyPage();
+      return page !== undefined && page !== requestedPage ? [button] : [];
+    },
+    (entries) => {
+      const page = readyPage();
+      if (page !== undefined && page !== requestedPage && entries.at(-1)?.isIntersecting) {
+        revealMore();
+      }
+    },
+  );
+  return (
+    <div class="sessions-load-more">
+      <button
+        ref={(element) => {
+          button = element;
+        }}
+        type="button"
+        class="btn btn--ghost"
+        disabled={props.loading}
+        onClick={revealMore}
+      >
+        {t("sessionsView.loadMore")}
+      </button>
+    </div>
+  );
+}
+
 function SessionsListArea(
   props: SessionsProps & {
     readRoster: () => RosterOutcome;
@@ -457,7 +472,7 @@ function SessionsListArea(
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (
-          <SkeletonRows />
+          <SessionSkeletonRows grouped={props.groupBy !== "none"} />
         ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
           <div class="sessions-empty" role="status" aria-live="polite">
             <div class="sessions-empty__message">
@@ -476,7 +491,9 @@ function SessionsListArea(
   }
   return (
     <>
-      <Loading fallback={!props.result ? <SkeletonRows /> : null}>
+      <Loading
+        fallback={!props.result ? <SessionSkeletonRows grouped={props.groupBy !== "none"} /> : null}
+      >
         <ListStatus />
       </Loading>
       <SessionList {...props} />
@@ -486,16 +503,17 @@ function SessionsListArea(
           (props.result?.hasMore && props.result.nextOffset != null)
         }
       >
-        <div class="sessions-load-more">
-          <button
-            type="button"
-            class="btn btn--ghost"
-            disabled={props.loading}
-            onClick={() => props.onRevealMore()}
-          >
-            {t("sessionsView.loadMore")}
-          </button>
-        </div>
+        <SessionsLoadMore
+          page={
+            props.projection.hiddenCount > 0
+              ? `held:${props.visibleRows}`
+              : props.refreshing
+                ? undefined
+                : `remote:${props.result?.nextOffset}`
+          }
+          loading={props.loading}
+          onRevealMore={() => props.onRevealMore()}
+        />
       </Show>
     </>
   );

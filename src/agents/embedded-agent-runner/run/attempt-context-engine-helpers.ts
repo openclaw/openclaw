@@ -21,6 +21,7 @@ export function buildContextEnginePromptCacheInfo(params: {
       }
     | undefined;
   lastCacheTouchAt?: number | null;
+  expiresAt?: number;
 }): EmbeddedRunAttemptResult["promptCache"] {
   const promptCache: NonNullable<EmbeddedRunAttemptResult["promptCache"]> = {};
   if (params.retention) {
@@ -52,6 +53,9 @@ export function buildContextEnginePromptCacheInfo(params: {
   }
   if (typeof params.lastCacheTouchAt === "number" && Number.isFinite(params.lastCacheTouchAt)) {
     promptCache.lastCacheTouchAt = params.lastCacheTouchAt;
+  }
+  if (params.expiresAt !== undefined) {
+    promptCache.expiresAt = params.expiresAt;
   }
   return Object.keys(promptCache).length > 0 ? promptCache : undefined;
 }
