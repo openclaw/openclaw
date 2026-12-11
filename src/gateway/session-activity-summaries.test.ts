@@ -283,7 +283,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     vi.restoreAllMocks();
   });
 
-  it("finishes an admitted operator recap after model policy changes and refuses the next recap", async () => {
+  it("finishes an admitted operator recap across access and routing changes and refuses the next recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
     cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
     setRuntimeConfigSnapshot(cfg);
@@ -320,6 +320,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await revoked.track(() => ensureRecap(target));
     await withinTest(started.promise, testSignal);
     cfg.gateway!.roles!.definitions.member!.modelPolicy = { allow: [] };
+    cfg.agents!.defaults!.utilityModel = "test/replacement";
     setRuntimeConfigSnapshot(cfg);
     preparation.resolve(prepared);
     await revoked.drain();
@@ -797,7 +798,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   });
 
   it.each(["config", "catalog", "session override"] as const)(
-    "finishes an admitted recap after a %s change and uses the current route next",
+    "finishes an in-flight recap after a %s change and uses the current route next",
     async (change) => {
       cfg.agents!.defaults!.model = "test/chat";
       cfg.agents!.defaults!.utilityModel = { fallbacks: ["test/small"] };
@@ -822,9 +823,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         fallbacks: ["test/small"],
       });
       expect(() => complete.mock.calls[0]![0].assertCurrent?.()).not.toThrow();
-      completion.resolve(result(completedText));
+      completion.resolve(result("Admitted route result."));
       await work.drain();
-      expect(read()?.activitySummary).toMatchObject(summary(1));
+      expect(read()?.activitySummary?.text).toBe("Admitted route result.");
 
       await messages(1, 1);
       await awaitPublication(() => terminal(service));

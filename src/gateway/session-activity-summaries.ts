@@ -326,6 +326,15 @@ export function createSessionActivitySummaries(deps: {
       }
       const cfg = captureRuntimeConfig(deps.getConfig());
       const entry = state.entry;
+      const assertCurrent = () => {
+        if (
+          !current(state) ||
+          isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
+          state.controller?.signal.aborted
+        ) {
+          throw new ActivitySummaryCancelledError();
+        }
+      };
       const recapAuthority = createActivitySummaryAuthority({
         agentId: state.agentId,
         session: {
@@ -336,22 +345,13 @@ export function createSessionActivitySummaries(deps: {
         },
         getEntry: () => state.entry,
         getConfig: () => cfg,
-        assertCurrent: () => {
-          if (
-            !current(state) ||
-            // Deletion and reset retain exact-row snapshots across awaited preparation.
-            isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
-            state.controller?.signal.aborted
-          ) {
-            throw new ActivitySummaryCancelledError();
-          }
-        },
+        assertCurrent,
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
-        assertCurrent: recapAuthority.assertCurrent,
+        assertCurrent,
       });
       if (!source) {
         state.dirty = true;
@@ -409,7 +409,7 @@ export function createSessionActivitySummaries(deps: {
                 if (controller.signal.aborted || state.controller !== controller) {
                   throw controller.signal.reason ?? new ActivitySummaryCancelledError();
                 }
-                recapAuthority.assertCurrent();
+                assertCurrent();
                 assertCurrentEntry(state, state.entry);
               };
               const execute = async () => {
@@ -490,7 +490,7 @@ export function createSessionActivitySummaries(deps: {
             totalMessages: snapshot.totalMessages,
             omittedContent: omitted,
           };
-          recapAuthority.assertCurrent();
+          assertCurrent();
           const committed =
             (await state.completion?.offer({ summary, signal: controller.signal })) ??
             (await applySessionEntryOperation(
@@ -499,7 +499,7 @@ export function createSessionActivitySummaries(deps: {
               {
                 preserveActivity: true,
                 workerGuard: {
-                  assertCurrent: recapAuthority.assertCurrent,
+                  assertCurrent,
                 },
               },
             ));
