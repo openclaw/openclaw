@@ -58,10 +58,8 @@ extension OpenClawChatComposer {
                     ChatDictationDiscardButton {
                         ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                     }
-                } else if expanded {
-                    self.cleanLeadingControls
-                } else {
-                    self.cleanAttachmentMenu
+                } else if !self.viewModel.usesSuggestionComposer {
+                    if expanded { self.cleanLeadingControls } else { self.cleanAttachmentMenu }
                 }
             }
             HStack(spacing: 0) {
@@ -223,7 +221,7 @@ extension OpenClawChatComposer {
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
         // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.isWaitingForComposerModelName {
+        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if self.viewModel.composerOffersEffortChoices {
