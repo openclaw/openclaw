@@ -368,6 +368,12 @@ export async function readCorrespondingLaunchAgentCommandForProbe(params: {
     return null;
   }
   if (
+    probe.workingDirectory !== undefined &&
+    (plist.WorkingDirectory || undefined) !== probe.workingDirectory
+  ) {
+    return null;
+  }
+  if (
     probe.environment &&
     isStringRecord(environment) &&
     !isDeepStrictEqual(
@@ -814,6 +820,7 @@ export type LaunchAgentProbeResult =
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
+      workingDirectory?: string;
       sourcePath?: string;
       environment?: Readonly<Record<string, string>>;
     }
@@ -823,6 +830,7 @@ export type LaunchAgentProbeResult =
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
+      workingDirectory?: string;
       sourcePath?: string;
       environment?: Readonly<Record<string, string>>;
     }
@@ -856,6 +864,7 @@ export async function probeLaunchAgentState(
       propertyTokens,
     } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
     const sourcePath = fields.get("path");
+    const workingDirectory = fields.get("working directory");
     let environment: Readonly<Record<string, string>> | undefined;
     if (environmentBlock) {
       try {
@@ -885,6 +894,7 @@ export async function probeLaunchAgentState(
       runtime,
       runs,
       ...(programArguments?.length ? { programArguments } : {}),
+      ...(workingDirectory ? { workingDirectory } : {}),
       ...(sourcePath ? { sourcePath } : {}),
       ...(environment ? { environment } : {}),
     };

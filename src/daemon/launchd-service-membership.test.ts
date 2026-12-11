@@ -803,6 +803,105 @@ describe("launchd process ancestry guards", () => {
   );
 
   it.each([
+    ["matching job working directory", "prod", true],
+    ["different descendant cwd", "scratch", false],
+  ] as const)(
+    "resolves relative job selectors against loaded WorkingDirectory (%s)",
+    async (_case, cwdKind, shouldPark) => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-launchd-workdir-"));
+      try {
+        const prodDir = path.join(tempDir, "prod");
+        const scratchDir = path.join(tempDir, "scratch");
+        fs.mkdirSync(prodDir, { recursive: true });
+        fs.mkdirSync(scratchDir, { recursive: true });
+
+        getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+        setGatewayPlist(["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"], {
+          HOME: "/Users/test",
+          OPENCLAW_STATE_DIR: "./state",
+        });
+        state.printOutput = [
+          "state = running",
+          "pid = 4242",
+          `working directory = ${prodDir}`,
+          "arguments = {",
+          "\t/usr/local/bin/node",
+          "\t/opt/openclaw/dist/index.js",
+          "\tgateway",
+          "}",
+          "environment = {",
+          "\tHOME => /Users/test",
+          "\tOPENCLAW_STATE_DIR => ./state",
+          "}",
+        ].join("\n");
+
+        const cwdSpy = vi
+          .spyOn(process, "cwd")
+          .mockReturnValue(cwdKind === "prod" ? prodDir : scratchDir);
+        try {
+          const descendantEnv = {
+            ...ENV,
+            OPENCLAW_STATE_DIR: "./state",
+          };
+          using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+          await expect(parkCurrentLaunchAgentForMaintenance({ port: 18789 })).resolves.toBe(
+            shouldPark,
+          );
+
+          if (shouldPark) {
+            expectServiceCalls("print", "disable");
+            expect(park).toHaveBeenCalledWith({
+              env: descendantEnv,
+              waitForPid: process.pid,
+            });
+          } else {
+            expectServiceCalls("print");
+            expect(park).not.toHaveBeenCalled();
+          }
+        } finally {
+          cwdSpy.mockRestore();
+        }
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    ["config gateway.port", JSON.stringify({ gateway: { port: 18789 } }), 29674, false],
+    ["default gateway port without config", null, 29674, false],
+    ["matching config gateway.port", JSON.stringify({ gateway: { port: 18789 } }), 18789, true],
+  ] as const)(
+    "compares config-selected and default Gateway ports (%s)",
+    async (_case, configBody, descendantPort, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"], {
+        HOME: "/Users/test",
+      });
+      if (configBody) {
+        state.files.set("/Users/test/.openclaw/openclaw.json", configBody);
+      }
+
+      const descendantEnv = { HOME: "/Users/test" };
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+      await expect(parkCurrentLaunchAgentForMaintenance({ port: descendantPort })).resolves.toBe(
+        shouldPark,
+      );
+
+      if (shouldPark) {
+        expectServiceCalls("print", "disable");
+        expect(park).toHaveBeenCalledWith({
+          env: descendantEnv,
+          waitForPid: process.pid,
+        });
+      } else {
+        expectServiceCalls("print");
+        expect(park).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
     ["matching loaded job state", "/Users/test/prod", true],
     ["matching only the edited saved plist", "/Users/test/next", false],
   ] as const)(

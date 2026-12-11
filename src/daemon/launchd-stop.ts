@@ -7,7 +7,12 @@ import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/conf
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import { resolveConfigIncludes } from "../config/includes.js";
 import { resolveConfigForRead } from "../config/io.read-helpers.js";
-import { normalizeStateDirEnv, resolveConfigPath, resolveIncludeRoots } from "../config/paths.js";
+import {
+  normalizeStateDirEnv,
+  resolveConfigPath,
+  resolveGatewayPort,
+  resolveIncludeRoots,
+} from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { loadGlobalRuntimeDotEnvFilesAsync } from "../infra/dotenv-global.js";
@@ -450,10 +455,71 @@ function restoreSupersededJobSelectionEnv(params: {
   }
 }
 
-async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Promise<void> {
+function resolveRelativeSelectorValue(value: string, baseDir: string): string {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    path.isAbsolute(trimmed)
+  ) {
+    return value;
+  }
+  return path.resolve(baseDir, trimmed);
+}
+
+function resolveRelativeSelectorPaths(env: NodeJS.ProcessEnv, baseDir?: string): void {
+  if (!baseDir) {
+    return;
+  }
+  for (const key of ["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
+    const raw = env[key];
+    if (typeof raw === "string" && raw.trim()) {
+      env[key] = resolveRelativeSelectorValue(raw, baseDir);
+    }
+  }
+  const includeRoots = env.OPENCLAW_INCLUDE_ROOTS;
+  if (typeof includeRoots === "string" && includeRoots.trim()) {
+    env.OPENCLAW_INCLUDE_ROOTS = includeRoots
+      .split(path.delimiter)
+      .map((entry) => (entry.trim() ? resolveRelativeSelectorValue(entry, baseDir) : entry))
+      .join(path.delimiter);
+  }
+}
+
+async function readResolvedConfigForComparison(
+  configPath: string,
+  env: NodeJS.ProcessEnv,
+): Promise<OpenClawConfig | undefined> {
+  const rawConfig = await fsPromises.readFile(configPath, "utf8").catch(() => null);
+  if (!rawConfig) {
+    return undefined;
+  }
+  try {
+    const parsedConfig = JSON5.parse(rawConfig);
+    const resolvedIncludes = resolveConfigIncludes(parsedConfig, configPath, undefined, {
+      allowedRoots: resolveIncludeRoots(env),
+    });
+    const resolvedConfig = resolveConfigForRead(resolvedIncludes, { ...env }).resolvedConfigRaw;
+    if (!resolvedConfig || typeof resolvedConfig !== "object" || Array.isArray(resolvedConfig)) {
+      return undefined;
+    }
+    return resolvedConfig as OpenClawConfig;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveLaunchAgentEffectiveJobEnv(
+  jobEnv: NodeJS.ProcessEnv,
+  jobWorkingDirectory?: string,
+): Promise<OpenClawConfig | undefined> {
   let targetSelectedByConfig = false;
+  let resolvedConfig: OpenClawConfig | undefined;
   const seenSignatures = new Set<string>();
   for (let hop = 0; hop < 4; hop++) {
+    resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
     normalizeStateDirEnv(jobEnv);
     const stateDir = resolveStateDir(jobEnv);
     const configPath = resolveConfigPath(jobEnv, stateDir);
@@ -474,6 +540,7 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
         ? {}
         : { additionalEnvPaths: [configEnvPath] }),
     }).catch(() => undefined);
+    resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
     normalizeStateDirEnv(jobEnv);
 
     const afterDotEnvStateDir = resolveStateDir(jobEnv);
@@ -505,27 +572,12 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
       continue;
     }
 
-    const rawConfig = await fsPromises.readFile(afterDotEnvConfigPath, "utf8").catch(() => null);
-    if (!rawConfig) {
+    resolvedConfig = await readResolvedConfigForComparison(afterDotEnvConfigPath, jobEnv);
+    if (!resolvedConfig) {
       break;
     }
-    let resolvedConfig: unknown;
-    try {
-      const parsedConfig = JSON5.parse(rawConfig);
-      const resolvedIncludes = resolveConfigIncludes(
-        parsedConfig,
-        afterDotEnvConfigPath,
-        undefined,
-        { allowedRoots: resolveIncludeRoots(jobEnv) },
-      );
-      resolvedConfig = resolveConfigForRead(resolvedIncludes, { ...jobEnv }).resolvedConfigRaw;
-    } catch {
-      break;
-    }
-    if (!resolvedConfig || typeof resolvedConfig !== "object" || Array.isArray(resolvedConfig)) {
-      break;
-    }
-    applyConfigEnvVars(resolvedConfig as OpenClawConfig, jobEnv);
+    applyConfigEnvVars(resolvedConfig, jobEnv);
+    resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
     normalizeStateDirEnv(jobEnv);
 
     const afterConfigStateDir = resolveStateDir(jobEnv);
@@ -542,6 +594,7 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
     }
     break;
   }
+  return resolvedConfig;
 }
 
 async function matchesLaunchAgentMaintenanceTarget(params: {
@@ -580,6 +633,7 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     }
   }
 
+  const jobWorkingDirectory = probe.workingDirectory ?? plistCommand?.workingDirectory;
   const jobEnv: NodeJS.ProcessEnv = {
     ...(inferredHome ? { HOME: inferredHome } : {}),
     ...plistCommand?.environment,
@@ -588,7 +642,7 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
   if (!jobEnv.HOME && serviceEnv.HOME) {
     jobEnv.HOME = serviceEnv.HOME;
   }
-  await resolveLaunchAgentEffectiveJobEnv(jobEnv);
+  const jobConfig = await resolveLaunchAgentEffectiveJobEnv(jobEnv, jobWorkingDirectory);
 
   const currentStateDir = normalizePathForCompare(resolveStateDir(serviceEnv));
   const serviceStateDir = normalizePathForCompare(resolveStateDir(jobEnv));
@@ -602,15 +656,16 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     return false;
   }
 
+  const currentConfig =
+    (await readResolvedConfigForComparison(currentConfigPath, serviceEnv)) ?? jobConfig;
   const jobArgs =
     unwrapLaunchAgentProgramArguments(loadedArgs, label) ?? plistCommand?.programArguments;
   const currentPort =
     (port !== undefined ? parseTcpPort(String(port)) : null) ??
     parseTcpPortFromArgs(process.argv) ??
-    parseTcpPort(serviceEnv.OPENCLAW_GATEWAY_PORT ?? "");
-  const servicePort =
-    parseTcpPortFromArgs(jobArgs) ?? parseTcpPort(jobEnv.OPENCLAW_GATEWAY_PORT ?? "");
-  if (currentPort !== null && servicePort !== null && currentPort !== servicePort) {
+    resolveGatewayPort(currentConfig, serviceEnv);
+  const servicePort = parseTcpPortFromArgs(jobArgs) ?? resolveGatewayPort(jobConfig, jobEnv);
+  if (currentPort !== servicePort) {
     return false;
   }
 
