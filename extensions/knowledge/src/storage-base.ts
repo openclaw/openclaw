@@ -19,6 +19,7 @@ import {
   type GitBatch,
   type GitChange,
 } from "./git-history.js";
+import { checkpointOriginalReader } from "./git-originals.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { SourceIdentity } from "./ingestion-contract.js";
 import { applyLifecycleGuards } from "./lifecycle.js";
@@ -140,7 +141,7 @@ export class StorageBase {
   protected sourceReceipt(db: DatabaseSync, scope: string, raw: string): Receipt {
     const receipt: Receipt = JSON.parse(raw);
     if (receipt.state === "published" && receipt.git?.state !== "committed") {
-      // A released worker can acknowledge the shared job through its owner.
+      // The group owner acknowledges the shared Git job for every source.
       const owner = db
         .prepare(`SELECT m.receipt FROM claim_publications_v1 c
         JOIN mutations m ON m.scope=c.scope AND m.request=c.publication
@@ -152,21 +153,6 @@ export class StorageBase {
       }
     }
     return receipt;
-  }
-  private acknowledgeGit(
-    db: DatabaseSync,
-    scope: string,
-    request: string,
-    result: NonNullable<Receipt["git"]>,
-  ) {
-    const member = db.prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?");
-    const update = db.prepare("UPDATE mutations SET receipt=? WHERE scope=? AND request=?");
-    const members = this.claimMembers(db, scope, request);
-    for (const id of members.length ? members : [request]) {
-      const receipt: Receipt = JSON.parse(String(member.get(scope, id)!.receipt));
-      receipt.git = result;
-      update.run(JSON.stringify(receipt), scope, id);
-    }
   }
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
@@ -337,7 +323,11 @@ export class StorageBase {
         let settledBatch: string | null = null;
         try {
           const batch: GitBatch = JSON.parse(String(job.batch));
-          const commit = this.git.checkpoint(batch, this.hook);
+          const commit = this.git.checkpoint(
+            batch,
+            this.hook,
+            checkpointOriginalReader(db, scope, batch.token),
+          );
           // The checkpoint owns the exact blob now. Retain its hash in the outbox;
           // pending jobs must be able to commit even if the vault file changes.
           const excerpt =
@@ -373,7 +363,16 @@ export class StorageBase {
               return;
             }
             if (typeof request === "string") {
-              this.acknowledgeGit(db, scope, request, result);
+              const owner = db
+                .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
+                .get(scope, request)!;
+              const receipt: Receipt = JSON.parse(String(owner.receipt));
+              receipt.git = result;
+              db.prepare("UPDATE mutations SET receipt=? WHERE scope=? AND request=?").run(
+                JSON.stringify(receipt),
+                scope,
+                request,
+              );
             }
           },
           { operationLabel: "knowledge.git.settle" },

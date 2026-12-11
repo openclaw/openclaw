@@ -208,12 +208,18 @@ async function measure() {
     const reader = new DatabaseSync(config.statePath, { readOnly: true });
     try {
       const published = reader.prepare(
-        "SELECT receipt FROM mutations WHERE scope='private' AND request=?",
+        mode === "group"
+          ? `SELECT m.receipt, owner.receipt AS checkpoint FROM mutations m
+           JOIN claim_publications_v1 c ON c.scope=m.scope AND c.request=m.request
+           JOIN mutations owner ON owner.scope=c.scope AND owner.request=c.publication
+           WHERE m.scope='private' AND m.request=?`
+          : "SELECT receipt,receipt AS checkpoint FROM mutations WHERE scope='private' AND request=?",
       );
       for (const input of inputs) {
-        const receipt = JSON.parse(published.get(input.requestId).receipt);
+        const row = published.get(input.requestId);
+        const receipt = JSON.parse(row.receipt);
         assert.equal(receipt.state, "published");
-        assert.equal(receipt.git.state, "committed");
+        assert.equal(JSON.parse(row.checkpoint).git.state, "committed");
         assert.equal(records.get(receipt.id).body, input.body);
         const bytes = await readFile(path.join(config.root, "private", input.evidence[0].path));
         assert.deepEqual(bytes, Buffer.from(input.body));

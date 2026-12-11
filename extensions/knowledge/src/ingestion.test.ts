@@ -1,13 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { contract } from "./contract.js";
+import { syncKnowledgeDirectory } from "./directory-sync.js";
+import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { BatchInput } from "./ingestion-contract.js";
+import { PublicationFiles } from "./publication-files.js";
 import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -659,3 +662,69 @@ it.each(["created", "deleted"])(
     }
   },
 );
+
+it("resumes a bulk create stopped after its durable marker and before installation", async () => {
+  const f = await batchFixture();
+  const access = f.access();
+  const inputs = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
+  const stages = path.join(f.root, "private/.knowledge-history", inputs[0]!.requestId);
+  let before: Set<string> | undefined;
+  const writer = new KnowledgeStorage(f.config, f.store, (step) => {
+    if (step === "before-install:private/claims/second.md") {
+      before = new Set(readdirSync(stages));
+    }
+  });
+  const fault = vi.spyOn(PublicationFiles.prototype, "sync").mockImplementation((dir) => {
+    syncKnowledgeDirectory(dir);
+    if (before && dir === stages && readdirSync(dir).some((name) => !before!.has(name))) {
+      throw Object.assign(new Error("No space left after marker sync"), { code: "ENOSPC" });
+    }
+  });
+  try {
+    await expect(writer.createClaims(inputs, access, "agent")).rejects.toMatchObject({
+      code: "ENOSPC",
+    });
+  } finally {
+    fault.mockRestore();
+  }
+  await expect(readFile(path.join(f.root, "private/claims/second.md"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  const reopened = new KnowledgeStorage(f.config, f.store);
+  expect(reopened.resume(access, inputs[1]!.requestId).state).toBe("published");
+  expect(await reopened.run(access, async (v) => (await v.scan()).records.length)).toBe(2);
+});
+
+it("keeps original bytes for offline bulk checkpoints and drains the following job", async () => {
+  const f = await batchFixture();
+  const access = f.access();
+  const writer = new KnowledgeStorage(
+    f.config,
+    f.store,
+    undefined,
+    new GitHistory(f.root, path.join(f.root, "missing-git")),
+  );
+  const inputs = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
+  const first = await writer.createClaims(inputs, access, "agent");
+  expect(first[0]!.git?.state).toBe("unavailable");
+  const following = await writer.save(draft(), access, "agent");
+  const evidencePath = `private/${f.original.evidence!.path}`;
+  const original = await readFile(path.join(f.root, evidencePath));
+  await rename(path.join(f.root, evidencePath), path.join(f.root, "moved-original"));
+  await writeFile(path.join(f.root, evidencePath), "Editor replacement");
+  const reopened = new KnowledgeStorage(f.config, f.store);
+  const receipt = reopened.resume(access, inputs[1]!.requestId);
+  expect(receipt.git?.state).toBe("committed");
+  expect(
+    reopened.mutation(access, following.requestId, { includeFiles: false }).receipt?.git?.state,
+  ).toBe("committed");
+  expect(
+    execFileSync("git", ["show", `${receipt.git!.commit}:${evidencePath}`], { cwd: f.root }),
+  ).toEqual(original);
+  expect(await readFile(path.join(f.root, evidencePath), "utf8")).toBe("Editor replacement");
+  expect(
+    f.store.withDatabase(
+      (db) => db.prepare("SELECT count(*) AS n FROM claim_git_originals_v1").get()!.n,
+    ),
+  ).toBe(0);
+});

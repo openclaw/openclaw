@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
+import { retainEntryForPublication } from "@openclaw/fs-safe/advanced";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
 import { digest, MAX_ENTRIES } from "./scan-primitives.js";
@@ -202,14 +203,72 @@ export class PublicationFiles {
       this.sync(path.dirname(this.guard(change.path)));
     }
   }
+  private moveCreate(stage: string, destination: string) {
+    const parent = (file: string) => {
+      const dir = path.dirname(file);
+      return { path: dir, identity: fs.statSync(dir, { bigint: true }) };
+    };
+    const result = retainEntryForPublication({
+      source: {
+        parent: parent(stage),
+        basename: path.basename(stage),
+        expected: { ...fs.lstatSync(stage, { bigint: true }), kind: "file" },
+      },
+      destination: { parent: parent(destination), basename: path.basename(destination) },
+      assertBeforeMutation: () => {
+        if (this.identity() !== this.stamp) {
+          throw new Error("Vault root changed");
+        }
+      },
+    }).publish();
+    if (result.issues.length) {
+      const cause = result.issues[0]!.cause;
+      if (cause instanceof Error && "code" in cause && cause.code === "EEXIST") {
+        throw new Error("conflict", { cause });
+      }
+      throw cause;
+    }
+    if (
+      result.transition !== "committed" ||
+      result.verification !== "verified" ||
+      result.resources !== "closed"
+    ) {
+      throw new Error("Could not confirm file installation. Retry the publication.");
+    }
+  }
+
+  /** Check the actual no-replace operation before an unsupported mount can acquire a bulk journal. */
+  checkBulkCreate(scope: string) {
+    const dir = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
+    try {
+      const source = path.join(dir, "stage");
+      fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
+      this.moveCreate(source, path.join(dir, "installed"));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
   publish(change: FileChange, checkpoint: (stage: string) => void, protectCreate = false) {
     this.repairStageLink(change);
     let current = this.read(change.path),
       retained = this.read(change.backup, true, publicationRole(change.path));
+    const create = protectCreate && change.before === null;
+    const ready = create ? this.read(`${change.stage}.ready`) : null;
     if (current === change.after && (change.before === null || retained === change.before)) {
+      // A create by this protocol consumes the stage. Preserve a racing identical
+      // file rather than treating its private, still-unused stage as permission to reinstall it.
+      if (
+        create &&
+        retained === null &&
+        (ready !== "" || this.read(change.stage, true, publicationRole(change.path)) !== null)
+      ) {
+        throw new Error("conflict");
+      }
       return;
     }
     if (retained !== null && retained !== change.before) {
+      // Older plans used the backup slot as a pre-link witness. A missing
+      // destination with that witness has no unambiguous install outcome.
       throw new Error("conflict");
     }
     if (retained === null && change.before !== null) {
@@ -240,36 +299,43 @@ export class PublicationFiles {
     if (current !== null) {
       throw new Error("conflict");
     }
-    let staged = this.read(change.stage, true, publicationRole(change.path));
-    if (staged === null) {
+    if (create && ready === null) {
+      // Without a ready witness no move has started. A crash or ENOSPC can
+      // leave a partial private stage; rebuild it from the immutable plan.
+      fs.rmSync(this.guard(change.stage, true), { force: true });
       this.exclusive(change.stage, change.after, publicationRole(change.path));
-      staged = change.after;
-    }
-    if (staged !== change.after) {
-      throw new Error("conflict");
-    }
-    checkpoint("before-install");
-    if (protectCreate && change.before === null) {
-      // A missing destination after this point can be an editor's deletion. The
-      // ordinary recovery protocol, including released writers, preserves it
-      // when the create has retained material in its backup slot.
-      this.exclusive(change.backup, "", publicationRole(change.path));
-      this.sync(path.dirname(this.guard(change.backup)));
-    }
-    try {
-      fs.linkSync(this.guard(change.stage), this.guard(change.path, true));
-    } catch (e) {
-      // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
-      if ((e as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new Error("conflict", { cause: e });
+      this.sync(path.dirname(this.guard(change.stage)));
+      checkpoint("before-install");
+      this.exclusive(`${change.stage}.ready`, "");
+      this.sync(path.dirname(this.guard(change.stage)));
+    } else {
+      const staged = this.read(change.stage, true, publicationRole(change.path));
+      if (staged === null && !create) {
+        this.exclusive(change.stage, change.after, publicationRole(change.path));
+      } else if (staged !== change.after || (create && ready !== "")) {
+        throw new Error("conflict");
       }
-      throw e;
+      checkpoint("before-install");
     }
-    checkpoint("after-link");
-    // The only link we remove is our known, journal-owned staging name.
-    fs.unlinkSync(this.guard(change.stage));
-    this.sync(path.dirname(this.guard(change.stage)));
+    if (create) {
+      // A failed no-replace move leaves its source. A completed move consumes
+      // it, even if the user subsequently removes the destination.
+      this.moveCreate(this.guard(change.stage), this.guard(change.path, true));
+    } else {
+      try {
+        fs.linkSync(this.guard(change.stage), this.guard(change.path, true));
+      } catch (e) {
+        // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new Error("conflict", { cause: e });
+        }
+        throw e;
+      }
+      checkpoint("after-link");
+      fs.unlinkSync(this.guard(change.stage));
+    }
     this.sync(path.dirname(this.guard(change.path)));
+    this.sync(path.dirname(this.guard(change.stage)));
     checkpoint("after-install");
     if (
       this.read(change.path) !== change.after ||

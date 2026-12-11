@@ -11,6 +11,7 @@ import { claimDateWrite } from "./claim-date-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
 import { checkpointOriginal } from "./git-history.js";
+import { retainGitOriginals } from "./git-originals.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
@@ -652,6 +653,9 @@ export class StoragePublication extends StorageJournal {
           ? { restored: changed.map((r) => r.id) }
           : {}),
       };
+      if (prepared.claims) {
+        files.checkBulkCreate(scope);
+      }
       const bulk = prepared.claims && claimPublication(plan, receipt, prepared.claims, memberFiles);
       const storedPlan = bulk?.plan ?? JSON.stringify(plan);
       const members = bulk?.members;
@@ -686,6 +690,13 @@ export class StoragePublication extends StorageJournal {
           }
           const insert = db.prepare("INSERT INTO mutations VALUES (?,?,?,?,?,?)");
           if (members) {
+            retainGitOriginals(
+              db,
+              scope,
+              this.publicationToken(scope, requestId),
+              originals,
+              cited,
+            );
             const bind = db.prepare("INSERT INTO claim_publications_v1 VALUES(?,?,?,?,?)");
             for (const [i, member] of members.entries()) {
               bind.run(scope, member.request, requestId, i, i === 0 ? storedPlan : null);

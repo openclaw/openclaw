@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
-import { inspectEvidence } from "./evidence-files.js";
+import { inspectEvidence, type OriginalSink } from "./evidence-files.js";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 
@@ -15,7 +15,8 @@ export type GitBatch = {
   actor: string;
   at: string;
 };
-const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
+export const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
+type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
 /** Match the vault's automatic history policy for retained originals. */
 export function checkpointOriginal(file: Evidence, size: number): boolean {
@@ -186,7 +187,7 @@ export class GitHistory {
     return entries;
   }
   /** Hash the exact journal bytes and verified originals together in a private staging directory. */
-  private apply(changes: GitChange[], index: string, scratch: string) {
+  private apply(changes: GitChange[], index: string, scratch: string, readOriginal?: ReadOriginal) {
     const budget = (n: number) => 10000 + 20 * n;
     const oids = new Map<GitChange, string>();
     const staged = new Map<string, GitChange>();
@@ -214,32 +215,47 @@ export class GitHistory {
       if (!change.fileHash && change.raw === null) {
         continue;
       }
-      const file = path.join(scratch, `blob-${staged.size}`);
-      if (change.fileHash) {
-        const at = change.path.indexOf("/artifacts/");
-        if (at < 0) {
-          throw new Error("File-backed Git changes must be source artifacts");
+      let fd: number | undefined;
+      const sink: OriginalSink = {
+        start: (size) => {
+          if (size > ORIGINAL_MAX_BYTES) {
+            throw new Error("File exceeds the Git checkpoint scratch limit.");
+          }
+          if (staged.size && stagedBytes + size > ORIGINAL_MAX_BYTES) {
+            writeBlobs();
+          }
+          const file = path.join(scratch, `blob-${staged.size}`);
+          fd = fs.openSync(file, "wx", 0o600);
+          staged.set(file, change);
+          stagedBytes += size;
+        },
+        write(bytes) {
+          fs.writeFileSync(fd!, bytes);
+        },
+      };
+      try {
+        if (change.fileHash) {
+          const at = change.path.indexOf("/artifacts/");
+          if (at < 0) {
+            throw new Error("File-backed Git changes must be source artifacts");
+          }
+          if (!readOriginal?.(change.fileHash, sink)) {
+            inspectEvidence(
+              path.join(this.root, change.path.slice(0, at)),
+              { path: change.path.slice(at + 1), sha256: change.fileHash },
+              0,
+              sink,
+            );
+          }
+        } else {
+          const raw = change.raw!;
+          sink.start(Buffer.byteLength(raw));
+          fs.writeFileSync(fd!, raw);
         }
-        const fd = fs.openSync(file, "wx", 0o600);
-        try {
-          const checked = inspectEvidence(
-            path.join(this.root, change.path.slice(0, at)),
-            { path: change.path.slice(at + 1), sha256: change.fileHash },
-            0,
-            fd,
-          );
-          stagedBytes += checked.size;
-        } finally {
+      } finally {
+        if (fd !== undefined) {
           fs.closeSync(fd);
         }
-      } else {
-        fs.writeFileSync(file, change.raw!, { mode: 0o600 });
-        stagedBytes += Buffer.byteLength(change.raw!);
-      }
-      staged.set(file, change);
-      // Release scratch copies throughout a checkpoint containing many large originals.
-      if (stagedBytes >= ORIGINAL_MAX_BYTES) {
-        writeBlobs();
       }
     }
     if (staged.size) {
@@ -321,7 +337,11 @@ export class GitHistory {
       }
     }
   }
-  checkpoint(batch: GitBatch, hook: (stage: string) => void = () => {}): string {
+  checkpoint(
+    batch: GitBatch,
+    hook: (stage: string) => void = () => {},
+    readOriginal?: ReadOriginal,
+  ): string {
     for (const c of batch.changes) {
       if (
         !/^(private|conversations\/[^/]+)\//.test(c.path) ||
@@ -366,7 +386,7 @@ export class GitHistory {
         parent = this.git(["rev-parse", "--verify", "--quiet", "HEAD"], undefined, undefined, true);
         const index = path.join(temporary, "commit");
         this.git(["read-tree", parent || "--empty"], undefined, { GIT_INDEX_FILE: index });
-        committed = this.apply(batch.changes, index, temporary);
+        committed = this.apply(batch.changes, index, temporary, readOriginal);
         const tree = this.git(["write-tree"], undefined, { GIT_INDEX_FILE: index });
         commit = this.git(
           ["commit-tree", tree, ...(parent ? ["-p", parent] : [])],

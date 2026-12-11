@@ -57,7 +57,9 @@ export function withEvidenceFile<T>(
   }
 }
 
-export function inspectEvidence(root: string, e: Evidence, previewChars = 0, copyTo?: number) {
+export type OriginalSink = { start(size: number): void; write(bytes: Uint8Array): void };
+
+export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sink?: OriginalSink) {
   const ranged = e.start_line !== undefined || e.end_line !== undefined;
   if (
     ranged &&
@@ -71,6 +73,10 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, cop
     /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
     /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
   return withEvidenceFile(root, e.path, (fd, size) => {
+    if (e.size !== undefined && e.size !== size) {
+      throw new Error("Evidence hash or size does not match");
+    }
+    sink?.start(size);
     const hash = createHash("sha256"),
       buffer = Buffer.alloc(65536);
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -124,9 +130,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, cop
       }
       const chunk = buffer.subarray(0, n);
       hash.update(chunk);
-      if (copyTo !== undefined) {
-        fs.writeFileSync(copyTo, chunk);
-      }
+      sink?.write(chunk);
       used += n;
       if (textual && validText) {
         try {
@@ -144,7 +148,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, cop
       }
     }
     const sha256 = hash.digest("hex");
-    if (sha256 !== e.sha256 || (e.size !== undefined && e.size !== size)) {
+    if (sha256 !== e.sha256) {
       throw new Error("Evidence hash or size does not match");
     }
     if ((ranged && (!validText || e.end_line! > line)) || (e.quote && (!validText || !found))) {
@@ -207,6 +211,15 @@ export class EvidenceInspector {
     private readonly root: string,
     private readonly verified?: VerifiedEvidence,
   ) {}
+  copyOriginal(path: string, sha256: string, sink: OriginalSink) {
+    const loaded = this.files.get(path);
+    if (loaded && loaded !== "stream" && !(loaded instanceof Error) && loaded.sha256 === sha256) {
+      sink.start(loaded.size);
+      sink.write(loaded.bytes);
+    } else {
+      inspectEvidence(this.root, { path, sha256 }, 0, sink);
+    }
+  }
   inspect(e: Evidence, previewChars = 0): ReturnType<typeof inspectEvidence> {
     // Previews need file text, so only plain verification reuses outcomes.
     if (previewChars || !this.verified) {

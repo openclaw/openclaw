@@ -45,17 +45,25 @@ a retry control. `knowledge_resume` retries a publication's checkpoint, and
 ordinary authorized scans retry waiting batches. If Git is installed later, queued
 versions are committed in order. There is no background retry timer.
 
-If you switch to a release that predates bulk publication while a group is still
-being saved, that release keeps it pending. Switch back to a version that
-supports bulk publication and resume using any source request ID. A group whose
-files were already published stays readable. If the older release finishes its
-Git checkpoint, each source receipt in the newer release points to that commit.
+Downgrades are unsupported. If you switch to 2026.12.7 while a bulk group is
+pending, ordinary Knowledge reads and writes, including attachments, are blocked
+across every partition in that physical vault. History and mutation inspection
+remain available. Switch back to a version with bulk publication and resume using
+any source request ID. Once a group settles, the newer reader resolves every
+source’s Git status from its group. Older readers can show stale Git badges.
+
+Bulk creation needs a local vault filesystem that supports an atomic move without
+replacement. The writer checks this before accepting the group. A stopped move
+leaves its staged file available for retry. Moving the file consumes it, so a
+later deletion stays deleted.
 
 ## What gets committed
 
 - Each successful publication gets one commit with exactly its records and
   evidence. A bulk claim publication puts the whole group in one commit. Each
-  source receipt names its own claim and points to that shared commit.
+  source receipt names its own claim and points to that shared commit. The writer
+  retains the exact eligible original bytes until Git acknowledges the checkpoint,
+  so moving or editing an attachment cannot stall later checkpoints.
 - The first scan of a partition commits a baseline of its Markdown and YAML.
   Later scans group observed external edits, renames, and deletions into one
   checkpoint. Edits made between two scans cannot be reconstructed.

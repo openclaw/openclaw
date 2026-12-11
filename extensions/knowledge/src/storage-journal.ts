@@ -228,6 +228,12 @@ export class StorageJournal extends StorageBase {
               this.publicationToken(plan.scope, requestId),
             );
           }
+          if (plan.members && receipt.state === "conflict") {
+            db.prepare("DELETE FROM claim_git_originals_v1 WHERE scope=? AND token=?").run(
+              plan.scope,
+              this.publicationToken(plan.scope, requestId),
+            );
+          }
           if (plan.members) {
             const settle = db.prepare(
               "UPDATE mutations SET state=?,receipt=? WHERE scope=? AND request=?",

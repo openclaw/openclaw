@@ -117,6 +117,14 @@ function installAdditiveTables(db: DatabaseSync): void {
       scope TEXT NOT NULL, request TEXT NOT NULL, publication TEXT NOT NULL, ordinal INTEGER NOT NULL, plan TEXT,
       PRIMARY KEY(scope,request), UNIQUE(scope,publication,ordinal)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS claim_git_originals_v1 (
+      scope TEXT NOT NULL, token TEXT NOT NULL, hash TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
+      PRIMARY KEY(scope,token,hash,part)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS release_claim_git_originals_v1 AFTER UPDATE OF state ON git_jobs
+      WHEN NEW.state='committed' BEGIN
+        DELETE FROM claim_git_originals_v1 WHERE scope=NEW.scope AND token=NEW.token;
+      END;
     CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
     CREATE INDEX IF NOT EXISTS history_scope_sequence ON history(scope,sequence);
     CREATE INDEX IF NOT EXISTS history_record_sequence ON history(scope,id,sequence);
