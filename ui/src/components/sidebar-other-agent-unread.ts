@@ -18,7 +18,6 @@ function withSnapshotAncestors(snapshot: unknown): unknown {
   return { ...event, ancestorSessions: [] };
 }
 
-/** Tracks per-agent session rows across agent switches and live Gateway events for chip-mode unread dots. */
 export class SidebarOtherAgentUnread {
   private readonly byAgent = new Map<string, Map<string, GatewaySessionRow>>();
 

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, vi } from "vitest";
+import { GatewayRequestError } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
 import {
   createTestSessionCapability,
@@ -366,6 +367,74 @@ it("reconciles inactive agent unread rows after a same-client disconnect and rec
         ".sidebar-agent-menu__agent-status .session-unread-dot",
       ),
     ).toBeNull();
+  } finally {
+    sessions.dispose();
+  }
+});
+
+it("recovers inactive agent unread dots when a post-reconnect read fails with a retryable error", async () => {
+  const rowsByKey = new Map<string, GatewaySessionRow>([
+    ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
+    ["agent:scout:main", homeRow("scout", { updatedAt: 110, unread: true })],
+  ]);
+  let failNextScoutList = false;
+  const baseRequest = createAgentRequestMock(rowsByKey);
+  const request = vi.fn(async (method: string, params?: unknown) => {
+    const query =
+      params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+    if (method === "sessions.list" && query?.agentId === "scout" && failNextScoutList) {
+      failNextScoutList = false;
+      throw new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Agent is preparing its database",
+        retryable: true,
+        retryAfterMs: 25,
+        details: { code: "agent-database-inspection-pending", agentId: "scout" },
+      });
+    }
+    return baseRequest(method, params);
+  });
+
+  const gateway = createGatewayHarness(createTestGatewayClient(request));
+  const sessions = createTestSessionCapability(gateway.gateway);
+  const { sidebar, context } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
+  const find = <T extends Element = Element>(selector: string) =>
+    sidebar.querySelector<T>(selector);
+  try {
+    context.agentSelection.set("scout");
+    sidebar.sessionKey = "agent:scout:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "scout", force: true });
+    await sidebar.updateComplete;
+
+    context.agentSelection.set("main");
+    sidebar.sessionKey = "agent:main:main";
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+    });
+
+    failNextScoutList = true;
+    gateway.publish({ phase: "reconnecting" });
+    await sidebar.updateComplete;
+    gateway.publish({ phase: "connected" });
+    await sidebar.updateComplete;
+
+    await vi.waitFor(
+      () => {
+        expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+      },
+      { timeout: 3000 },
+    );
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    expect(
+      find<HTMLElement>('[data-value="agent:scout"]')?.querySelector(
+        ".sidebar-agent-menu__agent-status .session-unread-dot",
+      ),
+    ).not.toBeNull();
   } finally {
     sessions.dispose();
   }
