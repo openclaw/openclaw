@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import {
+  formatBillingErrorMessage,
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
@@ -229,7 +232,10 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     };
     const dispatchParams = createVisibleDispatchParams(replyResolver, {
       cfg: { diagnostics: { enabled: true } },
-      replyOptions: { onPartialReply: vi.fn(async () => (detail ? true : undefined)) },
+      replyOptions: {
+        runId: `trace/${secret}/${customSecret}/safe/${"z".repeat(150)}`,
+        onPartialReply: vi.fn(async () => (detail ? true : undefined)),
+      },
     });
 
     const result = await dispatchReplyFromConfig(dispatchParams);
@@ -257,6 +263,9 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
     const warnings = await resolverWarnings();
     expect(warnings).toHaveLength(1);
+    const { runId } = JSON.parse(warnings[0])["1"] as { runId: string };
+    expect(runId).toHaveLength(128);
+    expect(runId).toContain("/safe/");
     expect(warnings[0]).not.toContain(secret);
     expect(warnings[0]).not.toContain("x".repeat(64));
   });
@@ -314,6 +323,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       if (fails) {
         expect(warnings[0]).toContain('"failureKind":"timeout"');
         expect(warnings[0]).not.toContain("private diagnostic fixture");
+        expect(JSON.parse(warnings[0])["1"]).not.toHaveProperty("runId");
       }
     },
   );
@@ -330,25 +340,36 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     );
   });
 
-  it("records a terminal agent failure before the first visible reply", async () => {
-    const resolverError = new Error("provider failed before output");
-    let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
-    const replyResolver: ReplyResolver = async (_ctx, options) => {
-      replyOperation = options?.replyOperation;
-      options?.onAgentRunTerminalOutcome?.("failed");
-      throw resolverError;
-    };
-    const dispatchParams = createVisibleDispatchParams(replyResolver, {
-      replyOptions: { sourceReplyDeliveryMode: "message_tool_only" },
-    });
+  it.each(["automatic", "message_tool_only"] as const)(
+    "settles an unadopted terminal failure before the first visible reply (%s)",
+    async (mode) => {
+      const resolverError = new Error("provider failed before output");
+      let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
+      const replyResolver: ReplyResolver = async (_ctx, options) => {
+        replyOperation = options?.replyOperation;
+        options?.onAgentRunTerminalOutcome?.("failed");
+        throw resolverError;
+      };
+      const dispatchParams = createVisibleDispatchParams(replyResolver, {
+        replyOptions: { sourceReplyDeliveryMode: mode },
+      });
 
-    const result = await dispatchReplyFromConfig(dispatchParams);
+      const result = await dispatchReplyFromConfig(dispatchParams);
 
-    expectFailure(replyOperation, resolverError);
-    expect(result).toMatchObject(expectedNoQueuedReplyResult());
-    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
-    expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
-  });
+      expectFailure(replyOperation, resolverError);
+      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+      if (mode === "automatic") {
+        expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
+          text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          isError: true,
+        });
+      } else {
+        expect(result).toMatchObject(expectedNoQueuedReplyResult());
+        expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      }
+      expect(await resolverWarnings()).toHaveLength(1);
+    },
+  );
 
   it("records a stopped run as aborted, not completed", async () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {

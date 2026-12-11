@@ -552,13 +552,13 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
   }).catch(async (error: unknown): Promise<ReplyPayload | undefined> => {
     await releasePendingContinuation();
     await flushDeferredFinalText();
-    const failedAgentRun = getAgentRunTerminalOutcome() === "failed";
-    const adopted = state.turnAdoptionState?.adopted === true;
+    const ownsFailure =
+      getAgentRunTerminalOutcome() === "failed" || state.turnAdoptionState?.adopted === true;
     const visibleReplyDelivered =
       didDeliverVisiblePartialReply ||
       state.getObservedReplyDelivery() ||
       state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
-    if ((!failedAgentRun && !visibleReplyDelivered && !adopted) || isDispatchOperationAborted()) {
+    if ((!ownsFailure && !visibleReplyDelivered) || isDispatchOperationAborted()) {
       throw error;
     }
     // Gate collection, not just printing: diagnostic subscribers can export this cause.
@@ -568,8 +568,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         2_048,
       );
     }
+    const runId = params.replyOptions?.runId;
     log.warn("reply resolver failed", {
-      runId: params.replyOptions?.runId,
+      ...(runId ? { runId: truncateUtf16Safe(redactToolPayloadText(runId), 128) } : {}),
       visibleReplyDelivered,
       errorCategory: diagnosticErrorCategory(error),
       failureKind: diagnosticErrorFailureKind(error),
@@ -578,7 +579,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     failDispatchReplyOperation(error, { visibleReplyDelivered });
     // A progress ACK is not an answer. Keep the normal delivery policy for unanswered turns.
     return !visibleReplyDelivered &&
-      adopted &&
       isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
       state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
       !state.suppressDelivery
