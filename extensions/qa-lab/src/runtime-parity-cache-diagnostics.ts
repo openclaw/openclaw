@@ -20,7 +20,7 @@ export type RuntimeParityCacheDiagnostics = {
 
 /** Detect complete cache losses only after this conversation has actually warmed its cache. */
 export function buildRuntimeParityCacheDiagnostics(
-  turns: readonly (RuntimeParityUsage & { cacheScope?: string })[],
+  turns: readonly (RuntimeParityUsage & { cacheScope?: string; cacheWarmthEligible?: boolean })[],
 ): RuntimeParityCacheDiagnostics {
   const diagnostics: RuntimeParityCacheDiagnostics = {
     assistantTurns: turns.length,
@@ -39,10 +39,11 @@ export function buildRuntimeParityCacheDiagnostics(
     const cacheWasWarmBeforeTurn = warmedScopes.has(usage.cacheScope);
     if (cacheRead !== undefined && cacheRead > 0) {
       diagnostics.cacheHitTurns += 1;
-      warmedScopes.add(usage.cacheScope);
     }
     if (cacheWrite !== undefined && cacheWrite > 0) {
       diagnostics.cacheWriteTurns += 1;
+    }
+    if (usage.cacheWarmthEligible !== false && ((cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0)) {
       warmedScopes.add(usage.cacheScope);
     }
     if (cacheRead === undefined || cacheWrite === undefined) {

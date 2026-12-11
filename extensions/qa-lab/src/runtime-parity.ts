@@ -1203,6 +1203,7 @@ export async function captureRuntimeParityCell(
   let cacheEvidenceComplete = !incompleteSelectedTranscript && sessions.length > 0;
   const cacheTurns = sessions.flatMap(({ sessionId, events }) => {
     let compaction = 0;
+    let nativeCompactionTurnId: string | undefined;
     return events.flatMap((event) => {
       if (!isMessageRecord(event)) {
         cacheEvidenceComplete = false;
@@ -1217,6 +1218,7 @@ export async function captureRuntimeParityCell(
           readFiniteNumber(event.tokensBefore) !== undefined
         ) {
           compaction += 1;
+          nativeCompactionTurnId = undefined;
         } else {
           cacheEvidenceComplete = false;
         }
@@ -1233,6 +1235,7 @@ export async function captureRuntimeParityCell(
           readNonEmptyString(details.itemId)
         ) {
           compaction += 1;
+          nativeCompactionTurnId = readNonEmptyString(details.turnId);
         } else {
           cacheEvidenceComplete = false;
         }
@@ -1245,8 +1248,37 @@ export async function captureRuntimeParityCell(
       if (!provider || !model) {
         cacheEvidenceComplete = false;
       }
-      const turnUsage = readAssistantUsage(message);
+      const mirrorIdentity = readNonEmptyString(
+        asOptionalRecord(message["__openclaw"])?.mirrorIdentity,
+      );
+      if (nativeCompactionTurnId !== undefined && !mirrorIdentity) {
+        cacheEvidenceComplete = false;
+      }
       const rawUsage = asOptionalRecord(message.usage);
+      if (
+        ![
+          rawUsage?.input,
+          rawUsage?.inputTokens,
+          rawUsage?.input_tokens,
+          rawUsage?.output,
+          rawUsage?.outputTokens,
+          rawUsage?.output_tokens,
+          rawUsage?.total,
+          rawUsage?.totalTokens,
+          rawUsage?.total_tokens,
+          rawUsage?.cacheRead,
+          rawUsage?.cache_read_tokens,
+          rawUsage?.cacheWrite,
+          rawUsage?.cache_write_tokens,
+        ].every(
+          (count) =>
+            count === undefined ||
+            (typeof count === "number" && Number.isSafeInteger(count) && count >= 0),
+        )
+      ) {
+        cacheEvidenceComplete = false;
+      }
+      const turnUsage = readAssistantUsage(message);
       const measured =
         [
           rawUsage?.input ?? rawUsage?.inputTokens ?? rawUsage?.input_tokens,
@@ -1276,6 +1308,10 @@ export async function captureRuntimeParityCell(
         {
           ...turnUsage,
           cacheScope: JSON.stringify([sessionId, provider, model, compaction]),
+          cacheWarmthEligible:
+            nativeCompactionTurnId === undefined ||
+            (mirrorIdentity !== undefined &&
+              !mirrorIdentity.startsWith(`${nativeCompactionTurnId}:`)),
         },
       ];
     });

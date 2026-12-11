@@ -428,6 +428,7 @@ async function captureSessions(
     events: Array<{ message?: Record<string, unknown>; [key: string]: unknown }>;
   }>,
   selected?: string[],
+  runtime: RuntimeParityCell["runtime"] = "openclaw",
 ) {
   const tempRoot = await cacheDirs.makeTempDir("transcript-cache-");
   onTestFinished(() => closeQaRuntimeStores(tempRoot));
@@ -458,7 +459,7 @@ async function captureSessions(
     }
   }
   return captureRuntimeParityCell({
-    runtime: "openclaw",
+    runtime,
     runtimeSelection: "configured",
     gateway: { tempRoot },
     scenarioResult: {
@@ -543,16 +544,97 @@ it.each(["embedded", "codex"])(
               },
             },
           };
+    const turn = (cacheRead: number, cacheWrite: number, turnId: string) =>
+      assistant(
+        cacheRead,
+        cacheWrite,
+        runtime === "codex"
+          ? {
+              __openclaw: {
+                mirrorOrigin: "codex-app-server",
+                mirrorIdentity: `${turnId}:assistant`,
+              },
+            }
+          : {},
+      );
     const cell = await captureSessions([
       {
         id: "s",
-        events: [assistant(90), assistant(90), boundary, assistant(0, 90), assistant(0, 90)],
+        events: [
+          turn(90, 0, "before-1"),
+          turn(90, 0, "before-2"),
+          boundary,
+          turn(0, 90, "after-1"),
+          turn(0, 90, "after-2"),
+        ],
       },
     ]);
     expect(cell.cacheDiagnostics).toMatchObject({
       evidenceComplete: true,
       cacheMisses: [{ turn: 4, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
     });
+    if (runtime === "codex") {
+      const spanning = turn(0, 0, "turn");
+      spanning.message.usage = {
+        input: 500,
+        output: 20,
+        totalTokens: 1420,
+        cacheRead: 900,
+        cacheWrite: 0,
+      };
+      const before = turn(90, 0, "before");
+      const after = turn(0, 0, "after");
+      const events = [before, boundary, spanning, after];
+      const cold = await captureSessions([{ id: "spanning", events }], undefined, "codex");
+      expect(cold.usage).toEqual({
+        inputTokens: 610,
+        outputTokens: 30,
+        totalTokens: 1630,
+        cacheRead: 990,
+        cacheWrite: 0,
+      });
+      expect(liveReport("spanning-turn", makeCell(), cold).pass).toBe(true);
+      expect(cold.cacheDiagnostics).toMatchObject({
+        evidenceComplete: true,
+        cacheHitTurns: 2,
+        cacheTelemetryTurns: 3,
+        cacheMisses: [],
+      });
+      const lost = await captureSessions(
+        [{ id: "spanning", events: [...events, turn(90, 0, "warm"), turn(0, 0, "lost")] }],
+        undefined,
+        "codex",
+      );
+      expect(lost.cacheDiagnostics).toMatchObject({
+        evidenceComplete: true,
+        cacheMisses: [{ turn: 5, inputTokens: 100, cacheRead: 0, cacheWrite: 0 }],
+      });
+      expect(liveReport("post-boundary-loss", makeCell(), lost).pass).toBe(false);
+      const unidentified = await captureSessions(
+        [
+          {
+            id: "spanning",
+            events: [
+              before,
+              boundary,
+              {
+                ...spanning,
+                message: {
+                  ...spanning.message,
+                  __openclaw: { mirrorOrigin: "codex-app-server" },
+                },
+              },
+              after,
+            ],
+          },
+        ],
+        undefined,
+        "codex",
+      );
+      expect(unidentified.usage).toEqual(cold.usage);
+      expect(unidentified.cacheDiagnostics?.evidenceComplete).toBe(false);
+      expect(liveReport("unidentified-turn", makeCell(), unidentified).pass).toBe(false);
+    }
   },
 );
 
@@ -631,6 +713,15 @@ it("keeps partial losses diagnostic without exempting the long-context case from
 it.each([
   undefined,
   { input: -10, output: 5, totalTokens: 95, cacheRead: 100, cacheWrite: 0 },
+  { input: 10, output: 5, totalTokens: "105", cacheRead: 90, cacheWrite: 0 },
+  {
+    input: 10,
+    output: 5,
+    totalTokens: 105,
+    cacheRead: 90,
+    cache_read_tokens: "90",
+    cacheWrite: 0,
+  },
   {
     input: 10,
     output: 5,
@@ -643,6 +734,7 @@ it.each([
   const cell = await captureSessions([
     { id: "s", events: [assistant(0, 0, { usage: rawUsage }), assistant(90)] },
   ]);
-  expect(cell.cacheDiagnostics?.evidenceComplete).toBe(false);
   expect(liveReport("incomplete-usage", cell, makeCell()).pass).toBe(false);
+  expect(cell.cacheDiagnostics?.evidenceComplete).toBe(false);
+  expect(cell.finalText).toBe("done");
 });

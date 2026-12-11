@@ -130,7 +130,15 @@ Only committed transcript compaction entries or completed native compaction
 activities start a new segment. Replacing a retained provider checkpoint does
 not establish a boundary. Failed, incomplete, or unknown checkpoints cannot
 reset warmth. Missing selected transcripts, unknown model identity, unmeasured
-post-warm turns, and incoherent accounting fail the live verdict.
+post-warm turns, and incoherent accounting fail the live verdict. Explicit malformed
+counters fail evidence checks before normalization; absent optional counters keep
+their existing fallbacks.
+
+A native Codex turn can bill responses from both sides of compaction in one
+assistant row. Its full bill remains, but that turn cannot establish warmth in
+the new segment. QA matches the completed activity’s native turn ID to the
+assistant’s existing mirror metadata; missing identity fails evidence checks.
+Later identified turns can establish warmth and expose a subsequent zero-read loss.
 
 Warm compaction summaries are billed auxiliary calls. Their usage remains with
 the session accounting owner, not ordinary assistant history or the conversational
