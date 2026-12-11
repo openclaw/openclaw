@@ -73,6 +73,7 @@ function expectUnevaluated(job: ReturnType<CronService["getJob"]>) {
 async function createHarness(
   params: {
     evaluateCronTrigger?: Evaluator;
+    decideProactiveCheck?: CronServiceDeps["decideProactiveCheck"];
     runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
@@ -1153,6 +1154,51 @@ describe("cron webhook optional output", () => {
       summary: "Automation scratch is explicitly empty",
       deliveryStatus: "not-requested",
     });
+  });
+
+  it("lets the decision model skip a scheduled scratch-gated run", async () => {
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, summary: "ran" }));
+    const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+      async () => "skip",
+    );
+    const h = await createHarness({ runIsolatedAgentJob, decideProactiveCheck });
+    const job = await h.cron.add(
+      watcher({
+        agentId: "ops",
+        trigger: undefined,
+        payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+      }),
+    );
+    await h.cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+
+    await runWhenDue(h.cron, job.id);
+    expect(decideProactiveCheck).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        agentId: "ops",
+        checklist: "Idle: nothing pending.",
+        job: expect.objectContaining({ id: job.id }),
+      }),
+    );
+    expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+    expect(h.events.findLast((event) => event.action === "finished")).toMatchObject({
+      status: "ok",
+      summary: "Decision model found nothing to do",
+    });
+
+    decideProactiveCheck.mockResolvedValueOnce("run");
+    await runWhenDue(h.cron, job.id);
+    expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
+
+    // A manual run is the user's request, not an idle tick.
+    const ran = createDeferred();
+    runIsolatedAgentJob.mockImplementationOnce(async () => {
+      ran.resolve();
+      return { status: "ok", summary: "ran" };
+    });
+    await h.cron.enqueueRun(job.id, "force");
+    await ran.promise;
+    expect(decideProactiveCheck).toHaveBeenCalledTimes(2);
+    expect(runIsolatedAgentJob).toHaveBeenCalledTimes(2);
   });
 
   it.each([

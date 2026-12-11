@@ -65,6 +65,23 @@ workspace identity and recent model history, including tool calls and results,
 and charge under their normal usage terms. Each evaluation has a maximum 30-second timeout, bounded further by the turn timeout. Cancellation
 ends the turn; changing the opt-in applies to subsequent turns.
 
+## Proactive checks
+
+With Decision assistance enabled and a configured `decisionModel`, a scheduled
+automation with [`skipIfScratchEmpty`](/automation/cron-jobs/payloads) asks the
+Decision Model whether its non-empty scratch checklist has anything to do before
+the primary model runs. When it finds nothing, the run completes as `ok` with the
+summary `Decision model found nothing to do` and no primary-model run or delivery, like
+an empty checklist.
+
+Manual runs, pending session notices, stream input, missing scratch, and
+checklists over 8,000 characters keep ordinary behavior. With Decision assistance
+off or the Decision Model unavailable, the primary model runs as before.
+
+Hosted Decision providers receive the automation name and prompt, the scratch
+checklist, and the current and previous run times, and charge under their normal
+usage terms. Each evaluation has a maximum 30-second timeout.
+
 ## Choose a provider and model
 
 Configure the provider plugin before selecting its model:

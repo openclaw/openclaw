@@ -232,6 +232,38 @@ export async function executeJobCore(
           deliverySuppressionReason: "empty",
         };
       }
+      const checklist = snapshot?.state.scratch?.content;
+      // A forced run or new stream input is not an idle tick; notices always run.
+      if (
+        checklist &&
+        agentId &&
+        state.deps.decideProactiveCheck &&
+        !options?.manualRun &&
+        options?.streamBatch === undefined &&
+        !sessionPreparation?.notices.events.length
+      ) {
+        const decision = await state.deps.decideProactiveCheck({
+          job,
+          agentId,
+          checklist,
+          nowMs: state.deps.nowMs(),
+          timeZone: state.deps.resolveUserTimezone?.(),
+          signal: abortSignal,
+          assertCurrent,
+        });
+        assertCurrent();
+        sessionPreparation?.notices.assertCurrent();
+        if (decision === "skip") {
+          return {
+            status: "ok",
+            summary: "Decision model found nothing to do",
+            executionStarted: false,
+            delivered: false,
+            deliveryAttempted: false,
+            deliverySuppressionReason: "empty",
+          };
+        }
+      }
     }
     const execTargetRecoveryError = resolveCronToolsAllowExecTargetRecoveryError({
       jobId: job.id,

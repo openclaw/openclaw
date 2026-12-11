@@ -17,6 +17,7 @@ import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
+import type { ProactiveCheckDecisionParams } from "../proactive-check-decision.js";
 import { toPublicCronJob } from "../public-job.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
@@ -149,6 +150,8 @@ export type CronServiceDeps = {
     abortSignal?: AbortSignal;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<CronTriggerEvaluationResult>;
+  /** Decision assistance: asks the decision model whether a scratch-gated check has anything to do. */
+  decideProactiveCheck?: (params: ProactiveCheckDecisionParams) => Promise<"run" | "skip">;
   /** Default agent id for jobs without an agent id. */
   defaultAgentId?: string;
   /** Resolve the current default when runtime config can change after startup. */
