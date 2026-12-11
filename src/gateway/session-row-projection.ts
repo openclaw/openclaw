@@ -881,6 +881,12 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     isCurrent,
     ...entrySelection,
     residentAgentIds: () => byAgent.keys(),
+    scopeStores: (paths: ReadonlyMap<string, number>) => ({
+      env,
+      stores: [...paths]
+        .toSorted((left, right) => left[1] - right[1])
+        .flatMap(([path]) => stores.get(path) ?? []),
+    }),
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),
     snapshot: (query: records.Lookup, options: records.SnapshotOptions = {}) =>

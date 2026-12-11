@@ -515,6 +515,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-store-projection", ...input }),
     shareSummaryRowStrings,
   ),
+  readListPage: reader(
+    (input) => ({ kind: "session-list-page", ...input }),
+    (value) => value,
+  ),
   readStoreSummary: reader(
     (input) => ({ kind: "session-store-summary", ...input }),
     (value) => value.summary,

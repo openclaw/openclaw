@@ -17,6 +17,7 @@ import {
   addSessionMember,
   removeSessionMember,
 } from "../config/sessions/session-sharing-store.native.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -158,7 +159,7 @@ describe("list preparation", () => {
         publishSubagentRunChanges();
         expect(await listParent()).toEqual([children[0]]);
         expect(keysOf(await listRows(projection, { limit: 1, offset: 1 }))).toEqual([children[0]]);
-        expect(reads).not.toHaveBeenCalled();
+        expect(reads.mock.calls.filter(([, , lane]) => lane !== sessionStoreLane)).toEqual([]);
         expect(sql.queries).toEqual([]);
       } finally {
         sql.restore();
@@ -454,7 +455,11 @@ describe("list preparation", () => {
         );
         expect(await checkpoint).toBeLessThan(5);
         expect(rendered.toSorted()).toEqual(keys.slice(-10).toSorted());
-        expect([Math.max(...materialized), reads.mock.calls, sql.queries]).toEqual([10, [], []]);
+        expect([
+          Math.max(...materialized),
+          reads.mock.calls.filter(([, , lane]) => lane !== sessionStoreLane),
+          sql.queries,
+        ]).toEqual([10, [], []]);
         await projection.ensureMaterialized();
         expect(projection.materializedCount).toBe(10);
 
@@ -469,7 +474,10 @@ describe("list preparation", () => {
         }
         expect(lookups.mock.calls.length).toBeLessThanOrEqual(4 * 5 * 2);
         expect([rendered, projection.materializedCount, sql.queries]).toEqual([[], 10, []]);
-        expect([reads.mock.calls, canonicalize.mock.calls]).toEqual([[], []]);
+        expect([
+          reads.mock.calls.filter(([, , lane]) => lane !== sessionStoreLane),
+          canonicalize.mock.calls,
+        ]).toEqual([[], []]);
       } finally {
         sql.restore();
       }

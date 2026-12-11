@@ -868,10 +868,18 @@ export function prepareProjectedSessionPresentation(
       );
       return { sessions: current, rowHistory: view.rowHistory };
     },
-    snapshot(query: records.Lookup, options = DEFAULT_PRESENTATION_OPTIONS) {
+    snapshot(
+      query: records.Lookup,
+      options = DEFAULT_PRESENTATION_OPTIONS,
+      requireReadable?: "readable",
+    ) {
       const record = projection.describe(query);
       return record
-        ? { row: present(record, options), record, lifecycleRunId: record.entry.lifecycleRunId }
+        ? {
+            row: present(record, options, requireReadable),
+            record,
+            lifecycleRunId: record.entry.lifecycleRunId,
+          }
         : { row: null, record };
     },
     authorizeDescription(query: records.Lookup) {

@@ -42,6 +42,7 @@ import {
   sortAndLimitSessionEntries,
   type SessionEntryPair,
 } from "./session-list-order.js";
+import { listSessionWorkerPage, needsResidentSessionSelection } from "./session-list-page.js";
 import { bindSessionListRowRead } from "./session-list-read-result.js";
 import {
   mergeSessionListOwnerCounts,
@@ -50,7 +51,10 @@ import {
 import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
 import { awaitSessionProjectionPreparation } from "./session-projection-work.js";
 import type { SessionRowGeneration } from "./session-row-identity.js";
-import { withReadySessionRows } from "./session-row-prepared-read.js";
+import {
+  withReadySessionRows,
+  type SessionRowSelectionPreparationOptions,
+} from "./session-row-prepared-read.js";
 import {
   prepareSessionRowPublication,
   shareSidebarSessionRows,
@@ -560,8 +564,15 @@ export async function listProjectedSessions(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   diagnostics?: SessionListDiagnostics;
   onResult?: (result: SessionsListResult) => void;
+  residentSelection?: true;
 }): Promise<SessionsListResult> {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
+  if (exactKey === undefined && !params.residentSelection && !needsResidentSessionSelection(opts)) {
+    const page = listSessionWorkerPage(params);
+    if (page) {
+      return page;
+    }
+  }
   const search = opts.search?.trim();
   // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
   const metadataOnly = !search && opts.hasBoard === undefined;
@@ -637,11 +648,11 @@ export async function listProjectedSessions(params: {
             ? presentation.select(opts, select, params.personalPins)
             : select();
         return {
-          filters,
           now,
           presentation,
           prepared,
           selection: ownerRunningCounts(selection),
+          subagentViewFor: filters.subagentViewFor,
         };
       } finally {
         diagnostics?.finishSyncCpu("prepareThreadCpuMs", syncCpu);
@@ -652,153 +663,191 @@ export async function listProjectedSessions(params: {
         diagnostics?.mark("materialize");
       }
     };
-    let page: ReturnType<typeof selectPage>;
-    return withReadySessionRows(
-      projection,
-      () => {
-        page = search
-          ? runWithMainThreadTask(
-              getMainThreadTaskName() ?? "gateway",
-              selectPage,
-              "session-rows:search",
-            )
-          : selectPage();
-        const queries: Lookup[] = [];
-        for (const [key] of page.selection.entries) {
-          const target = page.prepared.getTarget(key);
-          if (target) {
-            queries.push({
-              agentId: target.agentId,
-              key: target.key,
-              storePath: target.storeTarget.storePath,
-            });
-          }
-        }
-        return queries;
-      },
-      () => {
-        const resumed = performance.now();
-        const { now, presentation, prepared, selection } = page;
-        const { cfg, getTarget } = prepared;
-        diagnostics?.mark("sharing");
-        diagnostics?.mark("rows");
-        const rowsStarted = performance.now();
-        let syncCpu = diagnostics?.startSyncCpu();
-        try {
-          let activityExpiresAt = selection.activityExpiresAt ?? Infinity;
-          let materializedRowCount = 0;
-          projection.setArchivePageSize(selection.entries.length);
-          const sessions: GatewaySessionRow[] = [];
-          const rowOptions = [false, true].map((includeTranscriptFields) =>
-            [false, true].map((isSentinel) => ({
-              includeDerivedTitles: opts.includeDerivedTitles && includeTranscriptFields,
-              includeLastMessage: opts.includeLastMessage && includeTranscriptFields,
-              includeActivitySummary: opts.includeActivitySummary === true,
-              rowMode: opts.rowMode,
-              personalPins: params.personalPins,
-              omitSentinelChildren: opts.activeOnly && isSentinel,
-              childArchiveFilter: opts.archived ?? false,
-            })),
-          );
-          for (let index = 0; index < selection.entries.length; index++) {
-            const [key] = selection.entries[index]!;
-            const target = getTarget(key);
-            if (!target) {
-              continue;
-            }
-            const includeTranscriptFields =
-              (!opts.includeDerivedTitles && !opts.includeLastMessage) ||
-              index < SESSIONS_LIST_TRANSCRIPT_LIMIT + selection.ownerCount;
-            const { row: sharedRow, record } = presentation.snapshot(
-              {
-                agentId: target.agentId,
-                key: target.key,
-                storePath: target.storeTarget.storePath,
-              },
-              rowOptions[Number(includeTranscriptFields)]![
-                opts.activeOnly && sentinel(target.key) ? 1 : 0
-              ]!,
-            );
-            if (!sharedRow || !record) {
-              continue;
-            }
-            if (
-              opts.subagentView === "working" &&
-              sharedRow.hasActiveSubagentRun &&
-              (sharedRow.subagentRunState === "paused" ||
-                sharedRow.status === "queued" ||
-                sharedRow.hasActiveRun)
-            ) {
-              // This displayed row can stay Working while its visible descendant activity expires.
-              activityExpiresAt = Math.min(
-                activityExpiresAt,
-                page.filters.subagentViewFor?.(key, true)?.expiresAt ?? Infinity,
-              );
-            }
-            if ((record.materializedSequence ?? 0) > materializedBefore) {
-              materializedRowCount++;
-            }
-            if (params.acceptsSerializedJson) {
-              sessions.push(sharedRow);
-            } else {
-              const row = { ...sharedRow };
-              bindSessionListRowRead(row, { projection, record, client });
-              sessions.push(row);
-            }
-          }
-          diagnostics?.mark("decoration");
-          const result = buildSessionsListResult(
-            prepared,
-            {
-              ...selection,
-              ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
-              now,
-              storePath: prepared.storePath,
-            },
-            params.acceptsSerializedJson
-              ? presentation.list(sessions, opts, params.personalPins)
-              : { sessions },
-            context?.getCommittedRuntimeConfig?.() ?? cfg,
-            client,
-          );
-          if (!params.acceptsSerializedJson) {
-            // Object readers own response containers and person counts, not the frozen selection.
-            result.owners = result.owners?.slice();
-            if (result.ownerSessionCounts) {
-              result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({ ...count }));
-            }
-            if (result.people) {
-              result.people = result.people.map((person) => ({ ...person }));
-            }
-          }
-          if (client !== undefined) {
-            result.defaults.modelSelectionTarget = resolveGatewayModelSelectionPolicy({
-              callerScopes: client?.connect?.scopes ?? [],
-              cfg,
-            }).target;
-          }
-          diagnostics?.mark("visibilityRepair");
-          if (diagnostics) {
-            Object.assign(diagnostics.projection, {
-              prepareSyncMs,
-              rowSyncMs: performance.now() - rowsStarted,
-              yieldWaitMs: resumed - waitStarted - prepareSyncMs,
-              yieldCount,
-              selectedRowCount: sessions.length,
-              dirtyRowCount,
-              materializedRowCount,
-              reusedRowCount: sessions.length - materializedRowCount,
-            });
-          }
-          diagnostics?.finishSyncCpu("rowThreadCpuMs", syncCpu);
-          syncCpu = undefined;
-          params.onResult?.(result);
-          return result;
-        } finally {
-          diagnostics?.finishSyncCpu("rowThreadCpuMs", syncCpu);
-        }
-      },
-      { selection: selectionPreparation },
-    );
+    return presentSessionListPage(params, selectPage, {
+      waitStarted,
+      yieldCount,
+      dirtyRowCount,
+      materializedBefore,
+      prepareSyncMs: () => prepareSyncMs,
+      selection: selectionPreparation,
+    });
   });
+}
+
+type SessionListPageSelection = {
+  now: number;
+  presentation: ReturnType<typeof prepareProjectedSessionList>["presentation"];
+  prepared: Pick<SessionListFilterParams, "cfg" | "opts" | "modelCatalog"> & {
+    storePath: string;
+    getTarget: (key: string) => (Lookup & { storeTarget: { storePath: string } }) | undefined;
+  };
+  selection: SessionEntrySelection;
+  subagentViewFor?: SessionListFilterParams["subagentViewFor"];
+};
+
+export function presentSessionListPage(
+  params: Parameters<typeof listProjectedSessions>[0],
+  selectPage: () => SessionListPageSelection,
+  stats: {
+    waitStarted: number;
+    yieldCount: number;
+    dirtyRowCount: number;
+    materializedBefore: number;
+    prepareSyncMs: () => number;
+    selection?: SessionRowSelectionPreparationOptions;
+  },
+): Promise<SessionsListResult> {
+  const { projection, opts, context, client, diagnostics } = params;
+  const { waitStarted, yieldCount, dirtyRowCount, materializedBefore } = stats;
+  const search = opts.search?.trim();
+  let page: SessionListPageSelection;
+  return withReadySessionRows(
+    projection,
+    () => {
+      page = search
+        ? runWithMainThreadTask(
+            getMainThreadTaskName() ?? "gateway",
+            selectPage,
+            "session-rows:search",
+          )
+        : selectPage();
+      const queries: Lookup[] = [];
+      for (const [key] of page.selection.entries) {
+        const target = page.prepared.getTarget(key);
+        if (target) {
+          queries.push({
+            agentId: target.agentId,
+            key: target.key,
+            storePath: target.storeTarget.storePath,
+          });
+        }
+      }
+      return queries;
+    },
+    () => {
+      const resumed = performance.now();
+      const { now, presentation, prepared, selection } = page;
+      const { cfg, getTarget } = prepared;
+      diagnostics?.mark("sharing");
+      diagnostics?.mark("rows");
+      const rowsStarted = performance.now();
+      let syncCpu = diagnostics?.startSyncCpu();
+      try {
+        let activityExpiresAt = selection.activityExpiresAt ?? Infinity;
+        let materializedRowCount = 0;
+        projection.setArchivePageSize(selection.entries.length);
+        const sessions: GatewaySessionRow[] = [];
+        const rowOptions = [false, true].map((includeTranscriptFields) =>
+          [false, true].map((isSentinel) => ({
+            includeDerivedTitles: opts.includeDerivedTitles && includeTranscriptFields,
+            includeLastMessage: opts.includeLastMessage && includeTranscriptFields,
+            includeActivitySummary: opts.includeActivitySummary === true,
+            rowMode: opts.rowMode,
+            personalPins: params.personalPins,
+            omitSentinelChildren: opts.activeOnly && isSentinel,
+            childArchiveFilter: opts.archived ?? false,
+          })),
+        );
+        for (let index = 0; index < selection.entries.length; index++) {
+          const [key] = selection.entries[index]!;
+          const target = getTarget(key);
+          if (!target) {
+            continue;
+          }
+          const includeTranscriptFields =
+            (!opts.includeDerivedTitles && !opts.includeLastMessage) ||
+            index < SESSIONS_LIST_TRANSCRIPT_LIMIT + selection.ownerCount;
+          const query = {
+            agentId: target.agentId,
+            key: target.key,
+            storePath: target.storeTarget.storePath,
+          };
+          const { row: sharedRow, record } = presentation.snapshot(
+            query,
+            rowOptions[Number(includeTranscriptFields)]![
+              opts.activeOnly && sentinel(target.key) ? 1 : 0
+            ]!,
+            "readable",
+          );
+          if (!sharedRow || !record) {
+            continue;
+          }
+          if (
+            opts.subagentView === "working" &&
+            sharedRow.hasActiveSubagentRun &&
+            (sharedRow.subagentRunState === "paused" ||
+              sharedRow.status === "queued" ||
+              sharedRow.hasActiveRun)
+          ) {
+            // This displayed row can stay Working while its visible descendant activity expires.
+            activityExpiresAt = Math.min(
+              activityExpiresAt,
+              page.subagentViewFor?.(key, true)?.expiresAt ?? Infinity,
+            );
+          }
+          if ((record.materializedSequence ?? 0) > materializedBefore) {
+            materializedRowCount++;
+          }
+          if (params.acceptsSerializedJson) {
+            sessions.push(sharedRow);
+          } else {
+            const row = { ...sharedRow };
+            bindSessionListRowRead(row, { projection, record, client });
+            sessions.push(row);
+          }
+        }
+        diagnostics?.mark("decoration");
+        const result = buildSessionsListResult(
+          prepared,
+          {
+            ...selection,
+            ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
+            now,
+            storePath: prepared.storePath,
+          },
+          params.acceptsSerializedJson
+            ? presentation.list(sessions, opts, params.personalPins)
+            : { sessions },
+          context?.getCommittedRuntimeConfig?.() ?? cfg,
+          client,
+        );
+        if (!params.acceptsSerializedJson) {
+          // Object readers own response containers and person counts, not the frozen selection.
+          result.owners = result.owners?.slice();
+          if (result.ownerSessionCounts) {
+            result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({ ...count }));
+          }
+          if (result.people) {
+            result.people = result.people.map((person) => ({ ...person }));
+          }
+        }
+        if (client !== undefined) {
+          result.defaults.modelSelectionTarget = resolveGatewayModelSelectionPolicy({
+            callerScopes: client?.connect?.scopes ?? [],
+            cfg,
+          }).target;
+        }
+        diagnostics?.mark("visibilityRepair");
+        if (diagnostics) {
+          Object.assign(diagnostics.projection, {
+            prepareSyncMs: stats.prepareSyncMs(),
+            rowSyncMs: performance.now() - rowsStarted,
+            yieldWaitMs: resumed - waitStarted - stats.prepareSyncMs(),
+            yieldCount,
+            selectedRowCount: sessions.length,
+            dirtyRowCount,
+            materializedRowCount,
+            reusedRowCount: sessions.length - materializedRowCount,
+          });
+        }
+        diagnostics?.finishSyncCpu("rowThreadCpuMs", syncCpu);
+        syncCpu = undefined;
+        params.onResult?.(result);
+        return result;
+      } finally {
+        diagnostics?.finishSyncCpu("rowThreadCpuMs", syncCpu);
+      }
+    },
+    stats.selection ? { selection: stats.selection } : undefined,
+  );
 }

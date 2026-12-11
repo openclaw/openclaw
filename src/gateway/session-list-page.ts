@@ -1,0 +1,217 @@
+import { performance } from "node:perf_hooks";
+import {
+  resolveNonNegativeIntegerOption,
+  resolveOptionalIntegerOption,
+} from "@openclaw/normalization-core/number-coercion";
+import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
+import { listAgentIds } from "../agents/agent-scope-config.js";
+import { canonicalSessionKeyMigrationRequiredError } from "../config/sessions/session-canonical-row.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
+import { SESSIONS_LIST_OWNER_LIMIT } from "../shared/session-list-limits.js";
+import { listResidentUserProfileIds } from "../state/user-profile-list.js";
+import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
+import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
+import {
+  addSessionOwnerFacetIdentity,
+  sortSessionOwnerFacet,
+} from "./session-identity-projection.js";
+import { createPersonalSessionPinRank, mergeSessionEntryPages } from "./session-list-order.js";
+import type { SessionListPageInput } from "./session-list-page.types.js";
+import { awaitSessionProjectionPreparation } from "./session-projection-work.js";
+import { prepareSessionRowPublication } from "./session-row-presentation.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
+import { presentSessionListPage, type listProjectedSessions } from "./session-utils-list.js";
+import type { SessionsListResult } from "./session-utils.types.js";
+
+export function needsResidentSessionSelection(opts: SessionsListParams) {
+  return Boolean(
+    opts.activeOnly ||
+    opts.subagentView ||
+    opts.spawnedBy ||
+    opts.search?.trim() ||
+    opts.activityPulseBoundaries ||
+    opts.includeOwnerSessionCounts ||
+    opts.includePeople ||
+    opts.involvingProfileId ||
+    opts.involvingMe ||
+    opts.profileRelation?.relationship === "involving",
+  );
+}
+
+export function listSessionWorkerPage(
+  params: Parameters<typeof listProjectedSessions>[0],
+): Promise<SessionsListResult> | undefined {
+  const { projection, opts } = params;
+  const { scope } = projection.state;
+  const selected = scope(opts);
+  const { env, stores } = projection.scopeStores(selected.paths);
+  if (
+    !stores.length ||
+    stores.length !== selected.paths.size ||
+    stores.some((store) => typeof store.identity !== "string")
+  ) {
+    return undefined;
+  }
+  return readSessionWorkerPage(params, selected, env, stores);
+}
+
+async function readSessionWorkerPage(
+  params: Parameters<typeof listProjectedSessions>[0],
+  selected: ReturnType<SessionRowProjection["state"]["scope"]>,
+  env: NodeJS.ProcessEnv,
+  stores: ReturnType<SessionRowProjection["scopeStores"]>["stores"],
+): Promise<SessionsListResult> {
+  const { projection, opts, client } = params;
+  const waitStarted = performance.now();
+  await awaitSessionProjectionPreparation(
+    projection.prepareSelection({
+      metadataOnly: true,
+      includeCatalog: true,
+      yieldForCatalog: true,
+      keys: new Map(),
+    }),
+    () => !projection.membershipPublished,
+  );
+  const { cfg } = projection.state;
+  const now = Date.now();
+  const limit = resolveOptionalIntegerOption(opts.limit, { min: 1 }) ?? 100;
+  const offset = resolveNonNegativeIntegerOption(opts.offset, 0);
+  const pageEnd = Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
+  const viewerId = client === undefined ? undefined : gatewayClientSessionCreator(client)?.id;
+  const personalPinned = opts.pinned === true && params.personalPins;
+  const ownerLimit =
+    !personalPinned && opts.ownerFirst && viewerId && offset === 0
+      ? Math.min(limit, SESSIONS_LIST_OWNER_LIMIT)
+      : 0;
+  const sharing =
+    client === undefined
+      ? undefined
+      : prepareSessionRowPublication(projection, now)(client).getPresentation().sharing;
+  const viewer = sharing?.entryFilter && {
+    creatorIds: sharing.creatorIds,
+    sessionCap: sharing.creatorIds.length ? sharing.sessionCap : ("none" as const),
+  };
+  const profiles = listResidentUserProfileIds().flatMap((id) => {
+    const display = resolveCurrentUserProfileDisplay(id);
+    return display.kind === "resolved" ? [[id, display] as [string, typeof display]] : [];
+  });
+  const base: Omit<
+    SessionListPageInput,
+    "kind" | "database" | "expectedIdentity" | "rowAgentId" | "excludeKeys"
+  > = {
+    env: { ...env },
+    opts,
+    now,
+    config: { agents: cfg.agents, acp: cfg.acp, session: cfg.session, gateway: cfg.gateway },
+    profiles,
+    ownerAgentIds: listAgentIds(cfg),
+    ...(selected.configuredAgentIds
+      ? { configuredAgentIds: [...selected.configuredAgentIds] }
+      : {}),
+    ...(viewer ? { viewer } : {}),
+    viewerProfileId: viewerId,
+    ownerFirstActorId: opts.ownerFirst ? viewerId : undefined,
+    personalPins: params.personalPins === undefined ? undefined : [...(params.personalPins ?? [])],
+    pageEnd,
+    ownerLimit,
+  };
+  const pages = await withSessionHistoryWorkerDatabases(
+    stores.map((store) => ({ ...store.target, path: store.filename, env: base.env })),
+    async (readers) => {
+      const results = [];
+      const sentinels = new Set<string>();
+      for (const [index, store] of stores.entries()) {
+        const page = await readers[index]!.readListPage({
+          ...base,
+          rowAgentId: store.agentId,
+          excludeKeys: [...sentinels],
+          expectedIdentity: { key: `file:${String(store.identity)}`, birthtime: store.birthtime },
+        });
+        page.sentinels.forEach((key) => sentinels.add(key));
+        results.push({ store, page });
+      }
+      for (const reader of readers) {
+        reader.assertCurrent();
+      }
+      return results;
+    },
+    sessionStoreLane,
+  );
+  const targets = new Map<
+    string,
+    { agentId: string; key: string; storeTarget: { storePath: string } }
+  >();
+  const owners = new Map<string, (typeof pages)[number]["page"]["ownerFacet"][number]>();
+  let totalCount = 0;
+  let activityExpiresAt = Infinity;
+  for (const { store, page } of pages) {
+    totalCount += page.totalCount;
+    activityExpiresAt = Math.min(activityExpiresAt, page.activityExpiresAt ?? Infinity);
+    page.ownerFacet.forEach((owner) => addSessionOwnerFacetIdentity(owners, owner));
+    for (const [key, , agentId] of [...page.entries, ...page.ownerEntries]) {
+      const previous = targets.get(key);
+      if (previous && previous.storeTarget.storePath !== store.target.storePath) {
+        throw canonicalSessionKeyMigrationRequiredError(
+          `duplicate rows resolve to canonical session key ${key}`,
+        );
+      }
+      targets.set(key, { agentId, key, storeTarget: { storePath: store.target.storePath } });
+    }
+  }
+  const sortBy = opts.sortBy ?? "updatedAt";
+  const rank =
+    sortBy === "updatedAt" ? createPersonalSessionPinRank(params.personalPins, now) : undefined;
+  const pair = ([key, entry]: [string, ...unknown[]]) => [key, entry] as [string, never];
+  const merged = mergeSessionEntryPages(
+    pages.map(({ page }) => page.entries.map(pair)),
+    pageEnd,
+    sortBy,
+    rank,
+  );
+  const owned = ownerLimit
+    ? mergeSessionEntryPages(
+        pages.map(({ page }) => page.ownerEntries.map(pair)),
+        ownerLimit,
+        sortBy,
+        rank,
+      )
+    : [];
+  const shared = merged.slice(offset);
+  const ownedKeys = new Set(owned.map(([key]) => key));
+  const nextOffset = offset + shared.length;
+  const hasMore = nextOffset < totalCount;
+  const prepareStarted = performance.now();
+  return presentSessionListPage(
+    params,
+    () => ({
+      now,
+      presentation: prepareSessionRowPublication(projection, now)(client).getPresentation(),
+      prepared: {
+        cfg,
+        opts,
+        modelCatalog: projection.state.modelCatalog,
+        storePath: selected.path,
+        getTarget: (key) => targets.get(key),
+      },
+      selection: {
+        entries: [...owned, ...shared.filter(([key]) => !ownedKeys.has(key))],
+        ownerCount: owned.length,
+        totalCount,
+        ownerFacet: sortSessionOwnerFacet(owners),
+        limitApplied: limit,
+        offset,
+        nextOffset: hasMore ? nextOffset : null,
+        hasMore,
+        ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
+      },
+    }),
+    {
+      waitStarted,
+      yieldCount: 0,
+      dirtyRowCount: projection.dirtyRowCount,
+      materializedBefore: projection.materializedCount,
+      prepareSyncMs: () => prepareStarted - waitStarted,
+    },
+  );
+}

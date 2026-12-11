@@ -179,6 +179,7 @@ export function prepareSessionSharing(
   return {
     identity,
     isCreator,
+    creatorIds: identity ? [identity.id, ...(prepared?.aliases ?? [])] : [],
     sessionCap,
     entryFilter,
     canReadTarget: (target: SessionSharingTarget) =>

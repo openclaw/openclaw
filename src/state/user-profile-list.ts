@@ -202,6 +202,10 @@ export function readResidentUserProfileForEmail(email: string, pathname: string)
   return undefined;
 }
 
+export function listResidentUserProfileIds(options: OpenClawStateDatabaseOptions = {}) {
+  return [...(profileCatalogs.get(profileCatalogPath(options))?.rows.keys() ?? [])];
+}
+
 /** Sharing pickers consume the session projection's committed display catalog. */
 export function listResidentUserProfileDisplayFacts(options: OpenClawStateDatabaseOptions = {}) {
   const catalog = profileCatalogs.get(profileCatalogPath(options));

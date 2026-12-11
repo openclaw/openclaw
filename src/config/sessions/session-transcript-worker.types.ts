@@ -122,6 +122,10 @@ import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,
 } from "./session-store-projection.types.js";
+import type {
+  SessionListPageInput,
+  SessionListPageResult,
+} from "../../gateway/session-list-page.types.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetPreparationRequest,
@@ -318,6 +322,7 @@ export type SessionHistoryWorkerInput =
   | BoardSnapshotWorkerInput
   | BoardWidgetDocumentWorkerInput
   | SessionStoreProjectionWorkerInput
+  | SessionListPageInput
   | SessionBranchSummaryWorkerInput
   | { kind: "cli-process-history"; request: ChatHistoryDisplayRequest }
   | LifecycleArtifactCleanupRequest
@@ -528,6 +533,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     };
     "session-entry-list": SessionEntryListWorkerResult;
     "session-store-projection": SessionStoreProjectionWorkerResult;
+    "session-list-page": SessionListPageResult;
     "session-store-summary": {
       kind: "session-store-summary";
       summary: ReturnType<
@@ -674,6 +680,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
     readStoreProjection: SessionHistoryReader<"session-store-projection">;
+    readListPage: SessionHistoryReader<"session-list-page">;
     readEntryPage: (
       scope: SessionEntryListWorkerInput["scope"],
       continuation?: CanonicalSessionReaderContinuation,

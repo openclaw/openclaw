@@ -433,6 +433,10 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const { readSessionStoreProjection } = await import("./session-entry-read.worker.js");
         return readSessionStoreProjection(request);
       }
+      if (request.kind === "session-list-page") {
+        const { readSessionListPage } = await import("../../gateway/session-list-page.worker.js");
+        return readSessionListPage(request);
+      }
       if (request.kind === "session-store-summary") {
         const { readSessionStoreSummaryReadOnly } =
           await import("./session-accessor.sqlite-summary.js");
