@@ -10,6 +10,7 @@ import {
 import { writeRunSummary } from "../../scripts/test-docker-all.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
+  evaluateWorkflow,
   readWorkflow,
   readWorkflowOutputs as readOutputs,
   runWorkflowShellScript,
@@ -424,3 +425,30 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   // The pack skips prepack's build:package, so this build must run the package profile's checks.
   expect(build.run).toBe("pnpm build:package");
 });
+
+it.each([undefined, "2025-01-02T03:04:05.000Z"])(
+  "uses the source commit time for npm release outputs unless overridden (%s)",
+  (override) => {
+    const { step, before } = jobSteps("openclaw-npm-preflight", "prepare_openclaw_npm");
+    const identity = step("Resolve preflight build cache key");
+    const cache = step("Restore preflight build outputs");
+    const build = step("Build");
+    const ui = step("Ensure Control UI release artifact");
+    before(identity, cache, build, ui);
+
+    const f = workflowFixture("openclaw-npm-build-identity-");
+    writeFileSync(f.file("package.json"), rootManifest());
+    const { git } = commitFixture(f.file());
+    git("commit", "--amend", "--no-edit", "--date=2001-02-03T12:34:56-08:00");
+    const expected =
+      override ?? new Date(Number(git("show", "-s", "--format=%ct")) * 1000).toISOString();
+    const result = f.run(identity, { OPENCLAW_BUILD_TIMESTAMP: override, TZ: "Pacific/Honolulu" });
+    expect(result.status, result.stderr).toBe(0);
+    const outputs = readOutputs(f.file("output"));
+    const context = { steps: { preflight_cache_key: { outputs } } };
+    for (const consumer of [build, ui]) {
+      expect(evaluateWorkflow(consumer.env?.OPENCLAW_BUILD_TIMESTAMP, context)).toBe(expected);
+    }
+    expect(String(cache.with?.key)).toContain("steps.preflight_cache_key.outputs.timestamp");
+  },
+);

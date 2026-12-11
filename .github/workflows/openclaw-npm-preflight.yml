@@ -380,7 +380,11 @@ jobs:
 
       - name: Resolve preflight build cache key
         id: preflight_cache_key
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          timestamp="${OPENCLAW_BUILD_TIMESTAMP:-$(TZ=UTC0 git show -s --date=format-local:%Y-%m-%dT%H:%M:%S.000Z --format=%cd HEAD)}"
+          printf 'sha=%s\ntimestamp=%s\n' "$source_sha" "$timestamp" >> "$GITHUB_OUTPUT"
 
       # setup-node-env may restore a broader build-all snapshot. Clear every
       # preflight cache output first so actions/cache cannot overlay stale or
@@ -403,17 +407,19 @@ jobs:
             packages/*/dist/
             extensions/*/src/host/**/.bundle.hash
             extensions/*/src/host/**/*.bundle.js
-          key: ${{ runner.os }}-npm-preflight-dist-v2-${{ steps.preflight_cache_key.outputs.sha }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-npm-preflight-dist-v3-${{ steps.preflight_cache_key.outputs.sha }}-${{ steps.preflight_cache_key.outputs.timestamp }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Build
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
+          OPENCLAW_BUILD_TIMESTAMP: ${{ steps.preflight_cache_key.outputs.timestamp }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
         run: pnpm build:package
 
       - name: Ensure Control UI release artifact
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
+          OPENCLAW_BUILD_TIMESTAMP: ${{ steps.preflight_cache_key.outputs.timestamp }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
         run: |
           set -euo pipefail
