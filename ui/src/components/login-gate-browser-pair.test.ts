@@ -376,7 +376,9 @@ describe("browser pairing", () => {
     expect(gate.element.querySelector(".login-gate__command--hero")).not.toBeNull();
     withdrawal.reject(new Error("offline"));
     await settle();
-    expect(gate.element.textContent).toContain("Could not confirm cancellation");
+    expect(gate.element.querySelector(".login-gate__progress")?.textContent?.trim()).toBe(
+      "Your pairing request might still be open or already approved. Choose Retry cancellation to try withdrawing it again.",
+    );
     const retry = [...gate.element.querySelectorAll("button")].find(
       (button) => button.textContent === "Retry cancellation",
     );
@@ -421,7 +423,9 @@ describe("browser pairing", () => {
     await settle();
     gate.approve();
     await settle();
-    expect(gate.element.textContent).toContain("Cancel did not revoke its access");
+    expect(gate.element.querySelector(".login-gate__progress")?.textContent?.trim()).toBe(
+      "The pairing request was already approved, so Cancel didn’t remove access. Choose Continue to connect.",
+    );
     expect(gate.onBrowserPaired).not.toHaveBeenCalled();
     const proceed = [...gate.element.querySelectorAll("button")].find(
       (button) => button.textContent === "Continue",
@@ -430,6 +434,37 @@ describe("browser pairing", () => {
     proceed?.click();
     await settle();
     expect(gate.onBrowserPaired).toHaveBeenCalledWith(gatewayUrl);
+  });
+
+  it.each([
+    {
+      name: "declined",
+      replies: [json(started), json({ status: "rejected" })],
+      message:
+        "An OpenClaw administrator declined this pairing request. Check with them before choosing Retry.",
+    },
+    {
+      name: "expired",
+      replies: [json(started), json({ error: "not_found" }, 404)],
+      message: "This pairing code no longer works. Choose Retry to request another one.",
+    },
+    {
+      name: "busy",
+      replies: [json({ error: "capacity" }, 429)],
+      message: "Too many pairing requests right now. Wait before choosing Retry.",
+    },
+  ])("explains how to retry when pairing is $name", async ({ replies, message }) => {
+    stubReplies(...replies);
+    const element = await mountFailure("", null);
+    element.props = { ...element.props, gatewayUrl };
+    await settle();
+    element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-start")!.click();
+    await settle();
+    element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-get")!.click();
+    await settle();
+
+    expect(element.querySelector(".login-gate__failure-summary")?.textContent).toBe(message);
+    expect(element.querySelector(".login-gate__browser-pair-get")?.textContent).toBe("Retry");
   });
 
   it("directs identity-required pairing to normal sign-in without a code", async () => {

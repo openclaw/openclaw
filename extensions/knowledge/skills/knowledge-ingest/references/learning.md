@@ -113,8 +113,9 @@ owner's time zone).
 ### Learn from Memory
 
 The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace.
+(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
+agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
+saved by `/new` or `/reset`.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
