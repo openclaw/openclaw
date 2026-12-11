@@ -583,7 +583,8 @@ describe("preparing the selected Git release", () => {
       const next = path.join(fixture.prefix, "releases", "next", "openclaw");
       let lockedRunId: string | undefined;
       const timeoutMs = 60_000;
-      const expire = () => vi.spyOn(Date, "now").mockReturnValue(Date.now() + timeoutMs + 1);
+      const now = Date.now;
+      const expire = () => vi.spyOn(Date, "now").mockImplementation(() => now() + timeoutMs + 1);
       const mutate = configMutation.mutateConfigFileWithRetry;
       const channelWrite = vi.spyOn(configMutation, "mutateConfigFileWithRetry");
       if (scenario === "late answer") {
@@ -633,10 +634,9 @@ describe("preparing the selected Git release", () => {
       } finally {
         process.exitCode = exitCode;
       }
-      const [run] = await listUpdateRunsAsync();
-      expect(lockedRunId).toBe(run.runId);
+      assert(lockedRunId, "Expected the release tag lookup to hold the update lock");
       if (scenario === "confirmed") {
-        expect(await readTrial()).toMatchObject({ runId: run.runId, phase: "pending" });
+        expect(await readTrial()).toMatchObject({ runId: lockedRunId, phase: "pending" });
         return;
       }
       if (scenario === "slow channel write") {
@@ -646,7 +646,7 @@ describe("preparing the selected Git release", () => {
         expect(channelWrite).not.toHaveBeenCalled();
       }
       expect(allocate).not.toHaveBeenCalled();
-      expect(run.reason).toBe(
+      expect((await getUpdateRunAsync(lockedRunId))?.reason).toBe(
         scenario === "late answer" || scenario === "slow channel write"
           ? "timeout"
           : "downgrade-confirmation-required",

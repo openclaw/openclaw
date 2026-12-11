@@ -15,7 +15,6 @@ import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
 } from "../../infra/update-git-metadata.js";
-import type { CommandRunner as GlobalCommandRunner } from "../../infra/update-global-command-runner.js";
 import {
   createGlobalInstallEnv,
   resolveGlobalInstallTarget,
@@ -26,11 +25,12 @@ import {
   UPDATE_RUNNER_TIMEOUT_MS,
 } from "../../infra/update-run-timeouts.js";
 import { buildUpdateCommandRunner } from "../../infra/update-runner-command.js";
+import { createGitStepFactory } from "../../infra/update-runner-git-commands.js";
 import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
 import {
   readBranchName,
-  readExactGitReleaseTag,
+  readGitReleaseSource,
   readRemoteTagRevisions,
   selectChannelTag,
 } from "../../infra/update-runner-git-target.js";
@@ -59,7 +59,7 @@ import { readPackageUpdateIdentity } from "./update-command-package-identity.js"
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
 type GitInspectionParams = {
-  runCommand: GlobalCommandRunner;
+  runCommand: UpdateRunnerCommandRunner;
   root: string;
   timeoutMs: number;
 };
@@ -131,12 +131,18 @@ async function resolveCurrentRemoteTagRevision(
   },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
   if (params.releaseTag) {
-    const release = await readExactGitReleaseTag(params.releaseTag, async (args) => {
-      const result = await runReadOnlyGitCommand({ ...params, args });
-      return result?.code === 0 ? result.stdout : null;
-    });
-    return release
-      ? { revision: release.sha }
+    const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
+      name,
+      argv,
+      cwd,
+      runCommand: params.runCommand,
+      timeoutMs: params.timeoutMs,
+      stepIndex: 0,
+      totalSteps: 0,
+    }));
+    const source = await readGitReleaseSource(step, params.releaseTag);
+    return source?.revision
+      ? { revision: source.revision }
       : { metadataUnreadable: "could not resolve the selected Git release tag" };
   }
   const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });

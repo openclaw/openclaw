@@ -392,39 +392,48 @@ export function readRemoteTagRevisions(stdout: string): Map<string, string> | nu
   return new Map([...direct, ...peeled]);
 }
 
-function selectGitReleaseRemote(remotes: string[], trackedRemote: string): string | undefined {
-  if (remotes.includes(trackedRemote)) {
-    return trackedRemote;
-  }
-  return remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined;
-}
-
-export async function readExactGitReleaseTag(
-  tag: string,
-  readGit: (args: string[]) => Promise<string | null>,
+export async function readGitReleaseSource(
+  step: ReturnType<typeof createGitStepFactory>,
+  tag?: string,
 ) {
-  const remotes = await readGit(["remote"]);
-  const tracked = await readGit([
-    "config",
-    "--default",
-    "",
-    "--get",
-    `branch.${DEV_BRANCH}.remote`,
-  ]);
-  if (remotes === null || tracked === null) {
+  const listed = await runStep(step("git-remote", "remote"));
+  if (isFailedUpdateStep(listed)) {
     return null;
   }
-  const remote = selectGitReleaseRemote(
-    normalizeStringEntries(remotes.split("\n")),
-    tracked.trim(),
+  const tracked = await runGitConfigReadStep(
+    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
   );
-  if (!remote) {
+  if (isFailedUpdateStep(tracked)) {
     return null;
+  }
+  const remotes = normalizeStringEntries((listed.stdoutTail ?? "").split("\n"));
+  const preferred = tracked.stdoutTail?.trim();
+  const remote =
+    preferred && remotes.includes(preferred)
+      ? preferred
+      : remotes.includes("origin")
+        ? "origin"
+        : remotes.length === 1
+          ? remotes[0]
+          : undefined;
+  if (!tag || !remote) {
+    return { remotes, remote };
   }
   const ref = `refs/tags/${tag}`;
-  const advertised = await readGit(["ls-remote", "--tags", "--", remote, ref, `${ref}^{}`]);
-  const sha = advertised && readRemoteTagRevisions(advertised)?.get(tag);
-  return sha ? { remote, ref, sha } : null;
+  const advertised = await runStep(
+    step(
+      "git-resolve-target",
+      "ls-remote",
+      "--exit-code",
+      "--tags",
+      "--",
+      remote,
+      ref,
+      `${ref}^{}`,
+    ),
+  );
+  const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
+  return !isFailedUpdateStep(advertised) && revision ? { remotes, remote, revision } : null;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -450,35 +459,6 @@ export async function fetchGitUpdateTarget(params: {
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
-  if (params.releaseTag) {
-    const release = await readExactGitReleaseTag(params.releaseTag, async (args) => {
-      const read = await runStep(step("git-resolve-target", ...args));
-      return isFailedUpdateStep(read) ? null : (read.stdoutTail ?? "");
-    });
-    if (!release) {
-      return result(false);
-    }
-    const fetched = await runStep(
-      work(
-        "git-fetch-tags",
-        "fetch",
-        "--no-tags",
-        "--no-prune",
-        "--no-prune-tags",
-        "--no-write-fetch-head",
-        "--no-recurse-submodules",
-        "--refmap=",
-        "--",
-        release.remote,
-        release.ref,
-      ),
-    );
-    return {
-      ...result(!isFailedUpdateStep(fetched)),
-      releaseRemote: release.remote,
-      releaseRevision: release.sha,
-    };
-  }
   if (channel === "dev" && devTarget?.mode === "detached" && isFullGitObjectId(devTarget.ref)) {
     // A pinned commit needs no remote freshness. Avoid promised-object hydration
     // when Git supports it; candidate/transfer owners still verify its contents.
@@ -517,18 +497,11 @@ export async function fetchGitUpdateTarget(params: {
       return result(cachedTarget.available);
     }
   }
-  const remote = await runStep(step("git-remote", "remote"));
-  if (remote.exitCode !== 0) {
+  const source = await readGitReleaseSource(step, params.releaseTag);
+  if (!source) {
     return result(false);
   }
-  const remotes = normalizeStringEntries((remote.stdoutTail ?? "").split("\n"));
-  const tracked = await runGitConfigReadStep(
-    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
-  );
-  if (isFailedUpdateStep(tracked)) {
-    return result(false);
-  }
-  const trackedRemote = (tracked.stdoutTail ?? "").trim();
+  const { remotes, remote: tagRemote } = source;
   const targetRef = devTarget?.mode === "tracked" ? devTarget.upstreamRef : devTarget?.ref;
   const remoteRef =
     devTarget?.mode === "tracked" ||
@@ -541,7 +514,6 @@ export async function fetchGitUpdateTarget(params: {
         .toSorted((left, right) => right.length - left.length)
         .find((candidate) => remoteRef.startsWith(`${candidate}/`))
     : undefined;
-  const tagRemote = selectGitReleaseRemote(remotes, trackedRemote);
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
     const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
@@ -655,13 +627,17 @@ export async function fetchGitUpdateTarget(params: {
       "--no-tags",
       "--no-prune",
       "--no-prune-tags",
+      ...(params.releaseTag
+        ? ["--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "--"]
+        : []),
       tagRemote,
-      "+refs/tags/*:refs/tags/*",
+      params.releaseTag ? `refs/tags/${params.releaseTag}` : "+refs/tags/*:refs/tags/*",
     ),
   );
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
+    releaseRevision: source.revision,
   };
 }
 
