@@ -213,6 +213,42 @@ describe("applyGroupGating", () => {
     expect(groupHistories.get("whatsapp:default:group:123@g.us")?.length).toBe(1);
   });
 
+  // WhatsApp reports many older Brazilian mobiles without the ninth digit. Ingress folds the
+  // number to that eight-digit form, so the owner check must fold the configured owner the same
+  // way; otherwise the owner's own group commands are ignored as "from non-owner".
+  it.each([
+    {
+      name: "folds the ninth digit so the configured owner still owns the group",
+      owner: "+5511987654321",
+      senderE164: "+551187654321",
+      body: "/activation always",
+      shouldProcess: true,
+    },
+    {
+      name: "keeps an unrelated Brazilian landline out of the owner set",
+      owner: "+5511987654321",
+      senderE164: "+551133334444",
+      body: "/activation always",
+      shouldProcess: false,
+    },
+  ])("$name", async ({ owner, senderE164, body, shouldProcess }) => {
+    const { result } = await runGroupGating({
+      cfg: makeConfig({
+        allowFrom: [owner],
+        groupPolicy: "open",
+        groups: { "*": { requireMention: true } },
+      }),
+      msg: createGroupMessage({
+        body,
+        senderName: "Owner",
+        senderE164,
+        senderJid: `${senderE164.slice(1)}@s.whatsapp.net`,
+      }),
+    });
+
+    expect(result.shouldProcess).toBe(shouldProcess);
+  });
+
   it("uses per-agent mention patterns for group gating (routing + mentionPatterns)", async () => {
     const cfg = makeConfig(
       { allowFrom: ["*"], groups: { "*": { requireMention: true } } },

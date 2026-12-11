@@ -34,6 +34,7 @@ import { resolveWhatsAppAccount } from "../../accounts.js";
 import { resolveWhatsAppGroupsConfigPath } from "../../group-config-path.js";
 import { resolveWhatsAppGroupSessionRoute } from "../../group-session-key.js";
 import {
+  foldWhatsAppPhoneNumber,
   getPrimaryIdentityId,
   getReplyContext,
   getSelfIdentity,
@@ -435,7 +436,11 @@ export function createWebOnMessageHandler(params: {
         }
         commandBody = commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
-        const ownerSender = normalizeE164(getSenderIdentity(msg, account.authDir).e164 ?? "");
+        const rawOwnerSender = normalizeE164(getSenderIdentity(msg, account.authDir).e164 ?? "");
+        // Match the owner list's fold so a Brazilian mobile ingress admits still counts as owner.
+        const ownerSender = rawOwnerSender
+          ? foldWhatsAppPhoneNumber(rawOwnerSender)
+          : rawOwnerSender;
         const owner =
           ownerSender.length > 0 &&
           resolveOwnerList(

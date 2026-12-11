@@ -47,6 +47,19 @@ function isLidJid(jid: string | null | undefined): boolean {
   return Boolean(jid && WHATSAPP_LID_RE.test(jid));
 }
 
+// Brazilian mobiles gained a ninth digit (+55, area code, 9, eight digits), but WhatsApp still
+// identifies many older accounts by the eight-digit form. Mobile numbers began with 6-9 before
+// the change and landlines never do, so dropping that 9 cannot match a different line. Ingress
+// and the group owner check must fold the same way, or a sender admitted at ingress stops
+// matching the configured owner.
+const BRAZIL_NINTH_DIGIT_MOBILE_RE = /^\+55(\d{2})9([6-9]\d{7})$/;
+
+/** Folds a normalized E.164 Brazilian mobile's ninth digit onto WhatsApp's eight-digit form. */
+export function foldWhatsAppPhoneNumber(e164: string): string {
+  const brazilMobile = BRAZIL_NINTH_DIGIT_MOBILE_RE.exec(e164);
+  return brazilMobile ? `+55${brazilMobile[1]}${brazilMobile[2]}` : e164;
+}
+
 export function resolveComparableIdentity(
   identity: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
   authDir?: string,

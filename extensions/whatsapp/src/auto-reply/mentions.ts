@@ -4,7 +4,12 @@ import {
 } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
-import { getMentionIdentities, getSelfIdentity, identitiesOverlap } from "../identity.js";
+import {
+  foldWhatsAppPhoneNumber,
+  getMentionIdentities,
+  getSelfIdentity,
+  identitiesOverlap,
+} from "../identity.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
 import { isSelfChatMode } from "../targets-runtime.js";
 
@@ -66,6 +71,12 @@ export function resolveOwnerList(mentionCfg: MentionConfig, selfE164?: string | 
   const raw = allowFrom?.length ? allowFrom : selfE164 ? [selfE164] : [];
   return raw
     .filter((entry): entry is string => Boolean(entry && entry !== "*"))
-    .map((entry) => normalizeE164(entry))
+    .map((entry) => normalizeOwnerPhone(entry))
     .filter((entry): entry is string => Boolean(entry));
+}
+
+/** Normalizes an owner entry the same way ingress normalizes the sender it is compared against. */
+function normalizeOwnerPhone(entry: string): string {
+  const e164 = normalizeE164(entry);
+  return e164 ? foldWhatsAppPhoneNumber(e164) : e164;
 }
