@@ -126,17 +126,21 @@ function isLessPreciseDate(coarser: string, finer: string) {
   );
 }
 
-type DateMention = { value: string; field: ClaimDateField; start: number; end: number };
+type DateMention = {
+  value: string;
+  role: keyof typeof dateRoles | undefined;
+  start: number;
+  end: number;
+};
 
 function dateMentions(text: string): DateMention[] {
   const dates: DateMention[] = [];
   for (const match of text.matchAll(new RegExp(datePattern, "giu"))) {
     const g = match.groups!;
     const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
-    const field =
-      (["due_at", "valid_from", "expires_at"] as const).find((key) =>
-        dateRoles[key].test(prefix),
-      ) ?? "occurred_at";
+    const role = (["due_at", "valid_from", "expires_at"] as const).find((key) =>
+      dateRoles[key].test(prefix),
+    );
     let value = g.iso;
     const name = (g.monthFirst ?? g.monthLast)?.toLowerCase();
     if (g.calendarYear && name) {
@@ -151,8 +155,8 @@ function dateMentions(text: string): DateMention[] {
       value = g.year;
     }
     if (value && (isOccurrencePeriod(value) || validSourceDate(value))) {
-      const start = field === "occurred_at" ? match.index : dateRoles[field].exec(prefix)!.index;
-      dates.push({ value, field, start, end: match.index + match[0].length });
+      const start = role ? dateRoles[role].exec(prefix)!.index : match.index;
+      dates.push({ value, role, start, end: match.index + match[0].length });
     }
   }
   return dates;
@@ -205,8 +209,16 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
       spans.push({ start: index, end: index + segment.length });
     }
   }
-  function supports(value: string, field: ClaimDateField): boolean | "need-clause" {
-    const relevant = source.filter((d) => d.field === field && supportsValue(d.value, value));
+  function supports(
+    value: string,
+    field: ClaimDateField,
+    selectedRole: boolean,
+  ): boolean | "need-clause" {
+    const relevant = source.filter(
+      (date) =>
+        (date.role === undefined ? selectedRole || field === "occurred_at" : date.role === field) &&
+        supportsValue(date.value, value),
+    );
     if (!relevant.length || !assertion) {
       return false;
     }
@@ -229,17 +241,6 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
         continue;
       }
       if (clause && !literalEvent) {
-        if (
-          source.some(
-            (date) =>
-              date.field === field &&
-              date.start >= start &&
-              date.end <= end &&
-              !supportsValue(date.value, value),
-          )
-        ) {
-          return "need-clause";
-        }
         matched = true;
         continue;
       }
@@ -295,9 +296,11 @@ export function importClaimDates<
   const evidence = excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause);
   let needsClause = false;
   let usedClause = false;
+  const roleOf = (date: DateMention) =>
+    date.role ?? dateFields.find((field) => item[field] === date.value) ?? "occurred_at";
   for (const field of dateFields) {
-    const stated = evidence?.body.filter((d) => d.field === field) ?? [];
-    const dates = clause ? (evidence?.quoted.filter((d) => d.field === field) ?? []) : stated;
+    const stated = evidence?.body.filter((d) => roleOf(d) === field) ?? [];
+    const dates = clause ? (evidence?.quoted.filter((d) => roleOf(d) === field) ?? []) : stated;
     const inferred = (field !== "occurred_at" || item.kind === "event") && dates.length === 1;
     const value = item[field] === undefined && inferred ? dates[0]?.value : item[field];
     if (value === undefined) {
@@ -312,7 +315,7 @@ export function importClaimDates<
       valid &&
       stated.every((d) => supportsValue(d.value, value) || isLessPreciseDate(d.value, value))
     ) {
-      const supported = evidence?.supports(value, field) ?? true;
+      const supported = evidence?.supports(value, field, item[field] !== undefined) ?? true;
       if (supported === true) {
         usedClause ||= clause !== undefined;
         if (item[field] === undefined) {
@@ -330,7 +333,8 @@ export function importClaimDates<
   let unsupportedTextDate: { value: string; wording?: string } | undefined;
   if (evidence && excerpt !== undefined && !excerpt.includes(text)) {
     for (const date of evidence.body) {
-      const support = evidence.supports(date.value, date.field);
+      const field = roleOf(date);
+      const support = evidence.supports(date.value, field, item[field] !== undefined);
       if (support === false) {
         const withoutDate = (
           text.slice(0, date.start).trimEnd() +

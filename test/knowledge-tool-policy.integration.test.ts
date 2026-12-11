@@ -480,7 +480,10 @@ it("keeps dates in their cited temporal roles", async () => {
     "The Birch pass is valid from 2026-12-01T00:00:00Z and expires at 2026-12-10T12:00:00Z.";
   const partial = "The renewal is due in March 2022.";
   const compound = "The Aster flight was canceled and the Bracken hotel closed on April 18, 2023.";
-  const excerpt = [due, window, partial, compound].join(" ");
+  const filing = "The committee must file no later than March 2, 2022.";
+  const pass =
+    "Visitors may enter starting 2026-12-01T00:00:00Z and lose access on 2026-12-10T12:00:00Z.";
+  const excerpt = [due, window, partial, compound, filing, pass].join(" ");
   await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
   const [file] = (await check("workspace")).files;
   await run({
@@ -500,6 +503,14 @@ it("keeps dates in their cited temporal roles", async () => {
         { text: due, kind: "commitment" },
         { text: partial, kind: "commitment", date_clause: partial },
         { text: compound, kind: "fact", date_clause: compound },
+        { text: filing, kind: "commitment", date_clause: filing, due_at: "2022-03-02" },
+        {
+          text: pass,
+          kind: "fact",
+          date_clause: pass,
+          valid_from: "2026-12-01T00:00:00Z",
+          expires_at: "2026-12-10T12:00:00Z",
+        },
         {
           text: "The committee promised to file its application.",
           kind: "commitment",
@@ -533,6 +544,14 @@ it("keeps dates in their cited temporal roles", async () => {
       "A fact must not acquire a default occurrence from its citation",
     )
     .toBeUndefined();
+  expect
+    .soft(metadata(filing).due_at, "A model-selected deadline needs no recognized cue")
+    .toBe("2022-03-02");
+  expect(metadata(filing).occurred_at).toBeUndefined();
+  expect(metadata(pass)).toMatchObject({
+    valid_from: "2026-12-01T00:00:00Z",
+    expires_at: "2026-12-10T12:00:00Z",
+  });
   expect(metadata(partial).due_at).toBeUndefined();
   expect(metadata(partial).occurred_at).toBeUndefined();
   expect
