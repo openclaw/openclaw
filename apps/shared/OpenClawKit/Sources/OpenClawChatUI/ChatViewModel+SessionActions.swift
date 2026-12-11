@@ -610,7 +610,6 @@ extension OpenClawChatViewModel {
             let result = try await self.transport.rewindSession(
                 sessionKey: initiatingSession.key,
                 entryId: entryID)
-            let attachmentLimits = await self.transport.attachmentLimits() ?? .legacyClientFallback
             guard self.isCurrentSession(initiatingSession) else {
                 await self.recoverOutboxAfterSessionMutationRefreshFailure(
                     initiatingSession,
@@ -622,10 +621,7 @@ extension OpenClawChatViewModel {
             self.provisionalFinalMessagesByID.removeAll()
             if self.composerRevision(for: initiatingSession.key) == textRevision {
                 self.input = result.editorText ?? ""
-                self.restoreEditorAttachments(
-                    result.editorAttachments,
-                    limits: attachmentLimits,
-                    incomplete: result.editorAttachmentsIncomplete == true)
+                self.restoreEditorAttachments(result.editorAttachments)
             }
             self.narration = ChatNarration()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
@@ -858,7 +854,6 @@ extension OpenClawChatViewModel {
             let result = try await self.transport.forkSessionAtMessage(
                 sessionKey: initiatingSession.key,
                 entryId: entryID)
-            let attachmentLimits = await self.transport.attachmentLimits() ?? .legacyClientFallback
             // Fork leaves the source transcript unchanged, so its lease is only an entry gate.
             // Rewind repoints the source scope and confirms an epoch change instead.
             await self.cancelOutboxSessionMutation(initiatingSession)
@@ -876,10 +871,7 @@ extension OpenClawChatViewModel {
             self.switchSession(to: createdKey)
             guard self.sessionKey == createdKey else { return }
             self.input = result.editorText ?? ""
-            self.restoreEditorAttachments(
-                result.editorAttachments,
-                limits: attachmentLimits,
-                incomplete: result.editorAttachmentsIncomplete == true)
+            self.restoreEditorAttachments(result.editorAttachments)
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }

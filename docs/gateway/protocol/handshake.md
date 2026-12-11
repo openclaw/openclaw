@@ -327,19 +327,10 @@ unsupported capability declarations.
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
 
-Clients that advertise `session-editor-attachment-warnings` accept the optional
-`editorAttachmentsIncomplete` boolean in `sessions.fork` and `sessions.rewind`
-results. A true value means one or more attachments could not be restored; keep
-the restored prompt and surviving attachments, and ask the person to attach the
-missing files again. Without this capability, those results retain their prior
-closed shape and never contain the new field. This declaration changes response
-format only, not authorization or the history mutation.
-
-Document restoration uses upload admission within the whole-response frame and
-count bounds. Stored images retain their existing 5 MiB Gateway limit; web and
-Apple clients keep their existing image limits (5 MiB and 5,000,000 bytes,
-respectively). This contract does not extend video restoration or change prompt
-text to carry warnings.
+Clients advertising `session-editor-attachment-warnings` can receive
+`editorAttachmentsIncomplete: true` in `sessions.fork` and `sessions.rewind` results.
+Show the notice with the restored draft and its surviving attachments. The Gateway
+omits the field for other clients and for complete results.
 
 For one-shot `agent` requests with `modelRun: true`, a client can declare
 `model-run-output` in `connect.params.caps`. If `hello-ok.features.events`

@@ -240,20 +240,13 @@ extension OpenClawChatViewModel {
         applyDeferredExternalStateIfReady()
     }
 
-    func restoreEditorAttachments(
-        _ editorAttachments: [OpenClawChatEditorAttachment]?,
-        limits: GatewayAttachmentLimits,
-        incomplete: Bool = false)
-    {
+    func restoreEditorAttachments(_ editorAttachments: [OpenClawChatEditorAttachment]?) {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
-            guard let contentType = UTType(mimeType: attachment.mimeType) else { return nil }
-            let isImage = contentType.conforms(to: .image)
-            let isDocument = attachment.mimeType.hasPrefix("application/") || attachment.mimeType.hasPrefix("text/")
-            let limit = isDocument ? limits.maxBytes : Self.maxAttachmentBytes
-            guard attachment.data.utf8.count <= ((limit + 2) / 3) * 4,
-                  let data = Data(base64Encoded: attachment.data),
-                  data.count <= limit
+            guard let data = Data(base64Encoded: attachment.data),
+                  data.count <= Self.maxAttachmentBytes,
+                  let contentType = UTType(mimeType: attachment.mimeType)
             else { return nil }
+            let isImage = contentType.conforms(to: .image)
             let fileExtension = contentType.preferredFilenameExtension ?? (isImage ? "img" : "bin")
             return OpenClawPendingAttachment(
                 url: nil,
@@ -261,10 +254,6 @@ extension OpenClawChatViewModel {
                 fileName: attachment.fileName ?? "\(isImage ? "image" : "attachment")-\(index + 1).\(fileExtension)",
                 mimeType: attachment.mimeType,
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
-        }
-        if incomplete || self.attachments.count < (editorAttachments?.count ?? 0) {
-            self.errorText = String(
-                localized: "Couldn’t load this attachment. Try again.")
         }
     }
 

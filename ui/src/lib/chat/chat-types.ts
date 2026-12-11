@@ -46,12 +46,6 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
-export type ChatAttachmentLimits = {
-  maxBytes: number;
-  maxImageBytes: number;
-  maxBatchBytes: number;
-};
-
 export type ChatAttachment = {
   id: string;
   dataUrl?: string;

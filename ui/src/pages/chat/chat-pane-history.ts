@@ -18,6 +18,7 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
 import {
   hasAutomationActivity,
@@ -52,10 +53,6 @@ import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import {
-  reportAttachmentRestoreOmission,
-  resolveChatAttachmentLimits,
-} from "./components/chat-attachment-admission.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
   captureChatSessionScrollPosition,
@@ -573,12 +570,36 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return isStagedOlderHistoryPageCurrent(state, staged) ? staged.result : null;
   }
 
+  protected showIncompleteEditorRestore(): void {
+    const source = this.chatState.composerDraft;
+    const restored = source.read();
+    const changed = new AbortController();
+    const signal = AbortSignal.any([this.headerSessionDraftAbortController.signal, changed.signal]);
+    const unsubscribe = source.subscribe(() => {
+      const current = source.read();
+      if (current.draft !== restored.draft || current.attachments !== restored.attachments) {
+        changed.abort();
+      }
+    });
+    showToast({
+      message: t("chat.outboxRecoveryAttachmentMissing"),
+      anchor: this.element.querySelector(".agent-chat__composer-shell") ?? this.element,
+      placement: "top-center",
+      severity: "warning",
+      durationMs: null,
+      signal,
+      onDismiss: unsubscribe,
+    });
+  }
+
   protected async rewindToMessage(entryId: string): Promise<boolean> {
     const state = this.state;
     if (!state) {
       return false;
     }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads);
+    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
+      this.showIncompleteEditorRestore(),
+    );
     return Boolean(result);
   }
 
@@ -608,16 +629,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         mentions: [],
         replyTarget: null,
       });
-      const attachments = replaceChatAttachmentsFromEditor(
-        [],
-        result.editorAttachments,
-        resolveChatAttachmentLimits(state.hello?.policy),
-      );
+      const attachments = replaceChatAttachmentsFromEditor([], result.editorAttachments);
       preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
         attachments,
         draft: editorText,
+        ...(result.editorAttachmentsIncomplete ||
+        attachments.length < (result.editorAttachments?.length ?? 0)
+          ? { editorAttachmentsIncomplete: true }
+          : {}),
       });
-      reportAttachmentRestoreOmission(attachments, result);
     } catch (error) {
       if (
         !this.ownsHeaderOutcomeScope(scope) ||

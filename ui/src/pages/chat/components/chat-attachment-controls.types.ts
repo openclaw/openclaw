@@ -1,6 +1,7 @@
 import type { ApplicationConfigCapability } from "../../../app/config.ts";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
-import type { ChatAttachment, ChatAttachmentLimits } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachmentLimits } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentReadLifecycle } from "./chat-attachment-reads.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 

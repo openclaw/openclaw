@@ -218,7 +218,6 @@ final class GatewayOperatorFleet {
             caps: [
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
-                OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
                 OpenClawGatewayClientCapability.ultrafast,
             ],
             commands: [],
