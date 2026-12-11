@@ -375,14 +375,7 @@ export async function replaceExistingChatGoal(
     connectionIsCurrent() &&
     host.currentSessionId === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  // Capture the revision and active run before loading the confirmation dialog.
-  const capture = {
-    goal: { ...goal },
-    expectedRunId: goal.status === "active" ? (host.chatRunId ?? row.activeRunIds?.[0]) : undefined,
-    scopeIsCurrent,
-    sessionKey,
-    agentId,
-  };
+  const capture = { goal: { ...goal }, scopeIsCurrent, sessionKey, agentId };
   try {
     const { confirmChatGoalReplacement } = await retryControlUiImport(
       () => import("./chat-goal-operations.runtime.ts"),
