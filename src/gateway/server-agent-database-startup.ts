@@ -37,6 +37,7 @@ function assertAgentDatabaseConfiguration(
 export function activateGatewayAgentDatabaseStartup(params: {
   admission: ReturnType<typeof getAgentDatabaseStartupAdmission>;
   context: GatewayRequestContext;
+  defaultWorkspaceDir: string;
   preparationReady: Promise<void>;
   waitForPostReadyWork: () => Promise<void>;
   scheduleSessionFactsBackfill?: GatewaySessionFactsBackfillScheduler;
@@ -46,6 +47,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
   isCurrent: () => boolean;
   log: { info: (message: string) => void; warn: (message: string) => void };
 }): void {
+  const { defaultWorkspaceDir } = params;
   const broker = getSpawnBroker();
   const createPreparationGuard = (
     agentId: string,
@@ -194,13 +196,13 @@ export function activateGatewayAgentDatabaseStartup(params: {
           return undefined;
         }
         if (ifMissing) {
-          const input = listConfiguredOwnerInputs(beforeConfig, undefined, true).find(
+          const input = listConfiguredOwnerInputs(beforeConfig, defaultWorkspaceDir, true).find(
             (candidate) => candidate.agentId === agentId,
           );
           if (input && getPreparedModelRuntimeSnapshot(input)) {
             return undefined;
           }
-          const replacement = getPendingPreparedModelRuntimeReplacement();
+          const replacement = getPendingPreparedModelRuntimeReplacement(input);
           if (replacement) {
             try {
               await racePromiseWithAbortSignal(replacement, signal);
@@ -273,6 +275,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
         await withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
           refreshPreparedModelRuntimeSnapshots(cfg, {
             agentIds: new Set([agentId]),
+            defaultWorkspaceDir,
             catalogMode: "static",
             allowGatewaySubagentBinding: true,
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
@@ -288,16 +291,16 @@ export function activateGatewayAgentDatabaseStartup(params: {
           throw new AgentDatabaseStartupSupersededError(agentId, "startup");
         });
         assertPreparationCurrent();
-        const preparedInput = listConfiguredOwnerInputs(cfg, undefined, true).find(
+        const preparedInput = listConfiguredOwnerInputs(cfg, defaultWorkspaceDir, true).find(
           (input) => input.agentId === agentId,
         );
         if (!preparedInput) {
           throw new Error(`Agent ${agentId} model preparation is no longer configured`);
         }
         if (!getPreparedModelRuntimeSnapshot(preparedInput)) {
-          const replacement = getPendingPreparedModelRuntimeReplacement();
+          const replacement = getPendingPreparedModelRuntimeReplacement(preparedInput);
           if (replacement) {
-            await replacement;
+            await racePromiseWithAbortSignal(replacement, signal);
             throw new AgentDatabaseStartupSupersededError(agentId, "startup");
           }
           throw new Error(`Agent ${agentId} model preparation has not published`);

@@ -129,7 +129,7 @@ describe("Tool Search selectors", () => {
 
   it.each(["tools", "directory"] as const)(
     "defers MCP schemas only, preserving callable direct tools in %s mode",
-    (mode) => {
+    async (mode) => {
       using ctx = catalog(
         {
           include: [{ source: "mcp" }],
@@ -163,6 +163,26 @@ describe("Tool Search selectors", () => {
         "mcp:remote:github_write_issue",
       ]);
       expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("core_lookup");
+      const describeControl = expectDefined(
+        surface.tools.find((candidate) => candidate.name === "tool_describe"),
+        "describe control",
+      );
+      const dispatchControl = expectDefined(
+        surface.tools.find((candidate) => candidate.name === "dispatch_action"),
+        "dispatch control",
+      );
+      for (const directTool of [...direct, client]) {
+        await expect(
+          describeControl.execute(`describe-${directTool.name}`, { id: directTool.name }),
+        ).rejects.toThrow("Call it directly by its declared name");
+        await expect(
+          dispatchControl.execute(`dispatch-${directTool.name}`, {
+            id: directTool.name,
+            args: {},
+          }),
+        ).rejects.toThrow("Call it directly by its declared name");
+        expect(directTool.execute).not.toHaveBeenCalled();
+      }
     },
   );
 
@@ -198,6 +218,23 @@ describe("Tool Search selectors", () => {
     expect(resolveToolSearchCatalogTool(ctx, "acme_lookup")).toBeUndefined();
     await expect(runtime.describe("acme_lookup")).rejects.toThrow(ambiguous);
     await expect(runtime.call("acme_lookup", {})).rejects.toThrow(ambiguous);
+    const describeControl = expectDefined(
+      surface.tools.find((candidate) => candidate.name === "tool_describe"),
+      "describe control",
+    );
+    const dispatchControl = expectDefined(
+      surface.tools.find((candidate) => candidate.name === "dispatch_action"),
+      "dispatch control",
+    );
+    await expect(
+      describeControl.execute("describe-ambiguous", { id: "acme_lookup" }),
+    ).rejects.toThrow(ambiguous);
+    await expect(
+      dispatchControl.execute("dispatch-ambiguous", { id: "acme_lookup", args: {} }),
+    ).rejects.toThrow(ambiguous);
+    await expect(
+      describeControl.execute("describe-exact", { id: "openclaw:acme:acme_lookup" }),
+    ).resolves.toMatchObject({ details: { id: "openclaw:acme:acme_lookup" } });
     await expect(runtime.call("acme_lookupp", {})).rejects.toThrow(
       "Did you mean: openclaw:acme:acme_lookup",
     );

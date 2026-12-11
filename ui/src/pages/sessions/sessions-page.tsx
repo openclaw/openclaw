@@ -24,6 +24,10 @@ export function SessionsPageContent(props: { page: SessionsPageOwner }) {
   const context = useApplication();
   const agents = projectAgents(context.agents);
   const roster = createMemo(() => agents.read().agentsList?.agents ?? []);
+  const agentScopeId = createMemo(() => {
+    props.page.revision();
+    return context.agentSelection.state.scopeId;
+  });
   const view = createMemo(() => {
     i18nRevision();
     return props.page.view();
@@ -61,10 +65,7 @@ export function SessionsPageContent(props: { page: SessionsPageOwner }) {
           <AgentScopeControl
             agents={roster()}
             selection={context.agentSelection}
-            selectedId={(() => {
-              props.page.revision();
-              return context.agentSelection.state.scopeId;
-            })()}
+            selectedId={agentScopeId()}
           />
         }
       />
@@ -72,10 +73,11 @@ export function SessionsPageContent(props: { page: SessionsPageOwner }) {
         <SessionsView
           {...view()}
           agents={roster()}
+          agentSelection={context.agentSelection}
+          agentScopeId={agentScopeId()}
           commandPending={commandPending()}
           onDeleteSelected={() => presentCommand(view().onDeleteSelected())}
           onDeleteAllArchived={() => presentCommand(view().onDeleteAllArchived())}
-          onPatch={(...args) => presentCommand(view().onPatch(...args))}
           onAssignCategory={(...args) => presentCommand(view().onAssignCategory(...args))}
         />
       </SettingsWorkspace>

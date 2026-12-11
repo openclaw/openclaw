@@ -1,4 +1,7 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   type DatabaseEngineSelection,
@@ -66,6 +69,15 @@ const config = {
 } as OpenClawConfig;
 
 const sqliteConfig = { gateway: config.gateway } as OpenClawConfig;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+function expectProviderUnavailableMessage(error: unknown, canary: string) {
+  const message = formatErrorMessage(error);
+  expect(message).toContain("gateway.auth.token");
+  expect(message).toMatch(/secret provider/i);
+  expect(message).not.toMatch(/--(?:token|password)|OPENCLAW_GATEWAY_/);
+  expect(message).not.toContain(canary);
+}
 
 afterEach(() => {
   mocks.resolveDatabaseEngineSelection.mockReset();
@@ -116,11 +128,14 @@ describe("resolveGatewayCredentialsWithSecretInputs store refs", () => {
   });
 
   it("reports the ref unavailable when the configured engine cannot be selected", async () => {
-    mocks.resolveDatabaseEngineSelection.mockRejectedValue(new Error("DSN file missing"));
+    const canary = "DSN file missing";
+    mocks.resolveDatabaseEngineSelection.mockRejectedValue(new Error(canary));
 
-    const result = resolveGatewayCredentialsWithSecretInputs({ config, env: {} });
-    await expect(result).rejects.toBeInstanceOf(GatewaySecretRefUnavailableError);
-    await expect(result).rejects.toThrow("gateway.auth.token");
+    const error = await resolveGatewayCredentialsWithSecretInputs({ config, env: {} }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+    expectProviderUnavailableMessage(error, canary);
   });
 
   it("reports a state database this build cannot open instead of an unavailable ref", async () => {
@@ -155,7 +170,7 @@ describe("resolveGatewayCredentialsWithSecretInputs store refs", () => {
     ).resolves.toEqual({ token: undefined, password: "remote-password" });
   });
 
-  it("keeps other store failures behind the unavailable-ref error", async () => {
+  it("reports SQLite provider failures without exposing details or suggesting credential replacement", async () => {
     const canary = "amber-cedar-compass-4731";
     storeMocks.sqliteFailure = new Error(`Unexpected token in secret row: ${canary}`);
 
@@ -164,6 +179,62 @@ describe("resolveGatewayCredentialsWithSecretInputs store refs", () => {
       env: {},
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
-    expect(formatErrorMessage(error)).not.toContain(canary);
+    expectProviderUnavailableMessage(error, canary);
   });
+});
+
+describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
+  it("points to the provider when it is not configured", async () => {
+    const canary = "GATEWAY_PROVIDER_DETAIL_CANARY";
+    const error = await resolveGatewayCredentialsWithSecretInputs({
+      config: {
+        gateway: {
+          mode: "local",
+          auth: { mode: "token", token: { source: "env", provider: "unconfigured", id: canary } },
+        },
+      },
+      env: {},
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+    expectProviderUnavailableMessage(error, canary);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "distinguishes an exec provider failure from a missing key",
+    async () => {
+      const canary = "gateway/provider-detail-canary";
+      const response = JSON.stringify({
+        protocolVersion: 1,
+        values: {},
+        errors: {
+          [canary]: { message: "Secret backend unavailable" },
+          MISSING_KEY: { code: "NOT_FOUND" },
+        },
+      });
+      const command = path.join(tempDirs.make("openclaw-gateway-credentials-"), "provider.sh");
+      await writeFile(command, `#!/bin/sh\nprintf '%s' '${response}'\n`, { mode: 0o700 });
+
+      const resolveToken = (id: string) =>
+        resolveGatewayCredentialsWithSecretInputs({
+          config: {
+            secrets: { providers: { fixture: { source: "exec", command } } },
+            gateway: {
+              mode: "local",
+              auth: { mode: "token", token: { source: "exec", provider: "fixture", id } },
+            },
+          },
+          env: {},
+        });
+
+      const error = await resolveToken(canary).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+      expectProviderUnavailableMessage(error, canary);
+
+      const missing = resolveToken("MISSING_KEY");
+      await expect(missing).rejects.toBeInstanceOf(GatewaySecretRefUnavailableError);
+      await expect(missing).rejects.toThrow("--token");
+      await expect(missing).rejects.not.toThrow(/secret provider/i);
+    },
+  );
 });

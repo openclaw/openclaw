@@ -73,6 +73,8 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
     (props.plugin.state === "needs-setup" ? t("pluginsPage.setupRequiredNotice") : null);
   const canToggle = () => props.canMutate && props.plugin.state !== "needs-setup";
   const leading = () => Boolean(props.signInServer || props.onAskPlugin || props.plugin.removable);
+  // An enabled plugin that still needs its account is not ready: Sign in stands in for Enabled.
+  const awaitingSignIn = () => Boolean(props.signInServer) && props.plugin.enabled;
   return (
     <>
       {/* After installation, sign-in takes the slot the Install action used. */}
@@ -103,26 +105,28 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
       {leading() ? (
         <span class="plugin-catalog-detail__actions-divider" aria-hidden="true" />
       ) : null}
-      <ReasonedDisabledControl reason={blockedReason()}>
-        <label class="plugin-catalog-detail__enabled">
-          <span class="plugin-catalog-detail__toggle-status" role="status">
-            {toggleLabel()}
-            {toggling() ? <span class="btn__spinner" aria-hidden="true" /> : null}
-          </span>
-          <Switch
-            checked={checked()}
-            ariaLabel={props.plugin.name}
-            saving={!canToggle() || busy()}
-            onChange={() => {
-              if (canToggle() && !busy()) {
-                props.onSetEnabled(props.plugin.id, !props.plugin.enabled, key());
-              }
-              // Cancel the native checkbox change; only confirmed state moves the switch.
-              return false;
-            }}
-          />
-        </label>
-      </ReasonedDisabledControl>
+      <Show when={!awaitingSignIn()}>
+        <ReasonedDisabledControl reason={blockedReason()}>
+          <label class="plugin-catalog-detail__enabled">
+            <span class="plugin-catalog-detail__toggle-status" role="status">
+              {toggleLabel()}
+              {toggling() ? <span class="btn__spinner" aria-hidden="true" /> : null}
+            </span>
+            <Switch
+              checked={checked()}
+              ariaLabel={props.plugin.name}
+              saving={!canToggle() || busy()}
+              onChange={() => {
+                if (canToggle() && !busy()) {
+                  props.onSetEnabled(props.plugin.id, !props.plugin.enabled, key());
+                }
+                // Cancel the native checkbox change; only confirmed state moves the switch.
+                return false;
+              }}
+            />
+          </label>
+        </ReasonedDisabledControl>
+      </Show>
       <a
         class="btn btn--icon oc-action oc-action-icon oc-action-ghost plugin-catalog-detail__settings"
         href={props.settingsHref}

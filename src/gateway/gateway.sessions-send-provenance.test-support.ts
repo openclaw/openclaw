@@ -320,10 +320,7 @@ async function startProviderAndSink() {
         sendMessage(scenario.recipient, scenario.marker, true);
         return;
       }
-      if (
-        (phase === "target" && scenario.spec.bootstrap && count === 2) ||
-        (phase === "incumbent" && count <= 2)
-      ) {
+      if (phase === "incumbent" && count <= 2) {
         sendMessage(`${scenario.recipient}-incumbent`, `${scenario.marker}_INCUMBENT_${count}`);
         return;
       }

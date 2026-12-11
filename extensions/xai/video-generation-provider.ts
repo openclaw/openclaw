@@ -105,11 +105,7 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
     if ((req.inputVideos?.length ?? 0) > 0) {
       throw new Error("xAI grok-imagine-video-1.5 does not support video inputs.");
     }
-    const [inputImage, ...additionalImages] = req.inputImages ?? [];
-    if (!inputImage || additionalImages.length > 0) {
-      throw new Error("xAI grok-imagine-video-1.5 requires exactly one first-frame image.");
-    }
-    const role = normalizeOptionalString(inputImage.role)?.toLowerCase();
+    const role = normalizeOptionalString(req.inputImages?.[0]?.role)?.toLowerCase();
     if (role !== undefined && role !== "first_frame") {
       throw new Error("xAI grok-imagine-video-1.5 supports only an ordinary or first_frame image.");
     }

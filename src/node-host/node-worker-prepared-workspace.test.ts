@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import { createServer } from "node:http";
+import http, { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  WebSocket,
+  WebSocketServer,
+} from "../../packages/gateway-client/src/websocket.test-support.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
@@ -16,6 +21,7 @@ import {
   type WorkerWorkspaceManifest,
 } from "../gateway/worker-environments/workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "../gateway/worker-environments/workspace-process-runtime.test-support.js";
+import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
@@ -132,7 +138,7 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
     serializeWorkerWorkspaceManifest(prepared.manifest),
   );
   const env = { ...process.env, HOME: root, OPENCLAW_STATE_DIR: path.join(root, "state") };
-  const options = { env, ephemeral: true };
+  const options = { env, ephemeral: true, gatewayProxyEnv: env };
   const runtime = new NodeWorkerWorkspaceRuntime(options);
   const registration = {
     action: "register" as const,
@@ -653,6 +659,84 @@ describe("prepared node workspace ownership", () => {
     expect(await fsp.readFile(path.join(f.workspaceDir, "source.txt"), "utf8")).toBe(
       "session changes\n",
     );
+  });
+
+  it("opens the prepared session upstream before worker connect-start", async () => {
+    const f = await fixture();
+    const gateway = http.createServer();
+    const wss = new WebSocketServer({ server: gateway });
+    const url = await listen(gateway);
+    const connected = once(wss, "connection");
+    const opened = createDeferred();
+    const unsubscribe = onInternalDiagnosticEvent((event) => {
+      if (
+        event.type === "log.record" &&
+        event.message === "Worker Gateway proxy phase" &&
+        event.attributes?.phase === "upstream-open"
+      ) {
+        opened.resolve();
+      }
+    });
+    setLoggerOverride({
+      level: "debug",
+      consoleLevel: "silent",
+      file: path.join(f.root, "upstream.log"),
+    });
+    const dial = vi.spyOn(http.globalAgent, "createConnection");
+    let supervisor: ReturnType<typeof createNodeWorkerSupervisor> | undefined;
+    try {
+      await f.runtime.prepare(f.registration);
+      await f.runtime.prepare(binding, undefined, { url });
+      // A missing bind hook fails synchronously, without waiting for a network timeout.
+      expect(dial).toHaveBeenCalledTimes(1);
+      const [remote] = await connected;
+      await opened.promise;
+      expect(remote.readyState).toBe(WebSocket.OPEN);
+      const input = testWorkerLaunchInput(f.workspaceDir, "prepared-upstream", "wait");
+      input.gatewayNamespace = binding.gatewayNamespace;
+      input.sessionKey = binding.sessionKey;
+      Object.assign(input.descriptor.admission, {
+        environmentId: binding.environmentId,
+        sessionId: binding.sessionId,
+        ownerEpoch: binding.ownerEpoch,
+      });
+      const bundleRoot = path.join(f.root, "bundles");
+      const bundleDir = path.join(
+        bundleRoot,
+        binding.gatewayNamespace,
+        "bundles",
+        input.expectedBundleHash,
+      );
+      await fsp.mkdir(bundleDir, { recursive: true });
+      const source = TEST_WORKER_SOURCE.replace(
+        "const mode = descriptor.assignment.prompt;",
+        `
+        const mode = descriptor.assignment.prompt;
+        const { createRequire } = await import("node:module");
+        const { WebSocket } = createRequire(${JSON.stringify(import.meta.url)})("ws");
+        const client = new WebSocket("ws+unix:" + descriptor.connectionEndpoint.socketPath + ":/");
+        await new Promise((resolve, reject) => {
+          client.once("open", () => { client.send("fixture worker hello"); resolve(); });
+          client.once("error", reject);
+        });
+      `,
+      );
+      await fsp.writeFile(path.join(bundleDir, "worker.mjs"), source);
+      supervisor = createNodeWorkerSupervisor({ bundleRoot, env: f.env, workspace: f.runtime });
+      const hello = once(remote, "message");
+      await supervisor.launch(input, { kind: "websocket", url: url + "/__openclaw__/worker" });
+      expect(String((await hello)[0])).toBe("fixture worker hello");
+      // Breaking the launch handoff would open a second public connection.
+      expect(dial).toHaveBeenCalledTimes(1);
+    } finally {
+      await supervisor?.close();
+      f.runtime.gatewayUpstreams?.close();
+      unsubscribe();
+      await flushLogger();
+      setLoggerOverride(null);
+      wss.close();
+      await gateway[Symbol.asyncDispose]();
+    }
   });
 
   it.each(["overlay", "checkpoint", "accepted"] as const)(

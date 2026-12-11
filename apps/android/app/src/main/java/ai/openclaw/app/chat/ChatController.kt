@@ -3988,22 +3988,37 @@ class ChatController internal constructor(
     requestOutboxFlush()
   }
 
-  /** Stops the captured selection's pending runs, even if navigation happens during a request. */
+  /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
+    val queuedWorkerRunId: String?
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        snapshot to synchronized(pendingRuns) { pendingRuns.toList() }
+        val session = currentSelectedSession()
+        val advertised = advertisedRunIds(session)
+        queuedWorkerRunId =
+          if (session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued") advertised.singleOrNull() else null
+        val localChatRunIds = synchronized(pendingRuns) { pendingRuns.filterNot { it == queuedWorkerRunId } }
+        val knownRunIds = (localChatRunIds + advertised).distinct()
+        snapshot to
+          when {
+            knownRunIds.isNotEmpty() -> knownRunIds
+            selectedActiveRunPresentationState.value.count > 0 -> listOf(null)
+            else -> return
+          }
       }
-    if (runIds.isEmpty()) return
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
+          val stopQueuedWorker = runId != null && runId == queuedWorkerRunId
           val params =
-            sessionRequestParams(snapshot.sessionKey, snapshot.ownerAgentId) {
-              put("runId", JsonPrimitive(runId))
+            buildJsonObject {
+              put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put("agentId", JsonPrimitive(snapshot.ownerAgentId))
+              if (runId != null) put("runId", JsonPrimitive(runId))
             }
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, "chat.abort", params.toString())
+          val method = if (stopQueuedWorker) "sessions.abort" else "chat.abort"
+          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {
             if (isCurrentSessionAction(snapshot)) {
@@ -9976,7 +9991,7 @@ private fun parseSessionEditorAttachments(value: JsonElement?): List<SessionEdit
       attachment["mimeType"]
         .asStringOrNull()
         ?.trim()
-        ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+        ?.takeIf { it.matches(Regex("[\\w.+-]+/[\\w.+-]+(?:;[^,\\r\\n]*)?")) }
         ?: return@mapNotNull null
     val data =
       attachment["data"]
@@ -9990,7 +10005,7 @@ private fun parseSessionEditorAttachments(value: JsonElement?): List<SessionEdit
         return@mapNotNull null
       }
     if (decoded.isEmpty() || decoded.size.toLong() > OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES) return@mapNotNull null
-    SessionEditorAttachment(mimeType = mimeType, data = data)
+    SessionEditorAttachment(mimeType = mimeType, data = data, fileName = attachment.nonBlankString("fileName"))
   } ?: emptyList()
 
 private fun JsonElement?.asJsonNumberOrNull(): Double? =

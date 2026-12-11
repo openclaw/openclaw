@@ -1,6 +1,6 @@
 import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n } from "../../../i18n/index.ts";
+import { i18n, t } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -110,6 +110,15 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
+  const yieldWaitReasons =
+    activeSession &&
+    !activeSession.archived &&
+    !activeSession.hasActiveRun &&
+    !props.runActive &&
+    !props.runWorking &&
+    !searchFiltering
+      ? activeSession.yieldWaitReasons
+      : undefined;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -213,7 +222,6 @@ export function projectChatTranscript(
       !transcript.canFollowEnd &&
       getExplicitToolExpansion(expandedToolCards, completedWork.key) === undefined
     ) {
-      transcript.preserveReaderPosition();
       state.readerExpandedWork = {
         sessionKey: props.sessionKey,
         keys: new Set([...(state.readerExpandedWork?.keys ?? []), completedWork.key]),
@@ -271,6 +279,7 @@ export function projectChatTranscript(
     transcriptItems.length === 0 &&
     !props.loading &&
     !subagents.wait &&
+    !yieldWaitReasons?.length &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
@@ -519,7 +528,6 @@ export function projectChatTranscript(
   transcript.entryAnimations.project(chatItems);
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
-    showToolCalls: props.showToolCalls,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
   });
   const contentRows: PlacedContentRow[] = [];
@@ -544,6 +552,15 @@ export function projectChatTranscript(
       wait: subagents.wait,
       options: streamGroupOptions,
     });
+  }
+  if (yieldWaitReasons?.includes("background-command")) {
+    appendContent("waiting-background-process", {
+      kind: "status",
+      label: t("sessionsView.waitingForBackgroundProcess"),
+    });
+  }
+  if (yieldWaitReasons?.includes("message")) {
+    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
   }
   if (props.typingActors?.length) {
     appendContent("presence:typing", {

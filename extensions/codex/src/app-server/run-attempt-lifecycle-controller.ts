@@ -42,6 +42,7 @@ export function createCodexAttemptLifecycleController(
   // can lag. Only rawResponse/completed closes the model's call inventory.
   let modelResponse: ModelResponse | undefined;
   let independentTerminalRelease: TerminalToolRelease | undefined;
+  let acceptedYield: TerminalToolRelease | undefined;
   let lastClosedResponseId: string | undefined;
   let terminalSteeringDrainPending = false;
   const resolveAuthoredResponse = () => {
@@ -72,6 +73,7 @@ export function createCodexAttemptLifecycleController(
       state.terminalDynamicToolReleaseCheckScheduled ||
       terminalSteeringDrainPending ||
       (!state.pendingTerminalDynamicToolRelease &&
+        !acceptedYield &&
         !state.currentTurnHadNonTerminalDynamicToolResult &&
         !resolveAuthoredResponse())
     ) {
@@ -105,13 +107,13 @@ export function createCodexAttemptLifecycleController(
           ? undefined
           : independentTerminalRelease;
       }
-      const deliveredFinal =
-        state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered === true;
+      const pendingRelease = state.pendingTerminalDynamicToolRelease ?? acceptedYield;
+      const deliveredFinal = pendingRelease?.response.finalSourceReplyDelivered === true;
       const authored = deliveredFinal ? undefined : resolveAuthoredResponse();
       if (
         !authored &&
-        (deliveredFinal || state.pendingTerminalDynamicToolRelease?.response.success === true) &&
-        (deliveredFinal || !state.currentTurnHadNonTerminalDynamicToolResult) &&
+        (deliveredFinal || pendingRelease?.response.success === true) &&
+        (deliveredFinal || acceptedYield || !state.currentTurnHadNonTerminalDynamicToolResult) &&
         state.activeAppServerTurnRequests === 0 &&
         pendingOpenClawDynamicToolCompletionIds.size === 0
       ) {
@@ -126,13 +128,18 @@ export function createCodexAttemptLifecycleController(
       ) {
         return;
       }
-      if (!authored && !deliveredFinal && state.currentTurnHadNonTerminalDynamicToolResult) {
+      if (
+        !authored &&
+        !deliveredFinal &&
+        !acceptedYield &&
+        state.currentTurnHadNonTerminalDynamicToolResult
+      ) {
         state.pendingTerminalDynamicToolRelease = undefined;
         independentTerminalRelease = undefined;
         state.currentTurnHadNonTerminalDynamicToolResult = false;
         return;
       }
-      const value = authored?.value ?? state.pendingTerminalDynamicToolRelease;
+      const value = authored?.value ?? pendingRelease;
       if (
         !value ||
         state.completed ||
@@ -152,6 +159,7 @@ export function createCodexAttemptLifecycleController(
       }
       state.pendingTerminalDynamicToolRelease = undefined;
       independentTerminalRelease = undefined;
+      acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
         prompt.context.attemptTools.toolBridge.telemetry.messagingToolSourceReplyPayloads.push(
@@ -190,6 +198,15 @@ export function createCodexAttemptLifecycleController(
     ) {
       // Nested Code Mode calls are absent from the outer raw-call inventory.
       independentTerminalRelease = value;
+    }
+    // A confirmed sessions_yield owns the end of this turn after its admitted siblings settle.
+    if (
+      value.call.tool === "sessions_yield" &&
+      value.response.success &&
+      value.response.terminate &&
+      prompt.context.attemptTools.toolState.yieldDetected
+    ) {
+      acceptedYield = value;
     }
     const modelCall = modelResponse?.calls.get(value.call.callId);
     if (modelCall) {

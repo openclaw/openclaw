@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, assert, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -7,16 +8,20 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import type { prepareSandboxDependencyTemplate } from "../../agents/sandbox/dependency-template.js";
+import { prepareLocalSandboxWorkspace } from "../../agents/sandbox/local-workspace.js";
 import { createHostSandboxFsBridge } from "../../agents/test-helpers/host-sandbox-fs-bridge.js";
 import { withWorktreeAllocationLease } from "../../agents/worktrees/allocation.js";
 import { resolveWorktreeBase } from "../../agents/worktrees/base-ref.js";
+import { WORKTREE_MUTATION_LEASE_SCOPE } from "../../agents/worktrees/capacity-contract.js";
 import { createCopyWorktreeBackend } from "../../agents/worktrees/filesystem-backend.test-support.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import {
   markManagedWorktreePreparation,
   withWorktreePreparationTiming,
 } from "../../agents/worktrees/preparation-timing.js";
+import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { IDLE_GC_MS } from "../../agents/worktrees/retention.js";
+import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../../agents/worktrees/service.test-support.js";
 import {
@@ -29,12 +34,17 @@ import {
 } from "../../agents/worktrees/template-registry-async.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
 import type { RuntimeMsgContext, TemplateContext } from "../../auto-reply/templating.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
+import { withOpenClawStateLeaseAsync } from "../../state/openclaw-state-lease.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
@@ -43,7 +53,10 @@ import { startChatSendDiagnostics } from "../server-methods/chat-send-diagnostic
 import { initializeLocalWorkspaceProjection } from "./local-workspace-checkout.js";
 import { createLocalWorkspaceBaselineTree } from "./local-workspace-manifest-tree.js";
 import { prewarmLocalWorkspaceTemplates } from "./local-workspace-prewarm.js";
-import { cloneLocalWorkspaceTemplate } from "./local-workspace-template.js";
+import {
+  cloneLocalWorkspaceTemplate as applyTemplate,
+  prepareLocalWorkspaceTemplate,
+} from "./local-workspace-template.js";
 import { captureWorkspaceManifestDocument } from "./workspace-manifest-worker.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -170,6 +183,28 @@ beforeEach(() => {
     });
   });
 });
+async function cloneLocalWorkspaceTemplate(
+  params: Omit<Parameters<typeof prepareLocalWorkspaceTemplate>[0], "buildCacheInputs" | "guard"> &
+    Parameters<typeof applyTemplate>[1] & {
+      guard: Parameters<typeof prepareLocalWorkspaceTemplate>[0]["guard"] &
+        Parameters<typeof applyTemplate>[1]["guard"];
+    },
+) {
+  const template = await prepareLocalWorkspaceTemplate({ ...params, buildCacheInputs: [] });
+  if (!template) {
+    return false;
+  }
+  let outcome: unknown;
+  try {
+    return await applyTemplate(template, params);
+  } catch (error) {
+    outcome = error;
+    throw error;
+  } finally {
+    await template.record.release(outcome);
+  }
+}
+
 async function fixture(signal: AbortSignal) {
   const root = directories.make("openclaw-dependency-consumers-");
   const templateRoot = path.join(root, "templates");
@@ -191,7 +226,6 @@ async function fixture(signal: AbortSignal) {
       guard: {
         signal,
         commitGuard: () => signal.throwIfAborted(),
-        rollbackGuard: () => {},
         requireDiskSpace: async () => {},
       },
     });
@@ -210,6 +244,68 @@ async function fixture(signal: AbortSignal) {
     return destination;
   };
 }
+
+it("leaves same-session custody free during a cold template build and publishes its exact generation", async ({
+  signal,
+}) => {
+  const root = directories.make("openclaw-dependency-projection-");
+  await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+    using _ = { [Symbol.dispose]: clearRuntimeConfigSnapshot };
+    setRuntimeConfigSnapshot({});
+    const id = randomUUID();
+    const sessionKey = "agent:main:dashboard:" + id;
+    const canonical = path.join(root, "canonical");
+    const branch = "openclaw/" + id;
+    await git(source, "worktree", "add", "--quiet", "-b", branch, canonical, changedCommit);
+    const worktree = makeWorktreeRecord(source, id, {
+      path: canonical,
+      branch,
+      ownerId: sessionKey,
+    });
+    await insertRegistryWorktree(process.env, worktree);
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      { sessionId: id, updatedAt: 1, worktree: { id, branch, repoRoot: source } },
+    );
+    const entered = createDeferred();
+    const release = createDeferred();
+    const install = mocks.install.getMockImplementation()!;
+    mocks.install.mockImplementation(async (params) => {
+      entered.resolve();
+      await release.promise;
+      return await install(params);
+    });
+    const preparing = prepareLocalSandboxWorkspace({
+      cfg: {},
+      agentId: "main",
+      sessionKey,
+      workspaceDir: canonical,
+      sandbox,
+      signal,
+    });
+    try {
+      await awaitGateBeforeSettlement(entered.promise, preparing, "Dependency build did not start");
+      for (const scope of ["workspace.local-reconciliation", WORKTREE_MUTATION_LEASE_SCOPE]) {
+        await withOpenClawStateLeaseAsync(
+          { scope, key: id, leaseMs: 60_000, waitMs: 0 },
+          captureWorktreeRunEndContext(process.env),
+          async () => {},
+        );
+      }
+      release.resolve();
+      const projection = await preparing;
+      assert(projection);
+      expect(await git(projection.workspaceDir, "rev-parse", "HEAD")).toBe(changedCommit);
+      expect(await read(projection.workspaceDir, "pnpm-lock.yaml")).toBe(secondLock);
+      expect(await read(projection.workspaceDir, dependencyFile)).toBe(secondLock);
+      expect(mocks.install).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      (await preparing.catch(() => undefined))?.[Symbol.dispose]();
+      await git(source, "worktree", "remove", "--force", canonical);
+    }
+  });
+});
 
 it("refreshes source and lockfile changes without rewriting unchanged files", async ({
   signal,
@@ -517,25 +613,41 @@ it.for(["none", "same", "previous"])(
     );
     try {
       const projectionPath = path.join(path.dirname(seed), "templates", "fetch-proof", "workspace");
-      const initial = await withWorktreeAllocationLease({ env, signal }, (allocation) =>
-        initializeLocalWorkspaceProjection({
-          owner: {
-            agentId: "main",
-            sessionKey: "agent:main:fetch-proof",
-            sessionId: "fetch-proof",
-            lifecycleRevision: null,
-            assertCurrent: () => {},
-            env,
-            worktree: makeWorktreeRecord(source, "fetch-proof", { branch: "guest" }),
-          },
-          projectionPath,
+      const initial = await withWorktreeAllocationLease({ env, signal }, async (allocation) => {
+        const templateRoot = path.dirname(path.dirname(projectionPath));
+        const template = await prepareLocalWorkspaceTemplate({
+          source,
+          repoRoot: source,
           baseCommit,
-          signal,
-          assertCurrent: () => {},
-          buildCacheInputs: async () => [],
-          dependencies: { sandbox, allocation },
-        }),
-      );
+          temporaryRoot: templateRoot,
+          templateRoot,
+          env,
+          sandbox,
+          buildCacheInputs: [],
+          guard: { ...allocation, signal },
+        });
+        try {
+          return await initializeLocalWorkspaceProjection({
+            owner: {
+              agentId: "main",
+              sessionKey: "agent:main:fetch-proof",
+              sessionId: "fetch-proof",
+              lifecycleRevision: null,
+              assertCurrent: () => {},
+              env,
+              worktree: makeWorktreeRecord(source, "fetch-proof", { branch: "guest" }),
+            },
+            projectionPath,
+            baseCommit,
+            signal,
+            assertCurrent: () => {},
+            buildCacheInputs: async () => [],
+            dependencies: { template, allocation },
+          });
+        } finally {
+          await template?.record.release();
+        }
+      });
       expect(mocks.install).toHaveBeenCalledOnce();
       expect(await read(projectionPath, ".agents/.DS_Store")).toBe("synthetic metadata\n");
       expect(initial.preparedDirectories).toContain(".agents/skills");

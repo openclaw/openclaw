@@ -129,16 +129,17 @@ describe("Control UI theme contrast", () => {
   const controls = (
     [
       ["components.css", ".btn.active", "var(--accent-subtle)"],
-      ["sessions.css", ".session-kind--direct"],
+      ["sessions.css", '.sessions-state__option[aria-pressed="true"]'],
     ] satisfies [string, string, string?][]
-  ).flatMap(([file, selector, tint]) =>
-    onSurfaces(
-      readPaint(readRule(cssRules(readStyle(file)), selector), "color"),
+  ).flatMap(([file, selector, tint]) => {
+    const rule = readRule(cssRules(readStyle(file)), selector);
+    return onSurfaces(
+      readPaint(rule, "color"),
       SURFACE_TOKENS,
       4.5,
-      tint,
-    ),
-  );
+      tint ?? rule.get("background"),
+    );
+  });
   const componentsRules = cssRules(readStyle("components.css"));
   const diffs = ["addition", "deletion"].map((kind) => {
     const rule = readRule(componentsRules, `.hljs-${kind}`);

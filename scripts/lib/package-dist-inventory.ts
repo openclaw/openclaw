@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
@@ -14,6 +15,7 @@ import {
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
+  PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
 } from "./package-dist-inventory-contract.mts";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "./package-lifecycle-marker.mjs";
@@ -102,7 +104,8 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       throw error;
     }
   }
-  const files: { path: string; sha256: string }[] = [];
+  const files: { path: string; sha256: string; base64: string; mode: number }[] = [];
+  const repairPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
   for (const name of listBundleDependencies(manifest)) {
     const relativeRoot = `node_modules/${name}`;
     let packageDir: string;
@@ -120,25 +123,36 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
     });
     for (const { relativePath, dirent } of entries) {
       if (dirent.isFile()) {
+        const source = path.join(packageDir, relativePath);
+        const [bytes, stat] = await Promise.all([fs.readFile(source), fs.stat(source)]);
         files.push({
           path: `${relativeRoot}/${normalizeRelativePath(relativePath)}`,
-          sha256: createHash("sha256")
-            .update(await fs.readFile(path.join(packageDir, relativePath)))
-            .digest("hex"),
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          base64: bytes.toString("base64"),
+          mode: stat.mode & 0o777,
         });
       }
     }
   }
   if (files.length === 0) {
     await fs.rm(inventoryPath, { force: true });
+    await fs.rm(repairPath, { force: true });
     return;
   }
   await fs.mkdir(path.dirname(inventoryPath), { recursive: true });
+  const orderedFiles = files.toSorted((left, right) => left.path.localeCompare(right.path));
   await writeJson(
     inventoryPath,
-    files.toSorted((left, right) => left.path.localeCompare(right.path)),
-    { mode: 0o644, trailingNewline: true },
+    orderedFiles.map(({ path: filePath, sha256 }) => ({ path: filePath, sha256 })),
+    {
+      mode: 0o644,
+      trailingNewline: true,
+    },
   );
+  const repair = Object.fromEntries(
+    orderedFiles.map(({ path: filePath, base64, mode }) => [filePath, { base64, mode }]),
+  );
+  await fs.writeFile(repairPath, gzipSync(JSON.stringify(repair)));
 }
 
 export async function writePackageDistInventory(packageRoot: string): Promise<string[]> {

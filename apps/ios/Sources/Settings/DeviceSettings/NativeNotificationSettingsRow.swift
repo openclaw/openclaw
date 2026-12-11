@@ -142,9 +142,10 @@ struct NativeNotificationSettingsRow: View {
         self.errorText = nil
         self.actionTask = Task { @MainActor in
             defer { self.actionTask = nil }
-            await self.refreshAuthorization()
+            let authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
             guard !Task.isCancelled, self.isVisible else { return }
-            if self.authorization == .denied, openSettingsIfDenied {
+            self.authorization = authorization
+            if authorization == .denied, openSettingsIfDenied {
                 self.resumesActivation = true
                 let opened = await IOSDeviceSettingsActions.openNotificationSettings()
                 if !opened {
@@ -154,6 +155,7 @@ struct NativeNotificationSettingsRow: View {
                 return
             }
             let status = await IOSDeviceSettingsActions.activateNativeNotifications(
+                authorization: authorization,
                 confirmDisclosure: {
                     await self.consent.confirm(.notificationEnrollment, from: self.consentAnchor)
                 },

@@ -163,6 +163,31 @@ suite.define(() => {
     },
   );
 
+  it("moves a hopping visitor across both lanes without repositioning its layout box", async () => {
+    const seed = 24866;
+    const plan = planLobsterPasser(seed)!;
+    expect(plan).toMatchObject({ kind: "crab", direction: 1, floor: true, hops: true });
+    await configureComposerPet(seed, "idle");
+    await page.clock.runFor(plan.atMs + 100);
+    const passer = page.locator(".new-session-page__composer .lobster-pet--passer-hop");
+    const [apex, floor] = await passer.evaluate((element: HTMLElement) => {
+      const animations = element.getAnimations();
+      const frame = (fraction: number) => {
+        for (const animation of animations) {
+          animation.pause();
+          animation.currentTime = Number(animation.effect!.getTiming().duration) * fraction;
+        }
+        const rect = element.getBoundingClientRect();
+        return { left: element.offsetLeft, top: element.offsetTop, x: rect.x, y: rect.y };
+      };
+      return [frame(0.15), frame(0.5)] as const;
+    });
+    expect(floor.left).toBe(apex.left);
+    expect(floor.top).toBe(apex.top);
+    expect(floor.x).toBeGreaterThan(apex.x + 1);
+    expect(floor.y - apex.y).toBeGreaterThan(12);
+  });
+
   it("keeps the composer visitors stationary with reduced motion", async () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await configureComposerPet(42);

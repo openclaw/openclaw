@@ -369,6 +369,24 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
           return "route_unavailable";
         }
+        // Router model-policy denials say nothing about the shared credential.
+        if (provider?.trim().toLowerCase() === PROVIDER_ID && status === 403) {
+          if (code === "model_not_allowed") {
+            return "route_unavailable";
+          }
+          // Google projects HTTP status as code and retains the direct JSON envelope.
+          // Do not infer denial scope from prose or nested upstream attempt history.
+          if (code === undefined || code === "403") {
+            try {
+              const body = readRecord(JSON.parse(errorMessage.replace(/^403:\s*/, "")));
+              if (readRecord(body?.error)?.code === "model_not_allowed") {
+                return "route_unavailable";
+              }
+            } catch {
+              // An ambiguous or incomplete 403 retains shared-auth handling.
+            }
+          }
+        }
         // The session's empty upstream grant cannot recover by retrying the shared router key.
         return provider?.trim().toLowerCase() === PROVIDER_ID &&
           status === 400 &&

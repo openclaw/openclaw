@@ -118,6 +118,10 @@
   white-space: normal;
 }
 
+.agent-chat__composer-status-dismiss {
+  margin-inline-start: auto;
+}
+
 .agent-chat__composer-status-icon {
   display: grid;
   flex: 0 0 var(--chat-composer-footer-icon-size, 16px);
@@ -2908,6 +2912,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-track {
   background: color-mix(in srgb, var(--text) 8%, var(--card));
   overflow: hidden;
+}
+
+.chat-controls__reasoning-track:dir(rtl) {
+  transform: scaleX(-1);
 }
 
 .chat-controls__reasoning-fill {

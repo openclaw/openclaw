@@ -114,6 +114,7 @@ export function ImageFrame(props: {
         fallback={
           <AssistantAttachmentStatusCard
             label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
+            retryTarget={image().fileName?.trim() || image().alt?.trim()}
             badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
             reason={
               props.model.previewUnavailable
