@@ -524,8 +524,9 @@ export async function prepareSessionWorkspaceForRun(params: {
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
+        // An existing title can name the checkout; otherwise allocation owns
+        // its short generated name while the chat title is prepared separately.
         label: resolveExplicitSessionName(saved),
-        titleSource: saved.incognito ? undefined : pending.titleSource,
         runSetupScript: !cfg.cloudWorkers?.requiredProfile && params.runSetupScript,
         signal,
         commitGuard: assertProjectCurrent,

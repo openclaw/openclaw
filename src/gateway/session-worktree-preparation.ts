@@ -50,7 +50,6 @@ import { listWorkspaceProjects } from "../projects/project-registry.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { generateWorktreeSessionTitle } from "./dashboard-session-title.js";
-import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   canRequesterUseRepositoryUrl,
@@ -141,7 +140,6 @@ export async function prepareSessionWorktree(params: {
   baseRef?: string;
   checkoutCommit?: string;
   label?: string;
-  titleSource?: string;
   runSetupScript: boolean;
   signal?: AbortSignal;
   commitGuard?: () => void;
@@ -321,10 +319,7 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      suggestedName: slugifyWorktreeTitle(
-        params.label ?? deriveGoalSessionTitle(params.titleSource) ?? "",
-        SESSION_BRANCH_SLUG_MAX_LENGTH,
-      ),
+      suggestedName: slugifyWorktreeTitle(params.label ?? "", SESSION_BRANCH_SLUG_MAX_LENGTH),
       signal: params.signal,
       commitGuard,
       withSource,
@@ -486,7 +481,6 @@ export async function prepareSessionWorktreeCreation(params: {
   hasInitialTurn?: boolean;
   label?: string;
   titleSource: string;
-  incognito?: boolean;
   currentUserMessage?: string;
   useRequestedTitleSelection: boolean;
   runSetupScript: boolean;
@@ -708,8 +702,6 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
-    titleSource:
-      params.incognito || lifecycleTarget.entry?.incognito ? undefined : params.titleSource,
     runSetupScript: params.runSetupScript,
     signal,
     commitGuard,

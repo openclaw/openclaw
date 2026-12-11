@@ -322,11 +322,10 @@ message triggers another attempt. Once a title is saved or you set a custom name
 later messages do not regenerate it. Sending a message updates the **Last
 updated** order; automatic naming does not.
 
-New worktree branches use the saved session title when available. A worktree
-created before its title exists is named from the first message (at most 40
-characters, plus a short ID). Incognito sessions and messages without usable text
-get a two-word crustacean-themed name. A title that arrives later updates the
-session without renaming an existing branch.
+New worktree branches use the saved session title when available, or a two-word
+crustacean-themed name if naming fails or has not finished. They never use the
+first message as a branch name. A title that arrives later updates the session
+without renaming an existing branch.
 
 ## New-session preferences and recents
 

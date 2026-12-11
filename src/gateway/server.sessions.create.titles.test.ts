@@ -331,7 +331,7 @@ test.each(["generator error", "delayed title"])(
       await waitForPreparation(dispatchStarted.promise);
       await waitForPreparation(titleStarted.promise);
       const branch = loadSessionEntry(target)?.worktree?.branch;
-      expect(branch).toMatch(/^openclaw\/investigate-the-raw-fallback-title-[0-9a-f]{6}$/);
+      expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+-[0-9a-f]{6}$/);
       expect(titleMocks.generate).toHaveBeenCalledOnce();
       dispatchFinished.resolve();
       await settleWorkspaceRuns(context, storePath, key);
@@ -393,38 +393,29 @@ test("creates a two-word worktree name before an initial turn can generate its t
   }
 });
 
-test.each(["git", "empty"] as const)(
-  "an incognito first message never names a %s worktree",
-  async (source) => {
-    const { storePath } = await workspaceFixture("openclaw-session-worktree-incognito-");
-    const context = { dedupe: new Map() };
-    dispatchInboundMessageMock.mockResolvedValue({
-      queuedFinal: false,
-      counts: { block: 0, final: 0, tool: 0 },
-    });
-    let key: string | undefined;
-    try {
-      const created = await request<{ key: string }>(
-        "sessions.create",
-        {
-          agentId: "main",
-          incognito: true,
-          worktree: true,
-          ...(source === "empty" ? { worktreeSource: "empty" } : {}),
-          message: "Fix the private billing bug",
-        },
-        { ...adminClient, context },
-      );
-      key = created.key;
-      await settleWorkspaceRuns(context, storePath, key);
-      const worktree = await managedWorktrees.findLiveByOwner("session", key);
-      expect(worktree?.name).toMatch(/^[a-z]+-[a-z]+-[0-9a-f]{6}$/);
-      expect(worktree?.branch).not.toContain("billing");
-    } finally {
-      await cleanupWorktree(context, storePath, key);
-    }
-  },
-);
+test("a long session label names a short worktree branch", async () => {
+  const { storePath } = await workspaceFixture("openclaw-session-worktree-long-label-");
+  const context = { dedupe: new Map() };
+  let key: string | undefined;
+  try {
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        worktree: true,
+        label: "Repair the Telegram final delivery custody lane for issue 182487",
+      },
+      { ...controlUiClient, context },
+    );
+    key = created.key;
+    await settleWorkspaceRuns(context, storePath, key);
+    expect((await managedWorktrees.findLiveByOwner("session", key))?.branch).toMatch(
+      /^openclaw\/repair-the-telegram-final-delivery-[0-9a-f]{6}$/,
+    );
+  } finally {
+    await cleanupWorktree(context, storePath, key);
+  }
+});
 
 test("sessions.create rejects another plugin's session before naming or worktree preparation", async () => {
   const { storePath } = await workspaceFixture("openclaw-session-protected-title-");

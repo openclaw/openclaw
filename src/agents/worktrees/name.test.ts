@@ -17,7 +17,7 @@ describe("slugifyWorktreeTitle", () => {
     expect(slugifyWorktreeTitle(`${"a".repeat(63)} two`)).toBe("a".repeat(63));
   });
 
-  it("truncates a first message to a short branch slug at a word boundary", () => {
+  it("truncates a long title to a short branch slug at a word boundary", () => {
     expect(slugifyWorktreeTitle("Fix the Publish button when the branch was renamed", 40)).toBe(
       "fix-the-publish-button-when-the-branch",
     );
