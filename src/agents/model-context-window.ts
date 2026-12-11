@@ -8,7 +8,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 export function resolveModelContextWindowProfile(params: {
   catalogEntry?: Pick<
     ModelCatalogEntry,
-    "contextWindow" | "contextWindows" | "contextWindowDefault"
+    "contextWindow" | "contextWindowSource" | "contextWindows" | "contextWindowDefault"
   >;
   selected?: string;
 }) {
@@ -22,12 +22,13 @@ export function resolveModelContextWindowProfile(params: {
     : undefined;
   const effective = selected ?? fallback;
   const window = params.catalogEntry?.contextWindow;
+  const limit = params.catalogEntry?.contextWindowSource === "synthetic" ? undefined : window;
   return {
     contextWindow: effective?.id,
     // Omit when the model declares no options so projections stay byte-stable for
     // the (majority) models without a selectable window.
     contextWindows: contextWindows.length > 0 ? contextWindows : undefined,
     contextWindowDefault,
-    contextTokens: effective ? Math.min(effective.contextWindow, window ?? Infinity) : window,
+    contextTokens: effective ? Math.min(effective.contextWindow, limit ?? Infinity) : window,
   };
 }
