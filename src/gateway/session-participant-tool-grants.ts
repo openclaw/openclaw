@@ -4,6 +4,7 @@ import {
   resolveParticipationTools,
   type ParticipationCeiling,
 } from "../agents/participation-ceiling.js";
+import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import {
   listSessionParticipantGrantedTools,
   participantToolGrantPerson,
@@ -26,14 +27,16 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 
-const ownerScopedTools = new Set<string>([
+const ceilingAuthorityTools = new Set<string>([
   ...GATEWAY_OWNER_ONLY_CORE_TOOLS,
   ...resolveOperatorScopedToolDenylist(false, undefined),
+  AUTOMATIONS_TOOL_NAME,
+  "github_publish",
 ]);
 
 export function canGrantParticipantToolForSession(ceiling: ParticipationCeiling, tool: string) {
   return (
-    !ownerScopedTools.has(tool) &&
+    !ceilingAuthorityTools.has(tool) &&
     resolveParticipationToolRefusal(ceiling, tool).status === "requestable"
   );
 }
