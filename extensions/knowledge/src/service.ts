@@ -462,6 +462,25 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
+                if (finishing.operation === "complete") {
+                  const read: unknown =
+                    typeof observe === "function" &&
+                    (await observe({
+                      completed: [],
+                      requireRead: finishing.file,
+                      completion: finishing,
+                      sourceRoot,
+                    }));
+                  if (read !== true) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        typeof read === "string"
+                          ? read
+                          : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
+                    };
+                  }
+                }
                 let counts;
                 if (learning) {
                   const requestId = publicationRequestId(
@@ -483,24 +502,6 @@ export function createKnowledgeService(
                 }
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
-                }
-                const read: unknown =
-                  typeof observe === "function" &&
-                  (await observe({
-                    completed: [],
-                    requireRead: finishing.file,
-                    completion: finishing,
-                    sourceRoot,
-                  }));
-                if (read !== true) {
-                  return {
-                    completed: [],
-                    ...counts,
-                    nextAction:
-                      typeof read === "string"
-                        ? read
-                        : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
-                  };
                 }
                 await progress.register(sourceKey, finishing.file.sha256);
                 return {

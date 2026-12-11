@@ -123,7 +123,11 @@ export class MemoryScribeWork {
       return undefined;
     }
     if (progress.requireRead) {
-      return this.remainingRead(progress.requireRead, progress.completion) ?? true;
+      return (
+        this.recheckChangedSource(progress.requireRead) ??
+        this.remainingRead(progress.requireRead, progress.completion) ??
+        true
+      );
     }
     if (completedFile) {
       const checked = this.files.get(completedFile.path);
@@ -191,6 +195,15 @@ export class MemoryScribeWork {
       : resolve(this.sourceRoot, path);
   }
 
+  private recheckChangedSource(file: ImportFile): string | undefined {
+    const hash = this.reads.get(this.sourcePath(file.path))?.sha256;
+    if (hash && file.sha256 && hash !== file.sha256) {
+      const check = { operation: "check", files: [{ path: file.path }] };
+      return `${file.path} changed. Call knowledge_memory_import_progress with ${JSON.stringify(check)} and use the returned file.`;
+    }
+    return undefined;
+  }
+
   private remainingRead(file: ImportFile, completion?: Completion): string | undefined {
     const path = this.sourcePath(file.path);
     const page = this.reads.get(path);
@@ -219,6 +232,10 @@ export class MemoryScribeWork {
       }
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
+      }
+      const recheck = this.recheckChangedSource({ path, sha256: file.sha256 });
+      if (recheck) {
+        return recheck;
       }
       const read =
         this.remainingRead({ path, sha256: file.sha256 }) ??

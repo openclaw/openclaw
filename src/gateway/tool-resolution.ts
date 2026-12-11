@@ -481,6 +481,9 @@ export async function resolveGatewayScopedTools(
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     sandboxed,
+    pluginToolSandbox: sandbox
+      ? { context: sandbox, pluginId: "knowledge", toolName: "knowledge_memory_import_progress" }
+      : undefined,
     pluginToolAllowlist: collectExplicitAllowlist(catalogPolicies),
     pluginToolDenylist: catalogDenylist,
     cronCreatorToolAllowlist,
