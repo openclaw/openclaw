@@ -261,7 +261,7 @@ function savedOptions(job: ScribeJob) {
     ...payload
   } = savedPayload;
   const grant =
-    toolsAllow !== undefined && toolsAllowIsDefault !== true
+    toolsAllow !== undefined && (toolsAllowExact === true || toolsAllowIsDefault !== true)
       ? { toolsAllow, ...(toolsAllowExact === true && { toolsAllowExact }) }
       : undefined;
   const saved: Record<string, unknown> = {};

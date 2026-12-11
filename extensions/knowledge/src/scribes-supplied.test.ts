@@ -258,23 +258,34 @@ const savedJob = (
   state: {},
 });
 
-it("repairs a supplied scribe with the saved names and their saved match mode", async () => {
-  const saved = parse("Notes A", scribe())!;
-  const job = savedJob(saved, ["read"], false);
-  const world = fixture({
-    jobs: [{ ...job, scheduledToolPolicy: { mode: "account" } }],
-    supplied: recipes("Notes A", scribe()),
-  });
-  world.ui.s.scribe = "notes-a:daily";
-  buttonNamed(await world.render(), "Repair…").click();
-  buttonNamed(world.page.querySelector("dialog")!, "Repair").click();
-  await vi.waitFor(() =>
-    expect(writes(world.calls).some(([method]) => method === "cron.add")).toBe(true),
-  );
-  const created = writes(world.calls).find(([method]) => method === "cron.add")![1]!;
-  expect(created.payload).toMatchObject({ toolsAllow: ["read"] });
-  expect(created.payload).not.toHaveProperty("toolsAllowExact", true);
-});
+it.each([false, true])(
+  "repairs a supplied scribe with its saved tools (exact: %s)",
+  async (exact) => {
+    const saved = parse("Notes A", scribe())!;
+    const prior = savedJob(saved, ["read"], exact);
+    const job = {
+      ...prior,
+      payload: { ...prior.payload, ...(exact && { toolsAllowIsDefault: true }) },
+    };
+    const world = fixture({
+      jobs: [{ ...job, scheduledToolPolicy: { mode: "account" } }],
+      supplied: recipes("Notes A", scribe()),
+    });
+    world.ui.s.scribe = "notes-a:daily";
+    buttonNamed(await world.render(), "Repair…").click();
+    buttonNamed(world.page.querySelector("dialog")!, "Repair").click();
+    await vi.waitFor(() =>
+      expect(writes(world.calls).some(([method]) => method === "cron.add")).toBe(true),
+    );
+    const created = writes(world.calls).find(([method]) => method === "cron.add")![1]!;
+    expect(created.payload).toEqual({
+      kind: "agentTurn",
+      message: job.payload.message,
+      toolsAllow: ["read"],
+      ...(exact && { toolsAllowExact: true }),
+    });
+  },
+);
 
 it("keeps a saved grant current when the recipe lists the same tools in another order", async () => {
   const saved = parse("Notes A", scribe())!;
