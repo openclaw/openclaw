@@ -132,10 +132,12 @@ describe("handleUsageCommand", () => {
   it("leaves the input with the channel until delivery and reads costs through the same cutoff", async () => {
     const onAdopted = vi.fn(async () => {});
     const onBlockReply = vi.fn();
-    const opts = { onBlockReply, turnAdoptionLifecycle: { onAdopted } };
+    const releaseInputLane = vi.fn();
+    const opts = { onBlockReply, turnAdoptionLifecycle: { onAdopted, releaseInputLane } };
     const result = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
 
     expect(onAdopted).not.toHaveBeenCalled();
+    expect(releaseInputLane).toHaveBeenCalledBefore(loadCostUsageSummaryMock);
     expect(onBlockReply).not.toHaveBeenCalled();
     const aggregate = loadCostUsageSummaryMock.mock.calls[0]?.[0];
     const deadline = aggregate?.publicationDeadline;

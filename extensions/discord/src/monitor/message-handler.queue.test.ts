@@ -131,16 +131,18 @@ describe("createDiscordMessageHandler queue behavior", () => {
     }
   });
 
-  it("keeps queued dispatch pending until adoption without blocking later steering", async () => {
+  const inputLaneSignals = ["onAdopted", "releaseInputLane"] as const;
+  it.each(inputLaneSignals)("admits later input at %s", async (signal) => {
     const started = createDeferred<void>();
-    const adopt = createDeferred<void>();
+    const allowNext = createDeferred<void>();
+    const source = createIngressLifecycle();
     const finish = createDeferred<void>();
     const followerStarted = createDeferred<void>();
     processMessage.mockImplementation(async (ctx: PreflightContext) => {
       if (ctx.message.id === "m-held") {
         started.resolve();
-        await adopt.promise;
-        await ctx.turnAdoptionLifecycle?.onAdopted();
+        await allowNext.promise;
+        await ctx.turnAdoptionLifecycle?.[signal]?.();
         await finish.promise;
       } else {
         followerStarted.resolve();
@@ -149,21 +151,24 @@ describe("createDiscordMessageHandler queue behavior", () => {
     });
     const handler = makeHandler();
     let admitted = false;
-    const handling = dispatch(handler, "m-held", createIngressLifecycle()).then(() => {
+    const handling = dispatch(handler, "m-held", source).then(() => {
       admitted = true;
     });
     try {
       await started.promise;
       await flushQueueWork();
       expect(admitted).toBe(false);
-      // Adoption releases the input lane, not the still-running dispatch.
-      adopt.resolve();
+      allowNext.resolve();
+      await flushQueueWork();
+      expect(admitted).toBe(true);
       await handling;
       await dispatch(handler, "m-follower", createIngressLifecycle());
       await followerStarted.promise;
-      expect(processMessage).toHaveBeenCalledTimes(2);
+      expect(source.onAdopted).toHaveBeenCalledTimes(signal === "onAdopted" ? 1 : 0);
+      finish.resolve();
+      await vi.waitFor(() => expect(source.onAdopted).toHaveBeenCalledOnce());
     } finally {
-      adopt.resolve();
+      allowNext.resolve();
       finish.resolve();
       await handling;
       await handler.deactivate();
