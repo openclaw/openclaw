@@ -526,13 +526,14 @@ export async function prepareModelsListResult({
         const credential = evaluation.selectedCredential;
         const route = evaluation.selectedRoute;
         const serviceTierObservations =
-          projectionIsCurrent() &&
           evaluation.availability === true &&
           speedPolicy.supportsServiceTierRecovery &&
           credential &&
           credential.source !== "harness" &&
-          route
-            ? accountCatalog?.readServiceTierObservations({
+          route &&
+          accountCatalog &&
+          projectionIsCurrent()
+            ? accountCatalog.readServiceTierObservations({
                 identityKey: credential.identityKey,
                 modelId: entry.id,
                 runtimeId,

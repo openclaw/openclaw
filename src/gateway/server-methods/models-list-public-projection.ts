@@ -43,12 +43,12 @@ function resolveModelCatalogServiceTiers(params: {
   const route = evaluation.selectedRoute;
   const credential = evaluation.selectedCredential;
   if (
-    !params.isCurrent() ||
     evaluation.availability !== true ||
     !credential ||
     credential.source === "harness" ||
     !route ||
-    !runtimeId
+    !runtimeId ||
+    !params.isCurrent()
   ) {
     return undefined;
   }

@@ -89,6 +89,7 @@ export function createSessionRowChildActivity(
     canRead?: CanReadChild,
     runningChild?: RunningChild,
     executionOnly = false,
+    activeOnly = false,
   ): Omit<Contribution, "link"> {
     const id = childId(link);
     if (path.has(id)) {
@@ -102,11 +103,13 @@ export function createSessionRowChildActivity(
     }
     path.add(id);
     let activeDescendant = false;
-    let expires = Math.min(
-      context.subagentRuns.nextChangeAt(link.key, Boolean(canRead)),
-      sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
-    );
-    let volatile = context.subagentRuns.hasUnendedRuns(link.key);
+    let expires = activeOnly
+      ? Infinity
+      : Math.min(
+          context.subagentRuns.nextChangeAt(link.key, Boolean(canRead)),
+          sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
+        );
+    let volatile = !activeOnly && context.subagentRuns.hasUnendedRuns(link.key);
     for (const child of readableLinks(readChildren(link), canRead)) {
       const descendant = projectChild(
         child,
@@ -117,8 +120,12 @@ export function createSessionRowChildActivity(
         canRead,
         runningChild,
         executionOnly,
+        activeOnly,
       );
       activeDescendant ||= descendant.included && descendant.active === true;
+      if (activeOnly && activeDescendant) {
+        break;
+      }
       expires = Math.min(expires, descendant.expires);
       volatile ||= descendant.volatile;
     }
@@ -198,6 +205,7 @@ export function createSessionRowChildActivity(
           canRead,
           runningChild,
           executionOnly,
+          publishedLinks !== undefined,
         );
         active ||= child.included && child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
@@ -347,7 +355,8 @@ export function createSessionRowChildActivity(
         }
       }
       if (parent.dirty.size) {
-        const subagentRuns = context.subagentRuns.atTime(now);
+        const childContext = { ...context, subagentRuns: context.subagentRuns.atTime(now) };
+        const path = new Set([id]);
         let recomputeExpiry = now < parent.sampledAt || now > parent.nextExpiry;
         for (const key of parent.dirty) {
           for (const child of parent.byKey.get(key) ?? []) {
@@ -360,19 +369,7 @@ export function createSessionRowChildActivity(
               directActive,
               expires: expiry,
               volatile,
-            } = projectChild(
-              link,
-              record.key,
-              { ...context, subagentRuns },
-              now,
-              new Set([
-                childId({
-                  key: record.key,
-                  agentId: record.agentId,
-                  storePath: record.storeTarget.storePath,
-                }),
-              ]),
-            );
+            } = projectChild(link, record.key, childContext, now, path);
             if (
               included !== child.included ||
               propagated !== child.active ||
