@@ -22,7 +22,6 @@ import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.j
 import type { PluginRecord, PluginRegistry } from "../plugins/registry.js";
 import { catalogOperations, createPluginBrowserCompiler } from "../plugins/runtime-compiler.js";
 import { getPluginRegistryForContext } from "../plugins/runtime.js";
-import { isOpenClawIdPluginVisible } from "../shared/openclaw-id-policy.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import {
   controlUiPluginAssetPrefix,
@@ -41,7 +40,6 @@ import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-genera
 
 const log = createSubsystemLogger("gateway/control-ui");
 
-const MAX_CONTROL_UI_PLUGINS = 64;
 const MAX_CONTROL_UI_CATALOG_BYTES = 64 * 1024 * 1024;
 const MAX_CONTROL_UI_CATALOG_REVISIONS = 256;
 
@@ -84,7 +82,6 @@ function browserOwners(registry: PluginRegistry): PluginRecord[] {
   return registry.plugins
     .filter(
       (record) =>
-        isOpenClawIdPluginVisible(record.id, getRuntimeConfigSnapshot()) &&
         record.enabled &&
         record.status === "loaded" &&
         record.controlUi &&
@@ -185,9 +182,6 @@ async function refreshBrowserCatalog(
   reloadManifest = false,
 ): Promise<void> {
   const owners = browserOwners(registry);
-  if (owners.length > MAX_CONTROL_UI_PLUGINS) {
-    throw new Error(`Native Control UI supports at most ${MAX_CONTROL_UI_PLUGINS} active plugins`);
-  }
   if (pluginId && !owners.some((record) => record.id === pluginId)) {
     throw new Error("No active Control UI entrypoint for this plugin");
   }
@@ -408,9 +402,11 @@ export async function handleControlUiPluginAssetRequest(
     respondNotFound(res);
     return true;
   }
+  const auth = params.getResolvedAuth?.() ?? params.auth;
   const cookieAuth = await prepareControlUiPluginCookieRequest(req, {
     requestPath: pathname,
-    authGeneration: resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies),
+    auth,
+    authGeneration: resolveSharedGatewaySessionGeneration(auth, params.trustedProxies),
     res,
   });
   if (res.writableEnded || res.destroyed) {

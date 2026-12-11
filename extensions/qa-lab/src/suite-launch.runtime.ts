@@ -890,12 +890,17 @@ async function runUnifiedQaSuite(params: {
     const channelGroups = params.plan.channelGroups;
     const runFlowSuite = await loadQaFlowSuiteRuntime();
     for (const channelGroup of channelGroups) {
-      const sharedFlowScenarios = channelGroup.scenarios.filter(
-        (scenario) => !scenarioRequiresIsolatedQaSuiteWorker(scenario),
-      );
-      const isolatedFlowScenarios = channelGroup.scenarios.filter(
-        scenarioRequiresIsolatedQaSuiteWorker,
-      );
+      // Runtime pairs already give each cell its own Gateway. Let the next pair
+      // start when a worker is free instead of waiting for shared batches to drain.
+      const sharedFlowScenarios: QaSeedScenarioWithSource[] = [];
+      const isolatedFlowScenarios: QaSeedScenarioWithSource[] = [];
+      for (const scenario of channelGroup.scenarios) {
+        if (params.runParams?.runtimePair || scenarioRequiresIsolatedQaSuiteWorker(scenario)) {
+          isolatedFlowScenarios.push(scenario);
+        } else {
+          sharedFlowScenarios.push(scenario);
+        }
+      }
       const runtimeFlowScenarios = isolatedFlowScenarios.flatMap((scenario) =>
         resolveQaScenarioRuntimeRoute(scenario, providerMode, params.runParams),
       );
@@ -1521,4 +1526,3 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
   const runFlowSuite = await loadQaFlowSuiteRuntime();
   return runFlowSuite(params);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

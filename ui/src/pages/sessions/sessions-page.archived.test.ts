@@ -60,8 +60,10 @@ describe("sessions page archived deletion", () => {
     onTestFinished(() => sessions.dispose());
     const page = await createRenderedPage(context, sessionsResult([target]), "archived");
     await sessions.refreshList({ agentId: "main", archivedFilter: "archived" });
+    page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+    await page.updateComplete;
     const checkbox = () =>
-      page.querySelector<HTMLInputElement>('.session-data-row input[type="checkbox"]');
+      page.querySelector<HTMLInputElement>('.session-row input[type="checkbox"]');
     expect(checkbox()).not.toBeNull();
     checkbox()!.click();
     await page.updateComplete;
@@ -112,7 +114,7 @@ describe("sessions page archived deletion", () => {
       deleteMany: vi.fn(async () => ({ deleted: keys, errors: [], preservedWorktrees: [] })),
     });
     const page = await mount(sessions, [archived(keys[0]!)], keys[0]!);
-    page.querySelector<HTMLButtonElement>(".settings-section__actions .danger")!.click();
+    page.querySelector<HTMLButtonElement>("#sessions-filter-popover button.danger")!.click();
     await vi.waitFor(() => expect(sessions.deleteMany).toHaveBeenCalledOnce());
     expect(list).toHaveBeenNthCalledWith(
       2,

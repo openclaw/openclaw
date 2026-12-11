@@ -227,8 +227,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     selector: { onSelect?: (item: SelectItem) => void; onCancel?: () => void },
     onSelect: (value: string) => Promise<void>,
     request: { overlay?: OverlayHandle },
+    isCurrent = captureTuiSessionIncarnation(state).isCurrent,
   ) => {
-    const { isCurrent } = captureTuiSessionIncarnation(state);
     selector.onSelect = (item) => {
       if (pickerRequest !== request) {
         return;
@@ -334,10 +334,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openSessionSelector = async () => {
     const request = beginPickerRequest();
-    const { selection, isCurrent } = captureTuiSessionIncarnation(state);
+    const awaitingStartup =
+      state.currentSessionId === null && !state.isConnected && !state.historyLoaded;
+    const { selection, isCurrent } = captureTuiSessionIncarnation(
+      state,
+      awaitingStartup ? (current, opened) => current.currentAgentId === opened.agentId : undefined,
+    );
     const selector = new FilterableSelectList(9, filterableSelectListTheme);
     const isCurrentPicker = () => request === pickerRequest && isCurrent();
-    openSelector(selector, setSession, request);
+    openSelector(selector, setSession, request, isCurrent);
     try {
       const sessions = await loadRecentSessions(client, { agentId: selection.agentId });
       if (isCurrentPicker()) {
@@ -362,7 +367,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         if (id === "thinking") {
           state.showThinking = value === "on";
-          void loadHistory();
+          void loadHistory("toggle-thinking");
         }
         tui.requestRender();
       },
@@ -401,8 +406,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     let incarnation = captureTuiSessionIncarnation(state);
     const { selection, sessionId } = incarnation;
     const finishSessionTransition = beginSessionTransition(command);
+    let settleDraft: ((createdKey?: string) => void) | undefined;
     try {
       if (command === "new") {
+        settleDraft = context.beginNewSessionDraft?.();
         const result = await client.createSession(
           {
             key: `tui-${randomUUID()}`,
@@ -417,6 +424,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!result.key) {
           throw new Error("sessions.create returned no session key");
         }
+        settleDraft?.(result.key);
+        settleDraft = undefined;
         const adoption = setSession(result.key);
         incarnation = captureTuiSessionIncarnation(state);
         await adoption;
@@ -454,6 +463,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         );
       }
     } finally {
+      settleDraft?.();
       finishSessionTransition();
     }
   };
@@ -1019,4 +1029,3 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     openSessionSelector,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

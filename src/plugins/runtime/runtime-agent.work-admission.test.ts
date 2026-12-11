@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -10,6 +11,13 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+  runWithGatewayIndependentRootWorkAdmission,
+  tryBeginGatewaySuspendAdmission,
+} from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   getCurrentSessionControllerClaim,
@@ -44,6 +52,31 @@ describe("plugin runtime session work admission", () => {
       sessionKey,
       entry: { sessionId, updatedAt: Date.now() },
     });
+  });
+
+  it("admits a voice reply after its listener's reload ends and refuses it during suspension or restart", async () => {
+    const runtime = createRuntimeAgent();
+    const reply = vi.fn(async () => "voice reply");
+    const onSpeech = await runWithGatewayIndependentRootWorkAdmission(
+      async () =>
+        AsyncLocalStorage.bind(() =>
+          runtime.session.runWithWorkAdmission({ storePath, sessionKey }, reply),
+        ),
+      "reload:config",
+    );
+    await expect(onSpeech()).resolves.toBe("voice reply");
+    const suspension = tryBeginGatewaySuspendAdmission(() => {});
+    expect(suspension?.commit()).toBe(true);
+    const refused = onSpeech();
+    suspension?.release();
+    await expect(refused).rejects.toBeInstanceOf(GatewayDrainingError);
+    markGatewayRestartDraining();
+    try {
+      await expect(onSpeech()).rejects.toBeInstanceOf(GatewayDrainingError);
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
   });
 
   it("rejects an archived session before running admitted work", async () => {

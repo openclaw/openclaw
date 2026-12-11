@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-// The socket owner is authoritative even if a launcher or CLI respawn adds a wrapper.
-export function gatewayListenerPid(supervisorPid, port = 18789) {
+// Workers under the same launcher can have private fd tables. Verify the reported
+// Gateway PID against the process tree and the kernel's listeners on the fixture port.
+export function gatewayListenerPid(supervisorPid, port, pid, previousPid) {
+  assert(Number.isSafeInteger(pid) && pid > 1, "the serving Gateway must report its PID");
+  let ancestor = pid;
+  while (ancestor !== supervisorPid) {
+    assert(ancestor > 1, "the serving Gateway must belong to the managed service");
+    const status = fs.readFileSync(`/proc/${ancestor}/status`, "utf8");
+    ancestor = Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]);
+  }
+
   const listeningSockets = new Set(
     ["tcp", "tcp6"].flatMap((name) =>
       fs
@@ -18,37 +27,43 @@ export function gatewayListenerPid(supervisorPid, port = 18789) {
     ),
   );
   assert(listeningSockets.size > 0, "the Gateway port must have a listening socket");
-  const descendants = [supervisorPid];
-  const listeners = [];
-  for (const pid of descendants) {
-    try {
-      const children = fs
-        .readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
-        .trim()
-        .split(/\s+/u)
-        .filter(Boolean)
-        .map(Number);
-      descendants.push(...children);
-      const ownsListener = fs.readdirSync(`/proc/${pid}/fd`).some((fd) => {
-        try {
-          return listeningSockets.has(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
-        } catch (error) {
-          if (error.code === "ENOENT" || error.code === "ESRCH") {
-            return false;
-          }
+  const ownedListeners = (ownerPid) => {
+    const sockets = new Set();
+    for (const fd of fs.readdirSync(`/proc/${ownerPid}/fd`)) {
+      try {
+        const socket = fs.readlinkSync(`/proc/${ownerPid}/fd/${fd}`);
+        if (listeningSockets.has(socket)) {
+          sockets.add(socket);
+        }
+      } catch (error) {
+        // A descriptor can close between listing it and reading its link.
+        if (error.code !== "ENOENT") {
           throw error;
         }
-      });
-      if (ownsListener) {
-        listeners.push(pid);
+      }
+    }
+    return sockets;
+  };
+  assert.deepEqual(
+    ownedListeners(pid),
+    listeningSockets,
+    "the serving Gateway must own every socket listening on its port",
+  );
+  if (previousPid !== undefined && previousPid !== pid) {
+    try {
+      const status = fs.readFileSync(`/proc/${previousPid}/status`, "utf8");
+      if (!/^State:\s+Z\b/mu.test(status)) {
+        assert.equal(
+          ownedListeners(previousPid).size,
+          0,
+          "the previous Gateway still owns a listener",
+        );
       }
     } catch (error) {
-      // Startup workers can exit while their parent's children list is being inspected.
       if (error.code !== "ENOENT" && error.code !== "ESRCH") {
         throw error;
       }
     }
   }
-  assert.equal(listeners.length, 1, "one supervised Gateway must own the listening port");
-  return listeners[0];
+  return pid;
 }

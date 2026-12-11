@@ -98,7 +98,7 @@ suite.define(() => {
     await panel.getByText("No requests or alerts yet.", { exact: true }).waitFor();
     expect(await panel.getByText("Limited access", { exact: true }).count()).toBe(0);
     expect(await page.locator(".sidebar-issues-button:visible").getAttribute("aria-label")).toBe(
-      "0 inbox items",
+      "0 notifications",
     );
     expect(await gateway.getRequests("device.scopes.requestUpgrade")).toHaveLength(0);
   });
@@ -235,7 +235,11 @@ suite.define(() => {
           status,
           requestId: "upgrade-1",
         });
-        await item.getByText(new RegExp(status)).waitFor();
+        const message =
+          status === "expired"
+            ? "The admin access request expired. Select Retry to request access again."
+            : "The admin access request wasn’t approved. Select Retry to request access again.";
+        await item.getByText(message, { exact: true }).waitFor();
         await gateway.deferNext("device.scopes.waitUpgrade");
         await item.getByRole("button", { name: "Retry", exact: true }).click();
         await expect

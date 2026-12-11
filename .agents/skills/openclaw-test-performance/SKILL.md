@@ -35,7 +35,7 @@ guesswork.
      max RSS.
    - Re-run single files when grouped/full-suite numbers look stale or noisy.
    - If a full-suite grouped run reports a lane failure but JSON says tests
-     passed, capture that as harness/noise and verify the suspect file directly.
+     passed, report the discrepancy and inspect the lane exit and logs. A passing file rerun does not explain a failed lane.
 4. Pick the next attack by return and risk:
    - High return: one file/test dominates seconds or RSS and has a clear root.
    - High leverage: one plugin or SDK barrel causes every plugin-inspector or

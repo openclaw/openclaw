@@ -370,9 +370,8 @@ export async function abortChatRunsForSessionKeyWithPartials(
   await settleChatAbortPersistence(() => plan.finish(), failure);
   return {
     ...result,
-    aborted:
-      result.aborted ||
-      Boolean(descendants?.killed || descendants?.continuationRetired || descendants?.execAborted),
+    // Cancelling the stopped runs' leftover commands is not a stop of its own.
+    aborted: result.aborted || Boolean(descendants?.killed || descendants?.continuationRetired),
     descendants,
   };
 }

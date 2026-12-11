@@ -183,13 +183,14 @@ describe("skills cli commands", () => {
       const extra = path.join(workspace, "installed");
       const skillDir = path.join(extra, "sample");
       const peer = path.join(extra, "peer");
-      const file = path.join(skillDir, "SKILL.md");
+      const installed = path.join(workspace, "skills", "sample");
+      const file = path.join(installed, "SKILL.md");
       mocks.workspace.mockReturnValue(workspace);
       const otherCheckout = path.join(workspace, "other-checkout");
       mocks.bestEffortConfig.mockReturnValue({
         agents: { entries: { reader: { skills: ["sample", "peer", "foreign"] } } },
         plugins: { enabled: false },
-        skills: { load: { extraDirs: [extra] } },
+        skills: { load: { extraDirs: [extra], allowSymlinkTargets: [skillDir] } },
       });
       mocks.explicitAgent.mockReturnValue("reader");
       const bundled = path.join(otherCheckout, "skills");
@@ -203,6 +204,11 @@ describe("skills cli commands", () => {
         "---\nname: foreign\ndescription: Foreign.\n---\nRead `src/foreign.ts`.",
       );
       await fs.mkdir(skillDir, { recursive: true });
+      await fs.mkdir(path.dirname(installed), { recursive: true });
+      await fs.symlink(skillDir, installed, "junction");
+      await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.mkdir(path.join(skillDir, "directory.md"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
       await fs.writeFile(path.join(workspace, "src", "present.ts"), "");
@@ -221,6 +227,12 @@ describe("skills cli commands", () => {
           "[missing](../gone/SKILL.md)",
           "Generate the file at `./diagram.html` using `./scripts/render.py`.",
           "Config default: `./config/example.json`.",
+          "Read [installed](../installed.md) and `{baseDir}/guide#v2.md`. Read `./guide#v2.md` in peer.",
+          "Read [directory](directory.md). Read `referencez/gone.md`.",
+          "[Examples](directory.md/#examples) [missing](gone/) [not a folder](SKILL.md/)",
+          "![icon][assets]",
+          "",
+          "[assets]: directory.md/",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -233,6 +245,10 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 7, target: "src/foreign.ts" },
           { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
           { skill: "sample", file, line: 9, target: "./scripts/render.py" },
+          { skill: "sample", file, line: 12, target: "directory.md" },
+          { skill: "sample", file, line: 13, target: "gone/" },
+          { skill: "sample", file, line: 13, target: "SKILL.md/" },
+          { skill: "sample", file, line: 16, target: "directory.md/" },
         ],
       });
     });

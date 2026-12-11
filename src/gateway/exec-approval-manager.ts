@@ -564,7 +564,7 @@ export class ExecApprovalManager<
   /**
    * Trusted auto-review resolution (identity-matched approval runtime).
    * Always allow-once; system.run replay validation treats the resulting
-   * record more strictly than an operator decision (see #103515).
+   * record more strictly than an operator decision.
    */
   async resolveAutoReview(
     recordId: string,

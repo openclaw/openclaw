@@ -1373,7 +1373,6 @@ describe("handleSendChat", () => {
       chatRunId: null,
       chatHasAutoScrolled: true,
       chatFollowLocked: true,
-      chatUserNearBottom: false,
       chatScrollElement: () => container,
       chatScrollToEnd: scrollToEnd,
       pendingSettingsPatches: { "agent:main": settings.promise },
@@ -3845,5 +3844,3 @@ describe("handleSendChat", () => {
     document.body.replaceChildren();
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

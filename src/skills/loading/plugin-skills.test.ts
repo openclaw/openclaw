@@ -303,7 +303,7 @@ describe("resolvePluginSkillRoots", () => {
     expect(preview.rootPath).toBe("skills/flat");
     expect(preview.files.find((file) => file.path === "SKILL.md")?.content).toBe(body);
     await write(f.s, "---\nname: container\ndescription: Not a child\n---\n");
-    expect(f.resolve()).toEqual([{ dir: valid, rejectHardlinks: true, terminal: true }]);
+    expect(f.resolve()).toMatchObject([{ dir: valid, rejectHardlinks: true, terminal: true }]);
     expect(f.link("flat")).toBe(valid);
     const loaded = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
     expect(
@@ -316,6 +316,90 @@ describe("resolvePluginSkillRoots", () => {
       false,
     ]);
   });
+  it.each([
+    ["agent", "shared-guide", "a-alias"],
+    ["claude", "z-guide", "shared-guide"],
+  ] as const)(
+    "keeps the first plugin's skill across discovery limits (%s, %s and %s)",
+    async (bundleFormat, firstDir, secondDir) => {
+      await write(path.join(f.s, "aaa-helper"), "---\ndescription: Helper\n---\n");
+      await write(path.join(f.s, "zzz-unrelated"), "---\ndescription: Extra\n---\n");
+      for (const [dir, description] of [
+        [path.join(f.s, firstDir), "First"],
+        [path.join(f.o, "skills", secondDir), "Second"],
+      ] as const) {
+        await write(dir, `---\nname: shared-guide\ndescription: ${description}\n---\n`);
+      }
+      register(
+        { ...agentPlugin(f.p), bundleFormat },
+        { ...agentPlugin(f.o), bundleFormat, id: "other" },
+      );
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: {
+            ...enabled("helper", "other"),
+            skills: { limits: { maxSkillsLoadedPerSource } },
+          },
+        });
+        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+          "First",
+        );
+        expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
+          bundleFormat === "agent",
+        );
+      }
+    },
+  );
+  it("keeps SDK links at the priority of their publishing roots when roots overlap", async () => {
+    await write(f.p, "---\nname: shared-guide\ndescription: Outer\n---\n");
+    await write(path.join(f.p, "z-copy"), "---\nname: shared-guide\ndescription: Inner\n---\n");
+    f.use({ skills: [".", "z-copy"] });
+    const entries = loadWorkspaceSkills(f.w, {
+      pluginSkillsDir: f.m,
+      config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource: 1 } } },
+    });
+    expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+      "Outer",
+    );
+  });
+  it.each([
+    ["agent", "", [], "A"],
+    ["agent", "", ["a-guide"], "B"],
+    ["claude", "", [], "A"],
+    ["claude", "group", [], "B"],
+    ["claude", "", ["a-guide", "B-guide"], "B"],
+  ] as const)(
+    "preserves %s discovery order for same-name skills under '%s' (occupied slots: %j)",
+    async (bundleFormat, group, blocked, expected) => {
+      const dir = path.join(f.s, group);
+      await write(path.join(dir, "a-guide"), "---\nname: shared-guide\ndescription: A\n---\n");
+      await write(path.join(dir, "B-guide"), "---\nname: shared-guide\ndescription: B\n---\n");
+      for (const name of blocked) {
+        await fs.writeFile(path.join(f.m, name), "occupied");
+      }
+      // Unrelated links fill the generated scan window while both direct candidates still fit.
+      for (const name of ["0-extra", "1-extra", "2-extra"]) {
+        await write(path.join(f.o, "skills", name), "---\ndescription: Extra\n---\n");
+      }
+      register(
+        { ...agentPlugin(f.p), bundleFormat },
+        { ...agentPlugin(f.o), id: "other", bundleFormat },
+      );
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: {
+            ...enabled("helper", "other"),
+            skills: { limits: { maxCandidatesPerRoot: 2, maxSkillsLoadedPerSource } },
+          },
+        });
+        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+          expected,
+        );
+      }
+    },
+  );
   it("bounds Agent Plugins inspection per declared root and reports truncation", async () => {
     const names = [
       ...Array.from({ length: 319 }, (_, i) => `skill-${String(i).padStart(3, "0")}`),

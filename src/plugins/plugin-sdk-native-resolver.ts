@@ -429,8 +429,12 @@ function installResolver(): void {
             try {
               Module.createRequire(import.meta.url)(sdkTarget);
             } catch (error) {
+              const code = isRecord(error) ? error.code : undefined;
               // Host-only async graphs remain valid ESM imports, even without a CJS consumer.
-              if (!hostSdkTarget || !isRecord(error) || error.code !== "ERR_REQUIRE_ASYNC_MODULE") {
+              if (
+                code !== "ERR_REQUIRE_ESM_RACE_CONDITION" &&
+                !(hostSdkTarget && code === "ERR_REQUIRE_ASYNC_MODULE")
+              ) {
                 throw error;
               }
             }

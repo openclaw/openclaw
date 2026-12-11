@@ -1,5 +1,8 @@
 import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
+import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
@@ -344,6 +347,49 @@ describe("Slack platform-authoritative automatic room history", () => {
     },
   );
 
+  it("prepares a retried mention while its canceled thread root response is still open", async () => {
+    const f = fixture(0);
+    f.ctx.cfg.messages = { ackReactionScope: "off" };
+    const thread = { thread_ts: "15.003" };
+    const held = Promise.withResolvers<ServerResponse>();
+    const requests: string[] = [];
+    await withServer(
+      (request, response) => {
+        requests.push(request.url ?? "");
+        response.writeHead(200, { "content-type": "application/json" });
+        if (requests.length === 1) {
+          response.flushHeaders();
+          held.resolve(response);
+          return;
+        }
+        const root = { ts: thread.thread_ts, user: "U1", text: "fresh" };
+        response.end(JSON.stringify({ ok: true, messages: [root] }));
+      },
+      async (url) => {
+        const eventScope = {
+          teamId: "T1",
+          client: new WebClient("fixture", { slackApiUrl: `${url}/api/` }),
+        };
+        const controller = new AbortController();
+        const original = f
+          .prepare(thread, { eventScope, abortSignal: controller.signal })
+          .catch((error: unknown) => error);
+        const firstResponse = await held.promise;
+        try {
+          controller.abort(new Error("adoption timed out"));
+          expect(await Promise.race([original, nextTurn("still waiting for Slack")])).toBe(
+            controller.signal.reason,
+          );
+          expect((await f.prepare(thread, { eventScope }))?.ThreadStarterBody).toBe("fresh");
+          expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
+        } finally {
+          firstResponse.end(JSON.stringify({ ok: true, messages: [] }));
+          await original;
+        }
+      },
+    );
+  });
+
   it("uses the edited thread root on the next mention with room history disabled", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
@@ -370,6 +416,7 @@ describe("Slack platform-authoritative automatic room history", () => {
           ctx,
           handleSlackMessage: async (message, opts) => {
             starters.push((await f.prepare(message, opts, ctx))?.ThreadStarterBody);
+            return false;
           },
         });
         const deliver = (event: Record<string, unknown>) =>

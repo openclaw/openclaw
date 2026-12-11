@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
@@ -19,13 +20,12 @@ struct NativeToolSettingsFeedback: View {
 /// "● Enabled": a dot in the state's color beside its word. Only attention states color the word.
 struct NativeToolStatusLabel: View {
     let status: NativeToolStatus
-    let font: Font
 
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(self.dot).frame(width: 7, height: 7)
             Text(verbatim: self.status.label)
-                .font(self.font)
+                .font(SettingsType.description)
                 .foregroundStyle(self.status.needsAttention ? self.dot : SettingsInk.secondary)
                 .lineLimit(1)
         }
@@ -170,10 +170,10 @@ struct NativeToolSettingsDetail: View {
                 Button {
                     onTrySkill(String.localizedStringWithFormat(String(localized: "Use the %@ skill."), skill.name))
                 } label: {
-                    Label { Text("Try in chat") } icon: { Image(systemName: "bubble.left") }
-                        .font(OpenClawType.headline).frame(maxWidth: .infinity)
+                    OpenClawFloatingActionLabel("Try in chat", systemImage: "bubble.left")
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+                .openClawFloatingAction()
                 .disabled(self.inventory.pendingID != nil || self.inventory.isLoading)
                 .padding(.horizontal, 16).padding(.bottom, 6)
             }

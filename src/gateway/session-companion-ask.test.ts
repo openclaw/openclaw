@@ -6,7 +6,9 @@ import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
 import { resolveBundledStaticCatalogModel } from "../agents/embedded-agent-runner/model.static-catalog.js";
 import type { RunEmbeddedAgentInternalParams } from "../agents/embedded-agent-runner/run/internal-params.js";
 import { ProviderAuthError } from "../agents/model-auth-runtime-shared.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import * as preparedCatalog from "../agents/prepared-model-catalog.js";
 import "../agents/model-fallback-runner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as attachmentProcessor from "../media/attachment-processor.js";
@@ -243,6 +245,76 @@ describe("session companion embedded invocation", () => {
     admitWrite.mockReset().mockImplementation(async (_manager, write) => write());
     removeSession.mockResolvedValue(undefined);
     runEmbeddedAgent.mockReset().mockResolvedValue(completion("The session is reading a file."));
+  });
+
+  it.each(["auto", "disabled", "no-primary", "role-denied"] as const)(
+    "answers a local-primary Side chat question with %s routing",
+    async (routing) => {
+      const cfg = config({
+        ...(routing !== "no-primary" ? { model: "ollama/qwen3:8b" } : {}),
+        ...(routing === "disabled" ? { utilityModel: "" } : {}),
+      });
+      const { resolveSimpleCompletionSelectionForAgent } = await vi.importActual<
+        typeof import("../agents/simple-completion-selection.js")
+      >("../agents/simple-completion-selection.js");
+      resolveSelection.mockImplementation((params) => {
+        const selection = resolveSimpleCompletionSelectionForAgent({
+          ...params,
+          cfg,
+          agentId: "main",
+        });
+        if (!selection) {
+          throw new Error("Expected the configured local model to resolve");
+        }
+        return selection;
+      });
+      const companion = createCompanion(cfg);
+      const pending = companion.ask({
+        ...question,
+        ...(routing === "role-denied"
+          ? { operatorAuthority: operatorFor(cfg, ["ollama/*"], ["ollama/*"]) }
+          : {}),
+      });
+      if (routing === "auto") {
+        await expectDirectAnswer(pending);
+        expectRun({ provider: "ollama", model: "qwen3:8b" });
+        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+        expect(companion.state(question).defaultModel).toBe("ollama/qwen3:8b");
+      } else {
+        await expect(pending).rejects.toMatchObject(
+          routing === "role-denied"
+            ? { reason: "unavailable" }
+            : {
+                reason: "utility-model-unavailable",
+                message:
+                  "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+              },
+        );
+        expect(runEmbeddedAgent).not.toHaveBeenCalled();
+        expect(executePreparedCliRun).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("does not retry a utility model Auto ruled out when the session primary fails", async () => {
+    const cfg = config({ model: "test/local", utilityModel: { fallbacks: ["test/unlisted"] } });
+    using published = vi.spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot");
+    published.mockReturnValue(
+      createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+        modelCatalog: {
+          entries: [{ provider: "test", id: "local", name: "Local" }],
+          routeVariants: [],
+        },
+      }),
+    );
+    resolveConfiguredModel();
+    runEmbeddedAgent.mockRejectedValueOnce(
+      Object.assign(new Error("Service unavailable"), { status: 503 }),
+    );
+    await expect(createCompanion(cfg).ask(question)).rejects.toMatchObject({
+      reason: "unavailable",
+    });
+    expect(runEmbeddedAgent.mock.calls.map(([params]) => params.model)).toEqual(["local"]);
   });
 
   it.each(["denied-primary", "embedded-cleanup", "cli-cleanup"] as const)(

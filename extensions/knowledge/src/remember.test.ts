@@ -77,16 +77,17 @@ async function fixture() {
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
+  const first = "We chose glass because it is legible underwater.";
+  const excerpts = [first, "The dive team chose glass for legibility.", "\uFEFF" + first];
   const input = {
     sessionKey: "agent:main:readable",
     through: 1_800_000_000_000,
-    lessons: [
-      {
-        excerpt: "We chose glass because it is legible underwater.",
-        text: "The team chose glass for underwater legibility.",
-        kind: "decision" as const,
-      },
-    ],
+    lessons: excerpts.map((excerpt) => ({
+      excerpt,
+      text: "The team chose glass for underwater legibility.",
+      kind: "decision" as const,
+      occurred_at: "2025-01",
+    })),
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
   await f.service.save_page(
@@ -100,31 +101,28 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   );
   const updatedAt = input.through + 46;
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
+  const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
   expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [{ ...legacy, through: legacy.updatedAt }],
   });
   const result = await f.service.finish_conversation(input, f.owner);
+  const coveredWindow = {
+    sessionKey: input.sessionKey,
+    through: input.through,
+    requestId: result.requestId,
+  };
   expect(await f.service.plan_conversations({ sources }, f.owner)).toEqual({
     pending: [],
-    covered: [
-      {
-        sessionKey: input.sessionKey,
-        through: input.through,
-        updatedAt,
-        requestId: result.requestId,
-      },
-    ],
+    covered: [{ ...coveredWindow, updatedAt }],
   });
   expect(result.state).toBe("published");
-  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
-  expect(
-    await f.service.plan_conversations(
-      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
-      f.owner,
-    ),
-  ).toEqual({
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0", "lesson1"]);
+  for (const [n, item] of result.items!.slice(1).entries()) {
+    expect((await f.record(item.id)).evidence?.[0]?.excerpt).toBe(excerpts[n]);
+  }
+  expect(await f.service.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [],
     previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
@@ -137,21 +135,9 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   await expect(
     f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
   ).rejects.toThrow("different payload");
-  expect(
-    await reopened.plan_conversations(
-      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
-      f.owner,
-    ),
-  ).toEqual({
+  expect(await reopened.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [],
-    covered: [
-      {
-        sessionKey: input.sessionKey,
-        through: input.through,
-        updatedAt: updatedAt + 1,
-        requestId: result.requestId,
-      },
-    ],
+    covered: [{ ...coveredWindow, updatedAt: updatedAt + 1 }],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
   expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
@@ -159,7 +145,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");
   f.owner.tool.toolBindings = {};
-  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
   const checkpointId = result.items![0]!.id;
   expect((await f.record(checkpointId)).record?.body).toContain(input.sessionKey);
   const next = await f.service.finish_conversation(
@@ -288,6 +274,11 @@ it("remember preserves different assertion dates and origins within calls and ag
   }
   expect(saved.items.at(-1)!.status).toBe("duplicate");
   expect(saved.items.at(-1)!.id).toBe(saved.items.at(-2)!.id);
+  const month = { kind: "event", text: "The workshop opened.", occurred_at: "2025-01" };
+  const same = await f.remember([month, month], { excerpt: "Workshop\0minutes" });
+  expect(same.items.map((i) => i.status)).toEqual(["inserted", "duplicate"]);
+  expect(same.items[1]!.id).toBe(same.items[0]!.id);
+
   const repeated = await f.remember(items);
   expect(repeated.receipt).toBe(null);
   expect(repeated.items.map((i) => i.status)).toStrictEqual(items.map(() => "duplicate"));

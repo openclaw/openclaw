@@ -107,6 +107,15 @@ export type OpenClawStateReadCommand =
   | { type: "capture.readOnlyEvents"; sessionId: string; limit?: number }
   | { type: "capture.readOnlyBlob"; blobId: string }
   | { type: "deliveryQueue.outbound"; id?: string; mode: "pending" | "unfinished" }
+  | {
+      type: "deliveryQueue.pendingSessionIds";
+      sessionGeneration: { agentId: string; sessionKey: string };
+    }
+  | {
+      type: "deliveryQueue.pendingSessionEntries";
+      sessionGeneration: { agentId: string; sessionKey: string };
+      ids: readonly string[];
+    }
   | { type: "config.snapshot.read" }
   | { type: "templates.inventory" }
   | { type: "gatewayOwnerLease.read"; schemaMaintenance: boolean }
@@ -263,6 +272,7 @@ export type OpenClawStateReadRequest = {
 type ReadResult<Reply> = Reply extends { ok: true } ? Omit<Reply, "ok" | "sourceAdmitted"> : Reply;
 
 export type OpenClawStateReadResult =
+  | ReturnType<typeof import("../infra/update-run-status-snapshot.js").readUpdateRunStatusSnapshot>
   | ReadResult<
       ReturnType<
         Awaited<

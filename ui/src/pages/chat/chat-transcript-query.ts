@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
@@ -14,9 +15,29 @@ import {
   type ChatMessageRecovery,
 } from "./chat-message-recovery.ts";
 import { subagentCompletionText } from "./chat-spawned-subagent.ts";
+import {
+  createSearchHighlightMatcher,
+  type SearchHighlightMatcher,
+} from "./components/chat-search-highlight-matcher.ts";
+
+const mathSymbols = Object.values(
+  import.meta.glob<{ math: Record<string, { replace: string | null | undefined }> }>(
+    "/node_modules/katex/src/symbols.ts",
+    { eager: true, import: "default" },
+  ),
+)
+  .flatMap(({ math }) => Object.entries(math))
+  .concat(
+    Object.entries({
+      "\\implies": { replace: "⟹" },
+      "\\neq": { replace: "≠" },
+      "\\ne": { replace: "≠" },
+    }),
+  );
 
 export type TranscriptSearchQuery = {
   query: string;
+  highlightMatcher?: SearchHighlightMatcher;
   matches?: (
     message: unknown,
     recovery?: ChatMessageRecovery,
@@ -28,13 +49,45 @@ export type TranscriptSearchQuery = {
   ) => boolean;
 };
 
-export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
+export function compileTranscriptSearch(
+  query: string,
+  readSessionTitle?: (sessionKey: string, href: string) => string | undefined,
+): TranscriptSearchQuery {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  const phrase = normalizedQuery && phraseQueryPattern(query);
-  if (!phrase) {
+  const literal = normalizedQuery && phraseQueryPattern(query);
+  if (!literal) {
     return { query };
   }
+  const phrase = new RegExp(
+    literal.source.replace(/\P{ASCII}/gu, (symbol) => {
+      const commands = mathSymbols
+        .filter(([name, info]) => name.startsWith("\\") && info.replace === symbol)
+        .map(([name]) => escapeRegExp(name).replace(/[A-Za-z@]$/u, "$&(?![A-Za-z@])"));
+      return commands.length ? `(?:${symbol}|(?-i:${commands.join("|")}))` : symbol;
+    }),
+    literal.flags,
+  );
   const phraseMatches = (text: string) => text.search(phrase) >= 0;
+  const titleContext = /\P{ASCII}/u.test(normalizedQuery)
+    ? Infinity
+    : normalizedQuery.replace(/\s+/gu, " ").length - 1;
+  const visibleMatches = ({
+    texts,
+    readSessionProjections,
+  }: ReturnType<typeof markdownVisibleTexts>) => {
+    if (texts.some(phraseMatches)) {
+      return true;
+    }
+    if (!readSessionTitle || !readSessionProjections) {
+      return false;
+    }
+    for (const { text, start, end } of readSessionProjections(readSessionTitle)) {
+      if (phraseMatches(text.slice(Math.max(0, start - titleContext), end + titleContext))) {
+        return true;
+      }
+    }
+    return false;
+  };
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   const matches: NonNullable<TranscriptSearchQuery["matches"]> = (
@@ -66,26 +119,31 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
       return (
         sourceMatches(markdown) ||
-        markdownVisibleTexts(expansion, markdown, {
-          mode: "document",
-          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-          assistant: role === "assistant",
-          userSkillCommands: role === "user" ? skillCommands : undefined,
-        }).some(phraseMatches)
+        visibleMatches(
+          markdownVisibleTexts(expansion, markdown, {
+            mode: "document",
+            prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
+            assistant: role === "assistant",
+            userSkillCommands: role === "user" ? skillCommands : undefined,
+          }),
+        )
       );
     }
     if (sourceMatches(extractTextCached(message))) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);
-    return markdownVisibleTexts(message, prepared.displayMarkdown, {
-      prepared,
-      assistant: prepared.normalizedMessage.role === "assistant",
-      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
-    }).some(phraseMatches);
+    return visibleMatches(
+      markdownVisibleTexts(message, prepared.displayMarkdown, {
+        prepared,
+        assistant: prepared.normalizedMessage.role === "assistant",
+        userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
+      }),
+    );
   };
   return {
     query,
+    highlightMatcher: createSearchHighlightMatcher(phrase),
     matches,
     matchesStreams: (items, prepare) =>
       items.some((item) => item.kind === "stream" && matches(prepare(item).message)),

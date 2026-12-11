@@ -53,6 +53,10 @@ export type PluginCommandDispatchContext = Readonly<{
   diagnosticsPreviewOnly?: PluginCommandContext["diagnosticsPreviewOnly"];
   diagnosticsPrivateRouted?: PluginCommandContext["diagnosticsPrivateRouted"];
   runtimeContext?: {
+    /** Core-only factory; captures the command's admitted manual-pairing authority. */
+    createDevicePairing?: (
+      assertCurrent: () => void,
+    ) => NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"];
     /** Host-only factory, bound to the command invocation before the reader is exposed. */
     createModels?: (params: {
       signal: AbortSignal;
@@ -60,6 +64,13 @@ export type PluginCommandDispatchContext = Readonly<{
     }) => NonNullable<PluginCommandContext["runtimeContext"]>["models"];
     /** Core-only factory; requester authority is captured by the dispatch owner. */
     createSubagents?: import("./runtime/native-subagent-context.js").NativeSubagentCommandFactory;
+    /** Core-only session mutation bound to the admitted requester and exact target. */
+    setPermissionModeV1?: (
+      request: Parameters<
+        NonNullable<NonNullable<PluginCommandContext["runtimeContext"]>["setPermissionModeV1"]>
+      >[0],
+      signal: AbortSignal,
+    ) => Promise<void>;
     compactCurrent?: (
       signal?: AbortSignal,
       assertOwnerCurrent?: () => void,
@@ -77,6 +88,28 @@ export type PluginCommandDispatch = Readonly<{
 }>;
 
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
+
+/** The selected command owner decides whether text controls may run beside an active turn. */
+export function isActiveRunSafePluginCommand(
+  commandBody: string,
+  options: { channel: string; provider?: string },
+): boolean {
+  const registry = getPluginRegistryForContext();
+  if (!registry || isPluginRegistryRetired(registry)) {
+    return false;
+  }
+  const match = matchPluginCommandInvocation(createPluginCommandRuntime(), commandBody, options);
+  const selected = match ? dispatchSelections.get(match.dispatch) : undefined;
+  if (
+    !selected ||
+    isPluginRegistryRetired(selected.registry) ||
+    selected.selection.availability !== "loaded"
+  ) {
+    return false;
+  }
+  const policy = selected.selection.command.activeRunSafe;
+  return policy === true || (typeof policy === "function" && policy(selected.selection.args ?? ""));
+}
 
 /** Internal reply-pipeline view after the opaque catalog decision has been validated. */
 export type PluginCommandExecutionReplyOptions = Readonly<{
@@ -377,4 +410,32 @@ export function matchPluginCommandInvocation(
     requireAuth: metadata.requireAuth,
     ...(metadata.progressMessage ? { progressMessage: metadata.progressMessage } : {}),
   };
+}
+
+/** Core selection uses executable text, while the selected plugin retains its original arguments. */
+export function matchPluginCommandInvocationWithOriginal(
+  runtime: PluginCommandRuntime,
+  commandBody: string,
+  originalCommandBody: string,
+  options: { channel: string; provider?: string },
+): PluginCommandInvocationMatch | null {
+  const selected = matchPluginCommandInvocation(runtime, commandBody, options);
+  if (!selected || commandBody === originalCommandBody) {
+    return selected;
+  }
+  const original = matchPluginCommandInvocation(runtime, originalCommandBody, options);
+  if (!original) {
+    return null;
+  }
+  const left = dispatchSelections.get(selected.dispatch)?.selection;
+  const right = dispatchSelections.get(original.dispatch)?.selection;
+  return left?.availability === "loaded" && right?.availability === "loaded"
+    ? left.command === right.command
+      ? original
+      : null
+    : left?.availability === "manifest-only" &&
+        right?.availability === "manifest-only" &&
+        left.plugin === right.plugin
+      ? original
+      : null;
 }

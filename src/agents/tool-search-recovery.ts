@@ -8,6 +8,8 @@ import type { JsonSchemaValidationError } from "../plugins/schema-validator.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
+import { markToolContractFailure } from "./tool-contract-error.js";
+import { ToolInputError } from "./tool-input-error.js";
 import { compactToolInputHint } from "./tool-schema-hints.js";
 import type { UnknownToolErrorOptions } from "./tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
@@ -130,12 +132,12 @@ function receivedInputHint(value: unknown, path: readonly string[]): string {
   return `received ${preview} (${type})`;
 }
 
-export function formatCatalogInputError(
+export function createCatalogInputError(
   entry: ToolSearchCatalogEntry,
   errors: JsonSchemaValidationError[],
   value: unknown,
   recoverySurface?: ToolLookupErrorOptions["recoverySurface"],
-): string {
+): ToolInputError {
   const executionSchema = resolveAgentToolExecutionSchema(entry.tool, entry.parameters);
   const schema = isRecord(executionSchema) ? executionSchema : undefined;
   const propertyNames = isRecord(schema?.properties) ? Object.keys(schema.properties) : [];
@@ -179,16 +181,57 @@ export function formatCatalogInputError(
   const hint = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
   // The full schema lets the model retry in one step instead of calling tool_describe.
   const schemaText = recoverySurface !== "catalog" && schema ? JSON.stringify(schema) : undefined;
-  if (schemaText && schemaText.length <= MAX_INPUT_ERROR_SCHEMA_CHARS) {
-    return `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${hint} Input schema: ${schemaText}`;
-  }
   const input = compactToolInputHint(schema);
   const signature = input === "unknown" ? "" : ` Expected input: ${input}.`;
   const recovery =
     recoverySurface === "catalog"
       ? `Find ${JSON.stringify(entry.id)} with catalog.search, then call the tool handle's describe() for its input schema.`
       : `Use tool_describe with id ${JSON.stringify(entry.id)} for its input schema.`;
-  return `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${hint}${signature} ${recovery}`;
+  const guidance =
+    schemaText && schemaText.length <= MAX_INPUT_ERROR_SCHEMA_CHARS
+      ? ` Input schema: ${schemaText}`
+      : `${signature} ${recovery}`;
+  const issue = errors[0];
+  // Follow declared properties only. Dictionary keys and additional properties are input content.
+  let location = "";
+  let owner: unknown = schema;
+  let supplied: unknown = value;
+  for (const key of issue?.valuePath ?? []) {
+    if (
+      !isRecord(owner) ||
+      !isRecord(owner.properties) ||
+      !Object.hasOwn(owner.properties, key) ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+      location.length + key.length + 1 > 80
+    ) {
+      break;
+    }
+    location = location ? `${location}.${key}` : key;
+    owner = owner.properties[key];
+    supplied = isRecord(supplied) && Object.hasOwn(supplied, key) ? supplied[key] : undefined;
+  }
+  const choiceGuidance =
+    issue?.allowedValues &&
+    location === issue.valuePath?.join(".") &&
+    isRecord(owner) &&
+    typeof owner.description === "string"
+      ? ` ${owner.description}`
+      : "";
+  return markToolContractFailure(
+    new ToolInputError(
+      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${choiceGuidance}${hint}${guidance}`,
+    ),
+    "input_contract",
+    {
+      schemaField: location || "<root>",
+      validationReason:
+        location && supplied === undefined
+          ? "missing_field"
+          : issue?.additionalProperty || (!location && unexpectedProperties.length)
+            ? "unexpected_field"
+            : "invalid_value",
+    },
+  );
 }
 
 export function formatCatalogOutputError(

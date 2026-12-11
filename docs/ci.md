@@ -193,7 +193,7 @@ Browser suites that only exercise the rendered UI borrow the invocation's
 production bundle. Private source servers are reserved for source-module
 interception, custom build identities, or development-server contracts.
 
-The mocked Control UI sharder keeps four measured source fixtures that need
+The mocked Control UI sharder keeps measured source and plugin fixtures that need
 compiled subprocesses together in one existing shard. Their combined timing
 weight participates in normal packing, so preparation is shared without adding
 jobs or changing test selection, isolation, or worker limits. The group is an
@@ -439,9 +439,6 @@ dependencies are downloaded during setup; no Google account, companion APK, or
 paired-device image is provisioned.
 
 Eligible core-source and core-test PRs use targeted type checks when every selected compiler input exists in the checkout. Deleted Markdown files and UI stylesheets do not prevent narrowing for accompanying code changes. GitHub and hybrid profiles distribute the selected consumers across their existing core stripes; the Blacksmith profile checks them in the central row. Ambiguous ownership and deleted compiler inputs keep the full type-check coverage.
-
-Numeric test-budget records retain full guard coverage without widening an
-otherwise scoped source/test compiler and lint selection.
 
 Qualified source and root-test edits lint the changed files and their transitive
 consumers. Configuration inputs, missing files, and ambient declarations retain the

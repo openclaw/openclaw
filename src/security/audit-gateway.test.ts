@@ -89,7 +89,7 @@ describe("security audit gateway config findings", () => {
     expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
   });
 
-  it("evaluates gateway auth presence and rate-limit guardrails", () => {
+  it("evaluates gateway auth presence", () => {
     const noAuth = finding("gateway.bind_no_auth");
     expect(collect(lan({}))).toContainEqual(finding("gateway.bind_no_auth", "critical"));
 
@@ -103,15 +103,57 @@ describe("security audit gateway config findings", () => {
     };
     const resolvedConfig = { ...lan({}), secrets: sourceConfig.secrets };
     expect(collect(resolvedConfig, sourceConfig)).not.toContainEqual(noAuth);
+  });
 
-    expect(collect(lan({ token: "secret" }))).toContainEqual(
-      finding("gateway.auth_no_rate_limit", "warn"),
+  it.each([
+    undefined,
+    {},
+    { maxAttempts: 10, windowMs: 60_000, lockoutMs: 300_000 },
+    { maxAttempts: 5 },
+    { windowMs: 120_000 },
+    { lockoutMs: 600_000 },
+  ])("accepts effective auth rate limits at least as strict as defaults: %j", (rateLimit) => {
+    expect(collect(lan({ token: "secret", rateLimit }))).not.toContainEqual(
+      finding("gateway.auth_no_rate_limit"),
     );
-    const rateLimitedConfig = lan({
-      token: "secret",
-      rateLimit: { maxAttempts: 10, windowMs: 60_000, lockoutMs: 300_000 },
-    });
-    expect(collect(rateLimitedConfig)).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
+  });
+
+  it.each([
+    [{ maxAttempts: 11 }, ["maxAttempts"]],
+    [{ windowMs: 59_999 }, ["windowMs"]],
+    [{ lockoutMs: 299_999 }, ["lockoutMs"]],
+    [
+      { maxAttempts: 1_000_000, windowMs: 1_000, lockoutMs: 1 },
+      ["maxAttempts", "windowMs", "lockoutMs"],
+    ],
+  ] as const)("names weakened effective auth rate limits: %j", (rateLimit, weakenedFields) => {
+    const result = collect(lan({ token: "secret", rateLimit })).find(
+      (entry) => entry.checkId === "gateway.auth_no_rate_limit",
+    );
+    expect(result).toMatchObject({ severity: "warn" });
+    for (const field of ["maxAttempts", "windowMs", "lockoutMs"]) {
+      expect(result?.detail.includes(field)).toBe(weakenedFields.some((weak) => weak === field));
+    }
+  });
+
+  it.each([
+    { bind: "loopback", auth: { mode: "token", token: "secret" } },
+    {
+      bind: "lan",
+      auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-forwarded-user" } },
+    },
+  ] as const)("preserves auth rate-limit exemptions: %j", (gateway) => {
+    expect(
+      collect({
+        gateway: {
+          ...gateway,
+          auth: {
+            ...gateway.auth,
+            rateLimit: { maxAttempts: 1_000_000, windowMs: 1_000, lockoutMs: 1 },
+          },
+        },
+      }),
+    ).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
   });
 
   it("warns when OPENCLAW_GATEWAY_TOKEN shadows a different configured token source", () => {

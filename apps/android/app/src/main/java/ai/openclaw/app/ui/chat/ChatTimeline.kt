@@ -87,6 +87,7 @@ internal sealed class ChatTimelineItem {
 internal enum class SystemDividerKind {
   Compaction,
   Reset,
+  ProjectMove,
 }
 
 internal data class ChatTimeline(
@@ -505,6 +506,14 @@ private fun classifyTranscriptMessage(
           kind = SystemDividerKind.Reset,
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
+        )
+      }
+
+      "project-move" -> {
+        ChatTimelineItem.SystemDivider(
+          key = "divider:project-move:$keySuffix",
+          kind = SystemDividerKind.ProjectMove,
+          label = nativeString("Moved to the \$project project", marker.projectName.orEmpty()),
         )
       }
 
