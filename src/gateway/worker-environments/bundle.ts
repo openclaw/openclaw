@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { resolveStateDir } from "../../config/paths.js";
 import { sha256File } from "../../infra/directory-durability.js";
 import { FsSafeError, root } from "../../infra/fs-safe.js";
@@ -98,16 +98,6 @@ function resolvePackageRoot(packageRoot: string | undefined): string {
     throw new Error("Unable to locate the running OpenClaw package root for worker bundling");
   }
   return resolved;
-}
-
-async function isReleasedPackageInstall(packageRoot: string): Promise<boolean> {
-  const entries = new Set(await fs.readdir(packageRoot));
-  return (
-    !entries.has(".git") &&
-    !entries.has("pnpm-lock.yaml") &&
-    !entries.has("bun.lock") &&
-    !entries.has("bun.lockb")
-  );
 }
 
 type NpmPackageIdentity = {
@@ -308,10 +298,8 @@ async function writeTarball(params: {
         noMtime: true,
         portable: true,
         strict: true,
-        onWriteEntry: ({ stat }) => {
-          if (stat) {
-            stat.mode = (stat.mode & ~0o777) | WORKER_BUNDLE_ARTIFACT_MODE;
-          }
+        onWriteEntry: (entry) => {
+          entry.mode = WORKER_BUNDLE_ARTIFACT_MODE;
         },
       },
       params.entries.map((entry) => entry.path),
@@ -605,8 +593,10 @@ export async function resolveWorkerNpmInstallationArtifact(params: {
     );
   }
   const packageRoot = resolvePackageRoot(params.packageRoot);
-  const packageInstall = await isReleasedPackageInstall(packageRoot);
-  if (!packageInstall) {
+  const entries = await fs.readdir(packageRoot);
+  if (
+    [".git", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((marker) => entries.includes(marker))
+  ) {
     throw new Error(
       "Worker npm install requires the gateway to run from a packaged release install",
     );

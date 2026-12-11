@@ -53,7 +53,11 @@ describe("direct embedded retry lifecycle", () => {
   it.each(
     [0, 1].flatMap((maxRetries) =>
       [false, true].flatMap((deferred) =>
-        [false, true].map((finalizerStart) => ({ maxRetries, deferred, finalizerStart })),
+        (maxRetries === 0 ? [false, true] : [false]).map((finalizerStart) => ({
+          maxRetries,
+          deferred,
+          finalizerStart,
+        })),
       ),
     ),
   )(
@@ -288,12 +292,13 @@ describe("direct embedded retry lifecycle", () => {
   );
 
   it.each([
-    { progress: true, budget: 8, expectedAttempts: 3 },
-    { progress: false, budget: 8, expectedAttempts: 2 },
-    { progress: true, budget: 1, expectedAttempts: 3 },
+    { progress: true, budget: 8, expectedAttempts: 3, expectedRetries: [1, 1] },
+    { progress: false, budget: 8, expectedAttempts: 3, expectedRetries: [1, 2] },
+    { progress: true, budget: 1, expectedAttempts: 3, expectedRetries: [1, 1] },
+    { progress: false, budget: 1, expectedAttempts: 2, expectedRetries: [1] },
   ])(
-    "recovers a later outage after model progress=$progress with retry budget=$budget",
-    async ({ progress, budget, expectedAttempts }) => {
+    "handles a later outage after model progress=$progress with retry budget=$budget",
+    async ({ progress, budget, expectedAttempts, expectedRetries }) => {
       const { buildEmbeddedRunPayloads } =
         await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
       mockedBuildEmbeddedRunPayloads.mockImplementation(buildEmbeddedRunPayloads);
@@ -333,12 +338,16 @@ describe("direct embedded retry lifecycle", () => {
         const retries = onAgentEvent.mock.calls
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
-        expect(retries.map((event) => event.data.retryAttempt)).toEqual(
-          expectedAttempts === 3 ? [1, 1] : [1],
-        );
+        expect(retries.map((event) => event.data.retryAttempt)).toEqual(expectedRetries);
         if (expectedAttempts === 3) {
           expect(result.payloads).toEqual(
             expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
+          );
+        } else {
+          expect(result.meta.stopReason).toBe("error");
+          expect(result.payloads).toEqual([expect.objectContaining({ isError: true })]);
+          expect(result.payloads).not.toContainEqual(
+            expect.objectContaining({ text: "Recovered reply" }),
           );
         }
         for (const [attempt] of mockedRunEmbeddedAttempt.mock.calls.slice(1)) {

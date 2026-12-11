@@ -75,6 +75,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     onModelUsage,
     getPromptCacheObservation,
     isModelCallActive,
+    lastReplyScrubbedEndingToolName,
   } = installEmbeddedAttemptStreamGuards(input, {
     onRejectedProviderReplayRepaired: () => {
       repairedRejectedProviderReplay = true;
@@ -87,7 +88,6 @@ export async function runEmbeddedAttemptExecutionPhase(
       }
     },
     diagnosticOwner,
-    isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
   });
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");
@@ -161,6 +161,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
+    toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
@@ -225,6 +226,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     markTimedOutByRunBudget: () =>
       mergeTerminal({ kind: "timeout", phase: "prompt", source: "run_budget" }),
   });
+  toolBase.bindRunAbortDeadline(attemptTimeout.getRunAbortDeadlineAtMs);
 
   const preparedStreamRuntime = {
     abortable,
@@ -236,6 +238,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     history: preparedHistory,
     isProbeSession,
     isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
+    lastReplyScrubbedEndingToolName,
     onBlockReplyFlush,
     promptActiveSession,
     stream: preparedStream,

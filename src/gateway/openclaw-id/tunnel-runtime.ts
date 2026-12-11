@@ -28,6 +28,7 @@ const MAX_SOCKET_PATH = 100;
 export type TunnelRuntimeSettings = {
   stateDir: string;
   relayUrl: string;
+  relayUrls?: string[];
   forwardedProto: "http" | "https";
 };
 
@@ -150,6 +151,7 @@ export async function startTunnelRuntime(params: {
       return {
         type: "start",
         relayUrl: params.settings.relayUrl,
+        ...(params.settings.relayUrls ? { relayUrls: params.settings.relayUrls } : {}),
         keyPath,
         ...(expectedEndpointKey ? { expectedEndpointKey } : {}),
         ingress: { socketPath: listener.socketPath, proxyToken: listener.proxyToken },

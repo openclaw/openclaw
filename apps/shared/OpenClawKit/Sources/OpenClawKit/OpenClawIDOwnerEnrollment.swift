@@ -373,6 +373,13 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         rootFingerprint: String) async throws -> Int64
     {
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
+        try await self.deviceStore.prepareEnrollment(.init(
+            hostname: claw.hostname,
+            clawID: claw.id,
+            rootFingerprint: rootFingerprint,
+            discoveryOrigin: self.discovery.origin,
+            response: response,
+            now: self.now()))
         return try await OpenClawIDNodeTrust.verifiedSnapshotSequence(
             response: response,
             hostname: claw.hostname,
@@ -413,6 +420,13 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         keys: OpenClawIDOwnerDeviceKeys) async throws -> OpenClawIDOwnerEnrolled?
     {
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
+        try await self.deviceStore.prepareEnrollment(.init(
+            hostname: claw.hostname,
+            clawID: claw.id,
+            rootFingerprint: rootFingerprint,
+            discoveryOrigin: self.discovery.origin,
+            response: response,
+            now: self.now()))
         let device = try await OpenClawIDNodeTrust.assessDevice(
             response: response,
             hostname: claw.hostname,

@@ -11,11 +11,11 @@ import { createApplicationGateway } from "../../test-helpers/application-context
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   getChatAttachmentDataUrl,
-  registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import {
   createAttachmentSidebarHarness,
+  renderAttachmentHarness,
   renderSettledPastedTextAttachment,
 } from "./chat-attachment-picker.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -208,20 +208,37 @@ describe("chat attachment paste", () => {
     expect(textarea.value).toBe("Draft: dic");
   });
 
-  it("preserves pasted-text presentation and restore behavior across handoff", async () => {
-    const pastedText = `First words from a remounted paste ${"x".repeat(1100)}`;
-    const original = registerChatAttachmentPayload({
-      attachment: {
-        id: "retained-paste",
-        fileName: "pasted-text-123.txt",
-        mimeType: "text/plain",
-        origin: "paste",
-      },
-      dataUrl: `data:text/plain;base64,${btoa(pastedText)}`,
-      file: new File([pastedText], "pasted-text-123.txt", { type: "text/plain" }),
+  it.each([
+    ["the whole draft", 0, "", 0],
+    ["part of the draft", 4, "Old ", 1],
+  ] as const)("replaces a selection of %s with a long paste", async (_, start, kept, cards) => {
+    const draft = "Old instructions";
+    const pastedText = `The replacement. ${"x".repeat(1100)}`;
+    const onAttachmentsChange = vi.fn<(attachments: ChatAttachment[]) => void>();
+    const textarea = getComposerTextarea(
+      renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
+    );
+    textarea.focus();
+    textarea.setSelectionRange(start, draft.length);
+    textarea.dispatchEvent(createPasteEvent(pastedText));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
     });
-    payloads.push(original);
-    let attachments = [original];
+    expect(onAttachmentsChange.mock.calls.length).toBe(cards);
+    expect(textarea.value).toBe(cards ? kept : pastedText);
+  });
+
+  it("preserves pasted-text presentation and restore behavior across handoff", async () => {
+    let attachments: ChatAttachment[] = [];
+    const producer = renderAttachmentHarness(
+      () => attachments,
+      (next) => {
+        attachments = next;
+      },
+    );
+    const pastedText = `First words from a remounted paste ${"x".repeat(1100)}`;
+    getComposerTextarea(producer).dispatchEvent(createPasteEvent(pastedText));
+    const original = expectDefined(attachments[0], "pasted attachment");
     const originalDataUrl = getChatAttachmentDataUrl(original);
 
     const handoff = createChatAttachmentHandoff(createApplicationGateway().gateway);

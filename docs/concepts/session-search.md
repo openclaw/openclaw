@@ -53,6 +53,14 @@ Matching session keys pass the current visibility checks before result limits ar
 applied. Searches do not page through the session inventory or retain an authorization
 snapshot between requests. Passing `sessionKey` restricts the search to that session.
 
+An unscoped search can match the question you just asked. If all the matches are
+from the current session, that does not rule out earlier work. Retry with a few
+distinctive topic words, or use `sessions_list` to find a likely session and
+`sessions_history` to read it.
+
+If OpenClaw can't confirm that the index is up to date quickly, the tool returns
+the matches it has with a completeness warning. Retry shortly to check again.
+
 Each transcript search request allows up to 90 seconds, leaving dispatch and
 authorization headroom around the reader's 60-second budget, including worker admission.
 If it times out, retry `sessions_search` with a `sessionKey` to search one session
@@ -86,6 +94,9 @@ normal, not a search-completeness warning; refine the query to narrow the result
 search completeness and cold archived transcripts excluded from search have separate status
 messages. Cold transcript history becomes searchable again when its session is opened
 and the history is restored. Search does not restore archived history automatically.
+Cold sessions are excluded as soon as archival commits. Maintenance removes their
+old full-text rows in bounded write transactions and resumes interrupted cleanup
+on a later pass; pending cleanup does not expose archived hits.
 
 ## Index lifecycle
 

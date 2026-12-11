@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+
 // Keep subprocess metadata independent of executable launcher declarations.
 export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
   const runtimeProcessEntrypoint = (
@@ -10,7 +12,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       currentModuleUrl,
       sourceModulePath: `src/${path}${sourceExtension ?? ".ts"}`,
       sourceExtension,
-      sourceWorkerName: path.startsWith("infra/") ? path.slice("infra/".length) : `../${path}`,
+      sourceWorkerName: posix.relative("/infra", `/${path}`),
       distWorkerPath: `${distModulePath}${extension}`,
     }) as const;
   const loaderFreeEntrypoint = (modulePath: string) =>
@@ -18,6 +20,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
 
   return {
     workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
@@ -40,6 +43,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     backupDatabaseDiscovery: runtimeProcessEntrypoint("infra/backup-database-discovery.worker"),
     sqliteHeaderProbe: runtimeProcessEntrypoint("infra/sqlite-header-probe.worker"),
     databaseBackup: runtimeProcessEntrypoint("snapshot/database-backup.worker"),
+    backupGzip: runtimeProcessEntrypoint("infra/backup-gzip.worker"),
     managedHandoffEngine: runtimeProcessEntrypoint(
       "infra/update-managed-service-handoff-engine.worker",
     ),
@@ -89,6 +93,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     cronReadOnly: runtimeProcessEntrypoint("cron/store/read-only.worker"),
     stateRead: runtimeProcessEntrypoint("state/openclaw-state-read.worker"),
     workerNativeLifecycle: runtimeProcessEntrypoint("infra/worker-native-lifecycle.worker"),
+    sharedWorkerHost: runtimeProcessEntrypoint("infra/shared-worker-host.worker"),
     spawnBroker: runtimeProcessEntrypoint("process/spawn-broker/worker"),
     cronStreamMatcher: runtimeProcessEntrypoint("gateway/cron-stream-matcher.worker"),
     controlUiFile: runtimeProcessEntrypoint("gateway/control-ui-file.worker"),
@@ -117,6 +122,11 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
     pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
+    pluginMetadataReaders: runtimeProcessEntrypoint(
+      "plugins/plugin-metadata-readers.runtime",
+      "plugin-metadata-readers.runtime",
+    ),
+    containerEnvFileResource: runtimeProcessEntrypoint("infra/container-env-file.resource"),
     pluginGenerationPreparation: runtimeProcessEntrypoint(
       "plugins/plugin-generation-preparation.worker",
     ),
@@ -288,6 +298,17 @@ export const pluginRuntimeProcessManifest = {
     package: {
       name: "@openclaw/document-extract-plugin",
       distWorkerPath: "document-extractor.worker.js",
+    },
+  },
+  webReadability: {
+    ...pluginRuntimeProcess(
+      "web-readability",
+      "web-content-extractor-worker.runtime",
+      "web-content-extractor.worker",
+    ),
+    package: {
+      name: "@openclaw/web-readability-plugin",
+      distWorkerPath: "web-content-extractor.worker.js",
     },
   },
   fileTransferDirFetch: {
@@ -472,6 +493,10 @@ export function createPluginRuntimeProcessEntrypoint<
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
   "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-quickjs.worker": {
+    source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+    split: false,
+  },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
     split: false,
@@ -482,12 +507,14 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
-  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
+  "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
+  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: true },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
     split: false,
@@ -535,6 +562,7 @@ export const runtimeProcessSealedManifest = {
       ["githubExec", "github-exec-launcher"],
       ["imageProcessor", "image-processor.worker"],
       ["serviceChildRelay", "service-child-relay"],
+      ["sessionTranscript", "session-transcript.worker"],
       ["sqliteSourceRevision", "sqlite-source-revision.worker"],
       ["sqliteStore", "sqlite-store.worker"],
       ["sharedStateStore", "sqlite-store.worker"],
@@ -542,7 +570,10 @@ export const runtimeProcessSealedManifest = {
   },
   serviceChildRelay: {
     ownerSource: "src/process/supervisor/service-child-relay.ts",
-    entries: [["serviceChildGroupAnchor", "service-child-group-anchor"]],
+    entries: [
+      ["serviceChildRelay", "service-child-relay"],
+      ["serviceChildGroupAnchor", "service-child-group-anchor"],
+    ],
   },
 } as const satisfies Record<
   string,
@@ -596,7 +627,7 @@ export const runtimeProcessGatewayEntrypointNames = [
   "gatewayEntryModule",
 ] as const satisfies readonly (keyof typeof runtimeProcessExternalPackageEntrypoints)[];
 
-const runtimeProcessStandaloneModules = [
+const standaloneModulePaths = [
   "../runtime-process-scripts.generated.mjs",
   "../openclaw.mjs",
   "../node-compile-cache.mjs",
@@ -627,13 +658,12 @@ export function createStandaloneRuntimeProcessEntrypoints(
   ];
   return {
     ...createRuntimeProcessEntrypoints(currentModuleUrl),
-    ...Object.fromEntries(plugins.map(([name, entry]) => [`plugin:${name}`, entry])),
-    ...Object.fromEntries(
-      deploy.map((name) => [`deploy:${name}`, { distWorkerPath: `worker/${name}.mjs` }]),
-    ),
-    ...Object.fromEntries(
-      runtimeProcessStandaloneModules.map((name) => [`module:${name}`, { distWorkerPath: name }]),
-    ),
+    // Namespace projections share a packaged path; root descriptors retain their full types.
+    ...Object.fromEntries<{ distWorkerPath: string }>([
+      ...plugins.map(([name, entry]) => [`plugin:${name}`, entry] as const),
+      ...deploy.map((key) => [`deploy:${key}`, { distWorkerPath: `worker/${key}.mjs` }] as const),
+      ...standaloneModulePaths.map((id) => [`module:${id}`, { distWorkerPath: id }] as const),
+    ]),
   };
 }
 

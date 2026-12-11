@@ -34,6 +34,15 @@ suite.define(() => {
               cases: [
                 { match: { search: "observatory", offset: 50 }, response: matches(50) },
                 { match: { search: "observatory" }, response: matches(0, true) },
+                ...[2, 1, 0].map((offset) => ({
+                  match: { search: "small", ...(offset ? { offset } : {}) },
+                  response: sessionsListResponse(rows.slice(offset, offset + 1), {
+                    offset,
+                    hasMore: offset < 2,
+                    nextOffset: offset < 2 ? offset + 1 : null,
+                    totalCount: 3,
+                  }),
+                })),
                 { match: { search: "latest" }, response: sessionsListResponse([latest]) },
                 {
                   match: { search: "failed" },
@@ -49,19 +58,11 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}sessions`);
         const roster = page.locator("openclaw-sessions-page");
-        const filters = roster.getByRole("button", { name: "Filters", exact: true });
-        const popover = roster.locator(".sessions-filter-popover");
-        const openFilters = async () => {
-          if ((await popover.getAttribute("data-phase")) === "closing") {
-            await expect.poll(() => popover.getAttribute("data-phase")).toBe("hidden");
-          }
-          if ((await popover.getAttribute("data-phase")) === "hidden") {
-            await filters.click();
-          }
-          await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
-        };
-        await openFilters();
-        const search = popover.getByRole("searchbox");
+        const search = roster.getByRole("searchbox", { name: "Search sessions…" });
+        const stateFilter = (label: "Archived" | "All") =>
+          roster
+            .getByRole("group", { name: "Session state" })
+            .getByRole("button", { name: label, exact: true });
         const flushSearch = async () => {
           await page.clock.runFor(201);
           await page.clock.resume();
@@ -73,13 +74,19 @@ suite.define(() => {
         // Slow runners must not dispatch an intermediate prefix between keystrokes.
         // Cross the search debounce and deliver its nested mock response timer.
         await flushSearch();
-        await roster.getByRole("button", { name: "Load more sessions", exact: true }).click();
+        const more = roster.getByRole("button", { name: "Load more", exact: true });
+        await more.waitFor();
+        expect(
+          (await gateway.getRequests("sessions.list"))
+            .map((request) => requireRecord(request.params))
+            .some((params) => params.search === "observatory" && params.offset === 50),
+        ).toBe(false);
+        await more.scrollIntoViewIfNeeded();
         await gateway.waitForRequest("sessions.list", {
           match: { search: "observatory", offset: 50, limit: 50 },
         });
-        await roster.getByRole("button", { name: "Next", exact: true }).click();
-        await roster.getByRole("button", { name: "Next", exact: true }).click();
         await roster.getByText("Match 50", { exact: true }).waitFor();
+        expect(await more.count()).toBe(0);
         const searches = (await gateway.getRequests("sessions.list")).filter(
           (request) => typeof requireRecord(request.params).search === "string",
         );
@@ -88,7 +95,6 @@ suite.define(() => {
           { search: "observatory", offset: 50 },
         ]);
         await gateway.deferNext("sessions.list", { search: "older" });
-        await openFilters();
         await pauseVirtualClock(page);
         await search.fill("older");
         expect(await search.inputValue()).toBe("older");
@@ -100,8 +106,8 @@ suite.define(() => {
         await search.pressSequentially("superseded", { delay: 40 });
         await search.fill("");
         await search.pressSequentially("latest", { delay: 40 });
-        await roster.locator('.sessions-view-segment input[value="archived"]').click();
-        await roster.locator('.sessions-view-segment input[value="all"]').click();
+        await stateFilter("Archived").click();
+        await stateFilter("All").click();
         expect(await search.inputValue()).toBe("latest");
         expect(await gateway.getRequests("sessions.list")).toEqual(beforeTyping);
         await gateway.resolveDeferred(
@@ -114,12 +120,18 @@ suite.define(() => {
           { search: "latest", archived: "all" },
         ]);
         expect(await roster.getByText("Retired result", { exact: true }).count()).toBe(0);
-        await openFilters();
         await pauseVirtualClock(page);
         await search.fill("failed");
         await flushSearch();
         await roster.getByText("Metadata search unavailable", { exact: false }).waitFor();
         expect(await emptyState.count()).toBe(0);
+        await search.fill("small");
+        await roster.getByText("Match 2", { exact: true }).waitFor({ timeout: 8_000 });
+        expect(await more.count()).toBe(0);
+        const smallPages = (await gateway.getRequests("sessions.list"))
+          .map((request) => requireRecord(request.params))
+          .filter((params) => params.search === "small");
+        expect(smallPages.map((params) => params.offset ?? 0)).toEqual([0, 1, 2]);
       },
     );
   });

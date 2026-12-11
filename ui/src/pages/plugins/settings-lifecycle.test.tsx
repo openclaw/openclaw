@@ -1,9 +1,11 @@
 import { createSignal, flush } from "solid-js";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
+import { getRenderedModalDialog, installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { showPluginMcpPreview } from "./mcp-preview.tsx";
 import { queryWithin } from "./plugins-page.lifecycle-test-support.ts";
 import {
   createDiscoveryDetail,
@@ -21,6 +23,12 @@ beforeEach(() => i18n.setLocale("en"));
 
 function objectSchema(properties: Record<string, JsonSchema>): JsonSchema {
   return { type: "object", additionalProperties: false, properties };
+}
+
+function pluginRootSchema(properties: Record<string, JsonSchema>): JsonSchema {
+  return objectSchema({
+    plugins: objectSchema({ entries: objectSchema({ workboard: objectSchema(properties) }) }),
+  });
 }
 
 function setting(container: ParentNode, key: string) {
@@ -61,7 +69,7 @@ async function selectSettingAction(row: Element, value: "ask" | "reset") {
 
 it.each(["multiple-servers", "mixed-capabilities", "missing-description", "disabled"] as const)(
   "retains server-specific setup for %s instead of misattributing the plugin summary",
-  (scenario) => {
+  async (scenario) => {
     const plugin = createPlugin({
       enabled: scenario !== "disabled",
       state: scenario === "disabled" ? "disabled" : "enabled",
@@ -84,10 +92,27 @@ it.each(["multiple-servers", "mixed-capabilities", "missing-description", "disab
     } else if (scenario === "mixed-capabilities") {
       inspection.declared.tools = ["workspace_sync"];
     }
-    const { container } = mount({ result: createResult(plugin), catalog, inspection });
-    const details = container.querySelector(".plugin-capability__details")!;
-    expect(details.textContent).toContain("Connect the workspace account.");
-    expect(details.textContent).not.toContain("What this server does");
+    const restoreDialog = installDialogPolyfill();
+    const abort = new AbortController();
+    onTestFinished(() => {
+      abort.abort();
+      restoreDialog();
+    });
+    const { container } = mount({
+      result: createResult(plugin),
+      catalog,
+      inspection,
+      onOpenMcpServer: (server) => void showPluginMcpPreview(server, abort.signal),
+    });
+    expect(container.querySelector(".plugin-capabilities details")).toBeNull();
+    expect(container.textContent).not.toContain("Connect the workspace account.");
+    [...container.querySelectorAll<HTMLButtonElement>(".plugin-capabilities button")]
+      .find((button) => button.textContent === "workspace")!
+      .click();
+    const { dialog } = await getRenderedModalDialog(document.body);
+    expect(dialog.getAttribute("aria-label")).toBe("workspace");
+    expect(dialog.textContent).toContain("Connect the workspace account.");
+    expect(dialog.textContent).not.toContain("What this server does");
   },
 );
 
@@ -112,14 +137,16 @@ it("omits SDK notices from plugin details while retaining actionable errors and 
   expect(container.textContent).not.toContain("Uses older OpenClaw APIs");
   expect(container.textContent).toContain("Plugin could not load.");
   expect(container.textContent).toContain("Could not refresh plugins.");
-  expect(container.textContent).toContain("Plugin action needs attention.");
+  expect(container.querySelector('.callout.warn[role="status"]')?.textContent).toContain(
+    "Plugin action needs attention.",
+  );
 });
 
 it("does not offer enablement or Settings for an uninstalled plugin", () => {
   const { find } = mount({
     result: createResult(createPlugin({ installed: false, state: "not-installed" })),
   });
-  expect(find('[aria-label="Enable Workboard"], [aria-label="Settings"]')).toBeNull();
+  expect(find('[role="switch"][aria-label="Workboard"], [aria-label="Settings"]')).toBeNull();
 });
 
 it("retains inspection retry focus and uses the current error and callback", async () => {
@@ -165,22 +192,18 @@ it.each(["needs-setup", "disconnected"])("does not dispatch enablement when %s",
     expect(container.textContent).toContain("Agent work queue and session handoff.");
     expect(find("[inert]")).toBeNull();
   }
-  const button = find<HTMLButtonElement>('[aria-label="Enable Workboard"]')!;
-  expect(
-    disconnected
-      ? button.disabled
-      : button.disabled || button.getAttribute("aria-disabled") === "true",
-  ).toBe(true);
+  const button = find<HTMLInputElement>('[role="switch"][aria-label="Workboard"]')!;
+  expect(button.getAttribute("aria-disabled")).toBe("true");
   button.click();
   expect(props.onSetEnabled).not.toHaveBeenCalled();
 });
 
 it("gives inherited host permissions the setting menu and preserves read-only values", async () => {
-  const { container, props } = mount({
+  const { container, props, update } = mount({
     tab: "configuration",
     inspection: createInspectResult(),
     onAskSetting: vi.fn(),
-    hostControlsSchema: objectSchema({
+    rawConfigSchema: pluginRootSchema({
       hooks: objectSchema({
         allowPromptModification: { type: "boolean" },
       }),
@@ -199,9 +222,18 @@ it("gives inherited host permissions the setting menu and preserves read-only va
   expect(props.onAskSetting).toHaveBeenCalledWith(
     expect.objectContaining({ path, value: true, label: "Modify prompts" }),
   );
-  row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
-  expect(props.onConfigPatch).toHaveBeenCalledWith(path, false);
-  vi.mocked(props.onConfigPatch).mockClear();
+  const input = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const currentPatch = vi.fn();
+  update({
+    configValue: {
+      plugins: { entries: { workboard: { hooks: { allowPromptModification: true } } } },
+    },
+    onConfigPatch: currentPatch,
+  });
+  expect(setting(container, "hooks.allowPromptModification").querySelector("input")).toBe(input);
+  input.click();
+  expect(currentPatch).toHaveBeenCalledExactlyOnceWith(path, false);
+  expect(props.onConfigPatch).not.toHaveBeenCalled();
   const { container: readOnly } = mount({ ...props, canEditConfig: false });
   await Promise.resolve();
   flush();
@@ -249,13 +281,13 @@ it.each([false, true])(
           throw failure;
         },
       },
-      configSchema: objectSchema({ workspaceLabel: { type: "string", title: "Workspace label" } }),
+      rawConfigSchema: pluginRootSchema({
+        config: objectSchema({ workspaceLabel: { type: "string", title: "Workspace label" } }),
+        hooks: objectSchema({ allowPromptModification: { type: "boolean" } }),
+      }),
       configValue: {
         plugins: { entries: { workboard: { config: { workspaceLabel: "Planning" } } } },
       },
-      hostControlsSchema: objectSchema({
-        hooks: objectSchema({ allowPromptModification: { type: "boolean" } }),
-      }),
     });
     await waitForSolid(() =>
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(failure.message),
@@ -284,7 +316,7 @@ it.each([false, true])(
   async (known) => {
     const { container } = mount({
       tab: "configuration",
-      configSchema: objectSchema({}),
+      rawConfigSchema: pluginRootSchema({ config: objectSchema({}) }),
       inspection: known ? createInspectResult() : null,
       inspectionRead: {
         receipt: () => null,

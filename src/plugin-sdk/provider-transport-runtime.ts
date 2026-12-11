@@ -21,7 +21,9 @@ export {
 } from "@openclaw/ai/internal/shared";
 export {
   buildGoogleGenerationConfig,
+  buildGooglePerUserQuotaRequest,
   buildGoogleSimpleThinking,
+  readGooglePlanErrorCode,
 } from "@openclaw/ai/internal/google";
 export {
   applyProviderPayloadHook,
@@ -31,6 +33,7 @@ export {
   createGoogleVideoPlaceholder,
   GOOGLE_VIDEO_SLOT_OMISSION,
   materializeGoogleVideoSlots,
+  prepareFinalModelRequestJson,
   type GoogleVideoSlots,
   projectGoogleMessages,
   requiresGoogleToolCallId,

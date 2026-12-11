@@ -15,7 +15,6 @@ import type {
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import type { SessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
-import { createSessionStoreRegistryMutationFilter } from "../config/sessions/session-store-target-inventory.js";
 import {
   captureSessionStoreEnvironment,
   captureSessionStoreInventoryRouting,
@@ -30,6 +29,10 @@ import {
   readDatabasePathIdentity,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
+import {
+  createAuthorizationFactReporter,
+  type AuthorizationFactDiagnosis,
+} from "../logging/authorization-facts.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import {
@@ -40,10 +43,7 @@ import {
 } from "../sessions/session-row-changes.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import type { AgentDatabaseRegistryChange } from "../state/openclaw-agent-db-contract.js";
-import {
-  isOpenClawAgentDatabaseRegistryChange,
-  prepareOpenClawAgentDatabaseRegistrySnapshotRead,
-} from "../state/openclaw-agent-db-registry-listing.js";
+import { isOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
 import { matchesAgentDatabaseReadCandidatePath } from "../state/openclaw-agent-db-resources.js";
 import {
   getPendingOpenClawAgentDatabasePreparation,
@@ -105,8 +105,12 @@ export async function prepareSessionMutationFacts(
   let beforeDiscovery = params.storageReady !== undefined;
   let waitingForStorage = false;
   let invalidated = false;
+  const reportChangedFacts = createAuthorizationFactReporter();
+  let describeUnavailable: (() => AuthorizationFactDiagnosis) | undefined;
   let pendingTopologyChanges: SessionRowChange[] | undefined;
   let facts: PreparedSessionSourceFacts | undefined;
+  let missingDatabaseIdentity: string | undefined;
+  let singleOwnerAbsence = false;
   let assertRegistryPublication: (() => void) | undefined;
   let followRegistration: ((change: AgentDatabaseRegistryChange) => void) | undefined;
   let creation: SessionEntryCreationOperation | undefined;
@@ -153,7 +157,9 @@ export async function prepareSessionMutationFacts(
         }
         if (
           beforeDiscovery ||
-          (facts?.target &&
+          (facts &&
+            (facts.target ||
+              (singleOwnerAbsence && !isOpenClawAgentDatabaseRegistryChange(change))) &&
             typeof change.scope === "object" &&
             change.scope.agentId &&
             change.scope.agentId !== agentId &&
@@ -347,29 +353,12 @@ export async function prepareSessionMutationFacts(
       identity: admitted.get(candidate.path)?.key,
       birthtime: admitted.get(candidate.path)?.birthtime,
     }));
-    const registryScope: Parameters<typeof createSessionStoreRegistryMutationFilter>[0] = {
-      captured: capturedSources,
-      preparedSources: acquisition.sources,
-    };
-    const registryFilter = createSessionStoreRegistryMutationFilter(registryScope);
-    const registry = prepareOpenClawAgentDatabaseRegistrySnapshotRead(
-      { env: environment.env },
-      registryFilter,
+    const { registryScope, registryFilter, registry } = acquisition.prepareRegistry(
+      capturedSources,
+      agentId,
+      environment.env,
+      () => (facts?.target === null ? missingDatabaseIdentity : undefined),
     );
-    if (storage) {
-      const {
-        followRegistration: followRegistryRegistration,
-        assertCurrent: assertRegistryCurrent,
-      } = registry;
-      releases.push(
-        storage.observeRegistration((change) => {
-          assertActive();
-          assertRoutingCurrent(params.cfg);
-          followRegistryRegistration(change);
-          assertRegistryCurrent();
-        }),
-      );
-    }
     const preparedInventory = await prepareSessionStoreCandidatesInWorker(
       {
         config: environment.config,
@@ -594,6 +583,19 @@ export async function prepareSessionMutationFacts(
       if (!params.allowMissing) {
         throw new SessionMutationFactsUnavailableError();
       }
+      const selectedDatabase = resolveUnsuffixedSqliteTargetFromSessionStorePath(
+        selected.storePath,
+      );
+      // A missing row in one bound agent database has a known owner, unlike an unbound absence.
+      singleOwnerAbsence =
+        sharing?.source.agentId === agentId &&
+        selectedDatabase.agentId === agentId &&
+        discoveryCandidates.length === 1 &&
+        !inventory.registryDiscovery;
+      missingDatabaseIdentity = candidateIdentities.find(
+        ({ candidate, identity }) =>
+          candidate.path === selectedDatabase.path && identity.birthtime === undefined,
+      )?.identity.key;
       facts = {
         target: null,
         membership: new Set(),
@@ -602,6 +604,7 @@ export async function prepareSessionMutationFacts(
         readSource,
       };
       const retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
+      describeUnavailable = retained && (() => retained.describeUnavailable(readScope));
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
       adoptCreatedEntry = (entry) => {
         retained?.adoptCreatedEntry(entry);
@@ -625,6 +628,7 @@ export async function prepareSessionMutationFacts(
             ...facts!,
             target: { ...facts!.target, entry: current.entry },
             membership: current.membership,
+            memberAccess: current.memberAccess,
           };
         }
         if (
@@ -654,6 +658,8 @@ export async function prepareSessionMutationFacts(
         sourceAgentId: sharing.source.agentId,
         readSource,
         target,
+        memberAccess: sharing.members.find((member) => member.sessionKey === match.key)
+          ?.memberAccess,
         membership: new Set(
           sharing.members.find((member) => member.sessionKey === match.key)?.identityIds,
         ),
@@ -662,6 +668,7 @@ export async function prepareSessionMutationFacts(
       if (!retained) {
         throw new SessionMutationFactsUnavailableError();
       }
+      describeUnavailable = () => retained.describeUnavailable(readScope);
       readFacts = () => {
         const current = retained.readCurrent(readScope);
         if (!current?.entry) {
@@ -673,6 +680,7 @@ export async function prepareSessionMutationFacts(
             ...facts!,
             target: { ...target, entry: current.entry },
             membership: current.membership,
+            memberAccess: current.memberAccess,
           };
         }
         return facts!;
@@ -683,12 +691,24 @@ export async function prepareSessionMutationFacts(
     assertActive();
     assertSource = inventoryRead.assertRegistryCurrent;
     const readCurrent = (cfg: OpenClawConfig) => {
+      let boundary = "lifetime";
       try {
         assertActive();
+        boundary = "routing";
         assertRoutingCurrent(cfg);
+        boundary = "source";
         assertSource();
+        boundary = "retained-facts";
         return readFacts();
       } catch (error) {
+        if (boundary !== "routing") {
+          const diagnosis = describeUnavailable?.();
+          reportChangedFacts(boundary, {
+            publicationState: diagnosis?.publicationState ?? "committed",
+            before: { active: true, invalidated: false, ...diagnosis?.before },
+            after: { active, invalidated, ...diagnosis?.after },
+          });
+        }
         throw error instanceof SessionMutationFactsUnavailableError
           ? error
           : new SessionMutationFactsUnavailableError({ cause: error });

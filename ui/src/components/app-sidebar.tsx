@@ -11,6 +11,9 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { sidebarViewForPage } from "../app-navigation.ts";
+import { pluginTabKey, pluginTabRefFromSearch } from "../app-route-paths.ts";
+import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import { projectApplicationConfig } from "../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { i18nRevision } from "../lib/reactive/i18n.ts";
@@ -21,6 +24,7 @@ import { createTimeout } from "../lib/reactive/timers.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
+import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navigation-sections.ts";
 import { appSidebarProperties, type AppSidebarProps } from "./app-sidebar-base.ts";
 import { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { createSessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
@@ -32,7 +36,6 @@ import { createSessionAttention } from "./session-attention.ts";
 import { createSessionOwnerFilterQuery } from "./session-owner-filter.ts";
 import { createSidebarScroll } from "./sidebar-context-controller.ts";
 import { equalSidebarContext, selectSidebarContext } from "./sidebar-context-state.ts";
-import { createSidebarNavigationCatalog } from "./sidebar-navigation-catalog.ts";
 import { createSidebarPeople } from "./sidebar-people.ts";
 
 const OpenClawIdNotifications = lazy(() => import("./openclaw-id/notifications.tsx"), {
@@ -82,11 +85,64 @@ function AppSidebarContent(
 ): JSX.Element {
   host.style.display = "contents";
   const context = useApplication();
-  const catalog = createSidebarNavigationCatalog(context, () => props.navigationView, host);
-  const owner = sidebarOwners.get(host) ?? new AppSidebarOwner(catalog, context, host);
+  const owner = sidebarOwners.get(host) ?? new AppSidebarOwner(context, host);
   sidebarOwners.set(host, owner);
-  owner.navigationCatalog = catalog;
   owner.bindContext(context);
+  let previousSelection = "";
+  const synchronizePage = () => {
+    const state = context.router.getState();
+    const destination = state.pendingMatches[0] ?? state.matches[0];
+    const presented = selectShellRouteState(state);
+    const route = presented.routeId;
+    if (!route) {
+      return;
+    }
+    const pluginRef =
+      route === "plugin"
+        ? pluginTabRefFromSearch(
+            presented.location?.search ?? "",
+            presented.location?.pathname,
+            context.basePath,
+          )
+        : undefined;
+    const pluginKey = pluginPageKeyForRoute(
+      route,
+      pluginRef && pluginTabKey(pluginRef),
+      context.gateway.snapshot.hello?.controlUiTabs ?? [],
+    );
+    const section = Boolean(
+      navigationSectionForPage(context.plugins.registrations("navigation"), pluginKey),
+    );
+    const navigationInFlight =
+      destination?.cause === "navigation" &&
+      (destination.isFetching !== false || destination.preload);
+    const view = sidebarViewForPage(route, section);
+    const alongside = props.sidebarAlongsidePage;
+    const hidePortals = !alongside && owner.navigationView === "portals";
+    const selection = `${destination?.id}\n${state.pendingMatches.length > 0}\n${navigationInFlight}\n${route}\n${pluginKey}\n${section}\n${view === "portals" && alongside}`;
+    if (selection === previousSelection && !hidePortals) {
+      return;
+    }
+    previousSelection = selection;
+    const nextView =
+      (view === "portals" && !alongside ? undefined : view) ??
+      (hidePortals ? "sessions" : undefined);
+    if (nextView && owner.navigationView !== nextView) {
+      owner.navigationView = nextView;
+      owner.invalidate();
+    }
+  };
+  onSettled(() => {
+    // Observe each logical transition even when a cold destination keeps the current page.
+    // Navigation settlement repairs preview restoration; background revalidation keeps manual views.
+    synchronizePage();
+    const stops = [
+      context.router.subscribe(synchronizePage),
+      context.plugins.subscribe(synchronizePage),
+      context.gateway.subscribe(synchronizePage),
+    ];
+    return () => stops.forEach((stop) => stop());
+  });
   owner.attention = createSessionAttention(
     context,
     owner.attentionQuestions,
@@ -166,8 +222,6 @@ function AppSidebarContent(
       snapshotModel();
       Object.values(props);
       contextual()?.read();
-      // Snapshot capture keeps observing Pages after its navigation view closes.
-      void catalog.dashboards;
       // Arm presence deadlines before preparation can project a row.
       people.capture();
       // Synchronous owners release boot snapshots and restore query state before row consumers read.
@@ -186,13 +240,14 @@ function AppSidebarContent(
     snapshotModel();
     Object.values(props);
     contextual()?.read();
-    return owner.narrationEnabled();
+    const input = owner.narrationSyncInput();
+    return input.enabled && input.connected && input.rows.some((row) => row.hasActiveRun);
   });
   const narration = createMemo(() => {
     if (!narrationEnabled()) {
       return null;
     }
-    const loaded = createMemo(() => owner.loadNarration(), { loadingValue: null });
+    const loaded = createMemo(owner.narrationLoader.load, { loadingValue: null });
     return loaded;
   });
   const narrationProjection = createMemo(() => {
@@ -207,7 +262,7 @@ function AppSidebarContent(
       return props.navigationVisible && owner.sessionsShowPreview;
     },
   );
-  onSettled(() => context.gateway.subscribeEvents((event) => owner.narration?.handleEvent(event)));
+  onSettled(() => context.gateway.subscribeEvents(owner.narrationLoader.handleEvent));
   const applicationConfig = projectApplicationConfig(context.config);
   const presentationRevision = createParkedProjection(
     () => {
@@ -330,16 +385,18 @@ function AppSidebarContent(
       narration()?.();
       narrationState();
       scroll.capture();
+      return props.sidebarAlongsidePage;
     },
-    () => {
+    (alongside, previous) => {
       owner.sessionData.refreshPresentation();
       owner.commitRender();
-      if (owner.isConnected) {
-        owner.narration?.sync(owner.narrationSyncInput());
-      }
+      owner.narrationLoader.sync();
       snapshot.capture();
       people.syncRendered();
       scroll.restore();
+      if (alongside !== previous) {
+        synchronizePage();
+      }
       // The projection owns the display deadline; this mounted view owns its timer.
       const deadline = owner.sessionProjection.subtitleDeadline;
       if (owner.isConnected && Number.isFinite(deadline)) {

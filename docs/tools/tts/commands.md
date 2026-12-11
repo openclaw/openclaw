@@ -35,7 +35,8 @@ returns reasoning.
 `provider=...` is ignored unless `modelOverrides.allowProvider: true`. When a
 reply declares `provider=...`, the other keys in that directive are parsed
 only by that provider; unsupported keys are stripped and reported as TTS
-directive warnings.
+directive warnings. If no provider accepts a `model=...` override, it does not
+change the speech model. Verbose logs count it as an ignored override.
 
 **Available directive keys:**
 
