@@ -21,6 +21,9 @@ import type {
   UsageOverviewSlice,
 } from "./usage-types.js";
 
+export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
+  `${row.agentId ?? ""}\u0000${row.key}`;
+
 function matchesGlob(value: string, pattern: string): boolean {
   const text = value.toLowerCase();
   let cursor = 0;
@@ -781,7 +784,7 @@ export function buildSummedUsageOverview(params: {
         0,
       );
     }
-    const rowsByKey = new Map(params.rows.map((row) => [row.key, row]));
+    const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
     return {
       sessions: params.pageKeys.flatMap((key) => {
         const row = rowsByKey.get(key);
@@ -819,7 +822,7 @@ export function buildSummedUsageOverview(params: {
     };
   }
   const days = new Set<string>();
-  const rowsByKey = new Map(params.rows.map((row) => [row.key, row]));
+  const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
   const sessions = params.pageKeys.flatMap((key) => {
     const row = rowsByKey.get(key);
     return row ? [compactUsageOverviewSession(row, days)] : [];
