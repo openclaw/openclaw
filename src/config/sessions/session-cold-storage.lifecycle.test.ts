@@ -12,7 +12,6 @@ import {
 } from "../../../test/helpers/temp-dir.js";
 import * as directoryDurability from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-import { withSessionColdBackupCustody } from "../../infra/session-cold-backup-custody.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -561,7 +560,7 @@ describe("cold current transcript lifecycle", () => {
       ],
     });
     runOpenClawAgentWriteTransaction(
-      (db) => retainSessionColdFilesForReset(db, descriptor, chunks, "purge"),
+      (db) => retainSessionColdFilesForReset(db, descriptor, chunks),
       { agentId: scope.agentId, path: scope.storePath },
     );
     expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
@@ -698,11 +697,60 @@ describe("cold current transcript lifecycle", () => {
     ).toEqual([]);
   });
 
-  it("purges a cold stub without opening its payload and drains live custody on maintenance", async () => {
+  it("purges a hot successor without losing the earlier file-backed window", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, descriptor, scope, target } = fixture;
+    const bytes = await fs.readFile(archivePath);
+    const hot = { ...scope, sessionId: "hot-purge-successor" };
+    await replaceSessionEntry(hot, { sessionId: hot.sessionId, updatedAt: Date.now() });
+    await replaceTranscriptEvents(hot, [
+      { type: "session", id: hot.sessionId, version: 3 },
+      messageEvent("hot", null, { role: "user", content: "discard this hot history" }),
+    ]);
+    const purge = () =>
+      deleteSessionEntryLifecycle({
+        ...scope,
+        target,
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+        reclaimColdWithoutArchive: true,
+        expectedSessionId: hot.sessionId,
+      });
+    const directory = path.dirname(archivePath);
+    const manifestPath = path.join(directory, detachedSessionManifestName(hot.sessionId));
+    await fs.writeFile(manifestPath, "conflicting manifest");
+    const before = fixture.snapshot();
+    await expect(purge()).rejects.toThrow(/archive|manifest/i);
+    expect(fixture.snapshot()).toEqual(before);
+    await fs.unlink(manifestPath);
+    await expect(purge()).resolves.toMatchObject({ deleted: true, archivedTranscripts: [] });
+    const manifestBytes = await fs.readFile(manifestPath);
+    expect(JSON.parse(manifestBytes.toString())).toMatchObject({
+      sessionId: hot.sessionId,
+      windows: [{ sessionId: scope.sessionId, chunks: [{ sha256: descriptor.archive_sha256 }] }],
+    });
+    expect(loadSessionEntry(hot)).toBeUndefined();
+    expect(loadTranscriptEventsSync(hot)).toEqual([]);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(
+      fixture.database().prepare("SELECT session_id FROM session_transcript_archives").all(),
+    ).toEqual([]);
+    expect(
+      (await fs.readdir(path.dirname(scope.storePath))).filter((name) =>
+        name.includes(".deleted."),
+      ),
+    ).toEqual([]);
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(await fs.readFile(manifestPath)).toEqual(manifestBytes);
+  });
+
+  it("refuses purge without reclaiming rows when the cold bytes cannot be verified", async () => {
     const fixture = await createColdCurrentSession();
     const { archivePath, scope, target } = fixture;
-    const bytes = await fs.readFile(archivePath);
-    await fs.writeFile(archivePath, "corrupt");
+    await fs.writeFile(archivePath, "corrupt cold file");
+    const before = fixture.snapshot();
     await expect(
       deleteSessionEntryLifecycle({
         ...scope,
@@ -711,21 +759,9 @@ describe("cold current transcript lifecycle", () => {
         reclaimColdWithoutArchive: true,
         expectedSessionId: scope.sessionId,
       }),
-    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [], coldFilesPending: true });
-    expect(coldDescriptor(fixture)).toBeUndefined();
-    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt");
-    await fs.writeFile(archivePath, bytes);
-    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([archivePath]);
-    const maintain = () =>
-      runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
-    await withSessionColdBackupCustody(maintain);
-    expect(await fs.readFile(archivePath)).toEqual(bytes);
-    await maintain();
-    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
-    expect(
-      fixture.database().prepare("SELECT session_id FROM session_transcript_archives").all(),
-    ).toEqual([]);
+    ).rejects.toThrow(/cold|archive/i);
+    expect(fixture.snapshot()).toEqual(before);
+    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt cold file");
   });
 
   it("keeps a shared digest while an embedded sibling is between file verification and commit", async () => {
@@ -768,7 +804,7 @@ describe("cold current transcript lifecycle", () => {
           reclaimColdWithoutArchive: true,
           expectedSessionId: scope.sessionId,
         }),
-      ).resolves.toMatchObject({ deleted: true, coldFilesPending: true });
+      ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [] });
       await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
       expect(await fs.readFile(archivePath)).toEqual(before);
     } finally {
@@ -779,7 +815,7 @@ describe("cold current transcript lifecycle", () => {
     expect(await loadTranscriptEvents({ ...scope, storePath: peerPath })).toEqual(original);
   });
 
-  it("keeps purge pending when a previously restored file remains in reset custody", async () => {
+  it("does not reattribute custody of a previously restored file during purge", async () => {
     const fixture = await createColdCurrentSession();
     const { archivePath, scope, target, original } = fixture;
     const bytes = await fs.readFile(archivePath);
@@ -797,10 +833,25 @@ describe("cold current transcript lifecycle", () => {
         reclaimColdWithoutArchive: true,
         expectedSessionId: scope.sessionId,
       }),
-    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [], coldFilesPending: true });
+    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [] });
     await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
     expect(await fs.readFile(archivePath)).toEqual(bytes);
     expect(previewSessionStoreReset(scope).artifactPaths).toContain(archivePath);
+  });
+
+  it("does not drain legacy queued purge custody during cold maintenance", async () => {
+    const { archivePath, scope, database } = await createColdCurrentSession();
+    const bytes = await fs.readFile(archivePath);
+    await restoreSessionColdTranscript(scope);
+    database()
+      .prepare(
+        "UPDATE cache_entries SET scope = 'session-purge-cold-files' WHERE scope = 'session-reset-cold-files'",
+      )
+      .run();
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    expect(previewSessionStoreReset(scope).artifactPaths).not.toContain(archivePath);
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
   });
 
   it("deletes without reading cold payloads and keeps their scoped reset custody", async () => {
