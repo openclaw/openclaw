@@ -1,6 +1,7 @@
 import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.types.js";
 import { getPublishedPairedDeviceTokenGrant } from "../infra/device-pairing-publication.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
+import { isDeviceTokenIssuerCurrent } from "../infra/device-pairing-token-policy.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
@@ -25,9 +26,9 @@ export function resolvePairedDeviceAccessGrant(
       return null;
     }
     const grant = getPublishedPairedDeviceTokenGrant(access.identity, "operator", access.scopes);
-    return (grant?.issuer?.kind === "shared-gateway-auth" &&
-      grant.issuer.generation !== requiredSharedGatewaySessionGeneration) ||
-      (grant?.person && !isGatewayAuthPolicyCurrent(grant.person.authPolicy))
+    return !grant ||
+      !isDeviceTokenIssuerCurrent(grant, requiredSharedGatewaySessionGeneration) ||
+      (grant.person && !isGatewayAuthPolicyCurrent(grant.person.authPolicy))
       ? null
       : grant;
   } catch {

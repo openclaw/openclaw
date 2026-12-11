@@ -418,11 +418,8 @@ export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyPa
       try {
         if (
           reader.profileId !== grant.person.profileId ||
-          resolveHttpProfile(
-            captureResidentUserProfileAccess(grant.person.profileId).assertCurrent().id,
-            params.config,
-            reader.openclawIdPrincipal,
-          ).authenticatedUserProfile.profileId !== grant.person.profileId
+          resolveHttpProfile(grant.person.profileId, params.config, reader.openclawIdPrincipal)
+            .authenticatedUserProfile.profileId !== grant.person.profileId
         ) {
           return undefined;
         }

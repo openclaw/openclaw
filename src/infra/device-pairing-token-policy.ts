@@ -29,13 +29,27 @@ function isBrowserRelatedPairedDevice(device: Pick<PairedDevice, "clientId" | "c
 }
 
 function deviceTokenIssuerMatches(
-  entry: DeviceAuthToken,
+  entry: Pick<DeviceAuthToken, "issuer">,
   issuer: DeviceAuthToken["issuer"] | undefined,
 ): boolean {
   if (!issuer) {
     return !entry.issuer;
   }
   return entry.issuer?.kind === issuer.kind && entry.issuer.generation === issuer.generation;
+}
+
+export function isDeviceTokenIssuerCurrent(
+  entry: Pick<DeviceAuthToken, "issuer">,
+  requiredSharedGatewaySessionGeneration: string | undefined,
+): boolean {
+  return (
+    entry.issuer?.kind !== SHARED_GATEWAY_AUTH_ISSUER_KIND ||
+    (requiredSharedGatewaySessionGeneration !== undefined &&
+      deviceTokenIssuerMatches(entry, {
+        kind: SHARED_GATEWAY_AUTH_ISSUER_KIND,
+        generation: requiredSharedGatewaySessionGeneration,
+      }))
+  );
 }
 
 export function scopesWithinApprovedDeviceBaseline(params: {
@@ -79,10 +93,7 @@ export function verifyPairedDeviceToken(
   if (!verifyPairingToken(params.token, deviceAuthTokenForWire(entry))) {
     return { ok: false, reason: "token-mismatch" };
   }
-  if (
-    entry.issuer?.kind === SHARED_GATEWAY_AUTH_ISSUER_KIND &&
-    entry.issuer.generation !== params.requiredSharedGatewaySessionGeneration
-  ) {
+  if (!isDeviceTokenIssuerCurrent(entry, params.requiredSharedGatewaySessionGeneration)) {
     return { ok: false, reason: "issuer-generation-stale" };
   }
   if (
