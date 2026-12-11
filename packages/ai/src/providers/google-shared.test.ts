@@ -266,6 +266,12 @@ it.each<SignatureCase>([
     true,
   ],
   [
+    "prose separated by an empty signed text part",
+    [[textPart("one "), textPart("", signature1), textPart("two")]],
+    [textOutput("one "), textOutput("", signature1), textOutput("two")],
+    true,
+  ],
+  [
     "signed then unsigned text",
     [[textPart("signed", signature1), textPart("unsigned")]],
     [textOutput("signed", signature1), textOutput("unsigned")],
@@ -660,9 +666,10 @@ it.each([
     "weather",
   ]);
   expect(contents[1]?.parts?.map((part) => part.functionCall?.id)).toEqual(["call_1", "call_2"]);
-  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual(
-    deferred ? [undefined, undefined] : ["skip_thought_signature_validator", undefined],
-  );
+  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual([
+    "skip_thought_signature_validator",
+    undefined,
+  ]);
   expect(contents[2]?.parts?.map((part) => part.functionResponse?.id)).toEqual([
     "call_1",
     "call_2",

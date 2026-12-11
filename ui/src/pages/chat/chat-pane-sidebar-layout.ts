@@ -95,9 +95,33 @@ function readSidebarFullMessageScope(state: ChatPageHost, gateway: ApplicationGa
 }
 
 type FullMessageCache = FullMessageScope & {
+  load?: SidebarFullMessageLoader;
   messages: Map<string, Awaited<ReturnType<SidebarFullMessageLoader>>>;
 };
 const fullMessageCaches = new WeakMap<object, FullMessageCache>();
+
+function currentFullMessageCache(
+  state: ChatPageHost,
+  gateway: ApplicationGateway,
+): FullMessageCache {
+  const scope = readSidebarFullMessageScope(state, gateway);
+  const cache = fullMessageCaches.get(state);
+  if (
+    cache &&
+    cache.owner === scope.owner &&
+    cache.sessionKey === scope.sessionKey &&
+    cache.agentId === scope.agentId &&
+    cache.sessionId === scope.sessionId &&
+    cache.displayedSessionId === scope.displayedSessionId &&
+    cache.lifecycleRevision === scope.lifecycleRevision &&
+    cache.authorizationKey === scope.authorizationKey
+  ) {
+    return cache;
+  }
+  const next: FullMessageCache = { ...scope, messages: new Map() };
+  fullMessageCaches.set(state, next);
+  return next;
+}
 
 export function createSidebarFullMessageLoader(
   state: ChatPageHost,
@@ -106,27 +130,17 @@ export function createSidebarFullMessageLoader(
   if (parseCatalogSessionKey(state.sessionKey) || !state.client || !state.connected) {
     return null;
   }
-  const readScope = () => readSidebarFullMessageScope(state, gateway);
-  return async (request) => {
+  const cache = currentFullMessageCache(state, gateway);
+  if (cache.load) {
+    return cache.load;
+  }
+  cache.load = async (request) => {
     if (!state.client || !state.connected) {
       return null;
     }
     const client = state.client;
     const generation = state.connectionEpoch;
-    const scope = readScope();
-    const sameScope = (other: FullMessageScope) =>
-      scope.owner === other.owner &&
-      scope.sessionKey === other.sessionKey &&
-      scope.agentId === other.agentId &&
-      scope.sessionId === other.sessionId &&
-      scope.displayedSessionId === other.displayedSessionId &&
-      scope.lifecycleRevision === other.lifecycleRevision &&
-      scope.authorizationKey === other.authorizationKey;
-    let cache = fullMessageCaches.get(state);
-    if (!cache || !sameScope(cache)) {
-      cache = { ...scope, messages: new Map() };
-      fullMessageCaches.set(state, cache);
-    }
+    const scope = currentFullMessageCache(state, gateway);
     const maxChars = request.maxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
     const pendingInput = request.messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX);
     const sameConversation = uiConversationMatches(
@@ -149,7 +163,7 @@ export function createSidebarFullMessageLoader(
       (sessionId === undefined || sessionId === scope.sessionId) &&
       scope.lifecycleRevision !== undefined;
     const key = JSON.stringify([scope.sessionKey, scope.agentId, request.messageId, maxChars]);
-    const cached = cacheable ? cache.messages.get(key) : undefined;
+    const cached = cacheable ? scope.messages.get(key) : undefined;
     if (cached) {
       return cached;
     }
@@ -167,7 +181,7 @@ export function createSidebarFullMessageLoader(
       !state.connected ||
       state.client !== client ||
       state.connectionEpoch !== generation ||
-      !sameScope(readScope())
+      currentFullMessageCache(state, gateway) !== scope
     ) {
       return null;
     }
@@ -180,11 +194,12 @@ export function createSidebarFullMessageLoader(
       !(message.role === "assistant" && message.stopReason === "error")
     ) {
       // Imported content and retry-hidden errors can change without a session lifecycle change.
-      if (cache.messages.size >= 16) {
-        cache.messages.delete(cache.messages.keys().next().value!);
+      if (scope.messages.size >= 16) {
+        scope.messages.delete(scope.messages.keys().next().value!);
       }
-      cache.messages.set(key, result);
+      scope.messages.set(key, result);
     }
     return result;
   };
+  return cache.load;
 }

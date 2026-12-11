@@ -34,7 +34,7 @@ vi.mock("../../media/read-capability.js", () => ({
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
   pluginActionSendRecorded: () => false,
-  runPluginActionHistoryScope: (run: () => Promise<unknown>) => run(),
+  runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
 type Send = Parameters<typeof executeSendAction>[0];
@@ -191,23 +191,50 @@ it.each([
     params: { media: "/host.png" },
     input: { sessionKey: sourceSession, requesterAccountId: account, ...requester },
   });
-  expectCall(route === "core" ? mocks.send : mocks.resolveAccess, {
-    ...requester,
-    ...(route === "core"
+  expectCall(
+    route === "core" ? mocks.send : mocks.resolveAccess,
+    route === "core"
       ? {
           requesterSessionKey: sourceSession,
-          requesterAccountId: account ?? "destination-account",
           accountId: "destination-account",
           agentId: "work",
-          conversationType: "channel",
+          session: expect.objectContaining({
+            ...requester,
+            policyKey: sourceSession,
+            requesterAccountId: account ?? "destination-account",
+            conversationKind: "channel",
+          }),
         }
       : {
+          ...requester,
           sessionKey: sourceSession,
           accountId: account ?? "destination-account",
           messageProvider: undefined,
-        }),
-  });
+        },
+  );
 });
+
+it.each(["core", "plugin"] as const)(
+  "records a %s send under the run session while the policy key scopes media",
+  async (route) => {
+    if (route === "core") {
+      mocks.dispatch.mockResolvedValue(null);
+    }
+    const policySession = "agent:main:demo:direct:alice";
+    await send({
+      agentId: "main",
+      params: { media: "/host.png" },
+      transcriptRoute,
+      input: { sessionKey: policySession, sourceReplySessionKey: "agent:main:main" },
+    });
+    expectCall(mocks.resolveAccess, { sessionKey: policySession });
+    const producer = expect.objectContaining({ key: "agent:main:main", policyKey: policySession });
+    expectCall(
+      route === "core" ? mocks.send : mocks.commit,
+      route === "core" ? { session: producer } : { producer },
+    );
+  },
+);
 
 it.each([
   ["direct", "", presentation, ""],
@@ -425,7 +452,12 @@ it.each([false, true])("forwards core polls (dryRun: %s)", async (dryRun) => {
     ? { dryRun, silent: true, gateway, idempotencyKey: "stable-poll" }
     : {
         accountId: "acc-1",
-        input: { sessionKey: transcriptRoute.sessionKey, inboundEventKind: "room_event" as const },
+        // runMessageAction settles the run session before execution.
+        input: {
+          sessionKey: transcriptRoute.sessionKey,
+          sourceReplySessionKey: transcriptRoute.sessionKey,
+          inboundEventKind: "room_event" as const,
+        },
       };
   await executePollAction({ ctx: context(policy), resolveCorePoll: () => corePoll });
   if (dryRun) {

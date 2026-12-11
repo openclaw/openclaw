@@ -699,13 +699,14 @@ export function reconcileToolResultPromptProjectionState(
   projectionState: ToolResultPromptProjectionState,
 ): void {
   const keys = getToolResultProjectionKeys(messages, projectionState);
-  const canonicalKeys = new Set(
-    messages.flatMap((message, index) => {
-      const key = keys[index];
-      const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
-      return key && (!source || source === hashToolResultText(message)) ? [key] : [];
-    }),
-  );
+  const canonicalKeys = new Set<string>();
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
+    if (key && (!source || source === hashToolResultText(messages[index]!))) {
+      canonicalKeys.add(key);
+    }
+  }
   for (const key of [
     ...projectionState.frozen,
     ...projectionState.replacements.keys(),
@@ -717,10 +718,12 @@ export function reconcileToolResultPromptProjectionState(
       projectionState.sourceHashByKey.delete(key);
     }
   }
-  const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
-  for (const baseKey of projectionState.ambiguousBaseKeys) {
-    if (!representedBaseKeys.has(baseKey)) {
-      projectionState.ambiguousBaseKeys.delete(baseKey);
+  if (projectionState.ambiguousBaseKeys.size) {
+    const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
+    for (const baseKey of projectionState.ambiguousBaseKeys) {
+      if (!representedBaseKeys.has(baseKey)) {
+        projectionState.ambiguousBaseKeys.delete(baseKey);
+      }
     }
   }
 }

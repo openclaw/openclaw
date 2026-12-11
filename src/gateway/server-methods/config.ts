@@ -56,6 +56,7 @@ import {
   summarizeChangedPaths,
 } from "../control-plane-audit.js";
 import { resolveOperatorRoleSelfLockout } from "../operator-role-policy.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
 import { resolveBaseHashParam } from "./base-hash.js";
 import {
@@ -486,13 +487,14 @@ async function commitGatewayConfigWriteOrRespond(
 }
 
 export const configHandlers: GatewayRequestHandlers = {
-  "config.get": async ({ params, respond, context, acceptsSerializedJson }) => {
+  "config.get": async ({ params, respond, context, client, acceptsSerializedJson }) => {
     if (!assertValidParams(params, validateConfigGetParams, "config.get", respond)) {
       return;
     }
     const gateway = context.configRevisionProjector;
     const recoveryAtStart = configWriteRecovery.get(gateway);
     const snapshot = await readConfigGetResponse({
+      disclosure: hasGatewayAdminScope(client) ? "admin" : "read",
       getHotReloadStatus: context.getConfigReloaderHotReloadStatus,
       revisionProjector: context.configRevisionProjector,
     });

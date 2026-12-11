@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
+import { createAdmittedRunOperatorAuthority } from "../../../agents/admitted-run-context.js";
+import { prepareOperatorModelPolicy } from "../../../agents/operator-model-policy.js";
 import { REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS } from "../../../agents/realtime-bootstrap-context.test-support.js";
 import { resolveCommandAuthorization } from "../../../auto-reply/command-auth.js";
 import type { OpenClawConfig } from "../../../config/config.js";
@@ -18,6 +20,7 @@ import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../talk/describe-view-tool.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { decideTurnGrant } from "../../operator-admission.js";
 import { resolveChatSendCallerContext } from "../../server-methods/gateway-client-identity.js";
 import { fixedStoreOwnershipConfig } from "../../server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "../../server-methods/types.js";
@@ -112,7 +115,9 @@ const mocks = vi.hoisted(() => ({
   resolveClientVoiceAgentSessionId: vi
     .fn<() => Promise<string | undefined>>()
     .mockResolvedValue("session-main"),
-  assertClientVoiceSessionOpen: vi.fn(),
+  assertClientVoiceSessionOpen: vi.fn<
+    typeof import("../../../talk/client-voice-session-read.js").assertClientVoiceSessionOpen
+  >(async () => "client"),
   registerClientVoiceConsultRun: vi.fn(
     ({ onRegistered }: { onRegistered?: (release: () => void) => void }) => {
       const release = () => {};
@@ -906,6 +911,234 @@ describe("talk.session unified handlers", () => {
       }
     },
   );
+
+  it.each(["talk.client.create", "talk.session.create"])(
+    "%s refuses a realtime model the caller's role model policy denies",
+    async (method) => {
+      const provider = {
+        id: "acme",
+        label: "Acme",
+        defaultModel: "voice-restricted",
+        isConfigured: () => true,
+        createBridge: vi.fn(),
+        createBrowserSession: vi.fn(async () => ({
+          provider: "acme",
+          transport: "webrtc",
+          clientSecret: "fixture",
+        })),
+      };
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+      mocks.createTalkRealtimeRelaySession.mockReturnValue({ relaySessionId: "role-realtime" });
+      const config: OpenClawConfig = {};
+      const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "guest",
+        scopes: ["operator.talk"],
+        grant: decideTurnGrant(["operator.talk"]),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: config,
+          policy: { sourceAgent: "main", allow: ["acme/voice-small"] },
+          manifestPlugins: [],
+        }),
+      });
+      const create = (model?: string) => {
+        // The resolver is mocked; it applies a requested model as the provider config model.
+        providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+          provider,
+          providerConfig: model ? { model } : {},
+        } as never);
+        return invokeTalkHandler(method, {
+          params: {
+            mode: "realtime",
+            ...(method === "talk.session.create" ? { transport: "gateway-relay" } : {}),
+            ...(model ? { model } : {}),
+          },
+          context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
+          client: {
+            connId: "conn-1",
+            connect: { scopes: ["operator.talk"] },
+            internal: { operatorRunAuthority },
+          },
+        });
+      };
+
+      // A requested model and the provider default are both outside the role's allowed set.
+      for (const model of ["voice-restricted", undefined]) {
+        expectRespondError(await create(model), {
+          code: ErrorCodes.FORBIDDEN,
+          message: expect.stringContaining("Your role on this Gateway does not allow it."),
+        });
+      }
+      expect(provider.createBrowserSession).not.toHaveBeenCalled();
+      expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
+
+      expectRespondOk(await create("voice-small"));
+    },
+  );
+
+  it("talk.session.create refuses a transcription model the caller's role model policy denies", async () => {
+    const provider = {
+      id: "acme",
+      label: "Acme",
+      defaultModel: "stt-restricted",
+      resolveConfig: ({ rawConfig }: { rawConfig: Record<string, unknown> }) => rawConfig,
+      isConfigured: () => true,
+      createSession: vi.fn(),
+    };
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+    providerMocks.getRealtimeTranscriptionProvider.mockReturnValue(provider as never);
+    mocks.createTalkTranscriptionRelaySession.mockReturnValue({
+      transcriptionSessionId: "role-stt",
+    });
+    const config = voiceCallConfig({
+      streaming: { provider: "acme", providers: { acme: {} } },
+    });
+    const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.talk"],
+      grant: decideTurnGrant(["operator.talk"]),
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", allow: ["acme/stt-small"] },
+        manifestPlugins: [],
+      }),
+    });
+    const create = (model?: string) =>
+      invokeTalkHandler("talk.session.create", {
+        params: { mode: "transcription", ...(model ? { model } : {}) },
+        config,
+        client: {
+          connId: "conn-1",
+          connect: { scopes: ["operator.talk"] },
+          internal: { operatorRunAuthority },
+        },
+      });
+
+    // A requested model and the provider default are both outside the role's allowed set.
+    for (const model of ["stt-restricted", undefined]) {
+      expectRespondError(await create(model), {
+        code: ErrorCodes.FORBIDDEN,
+        message: expect.stringContaining("Your role on this Gateway does not allow it."),
+      });
+    }
+    expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
+
+    expectRespondOk(await create("stt-small"));
+  });
+
+  it.each(["talk.client.create", "talk.session.create"])(
+    "%s keeps the configured realtime model under a role policy without an allow list",
+    async (method) => {
+      const provider = {
+        id: "acme",
+        label: "Acme",
+        defaultModel: "voice-default",
+        isConfigured: () => true,
+        createBridge: vi.fn(),
+        createBrowserSession: vi.fn(async () => ({
+          provider: "acme",
+          transport: "webrtc",
+          clientSecret: "fixture",
+        })),
+      };
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+      mocks.createTalkRealtimeRelaySession.mockReturnValue({ relaySessionId: "role-realtime" });
+      const config: OpenClawConfig = {};
+      const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "guest",
+        scopes: ["operator.talk"],
+        grant: decideTurnGrant(["operator.talk"]),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: config,
+          policy: { sourceAgent: "main", deny: ["acme/voice-denied"] },
+          manifestPlugins: [],
+        }),
+      });
+      const create = (model?: string) => {
+        providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+          provider,
+          providerConfig: model ? { model } : {},
+        } as never);
+        return invokeTalkHandler(method, {
+          params: {
+            mode: "realtime",
+            ...(method === "talk.session.create" ? { transport: "gateway-relay" } : {}),
+            ...(model ? { model } : {}),
+          },
+          context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
+          client: {
+            connId: "conn-1",
+            connect: { scopes: ["operator.talk"] },
+            internal: { operatorRunAuthority },
+          },
+        });
+      };
+
+      // A requested model outside the source agent's text models, or a denied one, is refused.
+      for (const model of ["voice-unlisted", "voice-denied"]) {
+        expectRespondError(await create(model), {
+          code: ErrorCodes.FORBIDDEN,
+          message: expect.stringContaining("Your role on this Gateway does not allow it."),
+        });
+      }
+      expect(provider.createBrowserSession).not.toHaveBeenCalled();
+      expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
+
+      expectRespondOk(await create());
+    },
+  );
+
+  it("talk.session.create keeps the configured transcription model under a role policy without an allow list", async () => {
+    const provider = {
+      id: "acme",
+      label: "Acme",
+      defaultModel: "stt-default",
+      resolveConfig: ({ rawConfig }: { rawConfig: Record<string, unknown> }) => rawConfig,
+      isConfigured: () => true,
+      createSession: vi.fn(),
+    };
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+    providerMocks.getRealtimeTranscriptionProvider.mockReturnValue(provider as never);
+    mocks.createTalkTranscriptionRelaySession.mockReturnValue({
+      transcriptionSessionId: "role-stt",
+    });
+    const config = voiceCallConfig({
+      streaming: { provider: "acme", providers: { acme: {} } },
+    });
+    const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.talk"],
+      grant: decideTurnGrant(["operator.talk"]),
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", deny: ["acme/stt-denied"] },
+        manifestPlugins: [],
+      }),
+    });
+    const create = (model?: string) =>
+      invokeTalkHandler("talk.session.create", {
+        params: { mode: "transcription", ...(model ? { model } : {}) },
+        config,
+        client: {
+          connId: "conn-1",
+          connect: { scopes: ["operator.talk"] },
+          internal: { operatorRunAuthority },
+        },
+      });
+
+    for (const model of ["stt-unlisted", "stt-denied"]) {
+      expectRespondError(await create(model), {
+        code: ErrorCodes.FORBIDDEN,
+        message: expect.stringContaining("Your role on this Gateway does not allow it."),
+      });
+    }
+    expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
+
+    expectRespondOk(await create());
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1774,7 +2007,7 @@ describe("talk.client.toolCall handler", () => {
         return respond;
       };
       await mocks.assertClientVoiceSessionOpen.withImplementation(
-        ({ voiceSessionId }: { voiceSessionId: string }) => {
+        async ({ voiceSessionId }) => {
           if (voiceSessionId !== rejectedVoiceSessionId) {
             return "client";
           }
@@ -2642,7 +2875,7 @@ describe("talk.client.create handler", () => {
       name: "direct tools",
       params: { sessionKey: "main" },
       config: realtimeConfig({ brain: "direct-tools" }),
-      message: 'talk.client.create only supports brain="agent-consult"',
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     },
   ])("rejects unsupported browser launch: $name", async ({ params, config, message }) => {
     const respond = await invokeTalkHandler("talk.client.create", { params, config });

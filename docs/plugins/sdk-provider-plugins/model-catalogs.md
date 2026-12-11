@@ -13,6 +13,11 @@ Catalog reference for provider plugins: shared live model discovery, catalog
 helpers, pricing normalization, and the narrower single-provider entry point.
 Part of the [Building provider plugins](/plugins/sdk-provider-plugins) guide.
 
+Every model row in a bundled manifest catalog needs a `name` a person would
+recognise, such as `"GPT-6 Luna"`. Leave the provider out of it: pickers and
+error messages show the provider's own name beside the model. A contract test
+fails when a row has no name, a name equal to its ID, or a name with "via".
+
 For lightweight model-reference normalization, use
 `openclaw/plugin-sdk/model-ref-parse`. Its `normalizeGooglePreviewModelId`
 and `normalizeAntigravityPreviewModelId` exports share the catalog's alias
@@ -50,7 +55,11 @@ Pass the resolved API key, `rawResult: true`, and `discoverRuntimeContext: false
 to list models without updating the runtime catalog. The optional
 `configuredProvider: { config, id }` resolves only that provider row's header and
 transport SecretRefs and applies its existing private-network, proxy, and TLS policy.
-The authored configuration keeps its original secret references.
+The authored configuration keeps its original secret references. A catalog hook
+that consumes raw rows can set `captureServingLimits: true` when the server’s
+`max_model_len` is a serving ceiling. Valid observations apply only to the
+matching model, API, and endpoint in the accepted catalog; setup does not need
+this option.
 
 If your provider exposes an OpenAI-compatible `/models` API, opt the
 single-provider helper into shared discovery. Bundled providers with such an
@@ -97,6 +106,12 @@ An explicit refresh through the prepared catalog owner bypasses completed
 response-cache entries only for the keys acquired by that request. Repeated
 reads within the same acquisition share the refreshed value; concurrent callers
 share pending work. Ordinary acquisition keeps its existing cache lifetime.
+
+When passing user-authored fallback rows to `buildOpenAICompatibleLiveModels`,
+use `"configured"` for its fifth argument, `metadataPolicy`. Only exact model
+IDs inherit those overrides; similarly named models do not borrow their input
+capabilities or token limits. The default policy still allows provider-owned
+catalog templates, and `"account"` still prioritizes accepted account metadata.
 
 Setup menus also use the projected chat capability. For example, oMLX's declared
 `llm`/`vlm` types and Bifrost's architecture output modalities qualify chat rows.
@@ -437,6 +452,32 @@ earlier matching entry. Cache rates absent from the base default to zero.
 Invalid effective token rates return `undefined`. Entries with time-based or
 unknown conditions are skipped; other known charge dimensions are ignored.
 
+## Reading the vendor's row for a hosted model
+
+A provider that serves another vendor's model under its own deployment name or
+id (Azure Foundry deployments, gateway routes) can read the vendor's bundled
+row instead of keeping its own model-name tables, using
+`openclaw/plugin-sdk/vendor-model-row-runtime`:
+
+```ts
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
+
+const row = resolveVendorModelRow({ provider: "my-gateway", modelId: "openai/gpt-6.2-sol" });
+// row?.reasoning, row?.input, row?.contextWindow, row?.maxTokens,
+// row?.compat?.supportedReasoningEfforts, row?.thinkingLevelMap
+```
+
+The lookup matches by canonical model key, so vendor-prefixed, dated and
+tagged ids find their base model. It returns `undefined` on the vendor's own
+provider, when the key matches more than one vendor, and for models no bundled
+vendor publishes; keep a conservative default for those. The row describes the
+model at its vendor; translate it into your own wire contract (field names,
+effort names, endpoint limits) before using it. The lookup is synchronous; the
+bundled catalog index is built on the first call and shared by the process.
+
+The subpath is new in this release. A plugin that imports it must raise its
+`openclaw.compat.pluginApi` floor to the first host version that ships it.
+
 ## Selecting catalog augmentation hooks
 
 `augmentModelCatalogWithProviderPlugins` is exported from
@@ -543,6 +584,14 @@ is configured; it must not require credentials or make network requests.
 OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
+
+Both builders are called without arguments. Context-aware implementations use
+the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
+`ctx.manifestModelDefaults` contains deeply frozen model IDs and
+`compat.defaultThinkingLevel` values from host-admitted bundled profile
+associations. The provider must explicitly consume those defaults; the host
+does not replace custom output. No bundled association is enabled by this
+prerequisite.
 
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from

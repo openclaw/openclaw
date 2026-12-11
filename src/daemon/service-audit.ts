@@ -407,6 +407,7 @@ export function checkManagedServiceEnvDrift(params: {
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
+  windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
@@ -520,13 +521,9 @@ export async function auditGatewayServiceConfig(params: {
         definitionDrift,
         params.timeoutMs,
         params.expectedCommand,
-      ).catch(async (error: unknown) => {
-        // A Startup-folder login item has no Task Scheduler definition to compare.
-        const { isConfirmedStartupEntryOnly } = await import("./schtasks-runtime.js");
-        if (!(await isConfirmedStartupEntryOnly(params.env, params.timeoutMs))) {
-          throw error;
-        }
-      });
+        undefined,
+        params.windowsTaskAutoStartSuspended,
+      );
     }
   } catch {
     definitionDriftError = "Service definition inspection could not be completed.";

@@ -450,6 +450,62 @@ it.each(["none", "agent-consult"] as const)(
   },
 );
 
+it.each(["none", "agent-consult"])(
+  "keeps a direct browser voice session agentless when the client requests %s",
+  async (brain) => {
+    const capabilities = { supportsToolCalls: false, supportsAgentConsult: false as const };
+    const directSession = {
+      provider: "test-voice",
+      transport: "provider-websocket" as const,
+      protocol: "test-audio",
+      clientSecret: "synthetic-token",
+      websocketUrl: "wss://voice.example.test",
+      audio: {
+        inputEncoding: "pcm16" as const,
+        inputSampleRateHz: 16_000,
+        outputEncoding: "pcm16" as const,
+        outputSampleRateHz: 24_000,
+      },
+    };
+    createBrowserSession.mockResolvedValueOnce(directSession);
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
+      provider: { id: directSession.provider, createBrowserSession },
+      providerConfig: {},
+      capabilities,
+    });
+    const voiceSessionId = "direct-browser-call";
+    const respond = await createClient({
+      brain,
+      transport: "provider-websocket",
+      capabilities: [],
+      voiceSessionId,
+      sessionKey: voiceScope.sessionKey,
+    });
+    expectCreated(
+      respond,
+      expect.objectContaining({ voiceSessionId, transport: directSession.transport }),
+    );
+    const request = createBrowserSession.mock.calls[0]![0];
+    expect(request.runAgentConsult).toBeUndefined();
+    expect(request.tools).toBeUndefined();
+    expect(request.instructions).not.toContain("openclaw_agent_consult");
+    for (const identity of [{ voiceSessionId }, {}]) {
+      const consult = await dispatch("talk.client.toolCall", {
+        ...identity,
+        sessionKey: voiceScope.sessionKey,
+        callId: "unused-tool",
+        name: "openclaw_agent_consult",
+        args: { question: "Check status" },
+      });
+      expect(consult).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringContaining("agent-backed Talk session") }),
+      );
+    }
+  },
+);
+
 it("keeps keyless transcription independent of Talk agent selection", async () => {
   delete config.talk;
   mocks.transcriptionProviders.mockReturnValue([

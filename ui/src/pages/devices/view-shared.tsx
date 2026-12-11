@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -116,17 +116,42 @@ export function DeviceIdentityFacts(props: { id: string; remoteIp?: string }) {
 // hostile or chatty node cannot bloat the inventory render.
 const COMMAND_LINE_LIMIT = 16;
 
-export function CommandFact(props: { values: readonly string[] }) {
+function CappedList(props: { values: readonly string[] }) {
   const visible = () => props.values.slice(0, COMMAND_LINE_LIMIT);
   const overflow = () => props.values.length - visible().length;
+  return (
+    <>
+      {formatList(visible())}
+      {overflow() > 0 ? ` +${overflow()}` : ""}
+    </>
+  );
+}
+
+export function CommandFact(props: { values: readonly string[] }) {
   return (
     <Show when={props.values.length > 0}>
       <DeviceFact label={t("devices.inventory.commands")} mono>
         <details>
           <summary>{t("devices.inventory.showDetails")}</summary>
-          {formatList(visible())}
-          {overflow() > 0 ? ` +${overflow()}` : ""}
+          <CappedList values={props.values} />
         </details>
+      </DeviceFact>
+    </Show>
+  );
+}
+
+/** Only `true` entries are requested access, matching the Gateway's reapproval rule. */
+export function PermissionFact(props: { permissions?: Readonly<Record<string, boolean>> }) {
+  const granted = createMemo(() =>
+    Object.entries(props.permissions ?? {})
+      .filter(([, value]) => value)
+      .map(([name]) => name)
+      .toSorted(),
+  );
+  return (
+    <Show when={granted().length > 0}>
+      <DeviceFact label={t("devices.inventory.permissions")} mono>
+        <CappedList values={granted()} />
       </DeviceFact>
     </Show>
   );

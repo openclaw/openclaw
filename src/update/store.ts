@@ -16,7 +16,6 @@ import {
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
-export type ReleaseKind = "git" | "package";
 export type Trial = {
   v: 2;
   runId: string;
@@ -35,11 +34,13 @@ export type Trial = {
     buildId?: string;
     reason?: string;
     stderrTail?: string;
+    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
+    downtimeMs?: number;
     at: number;
   };
   reported?: boolean;
 };
-export type Staging = { id: string; kind: ReleaseKind; path: string; releaseRoot: string };
+export type Staging = { id: string; path: string; releaseRoot: string };
 export type UpdateLock = {
   runId: string;
   pid: number;
@@ -63,18 +64,14 @@ export async function hasReleaseUpdateOwner(
   );
 }
 
-function releaseRootOf(id: string, prefix = resolvePrefix()): string {
-  return path.join(prefix, "releases", id, "openclaw");
-}
-
 export async function allocateStaging(
-  { kind = "git", id = randomUUID() }: { kind?: ReleaseKind; id?: string } = {},
+  { id = randomUUID() }: { id?: string } = {},
   prefix = resolvePrefix(),
 ): Promise<Staging> {
   const staging = path.join(prefix, "releases", `.staging-${id}`);
   await fs.mkdir(path.dirname(staging), { recursive: true });
   await fs.mkdir(staging);
-  return { id, kind, path: staging, releaseRoot: releaseRootOf(`.staging-${id}`, prefix) };
+  return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
 }
 
 export async function publishStaging(staging: Staging): Promise<string> {
@@ -126,7 +123,7 @@ export async function createTrialPending(
   prefix = resolvePrefix(),
 ): Promise<Trial> {
   const previous = await readTrial(prefix);
-  if (previous && ["pending", "trial", "restoring"].includes(previous.phase)) {
+  if (previous?.phase === "trial" || previous?.phase === "restoring") {
     throw new Error(`An update trial is already ${previous.phase} (${previous.runId}).`);
   }
   const trial: Trial = {

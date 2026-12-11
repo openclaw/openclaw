@@ -196,6 +196,9 @@ export async function preparePluginGenerationArtifact(
       assertAvailable?.();
       step = advance();
     }
+    if (source && step.value.sourceDigest !== source.sourceDigest) {
+      throw new Error("Plugin source custody digest changed during preparation");
+    }
     await settlePluginNativeAdmissionState(admission);
     return {
       artifact: step.value,

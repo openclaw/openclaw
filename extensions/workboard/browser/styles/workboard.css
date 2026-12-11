@@ -941,9 +941,10 @@ button.workboard-heading__scope-name:hover {
   border-top: 1px solid var(--border);
 }
 
-.workboard-board-draft .settings-row--nav {
+.workboard-board-draft .settings-row--nav,
+.workboard-board-draft__body > .settings-group > .settings-row {
   display: grid;
-  grid-template-columns: var(--board-icon-size) minmax(0, 1fr) var(--board-icon-size);
+  grid-template-columns: var(--board-icon-size) minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2);
   padding-inline: var(--board-inset);
@@ -3024,6 +3025,10 @@ button.workboard-heading__scope-name:hover {
 .workboard-detail .workboard-detail__property-trigger:hover,
 .workboard-detail .workboard-detail__property-control .agent-select__trigger:hover {
   background: var(--bg-hover);
+}
+
+.workboard-detail__agent-picker {
+  min-height: 30px;
 }
 
 .workboard-detail__property-control .agent-select__avatar {

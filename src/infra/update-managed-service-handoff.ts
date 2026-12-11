@@ -117,7 +117,7 @@ const { pathToFileURL } = require("node:url");
 
 ${MANAGED_HANDOFF_BOOTSTRAP_SOURCE}
 
-const { formatErrorMessage, parseLaunchctlJob, classifyUpdateOutcome, OPENCLAW_STATE_SCHEMA_SQL, assertOpenClawStateWriteAllowed, prepareManagedHandoffLeaseStore, extractSqliteTableSchema, inspectManagedHandoffSentinelRowSync, recordManagedHandoffSentinelOutcomeRowSync, resolveImmutableSqliteFileUri, resolveUpdateRestartNoticeMeta, shouldPublishUpdateRestartNotice, procCgroupMembershipMatches, prepareManagedHandoffLedger, packageActivationIdentity, resolveUpdateInstallRoot, recoverInterruptedManagedUpdate, readManagedHandoffGatewayStop, findUpdateGatewayStop } =
+const { formatErrorMessage, parseLaunchctlJob, classifyUpdateOutcome, OPENCLAW_STATE_SCHEMA_SQL, assertOpenClawStateWriteAllowed, prepareManagedHandoffLeaseStore, readStagedWindowsProcessBirth, extractSqliteTableSchema, inspectManagedHandoffSentinelRowSync, recordManagedHandoffSentinelOutcomeRowSync, resolveImmutableSqliteFileUri, resolveUpdateRestartNoticeMeta, shouldPublishUpdateRestartNotice, procCgroupMembershipMatches, prepareManagedHandoffLedger, packageActivationIdentity, resolveUpdateInstallRoot, recoverInterruptedManagedUpdate, readManagedHandoffGatewayStop, findUpdateGatewayStop } =
   require("./runtime/${MANAGED_HANDOFF_RUNTIME_ENTRY}");
 if (!params.updateLeaseDatabaseIdentity) {
   throw new Error("Managed handoff requires its prepared lease database identity");
@@ -508,6 +508,7 @@ async function collectUpdateFailureTriage() {
   leaseStore = await prepareManagedHandoffLeaseStore({
     databasePath: params.updateLeaseDatabasePath,
     serviceManagerEnv: params.serviceManagerEnv,
+    readBirth: process.platform === "win32" ? readStagedWindowsProcessBirth : undefined,
     existingIdentity: params.updateLeaseDatabaseIdentity,
     onProcessIdentityWarning: (pid, message) => {
       appendLog(message);
@@ -525,13 +526,7 @@ async function collectUpdateFailureTriage() {
   ) {
     throw new Error("managed update parent process identity is unavailable");
   }
-  if (
-    !params.triageTransition &&
-    isPidAlive(params.parentPid) &&
-    !parentIdentityCurrent()
-  ) {
-    throw new Error("managed update parent process identity changed");
-  }
+  if (!params.triageTransition) verifiedParentIsLive();
   if (
     !["update", "triage"].includes(params.action) ||
     !Number.isFinite(params.parentExitTimeoutMs) ||
@@ -633,9 +628,7 @@ async function collectUpdateFailureTriage() {
       if (terminationRequested) { outcome = "restore"; break; }
       if (!ownsManagedUpdateLease())
         throw new Error("managed update lease no longer owns the helper");
-      if (!parentIdentityCurrent()) {
-        if (isPidAlive(params.parentPid))
-          throw new Error("managed update parent process identity changed");
+      if (!verifiedParentIsLive()) {
         await new Promise((resolve) => setImmediate(resolve));
         if (!commands.length) break;
       }
@@ -852,13 +845,14 @@ async function collectUpdateFailureTriage() {
     }
     if (params.action === "update" && !terminationRequested) await collectUpdateFailureTriage();
     releaseManagedUpdateLease();
+    const notifyForeground = foregroundClosed && parentIdentityCurrent();
     cleanupSensitiveFiles();
     stopTriageScope();
     wakeTermination = undefined;
     if (terminationRequested) finalExitCode = 143;
     appendLog("managed update helper completed code=" + (finalExitCode || 0));
     if (params.operatorRestartWarning) fs.writeSync(1, ${JSON.stringify(SYSTEM_SERVICE_UPDATE_SETTLED_MARKER)});
-    if (foregroundClosed && parentIdentityCurrent())
+    if (notifyForeground)
       fs.writeSync(1, "foreground-settled:" + (foregroundRespawn ? "respawn" : "stopped") + "\n");
     process.stdin.destroy();
     process.exitCode = finalExitCode;
@@ -959,6 +953,9 @@ async function spawnManagedServiceUpdateHandoff(
     version: 1,
     meta: {
       ...params.meta,
+      ...(params.devTarget?.mode === "detached" && params.devTarget.cursor
+        ? { historicalDev: { sha: params.devTarget.ref, cursor: params.devTarget.cursor } }
+        : {}),
       ...(params.runId ? { runId: params.runId } : {}),
       root: rootIdentity,
       triageContextPath,
@@ -1221,6 +1218,7 @@ async function spawnManagedServiceUpdateHandoff(
       kind: "managed-update-handoff" as const,
       installRoot: rootIdentity,
       handoffId: owner.handoffId,
+      ...(owner.updateRunId ? { updateRunId: owner.updateRunId } : {}),
     };
     const isCurrentOwner = async () => {
       try {
@@ -1402,6 +1400,7 @@ export async function startManagedServiceUpdateHandoff(
   }
   const owner: ActiveManagedServiceUpdateHandoff = {
     handoffId: params.handoffId ?? randomUUID(),
+    ...(params.runId ? { updateRunId: params.runId } : {}),
     operatorRestartWarning,
     recoveryTimeoutMs: params.recoveryTimeoutMs ?? params.timeoutMs ?? 30 * 60_000,
     parentExitTimeoutMs: Math.min(

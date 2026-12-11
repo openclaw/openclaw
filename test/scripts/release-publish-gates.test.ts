@@ -10,7 +10,7 @@ import {
   evaluateStableRollbackDrill,
 } from "../../scripts/lib/release-publish-gates.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { expectGate } from "./release-publish.test-support.js";
+import { expectGate, fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = useAutoCleanupTempDirTracker(afterEach);
 const targetSha = "a".repeat(40);
@@ -173,6 +173,45 @@ it("does not warn while rollback drill evidence has at least 14 days remaining",
   expect(gates.find((gate) => gate.id === "stable-closeout.rollback-drill-date")?.status).toBe(
     "PASS",
   );
+});
+
+it("refuses promotion when the record predates the observed npm latest", () => {
+  const root = tempRoots.make("stable-carry-");
+  const git = fixtureGit(root, "Release Fixture", "fixture@example.com", true);
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(
+    join(root, "CHANGELOG.md"),
+    `## 2099.1.3\n\n### Complete contribution record\n\nThis audited record covers the complete v2099.1.1..${base} history: 0 merged PRs.\n`,
+  );
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "freeze notes");
+  const manifestPath = join(root, "manifest.json");
+  const core = {
+    name: "openclaw",
+    required: true,
+    version: "2099.1.3",
+    outcome: "observed",
+    state: { latestVersion: "2099.1.2" },
+  };
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ publicationAdmission: { observations: { npm: [core] } } }),
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      resolve("scripts/check-release-stable-carry.mts"),
+      manifestPath,
+      "v2099.1.3",
+      git("rev-parse", "HEAD"),
+      "v2099.1.2",
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("contribution record does not name v2099.1.2");
 });
 
 it("runs without installed dependencies", () => {

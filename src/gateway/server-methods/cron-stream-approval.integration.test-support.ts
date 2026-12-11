@@ -14,6 +14,7 @@ import { createContainerWorkspaceSandboxFsBridge } from "../../agents/test-helpe
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   registerAgentRunDelegatedAuthorityClosedHandler,
@@ -29,15 +30,21 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import { ExecApprovalManager } from "../exec-approval-manager.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
+import { resolveGatewayChatCronCreatorAuthorityAdmission } from "./cron-creator-authority-admission.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import {
   SESSION,
+  SESSION_ID,
   cfg,
   stateDir,
   admission,
@@ -87,6 +94,8 @@ export async function withStreamApprovalFixture(
     sandbox?: boolean;
     turnSourceChannel?: string;
     controlUiAdmin?: boolean;
+    recoverableRequester?: boolean;
+    personalChat?: "source" | "edit";
   } = {},
 ) {
   vi.stubEnv("OPENAI_API_KEY", undefined);
@@ -224,112 +233,177 @@ export async function withStreamApprovalFixture(
     : undefined;
   try {
     await setPolicy("full", "off");
+    const owner = await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+    const requester = await recoveryFixture(stateDir, owner.id, {
+      context: fixture.context,
+      config,
+      localOperator: true,
+      sourceIngress: "internal",
+    });
+    fixture.context.getRuntimeConfig = () => config;
+    if (options.recoverableRequester === false) {
+      requester.client.authPolicy = undefined;
+    }
+    const liveRequester = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client: expectDefined(captureAgentTurnPrincipal(requester.client), "requester principal"),
+        context: fixture.context,
+        sourceAuthority: null,
+      }),
+      "live requester admission",
+    );
+    using _ = { [Symbol.dispose]: liveRequester.release };
     const runId = "stream-approval-creator";
-    const creatorAdmission = expectDefined(admission(runId, operator), "local stream admission");
-    await inRun(runId, creatorAdmission, async (_identity, admitted, creator) => {
-      bindGatewayContextResolver(admitted, () => fixture.context);
-      try {
-        const sandbox = options.sandbox
-          ? createSandboxTestContext({
-              overrides: {
-                sessionKey: SESSION,
-                workspaceDir: stateDir,
-                agentWorkspaceDir: stateDir,
-                fsBridge: createContainerWorkspaceSandboxFsBridge(stateDir),
-                backend: {
-                  id: "docker",
-                  runtimeId: "sandbox-fixture",
-                  runtimeLabel: "sandbox-fixture",
-                  workdir: "/workspace",
-                  buildExecSpec: async () => {
-                    throw new Error("Approval must not launch the stream");
+    const session = options.personalChat
+      ? {
+          sessionKey: `agent:main:stream-personal-${options.personalChat}`,
+          sessionId: `stream-personal-${options.personalChat}`,
+        }
+      : { sessionKey: SESSION, sessionId: SESSION_ID };
+    if (options.personalChat) {
+      replaceSessionEntrySync(
+        { sessionKey: session.sessionKey },
+        {
+          sessionId: session.sessionId,
+          updatedAt: 1,
+          createdActor: { type: "human", source: "profile", id: owner.id },
+        },
+      );
+    }
+    const creatorAdmission = expectDefined(
+      options.personalChat
+        ? resolveGatewayChatCronCreatorAuthorityAdmission({
+            runId,
+            resolvedSessionKey: session.sessionKey,
+            client: operator,
+            operatorAuthority: liveRequester.authority,
+            grant: liveRequester.authority.grant,
+            hasExplicitOrigin: false,
+            hasRestoredCronContinuation: options.personalChat === "edit",
+            isIncognito: false,
+            isSystemGenerated: false,
+            turnKind: "main",
+            isDirectExternalUser: true,
+          })
+        : admission(runId, operator),
+      "local stream admission",
+    );
+    await inRun(
+      runId,
+      creatorAdmission,
+      async (_identity, admitted, creator) => {
+        bindGatewayContextResolver(admitted, () => fixture.context);
+        try {
+          const sandbox = options.sandbox
+            ? createSandboxTestContext({
+                overrides: {
+                  sessionKey: SESSION,
+                  workspaceDir: stateDir,
+                  agentWorkspaceDir: stateDir,
+                  fsBridge: createContainerWorkspaceSandboxFsBridge(stateDir),
+                  backend: {
+                    id: "docker",
+                    runtimeId: "sandbox-fixture",
+                    runtimeLabel: "sandbox-fixture",
+                    workdir: "/workspace",
+                    buildExecSpec: async () => {
+                      throw new Error("Approval must not launch the stream");
+                    },
+                    runShellCommand: runSandboxShell,
                   },
-                  runShellCommand: runSandboxShell,
                 },
+              })
+            : undefined;
+          if (sandbox?.backend) {
+            bindSandboxPersistentExecCapability(sandbox.backend, {
+              target: {
+                kind: "docker",
+                endpoint: "unix:///fixture/docker.sock",
+                daemonId: "fixture",
               },
-            })
-          : undefined;
-        if (sandbox?.backend) {
-          bindSandboxPersistentExecCapability(sandbox.backend, {
-            target: {
-              kind: "docker",
-              endpoint: "unix:///fixture/docker.sock",
-              daemonId: "fixture",
+              containerId: "a".repeat(64),
+              containerName: "sandbox-fixture",
+              containerStartedAt: "2026-01-01T00:00:00.000Z",
+              workdir: "/workspace",
+              configHash: "fixture-config",
+              imageReference: sandbox.docker.image,
+              resolveImage: async () => approvedImageId,
+              prepare: async () => {
+                throw new Error("Approval must not launch the stream");
+              },
+            });
+            bindStreamSandboxContext(sandbox, {
+              agentId: "main",
+              scopeKey: SESSION,
+              operatorAuthority: liveRequester.authority,
+            });
+          }
+          const transport = await createCreatorTransportTools({
+            session,
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            senderIsOwner: true,
+            sandbox,
+            turnSourceChannel: options.turnSourceChannel,
+            gatewayUiCommandTarget: { connId: operatorConnId },
+          });
+          const tools: CreatorTransportTools = {
+            invoke: (name, args) => {
+              const operation = transport.invoke(name, args);
+              operations.push(operation);
+              void operation.catch(() => undefined);
+              return operation;
             },
-            containerId: "a".repeat(64),
-            containerName: "sandbox-fixture",
-            containerStartedAt: "2026-01-01T00:00:00.000Z",
-            workdir: "/workspace",
-            configHash: "fixture-config",
-            imageReference: sandbox.docker.image,
-            resolveImage: async () => approvedImageId,
-            prepare: async () => {
-              throw new Error("Approval must not launch the stream");
+          };
+          await run({
+            tools,
+            add: (job = approvedStreamJob()) =>
+              tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job }),
+            updateJob: (jobId, job) =>
+              tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job }),
+            read: fixture.read,
+            manager,
+            deliveries,
+            changeSandboxImage: () => {
+              currentImageId = `sha256:${"c".repeat(64)}`;
+            },
+            runSandboxShell,
+            setPolicy,
+            setConfig: (update) => {
+              config = update(config);
+              setRuntimeConfigSnapshot(config);
+            },
+            decide: (id, decision) => rpc("exec.approval.resolve", { id, decision }),
+            revokeRun: () =>
+              releaseAgentRunDelegatedAuthority(
+                expectDefined(getAdmittedRunDelegatedAuthority(admitted), "active approval run"),
+              ),
+            takeApproval: async (operation) => {
+              const queued = inbox.shift();
+              if (queued) {
+                return queued;
+              }
+              waiter = createDeferred<ExecApprovalRequest>();
+              return await Promise.race([
+                waiter.promise,
+                operation.then(() => {
+                  throw new Error("Stream mutation completed before approval delivery");
+                }),
+              ]);
             },
           });
-          bindStreamSandboxContext(sandbox, { agentId: "main", scopeKey: SESSION });
+        } finally {
+          await manager.drain();
+          await Promise.allSettled(operations);
+          clearGatewayContextResolver(admitted);
         }
-        const transport = await createCreatorTransportTools({
-          transport: "embedded",
-          config,
-          admitted,
-          creator,
-          senderIsOwner: true,
-          sandbox,
-          turnSourceChannel: options.turnSourceChannel,
-          gatewayUiCommandTarget: { connId: operatorConnId },
-        });
-        const tools: CreatorTransportTools = {
-          invoke: (name, args) => {
-            const operation = transport.invoke(name, args);
-            operations.push(operation);
-            void operation.catch(() => undefined);
-            return operation;
-          },
-        };
-        await run({
-          tools,
-          add: (job = approvedStreamJob()) =>
-            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job }),
-          updateJob: (jobId, job) =>
-            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job }),
-          read: fixture.read,
-          manager,
-          deliveries,
-          changeSandboxImage: () => {
-            currentImageId = `sha256:${"c".repeat(64)}`;
-          },
-          runSandboxShell,
-          setPolicy,
-          setConfig: (update) => {
-            config = update(config);
-            setRuntimeConfigSnapshot(config);
-          },
-          decide: (id, decision) => rpc("exec.approval.resolve", { id, decision }),
-          revokeRun: () =>
-            releaseAgentRunDelegatedAuthority(
-              expectDefined(getAdmittedRunDelegatedAuthority(admitted), "active approval run"),
-            ),
-          takeApproval: async (operation) => {
-            const queued = inbox.shift();
-            if (queued) {
-              return queued;
-            }
-            waiter = createDeferred<ExecApprovalRequest>();
-            return await Promise.race([
-              waiter.promise,
-              operation.then(() => {
-                throw new Error("Stream mutation completed before approval delivery");
-              }),
-            ]);
-          },
-        });
-      } finally {
-        await manager.drain();
-        await Promise.allSettled(operations);
-        clearGatewayContextResolver(admitted);
-      }
-    });
+      },
+      liveRequester.authority,
+      undefined,
+      session,
+    );
   } finally {
     unregisterAuthorityClosed();
     try {

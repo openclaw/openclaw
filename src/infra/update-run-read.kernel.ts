@@ -104,8 +104,6 @@ export type UpdateRunListInput = {
   includeRunId?: string;
   excludeRunIds?: readonly string[];
   completedStep?: string;
-  pendingNotice?: boolean;
-  before?: { createdAtMs: number; runId: string };
 };
 
 export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) {
@@ -120,40 +118,6 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   }
   if (input.succeeded) {
     query = query.where("status", "=", "succeeded");
-  }
-  if (input.pendingNotice) {
-    query = query
-      .where("status", "!=", "running")
-      .where((eb) =>
-        eb(jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"), "is", null),
-      )
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom(sqliteStringSetEntries(eb.ref("update_runs.steps_json")).as("step"))
-              .select("step.key")
-              .where((step) =>
-                step.and([
-                  step(jsonExtractText(db, step.ref("step.value"), "step"), "=", "notice:finished"),
-                  step(jsonExtractText(db, step.ref("step.value"), "status"), "in", [
-                    "completed",
-                    "skipped",
-                  ]),
-                ]),
-              ),
-          ),
-        ),
-      );
-  }
-  const before = input.before;
-  if (before) {
-    query = query.where((eb) =>
-      eb.or([
-        eb("created_at_ms", "<", before.createdAtMs),
-        eb.and([eb("created_at_ms", "=", before.createdAtMs), eb("run_id", "<", before.runId)]),
-      ]),
-    );
   }
   if (input.reason) {
     query = query.where("reason", "=", input.reason);
@@ -216,10 +180,6 @@ export function canReconcileUpdateRunCandidates(
     ) &&
     !(input.explicit && candidates.some(({ record, rule }) => record.status === "running" && !rule))
   );
-}
-
-export function readUpdateRunStatusInDatabase(db: EngineConnection) {
-  return { activeRun: readActiveUpdateRun(db), lastRun: readLatestUpdateRun(db) };
 }
 
 export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {

@@ -42,10 +42,7 @@ vi.mock("./server-update-sentinel.js", async (importOriginal) => ({
 // mock-isolation: Keep ledger reads synthetic; interruption tests cover real state ownership.
 vi.mock("../infra/update-run-ledger.js", () => ({
   reconcileAbandonedUpdateRunsAsync: async () => [],
-  listUpdateRunsAsync: async (input: { pendingNotice?: boolean }) => {
-    if (input.pendingNotice) {
-      return [];
-    }
+  listUpdateRunsAsync: async () => {
     ledger.reads("status");
     return ledger.run?.status === "running" ? [ledger.run] : [];
   },

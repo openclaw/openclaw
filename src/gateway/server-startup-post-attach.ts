@@ -137,7 +137,7 @@ export async function startGatewayPostAttachRuntime(params: {
               params.resolveGatewayContext,
               () =>
                 runtime.initializeDurableProcesses({
-                  assertCurrent,
+                  observationSignal: signal,
                   crashWindows: params.resolveGatewayContext()?.restartResumeWindows,
                 }),
               { inheritRequestScope: false },
@@ -281,7 +281,6 @@ export async function startGatewayPostAttachRuntime(params: {
     broadcastToConnIds: params.broadcastToConnIds,
     getClientConnIds: params.getClientConnIds,
     waitForPostReadyWork: params.waitForPostReadyWork,
-    waitForNoticeRecovery: () => sidecarsPromise,
     isClosing: params.isClosing,
     activeWorkInspectors: params.activeWorkInspectors,
   });

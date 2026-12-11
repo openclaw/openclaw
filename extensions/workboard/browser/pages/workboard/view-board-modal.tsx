@@ -3,28 +3,19 @@ import {
   normalizeWorkboardSessionsBoardSpec,
   type WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  Show,
-  Errored,
-  For,
-  Loading,
-  onSettled,
-} from "solid-js";
+import { action, createOptimistic, createSignal, Show, For, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { AppearancePicker, Dialog } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast, WorkboardToast } from "../../components/toast.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/listener.ts";
 import type { WorkboardBoardMetadata, WorkboardBoardSummary } from "../../lib/workboard/types.ts";
+import { boardAutomationLabel } from "./view-automation.tsx";
 import { ColumnEditor } from "./view-board-column-editor.tsx";
+import type { BoardAutomationState } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
 import {
   SessionsScopeEditor,
@@ -42,6 +33,7 @@ export type BoardDraft = {
   color: string;
   kind: "cards" | "sessions";
   create?: boolean;
+  unlinkAutomation?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
   /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
   scope?: SessionsBoardScope;
@@ -113,8 +105,9 @@ export function createNewBoardDraft(): BoardDraft {
 export function BoardModal(props: {
   revision?: number;
   draft: BoardDraft;
+  automation?: BoardAutomationState;
   pageError?: string | null;
-  toastOwner: object;
+  onSaveError: (message?: string) => void;
   client: GatewayBrowserClient | null;
   /** Session choices for a Sessions board's picked-session filter. */
   sessions: readonly SessionsScopeChoice[];
@@ -140,8 +133,7 @@ export function BoardModal(props: {
   let disposed = false;
   let busy = false;
   const [saving, setSaving] = createOptimistic(false);
-  const [completion, setCompletion] = createSignal<Promise<void>>();
-  const completed = createMemo(() => completion()?.then(() => null) ?? null);
+  const [validationError, setValidationError] = createSignal<string>();
   const presentSaving = action(function* (pending: Promise<void>) {
     setSaving(true);
     yield pending;
@@ -192,14 +184,18 @@ export function BoardModal(props: {
     );
   const fallbackValue = liveInputValue(() => columns().find((c) => c.fallback)?.id ?? "");
   const nameValue = liveInputValue(() => draft().name);
-  const persist = async (initialDraft: BoardDraft, client: GatewayBrowserClient) => {
+  const persist = async (
+    initialDraft: BoardDraft,
+    client: GatewayBrowserClient,
+    sessions: WorkboardSessionsBoardSpec | undefined,
+  ) => {
     busy = true;
     const isCurrent = () => !disposed && props.client === client;
     try {
-      const sessions = initialDraft.sessions
-        ? normalizeWorkboardSessionsBoardSpec(initialDraft.sessions)
-        : undefined;
       const input: Record<string, unknown> = { id: initialDraft.id };
+      if (initialDraft.unlinkAutomation) {
+        input.automationJobId = null;
+      }
       const scope =
         initialDraft.kind === "sessions" && initialDraft.scope
           ? sessionsScopeForSave(initialDraft.scope)
@@ -271,7 +267,7 @@ export function BoardModal(props: {
       }
     } catch (error) {
       if (isCurrent()) {
-        throw error;
+        props.onSaveError(formatUiError(error, t("workboard.unknownError")));
       }
     } finally {
       busy = false;
@@ -281,20 +277,24 @@ export function BoardModal(props: {
     if (!props.client || !props.canWrite || busy || !draft().name.trim()) {
       return;
     }
+    setValidationError(undefined);
     const invalid = columns().find((c) => !c.label.trim() || !c.description.trim());
     if (invalid) {
       openDetail({ columnId: invalid.id, invalid: true }, addButton);
       return;
     }
-    const pending = persist(draft(), props.client);
-    // A disconnected or disposed view must still consume its admitted write.
-    void pending.catch(() => undefined);
-    void setCompletion(pending);
-    // Publish the new outcome before the saving transition can hold it.
-    await Promise.resolve();
-    if (!disposed) {
-      await presentSaving(pending).catch(() => undefined);
+    props.onSaveError();
+    const initialDraft = draft();
+    let sessions: WorkboardSessionsBoardSpec | undefined;
+    try {
+      if (initialDraft.sessions) {
+        sessions = normalizeWorkboardSessionsBoardSpec(initialDraft.sessions);
+      }
+    } catch (error) {
+      void setValidationError(formatUiError(error, t("workboard.unknownError")));
+      return;
     }
+    await presentSaving(persist(initialDraft, props.client, sessions));
   };
   return (
     <Dialog
@@ -421,6 +421,34 @@ export function BoardModal(props: {
                 <span class="settings-row__title">{t("workboard.boardAppearance")}</span>
                 <span class="settings-row__chevron">{icons.chevronRight}</span>
               </button>
+              <Show when={props.automation}>
+                {(automation) => (
+                  <div class={phone() ? "oc-mobile-panel__row" : "settings-row"}>
+                    <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                      {icons.clock}
+                    </span>
+                    <span class="settings-row__text">
+                      <span class="settings-row__title">{t("workboard.boardAutomation")}</span>
+                      <span class="settings-row__desc">
+                        {draft().unlinkAutomation
+                          ? t("workboard.noLinkedAutomation")
+                          : boardAutomationLabel(automation())}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      class="btn"
+                      disabled={saving() || !props.canWrite}
+                      onClick={() => {
+                        draft().unlinkAutomation = !draft().unlinkAutomation;
+                        props.onChange();
+                      }}
+                    >
+                      {t(draft().unlinkAutomation ? "common.undo" : "workboard.unlinkAutomation")}
+                    </button>
+                  </div>
+                )}
+              </Show>
             </div>
             {draft().sessions && (
               <section
@@ -589,33 +617,11 @@ export function BoardModal(props: {
             </Show>
           </div>
           <div class="workboard-board-draft__footer">
-            {draft().sessions ? (
-              <Loading
-                on={completion()}
-                fallback={
-                  props.pageError && (
-                    <div class="workboard-sessions__warning" role="alert">
-                      {props.pageError}
-                    </div>
-                  )
-                }
-              >
-                <Errored
-                  fallback={(error) => (
-                    <div class="workboard-sessions__warning" role="alert">
-                      {formatUiError(error())}
-                    </div>
-                  )}
-                >
-                  {completed()}
-                  {props.pageError && (
-                    <div class="workboard-sessions__warning" role="alert">
-                      {props.pageError}
-                    </div>
-                  )}
-                </Errored>
-              </Loading>
-            ) : undefined}
+            {(validationError() ?? props.pageError) && (
+              <div class="workboard-sessions__warning" role="alert">
+                {validationError() ?? props.pageError}
+              </div>
+            )}
             <openclaw-modal-actions
               class={phone() ? "oc-mobile-panel__capsule" : "workboard-modal__actions"}
               hidden={Boolean(detail())}
@@ -643,27 +649,6 @@ export function BoardModal(props: {
             </openclaw-modal-actions>
           </div>
         </form>
-        {!draft().sessions ? (
-          <Loading
-            on={completion()}
-            fallback={<WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />}
-          >
-            <Errored
-              fallback={(error) => (
-                <WorkboardToast
-                  owner={draft()}
-                  message={formatUiError(error())}
-                  key={completion()}
-                  tone="error"
-                  outcomeSource
-                />
-              )}
-            >
-              {completed()}
-              <WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />
-            </Errored>
-          </Loading>
-        ) : undefined}
       </>
     </Dialog>
   );

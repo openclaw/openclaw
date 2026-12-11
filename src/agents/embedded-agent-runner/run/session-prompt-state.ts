@@ -19,16 +19,16 @@ import {
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
 } from "./session-bootstrap.js";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
-
-const CONTINUATION_PROMPT =
-  "Continue the current task from the existing transcript, preserving completed work and the user's constraints. Use recorded tool results to determine what completed. Before retrying an action with an unknown outcome, inspect its state. If the recorded results already satisfy the remaining request, report them without additional tool calls. Do not restart the task or repeat completed actions.";
 
 type ActivePrompt = {
   override?: string;
   persisted: boolean;
   internal: boolean;
   replayCurrentTranscript?: true;
+  resumeAfterEngineCompaction?: true;
+  afterRepetition?: true;
 };
 
 export async function createEmbeddedRunSessionPromptState(input: {
@@ -131,12 +131,13 @@ export async function createEmbeddedRunSessionPromptState(input: {
     }
   };
   // Internal control prompts are model-only context, never operator-authored transcript turns.
-  const activateInternalPrompt = (prompt: string) => {
+  const activateInternalPrompt = (prompt: string, afterRepetition?: true) => {
     basePromptOverride = prompt;
     Object.assign(activePrompt, {
       persisted: true,
       internal: true,
       replayCurrentTranscript: undefined,
+      afterRepetition,
     });
     suppressNextUserMessagePersistence = true;
   };
@@ -168,20 +169,23 @@ export async function createEmbeddedRunSessionPromptState(input: {
       markCurrentUserMessagePersisted();
       return;
     }
+    if (blockedBeforeAgentRun !== undefined) {
+      // The policy gate already appended the redacted message under the runtime writer.
+      recorder.markBlocked();
+      markCurrentUserMessagePersisted();
+      return;
+    }
     const markWhenPersisted = (persisted: { message?: unknown } | undefined) => {
       if (persisted?.message || recorder.hasPersisted()) {
         markCurrentUserMessagePersisted();
       }
     };
-    const canonicalPersistence =
-      blockedBeforeAgentRun !== undefined
-        ? recorder.persistBlocked(message)
-        : recorder.persistApproved();
-    const observedPersistence = canonicalPersistence
+    const observedPersistence = recorder
+      .persistApproved()
       .then(markWhenPersisted)
       .catch((persistError: unknown) => {
         log.warn(
-          `failed to persist canonical ${blockedBeforeAgentRun !== undefined ? "blocked " : ""}embedded user turn transcript: ${formatErrorMessage(persistError)}`,
+          `failed to persist canonical embedded user turn transcript: ${formatErrorMessage(persistError)}`,
         );
       });
     recorder.markRuntimePersistencePending(observedPersistence);
@@ -201,15 +205,20 @@ export async function createEmbeddedRunSessionPromptState(input: {
   // a hidden prompt would append another user turn and runtime carrier on each retry and
   // break the provider prompt cache. Only a turn that cannot be replayed, or an attempt
   // whose tail is not a request to resend, continues through the hidden prompt.
-  const continueTranscript = (unsettledTail: boolean, includeToolFailureInstruction?: boolean) => {
-    if (!unsettledTail && canReplayCurrentUserTurn()) {
+  const continueTranscript = (options?: {
+    unsettledTail?: boolean;
+    includeToolFailureInstruction?: boolean;
+    afterRepetition?: true;
+  }) => {
+    if (!options?.unsettledTail && canReplayCurrentUserTurn()) {
       activePrompt.replayCurrentTranscript = true;
       return;
     }
     activateInternalPrompt(
-      includeToolFailureInstruction
-        ? `${CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : CONTINUATION_PROMPT,
+      options?.includeToolFailureInstruction
+        ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
+        : TRANSCRIPT_CONTINUATION_PROMPT,
+      options?.afterRepetition,
     );
   };
   const waitForCurrentUserMessagePersistence = async () => {
@@ -226,7 +235,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
     params.modelRun !== true &&
     params.promptMode !== "none"
   ) {
-    continueTranscript(handedOffTranscript.unsettledTail);
+    continueTranscript({ unsettledTail: handedOffTranscript.unsettledTail });
   }
 
   return {
@@ -357,6 +366,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       /** The attempt left partial output or unsettled work, so its tail is not a request to resend. */
       unsettledTail?: boolean;
       includeToolFailureInstruction?: boolean;
+      afterRepetition?: true;
       messages?: NonNullable<EmbeddedRunAttemptParams["continuation"]>["messages"];
     }) => {
       // Raw model runs load no transcript history; the original prompt is their only task context.
@@ -371,7 +381,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
           messages,
         };
       }
-      continueTranscript(options?.unsettledTail === true, options?.includeToolFailureInstruction);
+      continueTranscript(options);
     },
     onUserMessagePersisted,
     waitForCurrentUserMessagePersistence,
@@ -382,7 +392,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       if (activePrompt.internal) {
         suppressNextUserMessagePersistence = activePrompt.persisted;
       } else if (activePrompt.persisted) {
-        continueTranscript(false, false);
+        continueTranscript();
       }
     },
   };
