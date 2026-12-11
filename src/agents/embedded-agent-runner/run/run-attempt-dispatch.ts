@@ -10,8 +10,13 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
-import { resolveTurnCyberAccessProgram } from "../../model-catalog-access-programs.js";
+import {
+  resolveTurnCyberAccessProgram,
+  resolveCyberAccessProgramForProvider,
+  resolveOperatorCompatibleCyberAccessProgram,
+} from "../../model-catalog-access-programs.js";
 import { recordAdmittedModelRoutingDecision } from "../../model-routing-decision.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../../operator-access-program.js";
 import { assertParticipationRuntime } from "../../participation-ceiling.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
@@ -107,13 +112,27 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   });
   const attemptFastMode = resolveAttemptFastModeParam();
   // Each candidate, including fallbacks and live switches, applies Access to its own provider.
-  const attemptAccessProgram = resolveTurnCyberAccessProgram({
-    program: params.cyberAccessProgram,
-    provider,
-    model: modelId,
-    noticeScope: `log:${resolvedSessionKey ?? params.sessionId}`,
-    notify: (notice) => log.info(notice),
-  });
+  const requestedAccessProgram =
+    nativeModelOwned && runtime.agentHarness.id === "codex"
+      ? params.cyberAccessProgram
+      : resolveTurnCyberAccessProgram({
+          program: params.cyberAccessProgram,
+          provider,
+          model: modelId,
+          noticeScope: `log:${resolvedSessionKey ?? params.sessionId}`,
+          notify: (notice) => log.info(notice),
+        });
+  const cyberAccessPrograms = nativeModelOwned
+    ? undefined
+    : await readDispatchAccessPrograms(input, runtime, requestedAccessProgram);
+  const attemptAccessProgram =
+    requestedAccessProgram === undefined
+      ? undefined
+      : resolveOperatorCompatibleCyberAccessProgram(
+          runAdmission.readRunOperatorAuthority(params),
+          cyberAccessPrograms,
+          requestedAccessProgram,
+        );
   const selectedPromptTarget = { ...sessionPromptState.sessionTarget };
   const resolvedSessionTarget = await resolveAttemptDispatchSessionTarget({
     agentId: workspaceResolution.agentId,
@@ -151,7 +170,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         ? undefined
         : mapThinkingLevelForProvider(runtime.thinking.level, effectiveModel),
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
-    cyberAccessPrograms: await readDispatchAccessPrograms(input, runtime, attemptAccessProgram),
+    cyberAccessPrograms,
+    permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
+      runAdmission.readRunOperatorAuthority(params),
+    ),
   });
   if (!params.admittedRunContext) {
     throw new Error("embedded attempt reached dispatch without an admitted run context");
@@ -754,6 +776,21 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     }
   }
 
+  if (
+    params.cyberAccessProgram !== undefined &&
+    params.cyberAccessProgram ===
+      resolveCyberAccessProgramForProvider(
+        params.cyberAccessProgram,
+        rawAttempt.runtimeModelSelection?.provider ?? provider,
+      ).program &&
+    rawAttempt.cyberAccessProgram !== undefined &&
+    rawAttempt.cyberAccessProgram !== params.cyberAccessProgram
+  ) {
+    rawAttempt.cyberAccessProgramRepair = {
+      previous: params.cyberAccessProgram,
+      program: rawAttempt.cyberAccessProgram,
+    };
+  }
   if (pluginWorkspace?.sandboxRuntime) {
     rawAttempt.sandboxRuntime = pluginWorkspace.sandboxRuntime;
   }

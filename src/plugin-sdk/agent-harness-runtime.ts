@@ -134,6 +134,11 @@ export {
   resolveMessageToolSourceReplyFinal,
 } from "../agents/embedded-agent-message-tool-source-reply.js";
 export { formatFastModeAutoProgressText, resolveFastModeForElapsed } from "../shared/fast-mode.js";
+export { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+export {
+  consumesCyberAccessPrograms,
+  resolveTurnCyberAccessProgram,
+} from "../agents/model-catalog-access-programs.js";
 export type { AgentMessage } from "../agents/runtime/index.js";
 export type { FastModeAutoProgressState } from "../shared/fast-mode.js";
 export type {

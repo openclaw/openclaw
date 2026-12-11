@@ -334,6 +334,10 @@ export type EmbeddedRunAttemptResult = {
   /** Exact historical input acknowledged without another model turn. */
   inputAlreadyDelivered?: true;
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   terminal: AgentRunAttemptTerminal;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   /** Prepared policy that explains unavailable tools without another session read. */

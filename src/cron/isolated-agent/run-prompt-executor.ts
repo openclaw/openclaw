@@ -48,7 +48,6 @@ import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provena
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import {
   assertCronCandidateSandboxPlacement,
-  assertCronCliAccessProgram,
   assertCronRuntimeAuthorityCandidate,
   resolveCliChildAbortSignal,
   resolveCronSandboxPlacement,
@@ -487,7 +486,6 @@ export function createCronPromptExecutor(
           params.job.cyberAccessProgram ??
           params.cronSession.sessionEntry.cyberAccessProgram;
         if (cliExecution) {
-          assertCronCliAccessProgram(cyberAccessProgram, providerOverride);
           const allowCliAuthProfileForwarding = cliBackendAcceptsAuthProfileForwarding({
             provider: executionProvider,
             config: params.cfgWithAgentDefaults,
@@ -549,6 +547,7 @@ export function createCronPromptExecutor(
                   storePath: params.cronSession.storePath,
                   persistAssistantTranscript: true,
                   modelProvider: providerOverride,
+                  cyberAccessProgram,
                   requesterModel: { provider: providerOverride, model: modelOverride },
                   modelHasVision: modelSupportsInput(
                     findModelInCatalog(thinkingCatalog ?? [], providerOverride, modelOverride),

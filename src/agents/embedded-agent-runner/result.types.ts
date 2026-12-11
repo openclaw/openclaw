@@ -20,6 +20,11 @@ import type { NormalizedUsage } from "../usage.js";
 export type EmbeddedAgentMeta = {
   sessionId: string;
   requestedFastMode?: FastMode;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   sessionFile?: string;
   provider: string;
   model: string;

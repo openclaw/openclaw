@@ -1,6 +1,7 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { CODEX_MODEL_CACHE_TTL_MS, rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
@@ -29,9 +30,6 @@ import {
 
 type ModelInputType = NonNullable<ModelCatalogEntry["input"]>[number];
 const INPUT_TYPES: ReadonlySet<string> = new Set(["text", "image", "audio", "video", "document"]);
-// Codex keeps a fetched /models catalog this long (`DEFAULT_MODEL_CACHE_TTL`, codex-rs
-// models-manager/src/manager.rs), so reuse within it shows no older catalog than Codex would.
-const CODEX_MODEL_CACHE_TTL_MS = 300_000;
 
 function isModelInputType(value: string): value is ModelInputType {
   return INPUT_TYPES.has(value);
@@ -213,7 +211,15 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 ? observedType
                 : undefined
               : undefined;
-            return { models: listed.models, client, account, isCurrent, listedAt, accountType };
+            const sameAccount = account === JSON.stringify(settled);
+            return {
+              models: listed.models,
+              client,
+              account,
+              isCurrent: () => sameAccount && isCurrent(),
+              listedAt,
+              accountType,
+            };
           } catch (error) {
             // Discovery owns its deadline; retire unanswered work without aborting sibling leases.
             if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
@@ -228,6 +234,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         return { entries: [] };
       }
       observation.discovery = result;
+      rememberCodexAccessProgramCatalog(result.client, result);
       const models = result.models.filter(
         (model) =>
           !model.hidden ||

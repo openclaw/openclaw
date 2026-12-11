@@ -13,6 +13,7 @@ import { resolveSelectedModelCredential } from "../../model-auth-selected-creden
 import {
   consumesCyberAccessPrograms,
   resolveModelCatalogAccessPrograms,
+  resolveOperatorCompatibleCyberAccessProgram,
 } from "../../model-catalog-access-programs.js";
 import { getPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
 import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
@@ -53,7 +54,7 @@ function isSameDiscoveredAccount(
  * Reads the programs the prepared catalog advertises for one attempt's account, model, route,
  * and runtime. Harness-owned auth reads that runtime's native observations.
  */
-async function prepareAttemptAccessPrograms(
+export async function prepareAttemptAccessPrograms(
   attempt: Pick<
     EmbeddedRunAttemptParams,
     "preparedModelRuntime" | "authProfileId" | "authProfileStore" | "provider" | "modelId"
@@ -210,21 +211,23 @@ export async function readDispatchAccessPrograms(
   const auth = runtime.activePreparedAuthPlan;
   const runtimeId = runtime.agentHarness.id;
   if (
-    program !== undefined ||
     !consumesCyberAccessPrograms({ provider, runtimeId, route: auth.modelRoute }) ||
     preparedModelRuntime?.isCurrent() !== true
   ) {
     return undefined;
   }
-  const read = await prepareAttemptAccessPrograms({
-    preparedModelRuntime,
-    authProfileId: runtime.lastProfileId,
-    authProfileStore: input.preparedRuntime.resolveRunAttemptAuthProfileStore(),
-    provider,
-    modelId,
-    auth,
-    runtimeId,
-  });
+  const read = await prepareAttemptAccessPrograms(
+    {
+      preparedModelRuntime,
+      authProfileId: runtime.lastProfileId,
+      authProfileStore: input.preparedRuntime.resolveRunAttemptAuthProfileStore(),
+      provider,
+      modelId,
+      auth,
+      runtimeId,
+    },
+    program === "standard" ? undefined : program,
+  );
   return read();
 }
 
@@ -243,15 +246,30 @@ export async function prepareEmbeddedAccessProgramGuard(
   >,
   extraParams?: Record<string, unknown>,
 ): Promise<(() => void) | undefined> {
-  const program =
+  const selected =
     attempt.cyberAccessProgram ?? asOptionalRecord(extraParams?.accessPrograms)?.cyber;
   if (
-    program !== undefined &&
-    program !== "standard" &&
-    program !== "daybreak_blue" &&
-    program !== "daybreak_red"
+    selected !== undefined &&
+    selected !== "standard" &&
+    selected !== "daybreak_blue" &&
+    selected !== "daybreak_red"
   ) {
     throw new Error("Invalid OpenAI cyber access program.");
+  }
+  const readPrograms = await prepareAttemptAccessPrograms(
+    { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
+    selected === "standard" ? undefined : selected,
+  );
+  const program =
+    selected === undefined && extraParams?.accessPrograms !== undefined
+      ? undefined
+      : resolveOperatorCompatibleCyberAccessProgram(
+          readRunOperatorAuthority(attempt),
+          readPrograms(),
+          selected,
+        );
+  if (program !== selected && extraParams) {
+    extraParams.accessPrograms = { cyber: program };
   }
   const assertRole = () =>
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
@@ -259,10 +277,6 @@ export async function prepareEmbeddedAccessProgramGuard(
   if (program === undefined || program === "standard") {
     return assertRole;
   }
-  const readPrograms = await prepareAttemptAccessPrograms(
-    { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
-    program,
-  );
   const check = () => {
     assertRole();
     const programs = readPrograms();

@@ -470,7 +470,7 @@ describe("AgentRuntimePlan", () => {
       ).toEqual({ cyber: "standard" });
       expect(
         build({ cyber: "standard" }, ["daybreak_red"]).transport.extraParams.accessPrograms,
-      ).toEqual({ cyber: "standard" });
+      ).toEqual({ cyber: "daybreak_red" });
       const configured = build({ cyber: "daybreak_blue" });
       expect(configured.transport.resolveExtraParams().accessPrograms).toEqual({
         cyber: "daybreak_blue",

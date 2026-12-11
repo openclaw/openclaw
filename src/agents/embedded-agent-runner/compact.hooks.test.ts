@@ -59,6 +59,7 @@ import {
 } from "./compact.hooks.fixture.test-support.js";
 import {
   acquireAgentRunPreparedModelRuntimeMock,
+  applyExtraParamsToAgentMock,
   buildAgentRuntimePlanMock,
   buildConfiguredAgentSystemPromptMock,
   resolveBootstrapContextForRunMock,
@@ -646,6 +647,109 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     expectCall(resolveEmbeddedAgentStreamMock, { authProfileId: "openai:backup" });
     expectCall(buildAgentRuntimePlanMock, { sessionAuthProfileId: "openai:backup" });
   });
+
+  it.each([false, true])(
+    "repairs configured Access for compaction's resolved account (backup: %s)",
+    async (backup) => {
+      const modelId = "synthetic-compaction-model";
+      const selectedProfile = backup ? "openai:backup" : "openai:test";
+      const store = {
+        version: 1 as const,
+        profiles: {
+          "openai:test": { type: "api_key" as const, provider: "openai", key: "synthetic-primary" },
+          "openai:backup": {
+            type: "api_key" as const,
+            provider: "openai",
+            key: "synthetic-backup",
+          },
+        },
+      };
+      const route = openaiRoute(undefined, modelId);
+      const catalog = {
+        entries: [],
+        routeVariants: [],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: selectedProfile,
+            status: "ready" as const,
+            modelAccessPrograms: [
+              {
+                runtimeId: "openclaw",
+                ...route,
+                cyber: ["standard" as const],
+              },
+            ],
+          },
+        ],
+      };
+      const { setPreparedModelFullCatalogAuth } = await import("../prepared-model-runtime-auth.js");
+      ensureAuthProfileStoreMock.mockReturnValue(store);
+      setPreparedModelFullCatalogAuth(catalog, {
+        authStore: store,
+        authModes: { openai: "api_key" },
+        providerAuthLabels: new Map(),
+      });
+      const acquire = expectDefined(
+        acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
+        "prepared compaction runtime acquisition",
+      );
+      acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (...args) => {
+        const lease = await acquire(...args);
+        const snapshot = { ...lease.snapshot, modelCatalog: catalog };
+        return { ...lease, snapshot };
+      });
+      const realPlan = await vi.importActual<typeof import("../runtime-plan/build.js")>(
+        "../runtime-plan/build.js",
+      );
+      const realExtraParams =
+        await vi.importActual<typeof import("./extra-params.js")>("./extra-params.js");
+      const extraParams = await import("./extra-params.js");
+      const resolveParams = vi.mocked(extraParams.resolvePreparedExtraParams);
+      const previous = expectDefined(
+        resolveParams.getMockImplementation(),
+        "parameter resolver fixture",
+      );
+      resolveParams.mockImplementation(realExtraParams.resolvePreparedExtraParams);
+      buildAgentRuntimePlanMock.mockImplementation(realPlan.buildAgentRuntimePlan);
+      if (backup) {
+        getApiKeyForModelMock.mockRejectedValueOnce(new Error("missing SecretRef"));
+      }
+      getApiKeyForModelMock.mockResolvedValueOnce({
+        apiKey: store.profiles[selectedProfile].key,
+        mode: "api-key",
+        source: `profile:${selectedProfile}`,
+        profileId: selectedProfile,
+      });
+      try {
+        const result = await compactDirect({
+          provider: "openai",
+          model: modelId,
+          config: defaultsConfig({
+            models: {
+              [`openai/${modelId}`]: { params: { accessPrograms: { cyber: "daybreak_blue" } } },
+            },
+          }),
+          runtimeAuthPlan: {
+            ...authPlan({}, modelId),
+            modelRoute: route,
+            forwardedAuthProfileId: backup ? "openai:missing" : selectedProfile,
+            forwardedAuthProfileSource: "auto",
+            forwardedAuthProfileCandidateIds: backup
+              ? ["openai:missing", selectedProfile]
+              : [selectedProfile],
+          },
+        });
+        expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+        expect(mockCallArg(applyExtraParamsToAgentMock, 0, 11)).toMatchObject({
+          preparedExtraParams: { accessPrograms: { cyber: "standard" } },
+        });
+        expectCall(resolveEmbeddedAgentStreamMock, { authProfileId: selectedProfile });
+      } finally {
+        resolveParams.mockImplementation(previous);
+      }
+    },
+  );
 
   it("isolates sandbox policy without host session reads", async () => {
     const { addSession, deleteSession } = await import("../bash-process-registry.js");

@@ -94,6 +94,32 @@ function continuityResult(context: RunResultParams["context"], kind: string) {
         });
 }
 
+it.each([
+  { provider: "openai", selected: "daybreak_blue", stage: "initial", repair: true },
+  { provider: "codex-cli", selected: "daybreak_red", stage: "initial", repair: true },
+  { provider: "openai", selected: "standard", stage: "initial", repair: false },
+  { provider: "anthropic", selected: "daybreak_blue", stage: "initial", repair: false },
+  { provider: "openai", selected: "daybreak_blue", stage: "fallback", repair: false },
+] as const)(
+  "completes CLI replies and reports compatible Access for $provider/$selected ($stage)",
+  ({ provider, selected, stage, repair }) => {
+    const context = replyContext();
+    context.params.modelProvider = provider;
+    context.params.cyberAccessProgram = selected;
+    context.params.modelRoutingProvenance = {
+      requestedProvider: provider,
+      requestedModel: context.modelId,
+      stage,
+    };
+    const result = testRunResult({ context, output: { text: "Task complete" } });
+    expect(result.payloads).toMatchObject([{ text: "Task complete" }]);
+    expect(result.meta.agentMeta?.cyberAccessProgramRepair).toEqual(
+      repair ? { previous: selected, program: "standard" } : undefined,
+    );
+    expect(context.params.cyberAccessProgram).toBe(selected);
+  },
+);
+
 function mcpFixture(sessionId: string) {
   const manager = createSessionMcpRuntimeManager();
   const previous = Object.getOwnPropertyDescriptor(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);

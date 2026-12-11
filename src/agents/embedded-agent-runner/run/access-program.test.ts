@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from "vitest";
+import { streamOpenAICodexResponses } from "../../../../packages/ai/src/providers/openai-chatgpt-responses.js";
 import { streamOpenAIResponses } from "../../../../packages/ai/src/providers/openai-responses.js";
 import "../../../llm/ai-transport-host.js";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
@@ -135,14 +136,59 @@ it("never reuses discovered programs for a different account under the same prof
   }
 });
 
-it("explains how to recover when the model requires a different Daybreak program", async () => {
-  await expect(
-    prepareEmbeddedAccessProgramGuard(attemptWith(discovered, ["daybreak_red"])),
-  ).rejects.toMatchObject({
-    code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE",
-    message:
-      "synthetic-model supports Daybreak Red only. This chat requested Daybreak Blue. Turn on Daybreak for this chat to use Daybreak Red.",
+it.each([
+  [["standard"], "daybreak_blue", "standard"],
+  [["daybreak_red"], "daybreak_blue", "daybreak_red"],
+  [["daybreak_red"], "standard", "daybreak_red"],
+] as const)("repairs %s for a saved %s choice to %s", async (programs, selected, expected) => {
+  const attempt = { ...attemptWith(discovered, [...programs]), cyberAccessProgram: selected };
+  const extraParams = { accessPrograms: { cyber: selected as CyberAccessProgram } };
+  const check = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
+  expect(extraParams.accessPrograms.cyber).toBe(expected);
+  expect(check).toBeTypeOf("function");
+  expect(() => check?.()).not.toThrow();
+});
+
+it("preserves explicit empty Access at the Responses request boundary", async () => {
+  const attempt = { ...attemptWith(discovered, ["daybreak_red"]), cyberAccessProgram: undefined };
+  const extraParams = { accessPrograms: {} };
+  const check = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
+  const model = makeProviderModelFixture<"openai-chatgpt-responses">({
+    id: attempt.modelId,
+    provider: "openai",
+    ...route,
   });
+  let captured: unknown;
+  const stream = provider.wrapStreamFn?.({
+    provider: "openai",
+    modelId: model.id,
+    model,
+    extraParams,
+    streamFn: (_model, context, options) =>
+      streamOpenAICodexResponses(model, context, {
+        ...options,
+        onPayload: async (payload, payloadModel) => {
+          captured = (await options?.onPayload?.(payload, payloadModel)) ?? payload;
+          throw new Error("synthetic request captured");
+        },
+      }),
+  });
+  if (!stream) {
+    throw new Error("Expected the OpenAI Responses wrapper");
+  }
+  const output = await withGuardedFetchBeforeRequest(check, () =>
+    stream(
+      model,
+      { messages: [{ role: "user", content: "Synthetic inheritance check", timestamp: 1 }] },
+      {
+        apiKey: discovered.access,
+        transport: "sse",
+      },
+    ),
+  );
+  expect((await output.result()).errorMessage).toContain("synthetic request captured");
+  expect(captured).toHaveProperty("access_programs", {});
+  expect(extraParams.accessPrograms).toEqual({});
 });
 
 it("preserves an unavailable access program through the Responses transport", async () => {
@@ -360,4 +406,46 @@ it("reads a native runtime's own programs only when that runtime owns auth", asy
     );
   expect(await read("native-command")).toEqual(["daybreak_red"]);
   expect(await read("api-key")).toBeUndefined();
+});
+
+it("repairs Blue to permitted Standard instead of a role-denied Red replacement", async () => {
+  const authority = createTestOperatorAuthority({
+    profileId: "access-repair-role",
+    scopes: ["operator.write"],
+    rolePolicy: {
+      sessionAccessCap: "none",
+      sandboxRequired: false,
+      agents: "*",
+      accessPrograms: { cyber: ["daybreak_blue"] },
+    },
+  });
+  const admission = prepareSystemAgentRunAdmission(
+    {},
+    "access-repair-role",
+    "main",
+    "test",
+    undefined,
+    authority,
+  );
+  try {
+    const attempt = {
+      ...attemptWith(discovered, ["standard", "daybreak_red"]),
+      admittedRunContext: await admission.admit("embedded"),
+    };
+    const extraParams = { accessPrograms: { cyber: "daybreak_blue" } };
+    const guard = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
+    expect(extraParams.accessPrograms.cyber).toBe("standard");
+    expect(() => guard?.()).not.toThrow();
+    await expect(
+      prepareEmbeddedAccessProgramGuard(
+        {
+          ...attemptWith(discovered, ["daybreak_red"]),
+          admittedRunContext: attempt.admittedRunContext,
+        },
+        { accessPrograms: { cyber: "daybreak_blue" } },
+      ),
+    ).rejects.toMatchObject({ code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE" });
+  } finally {
+    admission.close();
+  }
 });

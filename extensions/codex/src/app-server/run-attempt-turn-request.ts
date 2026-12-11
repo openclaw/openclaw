@@ -2,8 +2,15 @@ import {
   embeddedAgentLog,
   formatErrorMessage,
   runAgentHarnessLlmInputHook,
+  resolveCompatibleCyberAccessProgram,
+  resolveTurnCyberAccessProgram,
+  consumesCyberAccessPrograms,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { CodexAccessProgramUnavailableError } from "./access-program.js";
+import {
+  CodexAccessProgramUnavailableError,
+  readCodexAccessProgramCatalog,
+  rememberCodexAccessProgramCatalog,
+} from "./access-program.js";
 import {
   interruptCodexTurnAndWaitBestEffort,
   retireUnsafeCodexTurnClientBestEffort,
@@ -39,6 +46,7 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { captureSharedCodexAppServerCatalogLifetime } from "./shared-client.js";
 import {
   assertCodexNativeContextFallbackAllowed,
   renderCodexRelayRefreshableFallback,
@@ -143,6 +151,7 @@ export async function prepareCodexAttemptTurnRequest(
     prompt.refreshWorkspaceReferences(references.include);
     return references;
   };
+  let cyberAccessProgram: ReturnType<typeof resolveCompatibleCyberAccessProgram>;
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
     const activeTurnRoute = await ensureCurrentThreadRoute();
     // Resume may observe a newer native tuple after host auth was prepared. Keep
@@ -218,49 +227,106 @@ export async function prepareCodexAttemptTurnRequest(
         (tool) => tool.name === "session_status",
       ),
     });
+    const selectedModel = turnStartParams.model ?? model;
+    const selectedProvider = nativeModel?.modelProvider ?? params.provider;
+    cyberAccessProgram = resolveTurnCyberAccessProgram({
+      program:
+        turnStartParams.cyberAccessProgram === "daybreakBlue"
+          ? "daybreak_blue"
+          : turnStartParams.cyberAccessProgram === "daybreakRed"
+            ? "daybreak_red"
+            : turnStartParams.cyberAccessProgram === "standard"
+              ? "standard"
+              : undefined,
+      provider: selectedProvider,
+      model: selectedModel ?? params.modelId,
+      noticeScope: `log:${params.sessionKey ?? params.sessionId}`,
+      notify: (notice) => embeddedAgentLog.info(notice),
+    });
+    const publishedCatalog = readCodexAccessProgramCatalog(turnClient);
     if (
-      turnStartParams.cyberAccessProgram !== undefined &&
-      turnStartParams.cyberAccessProgram !== "standard"
+      consumesCyberAccessPrograms({ provider: selectedProvider, runtimeId: "codex" }) &&
+      cyberAccessProgram !== undefined &&
+      (cyberAccessProgram !== "standard" || publishedCatalog)
     ) {
-      // The managed Codex runtime supports explicit programs for both native
-      // OpenAI account types; entitlement still comes from this client's catalog.
-      const account = await turnClient.request<CodexGetAccountResponse>(
-        "account/read",
-        { refreshToken: false },
-        { assertCurrent: assertTurnCurrent },
-      );
+      const selected = cyberAccessProgram;
+      const account = await turnClient
+        .request<CodexGetAccountResponse>(
+          "account/read",
+          { refreshToken: false },
+          { assertCurrent: assertTurnCurrent },
+        )
+        .catch((error: unknown) => {
+          assertTurnCurrent();
+          if (selected !== "standard") {
+            throw error;
+          }
+          return undefined;
+        });
       assertTurnCurrent();
-      if (account.account?.type !== "chatgpt" && account.account?.type !== "apiKey") {
+      const authenticated =
+        account?.account?.type === "chatgpt" || account?.account?.type === "apiKey";
+      if (!authenticated && selected !== "standard") {
         throw new CodexAccessProgramUnavailableError(
           "Explicit Daybreak access in the Codex runtime requires an authenticated OpenAI account. Sign in or select Standard Access.",
         );
       }
+      const accountKey = JSON.stringify(account);
       const accountRevision = turnClient.getModelCatalogRevision();
       accessProgramIsCurrent = () => turnClient.getModelCatalogRevision() === accountRevision;
-      const catalog = await listAllCodexAppServerModels({
-        request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-          turnClient.request<T>(method, requestParams, { assertCurrent: assertTurnCurrent }),
-        includeHidden: true,
-      });
-      assertTurnCurrent();
-      const selectedModel = turnStartParams.model ?? model;
-      const advertised = catalog.models.find(
-        (entry) => entry.model === selectedModel || entry.id === selectedModel,
-      )?.availableAccessPrograms?.cyber;
-      const program =
-        turnStartParams.cyberAccessProgram === "daybreakBlue" ? "daybreak_blue" : "daybreak_red";
-      if (!advertised?.includes(program)) {
-        const supported = advertised?.map((value) => accessProgramLabels[value]);
-        const daybreak = advertised?.find((value) => value !== "standard");
-        const guidance = !daybreak
-          ? "Turn Daybreak off for this chat."
-          : `Turn on Daybreak for this chat to use ${accessProgramLabels[daybreak]}.`;
-        throw new CodexAccessProgramUnavailableError(
-          supported?.length
-            ? `${selectedModel} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
-            : "This Daybreak program is not advertised for the current account and model. Turn Daybreak off for this chat or refresh account capabilities.",
-        );
+      let catalog =
+        authenticated && publishedCatalog?.account === accountKey && publishedCatalog.isCurrent()
+          ? publishedCatalog
+          : undefined;
+      if (!catalog && selected !== "standard") {
+        const isCurrent = captureSharedCodexAppServerCatalogLifetime(turnClient);
+        const listedAt = performance.now();
+        const listed = await listAllCodexAppServerModels({
+          request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+            turnClient.request<T>(method, requestParams, { assertCurrent: assertTurnCurrent }),
+          includeHidden: true,
+        });
+        assertTurnCurrent();
+        catalog = { account: accountKey, models: listed.models, listedAt, isCurrent };
+        rememberCodexAccessProgramCatalog(turnClient, catalog);
       }
+      const advertised = (
+        catalog?.models.find((entry) => entry.model === selectedModel) ??
+        catalog?.models.find((entry) => entry.id === selectedModel)
+      )?.availableAccessPrograms?.cyber;
+      cyberAccessProgram = resolveCompatibleCyberAccessProgram(
+        advertised,
+        selected,
+        params.hostCapabilities.cyberAccessPrograms,
+      );
+      const program = cyberAccessProgram;
+      if (
+        program !== undefined &&
+        (program !== "standard" || (advertised !== undefined && advertised.length > 0))
+      ) {
+        if (!advertised?.includes(program)) {
+          const supported = advertised?.map((value) => accessProgramLabels[value]);
+          const daybreak = advertised?.find((value) => value !== "standard");
+          const guidance = !daybreak
+            ? "Turn Daybreak off for this chat."
+            : `Turn on Daybreak for this chat to use ${accessProgramLabels[daybreak]}.`;
+          throw new CodexAccessProgramUnavailableError(
+            supported?.length
+              ? `${selectedModel} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
+              : "This Daybreak program is not advertised for the current account and model. Turn Daybreak off for this chat or refresh account capabilities.",
+          );
+        }
+      }
+    }
+    if (cyberAccessProgram === undefined) {
+      delete turnStartParams.cyberAccessProgram;
+    } else {
+      turnStartParams.cyberAccessProgram =
+        cyberAccessProgram === "daybreak_blue"
+          ? "daybreakBlue"
+          : cyberAccessProgram === "daybreak_red"
+            ? "daybreakRed"
+            : "standard";
     }
     const serviceTier =
       fastMode === "ultrafast" ? selectedThread.preparedServiceTier : turnStartParams.serviceTier;
@@ -282,12 +348,7 @@ export async function prepareCodexAttemptTurnRequest(
     connection.bindModelExecution(
       authorizedModel && {
         ...authorizedModel,
-        cyberAccessProgram:
-          turnStartParams.cyberAccessProgram === "daybreakBlue"
-            ? "daybreak_blue"
-            : turnStartParams.cyberAccessProgram === "daybreakRed"
-              ? "daybreak_red"
-              : "standard",
+        cyberAccessProgram: cyberAccessProgram ?? "standard",
       },
     );
     const nativeRequestModel = turnStartParams.model ?? model;
@@ -431,6 +492,7 @@ export async function prepareCodexAttemptTurnRequest(
               assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
             }
             continuation?.dispatch();
+            resourceState.turnStartAttempted = true;
           },
         }),
       );
@@ -555,5 +617,12 @@ export async function prepareCodexAttemptTurnRequest(
       ? { harnessId: params.runtimePlan.observability.harnessId }
       : {}),
   });
-  return { codexModelCallDiagnostics, startCodexTurn, buildLlmOutputEvent };
+  return {
+    codexModelCallDiagnostics,
+    startCodexTurn,
+    buildLlmOutputEvent,
+    get cyberAccessProgram() {
+      return cyberAccessProgram;
+    },
+  };
 }

@@ -2,6 +2,7 @@ import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
 import { hasCompletionMessageSessionSpawn } from "../accepted-session-spawn.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
@@ -28,6 +29,7 @@ import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/au
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
 import { isFailoverError } from "../failover-error.js";
 import { readErrorRetrySignal } from "../failover/retry-evidence.js";
+import { resolveCyberAccessProgramForProvider } from "../model-catalog-access-programs.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -519,6 +521,11 @@ export function buildCliRunResult(params: {
     userTurnHandled,
   } = params;
   const runParams = context.params;
+  const accessProgram = resolveCyberAccessProgramForProvider(
+    runParams.cyberAccessProgram ?? runParams.sessionEntry?.cyberAccessProgram,
+    runParams.modelProvider ?? runParams.provider,
+  ).program;
+  const compatibleAccessProgram = resolveCompatibleCyberAccessProgram(["standard"], accessProgram);
   const rawText = output.rawText ?? output.text;
   const rawFinalText = output.rawFinalText;
   const { sourceReplyMirror } = preparedReply;
@@ -710,6 +717,18 @@ export function buildCliRunResult(params: {
         // the execution trace and keys native session bindings.
         provider: runParams.modelProvider ?? runParams.provider,
         model: context.modelId,
+        ...(runParams.modelRoutingProvenance?.stage !== "fallback" &&
+        accessProgram !== undefined &&
+        compatibleAccessProgram !== undefined &&
+        compatibleAccessProgram !== accessProgram
+          ? {
+              cyberAccessProgram: compatibleAccessProgram,
+              cyberAccessProgramRepair: {
+                previous: accessProgram,
+                program: compatibleAccessProgram,
+              },
+            }
+          : {}),
         ...preparedContextAgentMeta,
         usage: output.usage,
         ...(output.usage ? { lastCallUsage: output.usage } : {}),

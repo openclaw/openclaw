@@ -160,6 +160,8 @@ export function prepareEmbeddedRunTerminal(input: {
         }
       : {}),
     agentHarnessId: attempt.agentHarnessId,
+    cyberAccessProgram: attempt.cyberAccessProgram,
+    cyberAccessProgramRepair: attempt.cyberAccessProgramRepair,
     providerRefusal: providerRefusal
       ? {
           ...providerRefusal,
