@@ -1,4 +1,5 @@
 import { Portal, render } from "@solidjs/web";
+import { formatFencedCodeBlock } from "../../../../../src/shared/markdown-code.ts";
 import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
@@ -51,13 +52,14 @@ export function showChatSelectionToolbar(
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
     const parts = selectedRenderedMathParts(selection);
+    const ancestor = current.commonAncestorContainer;
+    const element = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+    const quoteText = element?.closest("pre")
+      ? formatFencedCodeBlock(text)
+      : parts?.map((part, index) => (index % 2 ? part : escapeChatSelectionText(part))).join("");
     const source = {
       text: parts?.join("") ?? text,
-      ...(parts && {
-        quoteText: parts
-          .map((part, index) => (index % 2 ? part : escapeChatSelectionText(part)))
-          .join(""),
-      }),
+      ...(quoteText !== undefined && { quoteText }),
       start,
       end: start + current.toString().length,
       ...(bubble.dataset.messageId ? { messageId: bubble.dataset.messageId } : {}),

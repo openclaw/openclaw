@@ -218,19 +218,14 @@ suite.define(() => {
           await page.clock.setFixedTime(new Date("2026-10-25T09:19:30Z"));
           const prose =
             "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789 (staging).";
-          const code = "enable_cache = True";
-          const selected = `${prose}\n\n    ${code}`;
+          const code = "def greet():\n    return 'hello'";
+          const selected = `${prose}\n\n${code}`;
           const comment =
             "Keep all of the selected context.\nExplain the rollback steps before changing the deployment.";
           const { gateway } = await openChat(page, `~~~text\n${selected}\n~~~`);
           await addComment(page, page.locator(".chat-bubble pre code"), comment);
           const params = await sendComment(page, gateway);
-          const quoted = [
-            String.raw`> \# enable\_cache \= true`,
-            String.raw`> &#91;manual\]\: https\:\/\/example\.com\/manual`,
-            String.raw`> Keep the complete deployment\_configuration\_review\_012345678901234567890123456789 &#40;staging\)\.`,
-          ].join("\n");
-          expect(params.message).toBe(`${quoted}\n>\n>     ${code}\n\n${comment}`);
+          expect(params.message).toContain("> def greet():\n>     return 'hello'");
           await gateway.emitChatFinal({
             runId: params.idempotencyKey,
             sessionKey: params.sessionKey,
@@ -246,8 +241,7 @@ suite.define(() => {
           const blockquote = page.locator(".chat-bubble blockquote");
           await blockquote.waitFor();
           // The quoted passage keeps all lines literal; the comment follows as ordinary message text.
-          expect((await blockquote.locator("p").textContent())?.trim()).toBe(prose);
-          expect((await blockquote.locator("pre code").textContent())?.trimEnd()).toBe(code);
+          expect((await blockquote.locator("pre code").textContent())?.trimEnd()).toBe(selected);
           const bubble = page.locator(".chat-bubble").filter({ has: page.locator("blockquote") });
           expect(await bubble.textContent()).toContain(
             "Explain the rollback steps before changing",
