@@ -272,7 +272,9 @@ describe("McpLoopbackToolCache", () => {
   it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
     const cfg = {};
     const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
-    resolveGatewayScopedTools.mockReturnValue(scopedToolFixture(["memory_search", "exec"]));
+    const fixture = scopedToolFixture(["memory_search", "exec"]);
+    const offline = gateAgentToolExecution(createComputerTool(), "Unavailable on this turn");
+    resolveGatewayScopedTools.mockReturnValue({ ...fixture, tools: [...fixture.tools, offline] });
     const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
     const restricted = await cache.resolve({
       ...scopeParams({ cfg, toolsAllow: ["memory_search", "bash"] }),
@@ -292,6 +294,7 @@ describe("McpLoopbackToolCache", () => {
     expect(
       restricted.tools.filter((tool) => isAgentToolRunPolicyDenied(tool)).map((tool) => tool.name),
     ).toEqual(toolNames(unrestricted).filter((name) => name !== "memory_search"));
+    expect(unrestricted.tools.filter(isAgentToolRunPolicyDenied)).toEqual([]);
   });
 
   it("carries only a grant's allowed tools into automation authority", async () => {
