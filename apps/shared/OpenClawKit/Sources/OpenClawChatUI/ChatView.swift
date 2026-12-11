@@ -370,12 +370,14 @@ extension OpenClawChatView {
             composerChrome: self.composerChrome,
             // The attachments a send took left the composer at the tap; it stays open for the next message.
             isComposerEnabled: self.isComposerEnabled,
-            isAttachmentInputEnabled: self.isAttachmentInputEnabled,
-            messagePlaceholder: self.messagePlaceholder,
-            compactMessagePlaceholder: self.compactMessagePlaceholder,
-            talkControl: self.talkControl,
+            isAttachmentInputEnabled: self.isAttachmentInputEnabled && !self.viewModel.usesSuggestionComposer,
+            messagePlaceholder: self.viewModel.usesSuggestionComposer ? String(localized: "Suggest a message") : self
+                .messagePlaceholder,
+            compactMessagePlaceholder: self.viewModel.usesSuggestionComposer ? String(localized: "Suggestion") : self
+                .compactMessagePlaceholder,
+            talkControl: self.viewModel.usesSuggestionComposer ? nil : self.talkControl,
             dictationControl: self.dictationControl,
-            voiceNoteControl: self.voiceNoteControl,
+            voiceNoteControl: self.viewModel.usesSuggestionComposer ? nil : self.voiceNoteControl,
             focusRequest: self.composerFocusRequest,
             resolveInputModel: self.resolveComposerModel)
     }
