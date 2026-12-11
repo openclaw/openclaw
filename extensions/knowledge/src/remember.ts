@@ -106,7 +106,7 @@ export function planDiaryObservation(
       }
       if (
         anchored &&
-        source.context.indexOf(support) < 0 &&
+        !source.context.includes(support) &&
         record.metadata.subject_hint &&
         oldQuote.includes(record.metadata.subject_hint)
       ) {

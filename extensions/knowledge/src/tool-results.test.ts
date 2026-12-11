@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -50,20 +51,22 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
 
 function selectDiary(fixture: Awaited<ReturnType<typeof registered>>) {
   const { f, context, tool } = fixture;
-  const checkpoints = new Map<string, unknown>();
   context.workspaceDir = f.stateRoot;
   context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams", "memory-md"] } };
-  Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({
-      lookup: checkpoints.get.bind(checkpoints),
-      register: checkpoints.set.bind(checkpoints),
-      lookupMany: (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
-    }),
-  });
+  f.api.runtime.state.openKeyedStoreV2 = <T>(
+    ...[options, authority]: Parameters<typeof f.api.runtime.state.openKeyedStoreV2<T>>
+  ) =>
+    createPluginStateKeyedStoreV2ForTests<T>(
+      "knowledge",
+      {
+        ...options,
+        env: { ...process.env, OPENCLAW_STATE_DIR: f.stateRoot },
+      },
+      authority,
+    );
   const progress = (args: Record<string, unknown>) =>
     tool("knowledge_memory_import_progress", args);
-  return { ...fixture, checkpoints, progress, diaryPath: path.join(f.stateRoot, "DREAMS.md") };
+  return { ...fixture, progress, diaryPath: path.join(f.stateRoot, "DREAMS.md") };
 }
 
 it("keeps existing completions and verifies hashless diary saves", async () => {
@@ -138,7 +141,7 @@ it.each([
       : { ...save, observation: submitted };
   const failure = await progress(attempt).then(
     () => "",
-    (error: Error) => error.message,
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
   );
   expect(failure).toMatch(reason);
   const retryOf = /retryOf "([^"]+)"/.exec(failure)?.[1];
@@ -270,7 +273,7 @@ it("retains the same observation across shorter quotes, a Dreaming append and wi
   const save = { operation: "record_observation", about: "west gate", observation };
   const rejected = await progress({ ...save, excerpt: entry, about: "December 1, 2026" }).then(
     () => "",
-    (error: Error) => error.message,
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
   );
   expect(rejected).toMatch(/date heading/);
   const retryOf = /retryOf "([^"]+)"/.exec(rejected)?.[1];

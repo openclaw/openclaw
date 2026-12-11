@@ -430,8 +430,8 @@ export function createKnowledgeService(
                 const sourceKey = key(path);
                 const previous = await progress.lookup(sourceKey);
                 const partial = previous && typeof previous !== "string" ? previous : undefined;
-                const completed = typeof previous === "string" ? previous : partial?.completed;
-                if (!decision && sha256 && completed === sha256) {
+                const previousHash = typeof previous === "string" ? previous : partial?.completed;
+                if (!decision && sha256 && previousHash === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (!decision && hasMemorySourceSelection(selection)) {
@@ -441,6 +441,12 @@ export function createKnowledgeService(
                 }
                 const attempt = input.operation === "record_observation" ? input : undefined;
                 const pending = { ...partial?.pending };
+                const savePartial = (sourceHash?: string) =>
+                  progress.register(sourceKey, {
+                    ...(previousHash && { completed: previousHash }),
+                    ...(sourceHash && { sha256: sourceHash }),
+                    pending: { ...pending },
+                  });
                 const submitted = attempt && {
                   about: attempt.about.trim(),
                   observation: retryWords(attempt.observation),
@@ -474,17 +480,16 @@ export function createKnowledgeService(
                     attempt && { text: attempt.observation, about: attempt.about },
                   ).catch(async (error: unknown) => {
                     const failedHash = error instanceof DiaryQuoteMismatch ? error.sha256 : sha256;
-                    if (submitted && (!failedHash || completed !== failedHash)) {
+                    if (
+                      submitted &&
+                      !(error instanceof DiaryQuoteMismatch && previousHash === error.sha256)
+                    ) {
                       const reason =
                         error instanceof DiaryQuoteMismatch
                           ? error.message
                           : "The selected diary or quotation could not be verified.";
                       pending[id] ??= { ...submitted, reason };
-                      await progress.register(sourceKey, {
-                        completed,
-                        sha256: failedHash ?? partial?.sha256,
-                        pending,
-                      });
+                      await savePartial(failedHash ?? partial?.sha256);
                       throw new Error(
                         `${error instanceof Error ? error.message : reason} Retry that observation with retryOf "${id}".`,
                         { cause: error },
@@ -506,7 +511,10 @@ export function createKnowledgeService(
                       );
                     }
                   }
-                  if ((sha256 && completed === sha256) || (entry && completed === entry.sha256)) {
+                  if (
+                    (sha256 && previousHash === sha256) ||
+                    (entry && previousHash === entry.sha256)
+                  ) {
                     return { completed: [path], unchanged: true as const };
                   }
                   if (learning && source.excerpt !== undefined) {
@@ -528,11 +536,7 @@ export function createKnowledgeService(
                       ...submitted,
                       reason: "A diary observation has not finished saving.",
                     };
-                    await progress.register(sourceKey, {
-                      completed,
-                      sha256: entry.sha256,
-                      pending: { ...pending },
-                    });
+                    await savePartial(entry.sha256);
                   }
                   const saved = await runtime.client
                     .call("remember", access, {
@@ -562,11 +566,7 @@ export function createKnowledgeService(
                     delete pending[id];
                     const nextAction = diaryRetryNotice(pending);
                     if (nextAction || !checkpointHash) {
-                      await progress.register(sourceKey, {
-                        completed,
-                        sha256: entry.sha256,
-                        pending,
-                      });
+                      await savePartial(entry.sha256);
                       return { completed: [], ...counts, ...(nextAction && { nextAction }) };
                     }
                   }

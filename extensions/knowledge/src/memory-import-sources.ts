@@ -473,7 +473,11 @@ export async function verifyMemoryImportSource(
   }
   const hash = found.sha256;
   if (file.sha256 !== undefined && file.sha256 !== hash) {
-    throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
+    const message = `The selected source has changed. Check ${file.path} again before saving.`;
+    if (observation && hash) {
+      throw new DiaryQuoteMismatch(hash, message);
+    }
+    throw new Error(message);
   }
   return { excerpt: found.excerpt ?? excerpt, entry: found.entry };
 }
