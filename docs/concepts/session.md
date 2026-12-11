@@ -241,7 +241,7 @@ On multi-user gateways, incognito threads are visible only to admin-scope connec
 
 ## Private DM sessions
 
-In a direct message, `/private on` starts a fresh private session. The agent still reads and uses existing memory, but nothing said in the private session is ever saved to memory, and other sessions cannot find or read it. `/private off` seals the private session for good and starts a fresh normal session. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
+In a direct message, `/private on` starts a fresh private session. The agent still reads and uses existing memory, but OpenClaw's memory writers do not save anything from the private session, and other sessions cannot find or read it. `/private off` seals the private session for good and starts a fresh normal session. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
 
 - Both `on` and `off` end the current session the way `/new` does.
 - `/new` and `/reset` inside a private session keep it private.
@@ -252,6 +252,7 @@ In a direct message, `/private on` starts a fresh private session. The agent sti
 - Other sessions cannot list, search, read, message or inspect a private session: it is left out of `sessions_list` and `sessions_search`, and `sessions_history`, `sessions_send` and `session_status` refuse it as not visible. Sub-agents it spawns, message-level forks of it, and thread sessions forked from it are private too; the private session and its own sub-agents can still see each other.
 - A private session sends no new-session notice to the main session, gets no activity summary, records no mentions or Inbox items, and never gets a title taken from message text, including its forks.
 - Memory tools and file edits refuse memory writes from a private session, but a shell command run through `exec` can still write a memory file directly. On the Codex runtime, a private session uses OpenClaw's file tools instead of Codex's native file editing, so the same refusal applies, and Codex native memories are off for its threads.
+- Private mode covers memory and session access only. Scheduler jobs created elsewhere can still target the session, observer headlines and notification details can still include its content, plugins that observe model input and output (`llm_input`, `llm_output`) still receive it, and raw-stream, cache-trace and payload logs still record it when enabled.
 
 ## Remember across conversations
 
