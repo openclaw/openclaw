@@ -386,7 +386,7 @@ suite.define(() => {
         .toBe(1);
       await sidebar.locator(".sidebar-agent-card__main").click();
       await menu.getByRole("menuitem", { name: "Show all", exact: true }).click();
-      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+      await expectPath(page, controlUiSessionPath("agent:research:main"));
       await sidebar.locator(".sidebar-workspace-header__main").click();
       await expectAttribute(
         menu.getByRole("menuitem", { name: "Show all", exact: true }),

@@ -226,7 +226,6 @@ function renderSidebarMenus(
                   view.sessionDataContext?.navigation.update({ navCollapsed: false });
                   patchSettings({ sidebarAgentsMode: "roster" });
                   view.sessionDataContext?.agentSelection.setScope(null);
-                  view.onNavigate?.("sessions");
                   void projected.commit().then((committed) => {
                     if (!committed) {
                       return;

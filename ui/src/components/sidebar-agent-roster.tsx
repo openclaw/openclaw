@@ -18,6 +18,7 @@ import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import { renderSessionListFrame } from "./app-sidebar-session-list-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import "../styles/sidebar-pinned-agents.css";
 import { createSidebarRosterWindow } from "./sidebar-roster-window.tsx";
 import { Icon } from "./solid/icon.tsx";
@@ -110,30 +111,28 @@ export function SidebarAgentRoster(props: {
     };
   };
   const parkedSections = createParkedProjection(() => props.sections, presented);
-  const sectionsByAgent = createMemo(() => {
-    const indexed = new Map<string, SidebarVisibleSections["sections"]>();
-    for (const section of parkedSections()) {
-      const agentId = /^agent:([^:]+):/.exec(section.id)?.[1];
-      if (agentId) {
-        const sections = indexed.get(agentId);
-        if (sections) {
-          sections.push(section);
-        } else {
-          indexed.set(agentId, [section]);
-        }
-      }
-    }
-    return indexed;
-  });
+  const sectionsById = createMemo(
+    () =>
+      new Map(
+        parkedSections()
+          .filter((section) => section.totalRowCount > 0)
+          .map((section) => [section.id, section]),
+      ),
+  );
+  const sessionSection = (agentId: string) => sectionsById().get(`agent:${agentId}:recent`);
   const navigation = createMemo(() => projectOwner(context.navigation, (owner) => owner.snapshot));
   const pinnedIds = createParkedProjection(
     () => new Set(navigation().read().pinnedAgentIds),
     presented,
   );
   const pinnedCards = createMemo(() => cards().filter((card) => pinnedIds().has(card.id)));
-  const unpinnedCards = createMemo(() => cards().filter((card) => !pinnedIds().has(card.id)));
+  // Groups have variable heights; only fixed-height links belong in the agent window.
+  const sessionCards = createMemo(() => cards().filter((card) => sessionSection(card.id)));
+  const emptyCards = createMemo(() =>
+    cards().filter((card) => !pinnedIds().has(card.id) && !sessionSection(card.id)),
+  );
   const rosterWindow = createSidebarRosterWindow(
-    unpinnedCards,
+    emptyCards,
     () =>
       cards().find(
         (card) =>
@@ -336,107 +335,21 @@ export function SidebarAgentRoster(props: {
               </For>
             </section>
           </Show>
+          <For each={sessionCards()} keyed={(card) => card.id}>
+            {(card) => <AgentGroup card={card()} />}
+          </For>
+          <Show when={sectionsById().get("agent:multi")}>
+            {(section) => (
+              <SessionSection host={host()} section={section()} personHeaders={undefined} />
+            )}
+          </Show>
           <div
             ref={rosterWindow.bind}
             class="sidebar-agent-roster__window"
             style={{ position: "relative", height: rosterWindow.height() }}
           >
             <For each={rosterWindow.cards()} keyed={(card) => card.id}>
-              {(card) => {
-                const linkRef = createAgentLinkRef(card);
-                const mainKey = () => host().selectedAgentMainSessionKey(card().id);
-                const sections = createMemo(() => sectionsByAgent().get(card().id) ?? []);
-                const parkedMain = createParkedProjection(
-                  () => host().visibleHomeSession(card().id),
-                  presented,
-                );
-                const main = createMemo(() => parkedMain());
-                const summaryRows = createMemo(() => [
-                  ...(main() ? [main()!] : []),
-                  ...sections().flatMap((section) => section.rows),
-                ]);
-                const headerSummary = createMemo<TeamSessionSlotsProps>(() => {
-                  const rows = summaryRows();
-                  return {
-                    rows,
-                    includeChildren: true,
-                    childCount: 0,
-                    groupConflicts: rows.reduce(
-                      (count, row) => count + (row.workspaceConflictCount ?? 0),
-                      0,
-                    ),
-                    statusOnly: true,
-                  };
-                });
-                const active = () =>
-                  isSessionRouteId(host().activeRouteId) &&
-                  areUiSessionKeysEquivalent(host().getRouteSessionKey(), mainKey());
-                return (
-                  <section
-                    class={[
-                      "sidebar-agent-roster__group",
-                      {
-                        "sidebar-agent-roster__group--windowed":
-                          rosterWindow.position(card().id) !== undefined,
-                      },
-                    ]}
-                    style={{
-                      position:
-                        rosterWindow.position(card().id) !== undefined ? "absolute" : undefined,
-                      "inset-inline":
-                        rosterWindow.position(card().id) !== undefined ? "0" : undefined,
-                      top: rosterWindow.position(card().id),
-                    }}
-                    onFocusIn={() => rosterWindow.focus(card().id)}
-                    data-agent-group={card().id}
-                    aria-label={card().name}
-                  >
-                    <div
-                      class={[
-                        "sidebar-agent-roster__header session-row-host",
-                        { "sidebar-agent-roster__header--current": active() },
-                      ]}
-                      onContextMenu={(event) => openContextMenu(card().id, event)}
-                      onKeyDown={(event) => openContextMenu(card().id, event)}
-                    >
-                      <a
-                        ref={linkRef}
-                        class="sidebar-agent-roster__row"
-                        data-agent-id={card().id}
-                        href={card().target.href}
-                        aria-current={active() ? "page" : undefined}
-                        onClick={(event: MouseEvent) =>
-                          handleNavigationClick(event, () => host().openMainSession(card().id))
-                        }
-                      >
-                        <span class="sidebar-agent-roster__avatar" aria-hidden="true">
-                          <SessionGlyph
-                            circular
-                            content={<AgentIdentityAvatar agent={card()} />}
-                            running={card().activeNow}
-                            runVisibility={sessionRunVisibility}
-                          />
-                        </span>
-                        <span class="sidebar-agent-roster__copy">
-                          <span class="sidebar-agent-roster__name">{card().name}</span>
-                          <Show when={card().assistantPreview}>
-                            <span class="sidebar-agent-roster__preview">
-                              {card().assistantPreview}
-                            </span>
-                          </Show>
-                          <Show when={card().activeNow}>
-                            <span class="sr-only">{t("agentsHome.working")}</span>
-                          </Show>
-                        </span>
-                      </a>
-                      <span class="sidebar-agent-roster__signals">
-                        <TeamSessionSlots {...headerSummary()} />
-                      </span>
-                      <span class="sidebar-agent-roster__actions">{agentMenu(card)}</span>
-                    </div>
-                  </section>
-                );
-              }}
+              {(card) => <AgentGroup card={card()} />}
             </For>
           </div>
           <Show when={presented() && contextMenu()} keyed>
@@ -447,10 +360,126 @@ export function SidebarAgentRoster(props: {
             )}
           </Show>
         </div>,
-        true,
       )}
     </openclaw-sidebar-agent-roster>
   );
+
+  function AgentGroup(props: { card: ReturnType<typeof cards>[number] }) {
+    const card = () => props.card;
+    const linkRef = createAgentLinkRef(card);
+    const mainKey = () => host().selectedAgentMainSessionKey(card().id);
+    const section = createMemo(() => sessionSection(card().id));
+    const position = createMemo(() => (section() ? undefined : rosterWindow.position(card().id)));
+    const collapsed = createMemo(() => {
+      const current = section();
+      return current ? host().collapsedSessionSections.has(current.id) : false;
+    });
+    const parkedMain = createParkedProjection(
+      () => host().visibleHomeSession(card().id),
+      presented,
+    );
+    const main = createMemo(() => parkedMain());
+    const summaryRows = createMemo(() => [
+      ...(main() ? [main()!] : []),
+      ...(section()?.rows ?? []),
+    ]);
+    const headerSummary = createMemo<TeamSessionSlotsProps>(() => {
+      const rows = summaryRows();
+      return {
+        rows,
+        includeChildren: true,
+        childCount: 0,
+        groupConflicts: rows.reduce((count, row) => count + (row.workspaceConflictCount ?? 0), 0),
+        statusOnly: true,
+      };
+    });
+    const active = () =>
+      isSessionRouteId(host().activeRouteId) &&
+      areUiSessionKeysEquivalent(host().getRouteSessionKey(), mainKey());
+    return (
+      <section
+        class={[
+          "sidebar-agent-roster__group",
+          {
+            "sidebar-agent-roster__group--windowed": position() !== undefined,
+          },
+        ]}
+        style={{
+          position: position() !== undefined ? "absolute" : undefined,
+          "inset-inline": position() !== undefined ? "0" : undefined,
+          top: position(),
+        }}
+        onFocusIn={() => rosterWindow.focus(card().id)}
+        data-agent-group={card().id}
+        aria-label={card().name}
+      >
+        <div
+          class={[
+            "sidebar-agent-roster__header session-row-host",
+            {
+              "sidebar-agent-roster__header--current": active(),
+              "sidebar-agent-roster__header--sessions": section() !== undefined,
+            },
+          ]}
+          onContextMenu={(event) => openContextMenu(card().id, event)}
+          onKeyDown={(event) => openContextMenu(card().id, event)}
+        >
+          <a
+            ref={linkRef}
+            class="sidebar-agent-roster__row"
+            data-agent-id={card().id}
+            href={card().target.href}
+            aria-current={active() ? "page" : undefined}
+            onClick={(event: MouseEvent) =>
+              handleNavigationClick(event, () => host().openMainSession(card().id))
+            }
+          >
+            <span class="sidebar-agent-roster__avatar" aria-hidden="true">
+              <SessionGlyph
+                circular
+                content={<AgentIdentityAvatar agent={card()} />}
+                running={card().activeNow}
+                runVisibility={sessionRunVisibility}
+              />
+            </span>
+            <span class="sidebar-agent-roster__copy">
+              <span class="sidebar-agent-roster__name">{card().name}</span>
+              <Show when={card().assistantPreview}>
+                <span class="sidebar-agent-roster__preview">{card().assistantPreview}</span>
+              </Show>
+              <Show when={card().activeNow}>
+                <span class="sr-only">{t("agentsHome.working")}</span>
+              </Show>
+            </span>
+          </a>
+          <span class="sidebar-agent-roster__signals">
+            <TeamSessionSlots {...headerSummary()} />
+          </span>
+          <span class="sidebar-agent-roster__actions">
+            {agentMenu(card)}
+            <Show when={section()}>
+              {(current) => (
+                <button
+                  type="button"
+                  class="sidebar-agent-roster__action"
+                  aria-label={t("chat.sidebar.agentSessions", { agent: card().name })}
+                  aria-expanded={collapsed() ? "false" : "true"}
+                  onClick={() => host().toggleSection(current().id)}
+                >
+                  <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
+                </button>
+              )}
+            </Show>
+          </span>
+        </div>
+        <Show when={section()}>
+          {(current) => (
+            <SessionSection host={host()} section={current()} personHeaders={undefined} />
+          )}
+        </Show>
+      </section>
+    );
+  }
 }
 
 declare module "@solidjs/web" {

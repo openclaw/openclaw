@@ -621,9 +621,10 @@ export class SidebarSessionProjection {
       const requiredRowCount = section.rows.filter(required).length;
       const totalRowCount = section.rows.length;
       const renderHeader =
-        !section.id.startsWith("agent:") &&
-        section.id !== soloOwnerSectionId &&
-        (section.id !== "ungrouped" || ungroupedHasPeerHeader);
+        section.id === "agent:multi" ||
+        (!section.id.startsWith("agent:") &&
+          section.id !== soloOwnerSectionId &&
+          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
       const collapsed =
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
