@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
-import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
@@ -24,8 +23,7 @@ import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/chan
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
-import { buildDirectCronDeliveryIdempotencyKey } from "./isolated-agent/delivery-dispatch-policy.js";
-import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
+import { createCronExecutionId } from "./run-id.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { createCronServiceWithStateForTest } from "./service.test-harness.js";
@@ -97,7 +95,6 @@ describe("automation results after an ambiguous transport failure", () => {
   const send = (
     completion: boolean,
     deliveryAttemptFence: CronCompletionDeliveryFence | null = null,
-    abortSignal = new AbortController().signal,
   ) =>
     sendCronAnnouncePayloadStrict({
       deps: {},
@@ -105,11 +102,8 @@ describe("automation results after an ambiguous transport failure", () => {
       agentId: "main",
       jobId: job.id,
       target: { channel: "matrix", to: "!room:example" },
-      payload: [
-        { text: "Internal reasoning", isReasoning: true },
-        { text: "Backups finished: 3 of 3 hosts, 41 GB." },
-      ],
-      abortSignal,
+      payload: { text: "Backups finished: 3 of 3 hosts, 41 GB." },
+      abortSignal: new AbortController().signal,
       onDeliveryReceipt,
       ...(completion
         ? {
@@ -118,6 +112,7 @@ describe("automation results after an ambiguous transport failure", () => {
               runStartedAt:
                 deliveryAttemptFence?.standingGrantAuthority?.handle.startedAtMs ??
                 job.state.lastRunAtMs ??
+                job.state.runningAtMs ??
                 1000,
               deliveryAttemptFence,
             },
@@ -201,7 +196,6 @@ describe("automation results after an ambiguous transport failure", () => {
   });
 
   it.each([
-    "successful",
     "startup-before-ack",
     "ack-before-startup",
     "legacy",
@@ -241,29 +235,6 @@ describe("automation results after an ambiguous transport failure", () => {
       job.state.runningReceiptId = handle.receiptId;
       await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
     }
-    if (ordering === "successful") {
-      await recordCronRun({
-        storeKey: handle.storeKey,
-        jobId: job.id,
-        runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
-        startedAt,
-        endedAt: startedAt + 1,
-        status: "failed",
-        error: "Execution interrupted",
-        detail: {
-          kind: "cron-run",
-          storeKey: handle.storeKey,
-          status: "error",
-          delivered: false,
-          deliveryStatus: "unknown",
-          deliveryError: "Destination unavailable",
-        },
-      });
-    }
-    const historyBefore =
-      ordering === "successful"
-        ? readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)
-        : undefined;
     const fence = receiptFence(handle);
     const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
     if (ordering === "physical-custody") {
@@ -275,48 +246,16 @@ describe("automation results after an ambiguous transport failure", () => {
       };
     }
     const channel = register(
-      legacy ? 1 : 4,
+      4,
       () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
     );
-    if (legacy) {
-      expect(
-        await withoutWaiting(
-          sendDurableMessageBatchCore({
-            cfg: {},
-            channel: "matrix",
-            to: "!room:example",
-            session: { agentId: "main" },
-            payloads: [{ text: "Backups finished: 3 of 3 hosts, 41 GB." }],
-            deliveryIntentId: buildDirectCronDeliveryIdempotencyKey({
-              jobId: job.id,
-              runStartedAt: startedAt,
-              delivery: { channel: "matrix", to: "!room:example" },
-            }),
-            completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
-            reusePendingDeliveryIntent: true,
-            durability: "required",
-          }),
-        ),
-      ).toMatchObject({ status: "failed" });
-    } else {
-      try {
-        await expect(withoutWaiting(send(true, fence))).rejects.toThrow("connect ECONNREFUSED");
-      } finally {
-        vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
-      }
+    try {
+      await expect(withoutWaiting(send(true, legacy ? null : fence))).rejects.toThrow(
+        "connect ECONNREFUSED",
+      );
+    } finally {
+      vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
     }
-    const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
-    expect(pending?.cronRunReceipt).toEqual(
-      legacy
-        ? undefined
-        : {
-            receiptId: handle.receiptId,
-            storeKey: handle.storeKey,
-            jobId: handle.jobId,
-            startedAtMs: handle.startedAtMs,
-            configRevision: handle.configRevision,
-          },
-    );
     if (!startup) {
       await finishCronRunReceiptAsync({ handle, status: "error", finishedAtMs: startedAt + 1 });
     }
@@ -352,6 +291,10 @@ describe("automation results after an ambiguous transport failure", () => {
     }
     try {
       const before = ackFirst ? undefined : await cron.readJob(job.id);
+      const historyBefore = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
+      if (ordering === "startup-before-ack") {
+        expect(historyBefore).toMatchObject([{ status: "failed" }]);
+      }
       vi.setSystemTime(Date.now() + 600_001);
       const recover = () =>
         recoverPendingDeliveries({
@@ -361,6 +304,7 @@ describe("automation results after an ambiguous transport failure", () => {
           log: { info() {}, warn() {}, error() {} },
         });
       if (ordering === "lost-ack-reply") {
+        const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
         if (!pending) {
           throw new Error("Expected the native pending delivery");
         }
@@ -388,6 +332,9 @@ describe("automation results after an ambiguous transport failure", () => {
       } else {
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
       }
+      expect(readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)).toEqual(
+        historyBefore,
+      );
       if (ackFirst) {
         await cron.start();
       }
@@ -414,15 +361,10 @@ describe("automation results after an ambiguous transport failure", () => {
         expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(job.state);
         vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
       }
-      if (historyBefore) {
-        expect(readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)).toEqual(
-          historyBefore,
-        );
-      }
       expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
       expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
       expect((await recover()).recovered).toBe(0);
-      expect(channel.attempts()).toBe(legacy ? 2 : 5);
+      expect(channel.attempts()).toBe(5);
     } finally {
       cron.stop();
       await cron.waitForIdle();

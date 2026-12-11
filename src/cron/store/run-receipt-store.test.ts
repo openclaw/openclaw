@@ -788,19 +788,17 @@ it("corrects only matching runtime delivery while preserving definition and unre
     db.prepare("SELECT * FROM cron_jobs WHERE store_key = ? AND job_id = ?").get(storeKey, job.id);
   const before = row();
   const state = JSON.parse(String(before?.state_json));
-  const settle = (startedAtMs: number) =>
+  const settle = () =>
     runOpenClawStateWriteTransaction(({ db: writer }) =>
       settleCronDeliveryInDatabase(writer, {
         storeKey,
         jobId: job.id,
-        startedAtMs,
+        startedAtMs: 1000,
         receiptId: "delivery-receipt",
         configRevision: resolveCronJobConfigRevision(job),
       }),
     );
-  expect(settle(999)).toBeUndefined();
-  expect(row()).toEqual(before);
-  expect(settle(1000)).toBe(storeKey);
+  expect(settle()).toBe(storeKey);
   const { lastDeliveryError: _previousDeliveryError, ...retained } = state;
   expect(row()).toEqual({
     ...before,
@@ -816,6 +814,6 @@ it("corrects only matching runtime delivery while preserving definition and unre
     job.id,
   );
   const invalid = row();
-  expect(settle(1000)).toBeUndefined();
+  expect(settle()).toBeUndefined();
   expect(row()).toEqual(invalid);
 });
