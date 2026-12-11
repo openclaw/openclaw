@@ -32,7 +32,10 @@ export function resolveGatewayStartupMaintenanceReason(error: unknown) {
   return findStartupMaintenanceRequiredError(error)?.reason;
 }
 
-export async function handleGatewayStartupMaintenance(error: unknown): Promise<boolean> {
+export async function handleGatewayStartupMaintenance(
+  error: unknown,
+  options?: { port?: string | number },
+): Promise<boolean> {
   const maintenance = findStartupMaintenanceRequiredError(error);
   if (!maintenance) {
     return false;
@@ -65,7 +68,9 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
     // launchd ignores exit 78 under KeepAlive. Park without opening the database,
     // which may also be unavailable to the persisted crash-loop counter.
     const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
-    parked = await parkCurrentLaunchAgentForMaintenance();
+    parked = await parkCurrentLaunchAgentForMaintenance(
+      options?.port !== undefined ? { port: options.port } : undefined,
+    );
   } catch (parkError) {
     gatewayLog.error(`failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
   }

@@ -761,12 +761,14 @@ function isLaunchctlBootstrapPendingTeardown(res: LaunchctlResult): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(res.stderr || res.stdout);
   return normalized.includes("bootstrap failed: 5") || normalized.includes("input/output error");
 }
-type LaunchAgentProbeResult =
+export type LaunchAgentProbeResult =
   | {
       state: "running";
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
+      sourcePath?: string;
+      environment?: Readonly<Record<string, string>>;
     }
   | {
       state: "stopped";
@@ -774,6 +776,8 @@ type LaunchAgentProbeResult =
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
+      sourcePath?: string;
+      environment?: Readonly<Record<string, string>>;
     }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
@@ -800,9 +804,24 @@ export async function probeLaunchAgentState(
       runtime,
       runs,
       arguments: programArguments,
+      environment: environmentBlock,
       fields,
       propertyTokens,
     } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
+    const sourcePath = fields.get("path");
+    let environment: Readonly<Record<string, string>> | undefined;
+    if (environmentBlock) {
+      try {
+        const parsedEnvironment = Object.fromEntries(
+          parseLoadedLaunchAgentEnvironment(environmentBlock),
+        );
+        if (Object.keys(parsedEnvironment).length > 0) {
+          environment = parsedEnvironment;
+        }
+      } catch {
+        environment = undefined;
+      }
+    }
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
@@ -819,6 +838,8 @@ export async function probeLaunchAgentState(
       runtime,
       runs,
       ...(programArguments?.length ? { programArguments } : {}),
+      ...(sourcePath ? { sourcePath } : {}),
+      ...(environment ? { environment } : {}),
     };
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };

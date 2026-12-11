@@ -436,8 +436,23 @@ describe("launchd process ancestry guards", () => {
     expectServiceCalls("print");
   });
 
-  it("parks without env markers when the Gateway is an ancestor", async () => {
+  it("parks without env markers when the Gateway is an ancestor with matching instance identity", async () => {
     getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+    setGatewayPlist();
+
+    using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
+    await expect(parkCurrentLaunchAgentForMaintenance({ port: 18789 })).resolves.toBe(true);
+
+    expectServiceCalls("print", "disable");
+    expect(park).toHaveBeenCalledWith({
+      env: ENV,
+      waitForPid: process.pid,
+    });
+  });
+
+  it("parks directly when the refusing process is the LaunchAgent job PID without a plist", async () => {
+    state.printOutput = ["state = running", `pid = ${process.pid}`].join("\n");
+    getSelfAndAncestorPidsSync.mockReturnValue(new Set([process.pid]));
 
     using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
     await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
@@ -447,6 +462,55 @@ describe("launchd process ancestry guards", () => {
       env: ENV,
       waitForPid: process.pid,
     });
+  });
+
+  it.each([
+    [
+      "different state dir",
+      { ...ENV, OPENCLAW_STATE_DIR: "/tmp/scratch-gateway" },
+      { port: 18789 },
+    ],
+    [
+      "different config path",
+      { ...ENV, OPENCLAW_CONFIG_PATH: "/tmp/scratch-gateway/openclaw.json" },
+      { port: 18789 },
+    ],
+    [
+      "different HOME",
+      { HOME: "/tmp/scratch-home", OPENCLAW_STATE_DIR: "/tmp/scratch-home/.openclaw" },
+      { port: 29674 },
+    ],
+    ["different port", ENV, { port: 29674 }],
+  ] as const)(
+    "refuses to park a parent LaunchAgent from a separately configured descendant (%s)",
+    async (_case, descendantEnv, options) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist([
+        "/usr/local/bin/node",
+        "/opt/openclaw/dist/index.js",
+        "gateway",
+        "--port",
+        "18789",
+      ]);
+
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+      await expect(parkCurrentLaunchAgentForMaintenance(options)).resolves.toBe(false);
+
+      expectServiceCalls("print");
+      expect(park).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses to park a parent LaunchAgent when descendant state differs even without a readable plist", async () => {
+    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+
+    using _ = vi
+      .spyOn(process, "env", "get")
+      .mockReturnValue({ ...ENV, OPENCLAW_STATE_DIR: "/tmp/scratch-gateway" });
+    await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(false);
+
+    expectServiceCalls("print");
+    expect(park).not.toHaveBeenCalled();
   });
 
   it.each(["install", "uninstall"] as const)(
@@ -523,6 +587,7 @@ describe("LaunchAgent service membership", () => {
 
   it("re-enables the LaunchAgent when the maintenance handoff cannot spawn", async () => {
     getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+    setGatewayPlist();
     state.disableCode = 0;
     park.mockReturnValueOnce({
       ok: true,

@@ -1,4 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { resolveConfigPath } from "../config/paths.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
@@ -13,6 +17,7 @@ import {
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -22,7 +27,10 @@ import {
   isPidDefinitelyDead,
 } from "../shared/pid-alive.js";
 import { sleep } from "../utils.js";
-import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
+import {
+  isCurrentProcessInsideLaunchdService,
+  probeCurrentProcessLaunchdService,
+} from "./launchd-current-service.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
@@ -30,7 +38,11 @@ import {
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
-import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
+import {
+  LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
+  readLaunchAgentProgramArgumentsFromFile,
+  resolveGeneratedEnvWrapperLayout,
+} from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
   probeLaunchAgentState,
@@ -38,7 +50,12 @@ import {
   readLaunchAgentRuntime,
   resolveLaunchAgentGatewayContext,
   resolveLaunchAgentGuiDomain,
+  type LaunchAgentProbeResult,
 } from "./launchd-runtime.js";
+import {
+  resolveLaunchAgentEnvironmentReadOptions,
+  resolveLaunchAgentPlistPath,
+} from "./launchd-service-files.js";
 import { formatLine } from "./output.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
@@ -364,11 +381,145 @@ export async function stopLaunchAgent({
   );
 }
 
-export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
+function normalizePathForCompare(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  let cursor = resolved;
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return suffix.length > 0 ? path.join(real, ...suffix.toReversed()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function inferHomeFromLaunchAgentPlistPath(sourcePath: string): string | undefined {
+  const resolved = path.resolve(sourcePath);
+  const parent = path.dirname(resolved);
+  if (path.basename(parent) !== "LaunchAgents") {
+    return undefined;
+  }
+  const libraryDir = path.dirname(parent);
+  if (path.basename(libraryDir) !== "Library") {
+    return undefined;
+  }
+  const home = path.dirname(libraryDir);
+  return home && home !== path.parse(home).root ? home : undefined;
+}
+
+function unwrapLaunchAgentProgramArguments(
+  programArguments: readonly string[] | undefined,
+  label: string,
+): string[] | undefined {
+  if (!programArguments?.length) {
+    return undefined;
+  }
+  const args = [...programArguments];
+  const layout = resolveGeneratedEnvWrapperLayout(args, { generatedEnvironmentLabel: label });
+  return layout ? args.slice(layout.commandStartIndex) : args;
+}
+
+async function matchesLaunchAgentMaintenanceTarget(params: {
+  label: string;
+  serviceEnv: GatewayServiceEnv;
+  probe: Extract<LaunchAgentProbeResult, { state: "running" }>;
+  port?: string | number;
+}): Promise<boolean> {
+  const { label, serviceEnv, probe, port } = params;
+  const sourcePath =
+    probe.sourcePath && path.isAbsolute(probe.sourcePath) ? probe.sourcePath : undefined;
+  const inferredHome = sourcePath ? inferHomeFromLaunchAgentPlistPath(sourcePath) : undefined;
+  const plistReadEnv = inferredHome ? { ...serviceEnv, HOME: inferredHome } : serviceEnv;
+  const plistCommand = await (
+    sourcePath
+      ? readLaunchAgentProgramArgumentsFromFile(sourcePath, {
+          ...resolveLaunchAgentEnvironmentReadOptions(plistReadEnv, label),
+          generatedEnvironmentLabel: label,
+        })
+      : readLaunchAgentProgramArguments(serviceEnv)
+  ).catch(() => null);
+
+  const loadedEnv = probe.environment;
+  const loadedArgs = probe.programArguments;
+  const hasJobIdentity = Boolean(
+    sourcePath ||
+    plistCommand ||
+    (loadedEnv && Object.keys(loadedEnv).length > 0) ||
+    (loadedArgs && loadedArgs.length > 0),
+  );
+  if (!hasJobIdentity) {
+    return false;
+  }
+
+  if (sourcePath && inferredHome && serviceEnv.HOME?.trim()) {
+    const expectedPlistPath = resolveLaunchAgentPlistPath(serviceEnv);
+    if (normalizePathForCompare(expectedPlistPath) !== normalizePathForCompare(sourcePath)) {
+      return false;
+    }
+  }
+
+  const jobEnv: NodeJS.ProcessEnv = {
+    ...(inferredHome ? { HOME: inferredHome } : {}),
+    ...loadedEnv,
+    ...plistCommand?.environment,
+  };
+  if (!jobEnv.HOME && serviceEnv.HOME) {
+    jobEnv.HOME = serviceEnv.HOME;
+  }
+
+  const currentStateDir = normalizePathForCompare(resolveStateDir(serviceEnv));
+  const serviceStateDir = normalizePathForCompare(resolveStateDir(jobEnv));
+  if (currentStateDir !== serviceStateDir) {
+    return false;
+  }
+
+  const currentConfigPath = normalizePathForCompare(resolveConfigPath(serviceEnv, currentStateDir));
+  const serviceConfigPath = normalizePathForCompare(resolveConfigPath(jobEnv, serviceStateDir));
+  if (currentConfigPath !== serviceConfigPath) {
+    return false;
+  }
+
+  const jobArgs =
+    plistCommand?.programArguments ?? unwrapLaunchAgentProgramArguments(loadedArgs, label);
+  const currentPort =
+    (port !== undefined ? parseTcpPort(String(port)) : null) ??
+    parseTcpPortFromArgs(process.argv) ??
+    parseTcpPort(serviceEnv.OPENCLAW_GATEWAY_PORT ?? "");
+  const servicePort =
+    parseTcpPortFromArgs(jobArgs) ?? parseTcpPort(jobEnv.OPENCLAW_GATEWAY_PORT ?? "");
+  if (currentPort !== null && servicePort !== null && currentPort !== servicePort) {
+    return false;
+  }
+
+  return true;
+}
+
+export async function parkCurrentLaunchAgentForMaintenance(options?: {
+  port?: string | number;
+}): Promise<boolean> {
   const serviceEnv = process.env as GatewayServiceEnv;
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(serviceEnv);
-  if (!(await isCurrentProcessInsideLaunchdService(label))) {
+  const membership = await probeCurrentProcessLaunchdService(label);
+  if (!membership.inside) {
+    return false;
+  }
+  if (
+    !membership.directPid &&
+    !(await matchesLaunchAgentMaintenanceTarget({
+      label,
+      serviceEnv,
+      probe: membership.probe,
+      port: options?.port,
+    }))
+  ) {
     return false;
   }
   const serviceTarget = `${domain}/${label}`;
