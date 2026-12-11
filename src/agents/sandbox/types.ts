@@ -110,6 +110,7 @@ export type SandboxScope = NonNullable<AgentSandboxConfig["scope"]>;
 export type SandboxConfig = {
   mode: "off" | "non-main" | "all";
   backend: SandboxBackendId;
+  dangerous_network_mode?: boolean;
   scope: SandboxScope;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceRoot: string;
