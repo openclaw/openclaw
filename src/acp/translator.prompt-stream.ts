@@ -136,6 +136,7 @@ export class AcpTranslatorPromptStream {
       }
       // Read retained results and text offsets while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
+      const missingTools = new Map(pending.toolCalls);
       const readSnapshot = (resume: boolean) =>
         this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
           sessionKey: pending.sessionKey,
@@ -168,8 +169,12 @@ export class AcpTranslatorPromptStream {
                   pending.toolCalls?.has(toolCallId) &&
                   (typeof isError === "boolean" || result !== undefined)))
             ) {
+              missingTools.delete(toolCallId);
               await this.agentEvents.handleAgentEvent(event);
             }
+          }
+          if (missingTools.size > 0) {
+            await this.readCommittedReply(pending, undefined, missingTools);
           }
         })
         .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
@@ -688,7 +693,11 @@ export class AcpTranslatorPromptStream {
       : sent;
   }
 
-  private async readCommittedReply(pending: AcpPendingPrompt, result?: AcpAgentWaitResult) {
+  private async readCommittedReply(
+    pending: AcpPendingPrompt,
+    result?: AcpAgentWaitResult,
+    missingTools?: AcpPendingPrompt["toolCalls"],
+  ) {
     const signal =
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
       new AbortController().signal;
@@ -700,6 +709,10 @@ export class AcpTranslatorPromptStream {
     const results = new Map<string, ToolEvent>();
     let order = 0;
     const recoverUnseenTools = result !== undefined;
+    const isPendingTool = (id: string) => {
+      const tool = pending.toolCalls?.get(id);
+      return tool !== undefined && (!missingTools || missingTools.get(id) === tool);
+    };
     const recoverTools = recoverUnseenTools || Boolean(pending.toolCalls?.size);
     const noReply =
       result?.terminalReply?.disposition === "silent" ||
@@ -753,7 +766,7 @@ export class AcpTranslatorPromptStream {
                 }
               } else if (
                 (type === "tool_result" || type === "toolresult") &&
-                (starts.has(id) || pending.toolCalls?.has(id))
+                (starts.has(id) || isPendingTool(id))
               ) {
                 const blockMetadata = asRecord(block["__openclaw"]);
                 const omitted =
@@ -793,9 +806,7 @@ export class AcpTranslatorPromptStream {
         }
         const { phase, toolCallId } = data;
         if (
-          phase === "start"
-            ? pending.seenToolCallIds?.has(toolCallId)
-            : !pending.toolCalls?.has(toolCallId)
+          phase === "start" ? pending.seenToolCallIds?.has(toolCallId) : !isPendingTool(toolCallId)
         ) {
           continue;
         }
