@@ -36,6 +36,9 @@ import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
+const ACP_ACTIVITY_GRACE_MS = 60_000;
+const ACP_QUIET_TOOL_MS = 15 * 60_000;
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -111,6 +114,18 @@ export async function runAcpHarnessAttempt(params: {
   let reasoning = "";
   let started = false;
   let settled = false;
+  let lastActivityAtMs = 0;
+  let userWaits = 0;
+  const runningTools = new Set<string>();
+  const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
+    userWaits += 1;
+    try {
+      return await wait();
+    } finally {
+      userWaits -= 1;
+      lastActivityAtMs = Date.now();
+    }
+  };
   let timedOut = false;
   let denied = false;
   let approvalFailure: Error | undefined;
@@ -131,7 +146,13 @@ export async function runAcpHarnessAttempt(params: {
     },
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
-    ownsLiveness: () => started && !settled && !signal.aborted,
+    ownsLiveness: () =>
+      started &&
+      !settled &&
+      !signal.aborted &&
+      (userWaits > 0 ||
+        Date.now() - lastActivityAtMs <
+          (runningTools.size ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)),
     isCompacting: () => false,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
@@ -343,9 +364,18 @@ export async function runAcpHarnessAttempt(params: {
       }
     };
     const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
-      fullAccess ? { outcome: "allow_once" } : requestApproval(request, context);
+      fullAccess ? { outcome: "allow_once" } : awaitUser(() => requestApproval(request, context));
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
+    const elicit = createLazyAcpElicitationHandler({
+      sourceSessionKey: sessionKey,
+      targetSessionKey: sessionKey,
+      outerRequestId: requestId,
+      agentId,
+      runId: input.runId,
+      delivery: input,
+      isActive: () => !signal.aborted,
+    });
     const publishText = async (next: string) => {
       if (next === streamedText) {
         return;
@@ -386,15 +416,7 @@ export async function runAcpHarnessAttempt(params: {
       signal,
       assertActive,
       onPermissionRequest,
-      onElicitation: createLazyAcpElicitationHandler({
-        sourceSessionKey: sessionKey,
-        targetSessionKey: sessionKey,
-        outerRequestId: requestId,
-        agentId,
-        runId: input.runId,
-        delivery: input,
-        isActive: () => !signal.aborted,
-      }),
+      onElicitation: (request, context) => awaitUser(() => elicit(request, context)),
       ...(input.images?.length
         ? {
             attachments: input.images.map((image) => ({
@@ -410,12 +432,14 @@ export async function runAcpHarnessAttempt(params: {
       eventGate,
       onBeforePrompt: assertActive,
       onEvent: (event) => {
+        lastActivityAtMs = Date.now();
         if (event.type === "status" && event.size) {
           contextTokens = event.size;
         }
       },
       onPromptStarted: () => {
         started = true;
+        lastActivityAtMs = Date.now();
         recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
       },
@@ -463,6 +487,13 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           toolBoundary = true;
+          if (event.toolCallId) {
+            if (event.status === "completed" || event.status === "failed") {
+              runningTools.delete(event.toolCallId);
+            } else {
+              runningTools.add(event.toolCallId);
+            }
+          }
           const existing = event.toolCallId
             ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
             : undefined;
