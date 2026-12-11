@@ -42,6 +42,53 @@ async function acceptConnect(
 describe("GatewayBrowserClient shared-auth handshake", () => {
   let client: GatewayBrowserClient;
 
+  it("publishes a cold hello and releases held requests while catalog code is still loading", async () => {
+    const loading = Promise.withResolvers<void>();
+    vi.doMock("./gateway-hello-feature-catalog.ts", async (original) => {
+      await loading.promise;
+      return original();
+    });
+    try {
+      const onHello = vi.fn(() => getLatestWebSocket().sent.length);
+      client = createClient({ onHello });
+      const first = await startConnect(client);
+      const held = client.request("sessions.list").catch(() => undefined);
+      first.ws.emitMessage({
+        type: "res",
+        id: first.connectFrame.id,
+        ok: true,
+        payload: {
+          type: "hello-ok",
+          protocol: PROTOCOL_VERSION,
+          features: { methods: ["sessions.list"], events: [], catalogRevision: "a".repeat(43) },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onHello).toHaveReturnedWith(1);
+      expect(first.ws.sent.map((frame) => JSON.parse(frame).method)).toEqual([
+        "connect",
+        "sessions.list",
+      ]);
+      first.ws.emitClose(1006, "disconnected");
+      await held;
+      await vi.advanceTimersByTimeAsync(2_000);
+      const legacy = await challengeConnect(client, "legacy-while-loading");
+      await acceptConnect(legacy, { role: "operator", scopes: [] });
+      expect(onHello).toHaveBeenCalledTimes(2);
+      loading.resolve();
+      await vi.dynamicImportSettled();
+      legacy.ws.emitClose(1006, "disconnected");
+      await vi.advanceTimersByTimeAsync(2_000);
+      const next = await challengeConnect(client, "after-legacy");
+      expect(
+        next.connectFrame.params.caps?.filter((cap) => cap.startsWith("hello-feature-catalog-v1")),
+      ).toEqual(["hello-feature-catalog-v1"]);
+    } finally {
+      loading.resolve();
+      vi.doUnmock("./gateway-hello-feature-catalog.ts");
+    }
+  });
+
   it("restores a compact catalog before onHello and retries a bad acknowledgment without opting in", async () => {
     const cap = "hello-feature-catalog-v1";
     const revision = "a".repeat(43);

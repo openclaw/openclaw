@@ -123,12 +123,13 @@ describe("createApplicationGateway connection ownership", () => {
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
-        connectNonce: "catalog-challenge",
-        connectChallengeTs: 1_800_000_000_000,
+        nonce: "catalog-challenge",
+        challengeTs: 1_800_000_000_000,
         generation: 1,
         serverCapabilities: advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : [],
-        nativeSignal: new AbortController().signal,
-        selectAuth: () => ({}),
+        signal: new AbortController().signal,
+        remoteIngress: false,
+        pendingDeviceTokenRetry: false,
       });
       expect(plan.params.modelCatalog).toEqual(advertised ? scope : undefined);
       current().testOptions.onHello?.(HELLO);
@@ -159,12 +160,13 @@ describe("createApplicationGateway connection ownership", () => {
     const plan = (serverCapabilities: string[]) =>
       buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
-        connectNonce: "catalog-challenge",
-        connectChallengeTs: 1_800_000_000_000,
+        nonce: "catalog-challenge",
+        challengeTs: 1_800_000_000_000,
         generation: 1,
         serverCapabilities,
-        nativeSignal: new AbortController().signal,
-        selectAuth: () => ({}),
+        signal: new AbortController().signal,
+        remoteIngress: false,
+        pendingDeviceTokenRetry: false,
       });
     await plan([GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT]);
     current().testOptions.onHello?.(HELLO);

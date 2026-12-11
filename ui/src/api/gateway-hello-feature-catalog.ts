@@ -7,8 +7,7 @@ const PREFIX = `${CAPABILITY}:`;
 type Features = NonNullable<GatewayHelloOk["features"]>;
 
 export class GatewayHelloFeatureCatalog {
-  // Only the same browser client may offer this revision. There is no persisted state.
-  private cached: { revision: string; features: Features } | undefined;
+  constructor(private cached?: Features) {}
 
   disabled = false;
 
@@ -17,7 +16,7 @@ export class GatewayHelloFeatureCatalog {
     if (!this.disabled) {
       result.push(CAPABILITY);
       if (this.cached) {
-        result.push(`${PREFIX}${this.cached.revision}`);
+        result.push(`${PREFIX}${this.cached.catalogRevision}`);
       }
     }
     return result;
@@ -30,17 +29,16 @@ export class GatewayHelloFeatureCatalog {
       if (
         this.disabled ||
         !this.cached ||
-        this.cached.revision !== revision ||
+        this.cached.catalogRevision !== revision ||
         !offered?.includes(`${CAPABILITY}:${revision}`)
       ) {
         this.cached = undefined;
         this.disabled = true;
         throw new Error("unknown hello feature catalog revision");
       }
-      hello.features = structuredClone(this.cached.features);
+      hello.features = structuredClone(this.cached);
       return;
     }
-    this.cached =
-      features && revision ? { revision, features: structuredClone(features) } : undefined;
+    this.cached = features && revision ? structuredClone(features) : undefined;
   }
 }
