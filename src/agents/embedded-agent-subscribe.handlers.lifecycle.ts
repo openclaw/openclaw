@@ -14,7 +14,10 @@ import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
@@ -308,7 +311,9 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
-  let errorObservation: ReturnType<typeof projectChatErrorDetail>;
+  let errorObservation:
+    | (ReturnType<typeof projectChatErrorDetail> & { rateLimitResetAt?: number })
+    | undefined;
   // Terminal delivery does not depend on streamed text alone: when the streamed
   // assistant texts are empty, payload building falls back to the completed
   // assistant message's visible text, so such a turn still reaches the user.
@@ -403,13 +408,20 @@ export function handleAgentEnd(
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
     // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
-    errorObservation = projectChatErrorDetail({
-      provider: lastAssistant.provider,
-      model: lastAssistant.model,
-      failoverReason,
-      ...observedError,
-      httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
-    });
+    const retryAfterMs =
+      failoverReason === "rate_limit"
+        ? buildAssistantFailoverSignal(lastAssistant).retryAfterMs
+        : undefined;
+    errorObservation = {
+      ...projectChatErrorDetail({
+        provider: lastAssistant.provider,
+        model: lastAssistant.model,
+        failoverReason,
+        ...observedError,
+        httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
+      }),
+      ...(retryAfterMs !== undefined ? { rateLimitResetAt: Date.now() + retryAfterMs } : {}),
+    };
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";
     const safeProvider = sanitizeForConsole(lastAssistant.provider) ?? "unknown";
