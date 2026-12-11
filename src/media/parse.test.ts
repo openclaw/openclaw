@@ -941,9 +941,9 @@ describe("explicit Markdown file attachments", () => {
       text: "Wrote `hello` to e2e-out.txt.\n\nDone.",
       mediaUrls: [url],
       segments: [
-        { type: "text", text: "Wrote `hello` to e2e-out.txt.\n" },
+        { type: "text", text: "Wrote `hello` to e2e-out.txt" },
         { type: "media", url },
-        { type: "text", text: "Done." },
+        { type: "text", text: ".\n\nDone." },
       ],
     });
   });
@@ -964,8 +964,9 @@ describe("explicit Markdown file attachments", () => {
     const url = "file:///workspace/report.zip";
     const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
     expect(parsed.segments).toEqual([
-      { type: "text", text: "See **Download ZIP** for the **full report**." },
+      { type: "text", text: "See **Download ZIP**" },
       { type: "media", url },
+      { type: "text", text: "for the **full report**." },
     ]);
   });
 

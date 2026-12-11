@@ -512,14 +512,6 @@ export function splitMediaOutput(
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
       const extractedMedia: InlineMediaMatch[] = [];
-      const linkedFiles: string[] = [];
-      const pushLinkedFiles = () => {
-        for (const url of linkedFiles) {
-          media.push(url);
-          segments.push({ type: "media", url });
-        }
-        linkedFiles.length = 0;
-      };
       let cursor = 0;
 
       for (const mediaMatch of lineMedia) {
@@ -538,20 +530,19 @@ export function splitMediaOutput(
           if (mediaMatch.fileLink) {
             segmentPieces.push(mediaMatch.label);
             visiblePieces.push(mediaMatch.label);
-            linkedFiles.push(mediaMatch.destination);
-          } else {
-            const beforeText = preserveTrailingWhitespace
-              ? segmentPieces.join("")
-              : cleanLineText(segmentPieces.join(""));
-            if (beforeText.trim()) {
-              pushTextSegment(beforeText);
-            }
-            segmentPieces.length = 0;
-            pushLinkedFiles();
-            const mediaTarget = selectedTarget ?? target;
-            media.push(mediaTarget);
-            segments.push({ type: "media", url: mediaTarget });
           }
+          const beforeText = preserveTrailingWhitespace
+            ? segmentPieces.join("")
+            : cleanLineText(segmentPieces.join(""));
+          if (beforeText.trim()) {
+            pushTextSegment(beforeText);
+          }
+          segmentPieces.length = 0;
+          const mediaTarget = mediaMatch.fileLink
+            ? mediaMatch.destination
+            : (selectedTarget ?? target);
+          media.push(mediaTarget);
+          segments.push({ type: "media", url: mediaTarget });
         } else {
           const original = line.slice(mediaMatch.start, mediaMatch.end);
           segmentPieces.push(original);
@@ -574,7 +565,6 @@ export function splitMediaOutput(
         if (trailingText.trim()) {
           pushTextSegment(trailingText);
         }
-        pushLinkedFiles();
         // Prepared projection cleans only gaps attached to removed attachments, preserving all other source.
         const cleanedLine = preserveTrailingWhitespace
           ? removeMarkdownImageSpans(line, extractedMedia)
