@@ -47,7 +47,7 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
-type SearchRecord = { poll: SearchPoll; failure?: ToolErrorSummary };
+type SearchRecord = { poll: SearchPoll; failure?: ToolErrorSummary; handled: boolean };
 
 function launchedAfter(a: SearchPoll, b: SearchPoll) {
   return a.startedAt > b.startedAt || (a.startedAt === b.startedAt && a.startOrder > b.startOrder);
@@ -65,14 +65,7 @@ export function createToolTerminalObserver(
     let index = 0,
       hasUnresolvedTimeout = false;
     for (const record of history) {
-      if (record.poll.process === poll.process) {
-        if (record.poll.kind === "timeout" && poll.kind === "partial") {
-          record.poll = poll;
-          record.failure = failure;
-        }
-        return true;
-      }
-      if (launchedAfter(record.poll, poll)) {
+      if (record.poll.process === poll.process || launchedAfter(record.poll, poll)) {
         break;
       }
       if (record.poll.kind !== "failed") {
@@ -80,12 +73,20 @@ export function createToolTerminalObserver(
       }
       index++;
     }
-    if (!hasUnresolvedTimeout && (poll.kind === "failed" || poll.kind === "completed")) {
-      return false;
+    const existing = history[index];
+    const handled = hasUnresolvedTimeout || poll.kind === "partial" || poll.kind === "timeout";
+    if (existing?.poll.process !== poll.process) {
+      history.splice(index, 0, { poll, failure, handled });
+      searches.set(poll.key, history);
+    } else {
+      existing.handled ||= handled;
+      if (!existing.handled || (existing.poll.kind === "timeout" && poll.kind === "partial")) {
+        existing.poll = poll;
+        existing.failure = failure;
+      }
+      return existing.handled;
     }
-    history.splice(index, 0, { poll, failure });
-    searches.set(poll.key, history);
-    return true;
+    return handled;
   };
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
@@ -272,8 +273,14 @@ export function createToolTerminalObserver(
           pending = undefined;
           continue;
         }
-        if (search.kind === "failed" && !pending) {
-          continue;
+        if (search.kind === "failed") {
+          if (!pending) {
+            continue;
+          }
+          record.handled = true;
+          if (lastToolError === failure) {
+            lastToolError = undefined;
+          }
         }
         if (
           search.kind === "partial" &&

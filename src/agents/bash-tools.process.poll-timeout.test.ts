@@ -400,6 +400,7 @@ const silentFailed = ({ lastToolError }: ReturnType<Observe>) =>
   }).hasFatalErrorPayload;
 async function pollSearch(observe: Observe, run: ReturnType<typeof search>) {
   const result = await run.poll();
+  expect(readSearchPoll(result, "poll")).toBeDefined();
   return observe({
     toolName: "process",
     toolCallId: "poll",
@@ -418,7 +419,7 @@ test.each(["write", "edit", "apply_patch"])(
       registerHeadlessToolSearchCatalog({
         catalogRef,
         tools: [
-          createProcessTool(),
+          createProcessTool({ isCronTrigger: true }),
           createWriteTool(dir),
           createEditTool(dir),
           createApplyPatchTool({ cwd: dir }),
@@ -520,6 +521,8 @@ test.each([
   ["older process", "rg needle reports", 0, 0, true],
   ["rg no matches", "rg needle reports", 2, 1, false],
   ["grep no matches", "grep needle reports", 2, 1, false],
+  ["absolute rg no matches", "/usr/bin/rg needle reports", 2, 1, false],
+  ["absolute grep no matches", "/bin/grep needle reports", 2, 1, false],
   ["genuine failure", "rg needle reports", 2, 2, true],
 ] as const)("%s (%s, start %d, exit %d): fatal=%s", async (label, command, start, exit, fatal) => {
   const observe = cronObserver();
@@ -537,6 +540,68 @@ test.each([
   expect(silentFailed(await pollSearch(observe, search("recovered", 0, 3, originalCommand)))).toBe(
     false,
   );
+});
+
+test.each([2, "signal"] as const)(
+  "a failed retry (%s) polled first survives the earlier checkpoint",
+  async (exit) => {
+    const observe = cronObserver();
+    const first = search("original", "timeout", 1);
+    await pollSearch(observe, search("retry", exit, 2));
+    const result = await first.poll();
+    observe({ toolName: "process", toolCallId: "poll", result, outcome: "failure" });
+    const claim = readSearchPoll(result, "poll")?.process;
+    expect(claim).toBeTruthy();
+    expect(
+      silentFailed(
+        observe({
+          toolName: "edit",
+          result: { details: { checkpointFor: claim } },
+          outcome: "success",
+        }),
+      ),
+    ).toBe(true);
+    expect(silentFailed(await pollSearch(observe, search("recovered", 0, 3)))).toBe(false);
+  },
+);
+
+test("polling the same failed process again does not reopen a settled timeout", async () => {
+  const observe = cronObserver();
+  await pollSearch(observe, search("original", "timeout", 1));
+  const completed = search("completed", 0, 2);
+  const failed = search("failed", "signal", 3);
+  expect(silentFailed(await pollSearch(observe, failed))).toBe(true);
+  expect(silentFailed(await pollSearch(observe, completed))).toBe(false);
+  expect(silentFailed(await pollSearch(observe, failed))).toBe(false);
+});
+
+test("a newer successful retry polled first still settles earlier failures", async () => {
+  const observe = cronObserver();
+  const first = search("original", "timeout", 1);
+  const failed = search("retry", 127, 2);
+  await pollSearch(observe, search("recovered", 0, 3));
+  expect((await pollSearch(observe, failed)).lastToolError?.toolName).toBe("process");
+  expect(silentFailed(await pollSearch(observe, first))).toBe(false);
+});
+
+test("repeated standalone failures still use the ordinary error slot", async () => {
+  const observe = cronObserver();
+  const failed = search("standalone", 127, 1);
+  expect((await pollSearch(observe, failed)).lastToolError?.toolName).toBe("process");
+  expect(
+    silentFailed(
+      observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
+    ),
+  ).toBe(false);
+  expect((await pollSearch(observe, failed)).lastToolError?.toolName).toBe("process");
+});
+
+test("a partial poll stays observable without advertising cron checkpoints to chat", async () => {
+  const result = await search("interactive", "timeout", 1).poll();
+  expect(readSearchPoll(result, "poll")?.kind).toBe("partial");
+  expect(
+    result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
+  ).not.toContain("checkpointFor=");
 });
 
 test("fallback reads use ordinary recovery", async () => {

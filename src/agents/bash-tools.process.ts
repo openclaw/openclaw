@@ -58,6 +58,7 @@ export type ProcessToolDefaults = {
   /** Session invites do not grant visibility into ancestor sessions. */
   includeAncestors?: boolean;
   hasCronTool?: boolean;
+  isCronTrigger?: boolean;
   inputWaitIdleMs?: number;
   scopeKey?: string;
   sessionKey?: string;
@@ -261,7 +262,7 @@ function finishedPollResult(
     partialStdout,
   );
   const poll = readSearchPoll(result, pollCallId);
-  if (poll?.kind === "partial") {
+  if (reader?.isCronTrigger && poll?.kind === "partial") {
     result.content.push({
       type: "text",
       text: `If you save this output as the job result, set checkpointFor=${poll.process} on the file change. Omit it for diagnostics.`,
