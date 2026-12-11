@@ -148,6 +148,8 @@ export const en = {
       targetWorkspace: "Target workspace directory",
     },
     memoryImport: {
+      knowledgeHint:
+        "Import copies the notes into your workspace. Ask your agent to read a copied note and remember the facts you want in Knowledge.",
       applyFailed:
         "{label} memory import failed: {reason}\nRetry from the dashboard's Memory import page (Settings → Import Memory).",
       confirm: "Import these memories into your OpenClaw workspace?",

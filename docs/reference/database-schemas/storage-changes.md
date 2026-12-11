@@ -22,6 +22,22 @@ data. Load once and consume committed postimages or invalidations rather than
 adding freshness queries. [Authority publication](/reference/database-schemas/worker-access#final-authority-without-sql)
 is a separate owner contract: a data receipt alone never grants permission.
 
+## First-agent memory enrollment
+
+Fresh setup can choose Knowledge and Active Memory before the first agent has a
+name. OpenClaw records this unfinished selection in the existing
+`config_machine_state` table. The key is `onboarding.pendingFirstMemoryAgent.<sha256>`,
+where the digest identifies the absolute config path.
+
+The JSON value contains the pending config revision hash, including resolved
+include-file identities when present. While the
+config writer replaces one pending revision with another, it can contain both
+hashes so a restart can recover either side of the file rename. First-agent
+enrollment consumes the receipt. An explicit agent list, a change of memory
+provider, or disabling either memory plugin also retires it. Existing settings without a matching receipt retain
+their enrollment. Older releases ignore the key. The SQLite schema and its
+version stay the same.
+
 ## Agent JSON predicate columns
 
 [Agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns)

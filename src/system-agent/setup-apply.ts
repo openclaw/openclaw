@@ -13,6 +13,10 @@ import {
   resolveConfigSnapshotHash,
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
+import {
+  hasPendingFirstMemoryAgent,
+  enrollFirstMemoryAgent,
+} from "../config/initial-memory-enrollment.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
@@ -251,6 +255,7 @@ export async function applySystemAgentSetup(
 
   let expectedWriteHash = expectedConfigHash;
   if (startedWithoutAuthoredRoster) {
+    const enrollsFirstAgent = verifiedRoute && (await hasPendingFirstMemoryAgent(snapshot));
     const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
     beforePersistentApply?.();
     const created = await ensureOnboardingAgent({
@@ -281,7 +286,20 @@ export async function applySystemAgentSetup(
       throw new Error("OpenClaw first-agent ownership changed during setup. Retry setup.");
     }
     coordinatorId = params.firstAgent?.team ? created.agentId : undefined;
-    const rebasedRoute = await assertVerifiedRoute(snapshot, verifiedRoute, "before", true);
+    const expectedRoute =
+      verifiedRoute && enrollsFirstAgent
+        ? {
+            ...verifiedRoute,
+            plugins: (
+              await enrollFirstMemoryAgent(
+                { plugins: verifiedRoute.plugins },
+                created.agentId,
+                onboardingSourceConfig,
+              )
+            ).plugins,
+          }
+        : verifiedRoute;
+    const rebasedRoute = await assertVerifiedRoute(snapshot, expectedRoute, "after", true);
     verifiedRoute = rebasedRoute ?? verifiedRoute;
     agentScope = await import("../agents/agent-scope.js");
     guardedExpectedAgentId = created.agentId;

@@ -39,6 +39,10 @@ import {
 } from "./deferred-plugin-migration-config.js";
 import { resolveKeyedAgentEntryIncludePreservation } from "./include-write-boundary.js";
 import {
+  awaitsFirstMemoryAgent,
+  prepareFirstMemoryAgentReceipt,
+} from "./initial-memory-enrollment.js";
+import {
   appendConfigAuditRecord,
   capConfigAuditIssues,
   capConfigAuditPaths,
@@ -64,6 +68,7 @@ import {
 import {
   containsConfigIncludeDirective,
   hashConfigRaw,
+  resolveConfigSnapshotHash,
   hashConfigRevision,
   hasConfigMeta,
   resolveConfigForRead,
@@ -252,12 +257,8 @@ export async function writeConfigFileFromContext(
     // Validate removals now; apply them once to the final authored output after materialization.
     const config = applyUnsetPathsForWrite(candidate, unsetPaths);
     if (containsConfigIncludeDirective(config)) {
-      return context.resolveRuntimePreflightSourceConfig(
-        config,
-        undefined,
-        undefined,
-        validationEnvBase,
-      );
+      return context.resolveWriteSourceConfigs(config, undefined, undefined, validationEnvBase)
+        .sourceConfig;
     }
     // Plain writes resolve references without running the preflight's compatibility migrations.
     const resolution = resolveConfigForRead(
@@ -351,13 +352,14 @@ export async function writeConfigFileFromContext(
   const gatewayModeBefore = resolveGatewayMode(snapshot.resolved);
   const includeFileHashes: Record<string, string> = {};
   const includeFileTargets: Record<string, string> = {};
-  const sourceConfigForPreflight = context.resolveRuntimePreflightSourceConfig(
-    // Receipts must reflect JSON omissions, just like a later read of this file.
-    JSON.parse(json),
-    includeFileHashes,
-    includeFileTargets,
-    validationEnvBase,
-  );
+  const { sourceConfig: sourceConfigForPreflight, authoredConfig: publishedAuthoredConfig } =
+    context.resolveWriteSourceConfigs(
+      // Receipts must reflect JSON omissions, just like a later read of this file.
+      JSON.parse(json),
+      includeFileHashes,
+      includeFileTargets,
+      validationEnvBase,
+    );
   const committedRevision = hashConfigRevision(json, includeFileHashes, includeFileTargets);
   // Compare resolved modes: an unchanged authored $include has no local mode literal.
   const gatewayModeAfter = resolveGatewayMode(sourceConfigForPreflight);
@@ -466,6 +468,7 @@ export async function writeConfigFileFromContext(
   };
   let restoreFile: ((assertCurrent: () => void) => Promise<boolean>) | undefined;
   let rollbackStatus: ConfigWriteRollbackStatus = "not-restored";
+  let memoryReceipt: Awaited<ReturnType<typeof prepareFirstMemoryAgentReceipt>> | null = null;
   const stateDirectory = resolveConfigWriteDirectory(configPath, publicationPath, deps);
   try {
     options.assertConfigPathForWrite?.();
@@ -501,7 +504,7 @@ export async function writeConfigFileFromContext(
       },
     );
     // The writer owns compensation identity; callers supply the still-live enclosing owner.
-    restoreFile = (assertCurrent) =>
+    const rollbackFile = (assertCurrent: () => void) =>
       rollbackConfigFileWriteIfUnchanged({
         configPath: publicationPath,
         previousSnapshot: publicationSnapshot,
@@ -518,6 +521,7 @@ export async function writeConfigFileFromContext(
               )
             : publish(),
       });
+    restoreFile = rollbackFile;
     await using preparedFile = await prepareConfigFileWrite({
       configPath: publicationPath,
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
@@ -535,6 +539,26 @@ export async function writeConfigFileFromContext(
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)
       : null;
+    const initializeMemory = options.initializesFirstMemoryAgent?.() === true;
+    if (
+      initializeMemory &&
+      awaitsFirstMemoryAgent(publishedAuthoredConfig) &&
+      !stateSelection?.ok
+    ) {
+      throw new Error("First-agent memory setup requires a writable local state database.", {
+        cause: stateSelection?.error,
+      });
+    }
+    memoryReceipt = await withConfigWriteState(stateSelection, () =>
+      prepareFirstMemoryAgentReceipt({
+        snapshot,
+        nextConfig: publishedAuthoredConfig,
+        previousRevision: resolveConfigSnapshotHash(snapshot) ?? previousHash,
+        nextRevision: committedRevision,
+        initialize: initializeMemory,
+        env: deps.env,
+      }),
+    );
     const publish = () => {
       options.assertBeforePublish?.();
       const published = preparedFile.publish();
@@ -548,6 +572,7 @@ export async function writeConfigFileFromContext(
         )
       : publish();
     options.assertConfigPathForWrite?.();
+    await memoryReceipt?.commit?.();
     publication.phase = "accepted";
     recordUpdateDoctorConfigWrite(configPath, previousHash, nextHash, snapshot.parsed, json);
     const acceptedStateSelection = databaseAccessAllowed
@@ -641,9 +666,17 @@ export async function writeConfigFileFromContext(
         sourceConfig: sourceConfigForPreflight,
       },
       [configWritePostCommitRollback]: {
-        restoreFile,
+        restoreFile: async (assertCurrent) => {
+          if (memoryReceipt?.prepareRollback) {
+            assertCurrent();
+            writeGuard.assertPublishedIdentity();
+            await memoryReceipt.prepareRollback();
+          }
+          return await rollbackFile(assertCurrent);
+        },
         restoreEffects: async (assertCurrent) => {
           assertCurrent();
+          await memoryReceipt?.restore();
           await withConfigWriteState(acceptedStateSelection, () =>
             restoreConfigSnapshotAuditRecordAsync(
               {
@@ -696,6 +729,9 @@ export async function writeConfigFileFromContext(
         throw error;
       }
       try {
+        if (publication.phase === "unpublished" || rollbackStatus === "restored") {
+          await memoryReceipt?.restore();
+        }
         await appendWriteAudit("failed", error);
       } catch (auditError) {
         throw new AggregateError(

@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { gatewayCredentialScope } from "../../packages/gateway-client/src/gateway-origin-scope.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { usesKnowledgeMemory } from "../cli/fresh-install-config.js";
 import { resolveOnboardingSetupTarget } from "../commands/onboard-agent-target.js";
 import * as firstAgentOnboarding from "../commands/onboard-first-agent.js";
 import type { OnboardMode, OnboardOptions } from "../commands/onboard-types.js";
@@ -679,12 +680,13 @@ async function runSetupWizardOnce(
     agentId: onboardingTarget.agentId,
   });
 
+  const usesKnowledge = await usesKnowledgeMemory(nextConfig);
   if (!usedImportFlow) {
     const { runSetupMemoryImportStep } = await import("./setup.memory-import.js");
     await runSetupMemoryImportStep({ config: nextConfig, prompter, runtime });
   }
 
-  if (!opts.nonInteractive) {
+  if (!opts.nonInteractive && !usesKnowledge) {
     const { runMemorySetupFlow } = await import("../flows/memory-setup.js");
     nextConfig = await runMemorySetupFlow(nextConfig, prompter, {
       agentDir: onboardingTarget.agentDir,

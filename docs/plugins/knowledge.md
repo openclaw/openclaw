@@ -15,9 +15,13 @@ relationship keeps its supporting source excerpt, every change is journaled with
 automatic local Git checkpoints, and you can inspect everything in a read-only
 **Knowledge** explorer and project **Timeline** inside the Control UI.
 
-Knowledge ships with OpenClaw and stays off until you select it as the memory
-provider. Switching takes one config line, hot-reloads without a Gateway
-restart, and leaves your existing `memory-core` files untouched.
+Fresh local setup selects Knowledge and enables Active Memory for the first
+agent. Dreaming and the hook that saves notes on chat reset start off. OpenClaw
+creates `USER.md` for your preferences. If you sign in before choosing your first
+agent, setup remembers the pending enrollment across a restart.
+
+Updating an existing installation preserves its memory provider and settings.
+You can switch to Knowledge when you choose and import your saved notes.
 
 ## What Knowledge does
 
@@ -51,7 +55,7 @@ structured vault that your agent reads, updates, and cites automatically:
 
 ## Turn it on in one minute
 
-Select Knowledge for the memory slot in your OpenClaw configuration:
+To switch an existing installation, set the memory slot in your OpenClaw configuration.
 
 ```json5
 {
@@ -112,7 +116,7 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 
 | Plugin                                      | Role                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
+| `memory-core` (when the slot is unset)      | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
 | [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |

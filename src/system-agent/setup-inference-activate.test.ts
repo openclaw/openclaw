@@ -16,6 +16,7 @@ import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-bindin
 import * as modelAuth from "../agents/model-auth.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
+import * as initialMemory from "../cli/fresh-install-config.js";
 import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
@@ -70,6 +71,23 @@ describe("setup activation credentials and configuration", () => {
     });
     expectCalls(setup, 0, 0);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
+  it("verifies the first model with the memory selection that setup saves", async () => {
+    const setup = await fixture({ fresh: true, authMethod: "api_key" });
+    using _ = vi
+      .spyOn(initialMemory, "applyInitialMemoryDefaults")
+      .mockImplementation(async (_snapshot, config) => ({
+        ...config,
+        plugins: {
+          ...config.plugins,
+          entries: { ...config.plugins?.entries, "active-memory": { enabled: true } },
+        },
+      }));
+    const result = await setup.activate("api-key", true, { apiKey: "fixture-first-model" });
+    expect(result).toMatchObject({ ok: true });
+    const saved = JSON.parse(await fs.readFile(setup.configPath, "utf8"));
+    expect(saved.plugins.entries["active-memory"].enabled).toBe(true);
   });
 
   it("restores a first config write when its activation is not applied", async () => {

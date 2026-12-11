@@ -13,8 +13,9 @@ doc-schema-version: 1
 
 Manage semantic memory indexing, search, promotion into `MEMORY.md`, and
 provenance-based deletion.
-Provided by the bundled `memory-core` plugin. `plugins.slots.memory` selects
-`memory-core` by default. Other memory plugins expose their own CLI namespaces.
+The bundled `memory-core` plugin provides these commands. OpenClaw uses Memory
+Core when `plugins.slots.memory` is unset. Fresh local setup selects Knowledge.
+Other memory plugins expose their own CLI namespaces.
 
 `search` and `session-backfill` route through the local Gateway when it is
 running. Search preserves its result limits, session scope, and recall recording.

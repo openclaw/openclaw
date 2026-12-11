@@ -35,6 +35,10 @@ import {
   type IncludeWriteBoundary,
 } from "./include-write-boundary.js";
 import { hashConfigIncludeRaw, isInternalIncludeWriteTarget } from "./includes.js";
+import {
+  awaitsFirstMemoryAgent,
+  prepareFirstMemoryAgentReceipt,
+} from "./initial-memory-enrollment.js";
 import { createInvalidConfigError, formatInvalidConfigDetails } from "./io.invalid-config.js";
 import {
   resolveConfigSnapshotHash,
@@ -43,18 +47,24 @@ import {
   type ConfigWriteResult,
 } from "./io.js";
 import { hasWebhookMigrationProgress } from "./io.meta.js";
-import { containsConfigIncludeDirective, hashConfigRaw } from "./io.read-helpers.js";
+import {
+  coerceConfig,
+  containsConfigIncludeDirective,
+  hashConfigRaw,
+  hashConfigRevision,
+} from "./io.read-helpers.js";
 import {
   assertManagedRuntimeEnvPublicationCurrent,
   resolveManagedRuntimeEnvBaseline,
 } from "./io.runtime-env.js";
 import { configWriteCommittedSnapshot } from "./io.types.js";
-import { recoverConfigWriteFailure } from "./io.write-errors.js";
+import { ConfigWritePostCommitError, recoverConfigWriteFailure } from "./io.write-errors.js";
 import {
   injectExplicitlySetPaths,
   prepareConfigWriteValues,
   projectConfigWriteSource,
 } from "./io.write-prepare.js";
+import { applyMergePatch, createMergePatch } from "./merge-patch.js";
 import { projectIncludeModelPolicyWrite } from "./model-policy-allowlist-migration.js";
 import { reportCommittedBillingRouteChanges } from "./mutate.billing-route.js";
 import {
@@ -596,6 +606,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               includePath,
               includeHash,
             });
+          let receipt: Awaited<ReturnType<typeof prepareFirstMemoryAgentReceipt>>;
           const pathProof = await writeRootBoundJsonFile({
             env: writeEnv,
             databaseAccess: params.writeOptions?.databaseAccess,
@@ -626,12 +637,55 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               }
             },
             assertOwnerForRollback: assertScopedOwner,
-            beforeCommit: params.writeOptions?.beforeCommit,
+            beforeCommit: async () => {
+              await params.writeOptions?.beforeCommit?.();
+              const snapshot = params.snapshot;
+              const initialize = params.writeOptions?.initializesFirstMemoryAgent?.() === true;
+              if (
+                params.writeOptions?.databaseAccess !== "none" &&
+                snapshot.raw != null &&
+                snapshot.hash &&
+                (initialize ||
+                  awaitsFirstMemoryAgent(
+                    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+                  ))
+              ) {
+                receipt = await prepareFirstMemoryAgentReceipt({
+                  snapshot,
+                  nextConfig: coerceConfig(
+                    applyMergePatch(
+                      snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+                      createMergePatch(snapshot.sourceConfig, nextConfig),
+                    ),
+                  ),
+                  previousRevision: snapshot.hash,
+                  nextRevision: hashConfigRevision(
+                    snapshot.raw,
+                    {
+                      ...params.writeOptions?.includeFileHashesForWrite,
+                      [includePath]: committedIncludeHash,
+                    },
+                    params.writeOptions?.includeFileTargetsForWrite ?? {},
+                  ),
+                  initialize,
+                  env: writeEnv,
+                });
+              }
+            },
             assertBeforePublish: params.writeOptions?.assertBeforePublish,
             skipOutputLogs: params.writeOptions?.skipOutputLogs,
             preCommitRuntimePreflight: async () => {
               await callerPreCommit?.(runtimeConfigToWrite);
             },
+          }).catch(async (error: unknown) => {
+            assertScopedOwner();
+            if (
+              !(error instanceof ConfigWritePostCommitError) ||
+              error.rollbackStatus === "restored"
+            ) {
+              await receipt?.restore();
+            }
+            throw error;
           });
           const assertPostCommitCurrent = () => {
             pathProof.assertCurrent();
@@ -648,6 +702,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               !hadRuntimeSnapshot &&
               !getRuntimeConfigSnapshotRefreshHandler()
             ) {
+              await receipt?.commit?.();
               return {
                 persistedHash: null,
                 persistedConfig: runtimeConfigToWrite,
@@ -721,6 +776,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 new Error(`runtime snapshot refresh failed: ${detail}`, { cause }),
             });
             assertPostCommitCurrent();
+            await receipt?.commit?.();
             return {
               persistedHash,
               persistedConfig: refreshedSnapshot.sourceConfig,
@@ -738,8 +794,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                   committedRaw: committedIncludeRaw,
                   pathProof,
                 }),
-              restoreEffects: () => {
+              restoreEffects: async () => {
                 assertScopedOwner();
+                await receipt?.restore();
                 restorePostWriteEnv?.();
               },
             });

@@ -145,6 +145,8 @@ export const zh_CN = {
       targetWorkspace: "目标工作区目录",
     },
     memoryImport: {
+      knowledgeHint:
+        "导入会将笔记复制到你的工作区。请让智能体阅读复制的笔记，并把你需要的内容记入 Knowledge。",
       applyFailed:
         "{label} memory 导入失败：{reason}\n请在仪表盘的 Memory 导入页面（设置 → 导入 Memory）重试。",
       confirm: "将这些 memory 导入你的 OpenClaw 工作区？",

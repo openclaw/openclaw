@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
+import { normalizeSlotValue } from "../plugins/slots.js";
 
 const UNCONFIGURED_CONFIG_IGNORED_KEYS = new Set(["$schema", "meta"]);
 
@@ -61,4 +62,61 @@ export async function shouldStartLocalOnboarding(
     (await readLocalOnboardingStateForConfigAsync(snapshot.path, snapshot.sourceConfig))?.status ===
     "pending"
   );
+}
+
+export async function applyInitialMemoryDefaults(
+  snapshot: ConfigFileSnapshot,
+  config: OpenClawConfig,
+): Promise<OpenClawConfig> {
+  const plugins = config.plugins;
+  if (
+    plugins?.slots?.memory !== undefined ||
+    (snapshot.exists &&
+      (!snapshot.valid ||
+        !isUnconfiguredConfigSource(
+          snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+        )))
+  ) {
+    return config;
+  }
+  const { loadPluginManifestRegistryCore } = await import("../plugins/manifest-registry.js");
+  const { plugins: installed } = loadPluginManifestRegistryCore({ config });
+  if (!["knowledge", "active-memory"].every((id) => installed.some((plugin) => plugin.id === id))) {
+    return config;
+  }
+  const internal = config.hooks?.internal;
+  return {
+    ...config,
+    plugins: {
+      ...plugins,
+      slots: { ...plugins?.slots, memory: "knowledge" },
+      entries: {
+        "active-memory": { enabled: true },
+        "memory-core": { config: { dreaming: { enabled: false } } },
+        ...plugins?.entries,
+      },
+    },
+    hooks: {
+      ...config.hooks,
+      internal: {
+        ...internal,
+        entries: {
+          "session-memory": { enabled: false },
+          ...internal?.entries,
+        },
+      },
+    },
+  };
+}
+
+export async function usesKnowledgeMemory(config: OpenClawConfig): Promise<boolean> {
+  if (normalizeSlotValue(config.plugins?.slots?.memory) !== "knowledge") {
+    return false;
+  }
+  const { resolveEffectivePluginActivationState } = await import("../plugins/config-state.js");
+  return resolveEffectivePluginActivationState({
+    id: "knowledge",
+    origin: "bundled",
+    rootConfig: config,
+  }).enabled;
 }

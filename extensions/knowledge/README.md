@@ -6,7 +6,9 @@ records with retained source evidence, journaled writes, and local Git history.
 
 ## Get started
 
-Knowledge is bundled but off by default. Select it as the memory provider:
+Fresh local setup selects Knowledge and enables Active Memory for the first agent.
+To switch an existing installation to Knowledge, set its memory provider in
+`openclaw.json`.
 
 ```json5
 {

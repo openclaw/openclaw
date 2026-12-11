@@ -146,6 +146,8 @@ export const zh_TW = {
       targetWorkspace: "目標工作區目錄",
     },
     memoryImport: {
+      knowledgeHint:
+        "匯入會將筆記複製到你的工作區。請讓代理程式閱讀複製的筆記，並把你需要的內容記入 Knowledge。",
       applyFailed:
         "{label} memory 匯入失敗：{reason}\n請在儀表板的 Memory 匯入頁面（設定 → 匯入 Memory）重試。",
       confirm: "將這些 memory 匯入你的 OpenClaw 工作區？",

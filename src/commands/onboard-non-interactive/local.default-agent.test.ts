@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readConfigFileSnapshot, resetConfigRuntimeState } from "../../config/io.js";
+import {
+  readConfigFileSnapshot,
+  resetConfigRuntimeState,
+  writeConfigFile,
+} from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
@@ -245,16 +249,22 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     },
   );
 
-  it.each(
-    [false, true].flatMap((existing) =>
+  it.each([
+    ...[false, true].flatMap((existing) =>
       (["none", "during-auth", "after-creation"] as const).map((foreignWrite) => ({
         existing,
         foreignWrite,
+        memoryOrigin: "none" as const,
       })),
     ),
-  )(
-    "guards first-agent ownership and config revision: existing=$existing, foreign=$foreignWrite",
-    async ({ existing, foreignWrite }) => {
+    ...(["setup", "authored", "disabled"] as const).map((memoryOrigin) => ({
+      existing: true,
+      foreignWrite: "none" as const,
+      memoryOrigin,
+    })),
+  ])(
+    "guards first-agent ownership and config revision: existing=$existing, foreign=$foreignWrite, memory origin=$memoryOrigin",
+    async ({ existing, foreignWrite, memoryOrigin }) => {
       const { ensureOnboardingAgent } =
         await vi.importActual<typeof import("../onboard-agent.js")>("../onboard-agent.js");
       const { commitNonInteractiveOnboardConfig } =
@@ -269,9 +279,33 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         await fs.rm(path.join(configDir, "agents"), { recursive: true });
         const initialConfig = {
           agents: { defaults: { model: { primary: "fixture/baseline" } } },
+          ...(memoryOrigin !== "none"
+            ? {
+                plugins: {
+                  slots: { memory: "knowledge" },
+                  entries: { "active-memory": { enabled: true } },
+                },
+                hooks: { internal: { entries: { "session-memory": { enabled: false } } } },
+              }
+            : {}),
         };
-        const initialRaw = existing ? JSON.stringify(initialConfig) : null;
-        if (initialRaw) {
+        let initialRaw = existing ? JSON.stringify(initialConfig) : null;
+        if (memoryOrigin === "setup" || memoryOrigin === "disabled") {
+          await writeConfigFile(initialConfig, { initializesFirstMemoryAgent: () => true });
+          if (memoryOrigin === "disabled") {
+            await writeConfigFile({
+              ...initialConfig,
+              plugins: {
+                ...initialConfig.plugins,
+                entries: {
+                  ...initialConfig.plugins?.entries,
+                  knowledge: { enabled: false },
+                },
+              },
+            });
+          }
+          initialRaw = await fs.readFile(configPath, "utf8");
+        } else if (initialRaw) {
           await fs.writeFile(configPath, initialRaw);
         }
         resetConfigRuntimeState();
@@ -334,11 +368,21 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           expect(mocks.applyAuthChoice.mock.invocationCallOrder[0]).toBeLessThan(creationOrder);
           expect(mocks.commitConfig.mock.invocationCallOrder[0]).toBeGreaterThan(creationOrder);
           expect(runtime.error).not.toHaveBeenCalled();
-          expect(JSON.parse(persistedRaw).agents).toMatchObject({
+          const persisted = JSON.parse(persistedRaw);
+          expect(persisted.agents).toMatchObject({
             defaults: { workspace, model: { primary: "fixture/selected" } },
             entries: { [agentId]: { name: agentId, workspace } },
           });
-          expect(Object.keys(JSON.parse(persistedRaw).agents.entries)).toEqual([agentId]);
+          expect(Object.keys(persisted.agents.entries)).toEqual([agentId]);
+          expect(persisted.plugins?.slots?.memory).toBe(
+            !existing || memoryOrigin !== "none" ? "knowledge" : undefined,
+          );
+          if (!existing || memoryOrigin === "setup") {
+            expect(persisted.plugins.entries["active-memory"].config.agents).toEqual([agentId]);
+            expect(persisted.hooks.internal.entries["session-memory"].enabled).toBe(false);
+          } else if (memoryOrigin !== "none") {
+            expect(persisted.plugins.entries["active-memory"]).toEqual({ enabled: true });
+          }
         }
       });
     },
