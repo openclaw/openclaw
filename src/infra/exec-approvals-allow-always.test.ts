@@ -15,9 +15,24 @@ import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
+  resolveExecApprovalAllowedDecisions,
   resolveSafeBins,
 } from "./exec-approvals.js";
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
+
+it("offers only one-shot approval for an agent literally named default", async () => {
+  const decision = await resolveAllowAlwaysPersistenceDecision({
+    agentId: "default",
+    segments: [],
+    preparedCoverage: { complete: true, patterns: [{ pattern: "/usr/bin/uname" }] },
+  });
+
+  expect(decision).toEqual({ kind: "one-shot", reasons: ["prompt-only"] });
+  expect(resolveExecApprovalAllowedDecisions({ allowAlwaysPersistence: decision })).toEqual([
+    "allow-once",
+    "deny",
+  ]);
+});
 
 type Analysis = Awaited<ReturnType<typeof analyzeArgvCommand>>;
 type Allowlist = Parameters<typeof evaluateExecAllowlist>[0]["allowlist"];
@@ -766,5 +781,31 @@ it.runIf(process.platform !== "win32")(
         expectApprovalRequired({ analysisOk: analysis.ok, ...evaluation });
       }
     }
+  },
+);
+
+it.runIf(process.platform !== "win32").each(["git status", "git -c user.name=x commit -m y"])(
+  "keeps Git grants bound to exact argv and cwd without strict mode: %s",
+  async (command) => {
+    const f = fixture();
+    const git = f.exe("git");
+    const { entries } = await f.persist(command);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.pattern).toBe(git);
+    const allowlist = entries.map((entry) =>
+      Object.assign({}, entry, { source: "allow-always" as const }),
+    );
+    await f.expectAllowed(command, allowlist, true);
+    await f.reject(command + " extra", allowlist);
+    expectApprovalRequired(
+      await evaluateShellAllowlistWithAuthorization({
+        command,
+        allowlist,
+        safeBins: new Set(),
+        env: f.env,
+        cwd: makeExecApprovalsTempDir(),
+        platform: process.platform,
+      }),
+    );
   },
 );

@@ -155,7 +155,7 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
   selection?: ReturnType<typeof selectSessionCatalogEntryKeys>;
 }): SessionCatalogRequestEntrySnapshot {
   const { selection } = params;
-  if (params.projection.needsSelectionPreparation({ metadataOnly: true }, selection)) {
+  if (params.projection.needsSelectionPreparation({ metadataOnly: true, keys: selection })) {
     throw new Error("Prepare current session metadata before capturing catalog entries");
   }
   const planningOwner =
