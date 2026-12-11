@@ -4,6 +4,7 @@ import { usesFastLoopbackCdpProbeClass } from "./cdp-timeouts.js";
 import { redactCdpUrl } from "./cdp.helpers.js";
 import { resolveOpenClawUserDataDir } from "./chrome.js";
 import { getOwnBrowserProfile, resolveProfile, type ResolvedBrowserProfile } from "./config.js";
+import { setDownloadDenyForCdpUrl } from "./download-policy.js";
 import {
   BrowserProfileNotFoundError,
   BrowserProfileUnavailableError,
@@ -241,6 +242,9 @@ export function createBrowserRouteContext(opts: ContextOptions): BrowserRouteCon
       );
     }
     const profileState = getOrCreateProfileRuntime(current, profile);
+    // Re-assert the hard download-deny for this profile on every route, so the
+    // CDP transport can enforce it regardless of container layout.
+    setDownloadDenyForCdpUrl(profile.cdpUrl, profile.denyDownloads === true);
     return createProfileContext(opts, current, profileState, profile);
   };
 

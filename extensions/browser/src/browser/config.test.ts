@@ -228,6 +228,14 @@ describe("browser config", () => {
     );
   });
 
+  it("carries the per-profile download-deny flag into the resolved profile", () => {
+    const resolved = resolveBrowserConfig(
+      withProfile("anonymous", { cdpPort: 18811, denyDownloads: true }),
+    );
+    expect(resolveProfile(resolved, "anonymous")).toMatchObject({ denyDownloads: true });
+    expect(resolveProfile(resolveBrowserConfig(undefined), "openclaw")?.denyDownloads).toBe(false);
+  });
+
   it("keeps literal $ patterns in home when expanding a tilde executable path", () => {
     const spy = vi.spyOn(os, "homedir").mockReturnValue("/home/$&user");
     try {

@@ -19,4 +19,6 @@ export type ResolvedBrowserProfile = {
   headless: boolean;
   headlessSource?: "profile" | "config" | "default";
   attachOnly: boolean;
+  /** Hard-deny all downloads for this profile at the CDP transport. */
+  denyDownloads?: boolean;
 };

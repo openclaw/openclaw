@@ -19,6 +19,7 @@ export const BROWSER_FIELD_LABELS: Record<string, string> = {
   "browser.profiles.*.executablePath": "Browser Profile Executable Path",
   "browser.profiles.*.headless": "Browser Profile Headless Mode",
   "browser.profiles.*.attachOnly": "Browser Profile Attach-only Mode",
+  "browser.profiles.*.denyDownloads": "Browser Profile Deny Downloads",
   "browser.extensionRelay": "Browser Extension Relay",
   "browser.extensionRelay.allowLegacyAuth": "Allow Legacy Browser Relay Auth",
   "browser.evaluateEnabled": "Browser Evaluate Enabled",

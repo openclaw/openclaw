@@ -18,6 +18,7 @@ import {
 } from "./cdp.helpers.js";
 import { getChromeWebSocketEndpoint } from "./chrome.js";
 import { isExtensionRelayCdpUrl } from "./config.js";
+import { ensureDownloadDeny, isDownloadDenyEnabledForCdpUrl } from "./download-policy.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { BrowserTabNotFoundError } from "./errors.js";
@@ -363,6 +364,9 @@ export async function connectBrowser(
     if (engine && (cached.engine ?? "chromium") !== engine) {
       throw new Error("Browser engine changed; stop this profile before connecting again.");
     }
+    if (isDownloadDenyEnabledForCdpUrl(normalized)) {
+      await ensureDownloadDeny(cached.browser);
+    }
     return cached;
   }
   // Run SSRF policy check only on cache miss so transient DNS failures
@@ -477,6 +481,9 @@ export async function connectBrowser(
         if (disconnected) {
           browser.off("disconnected", onDisconnected);
           throw new Error("Browser disconnected while connecting.");
+        }
+        if (!relay && isDownloadDenyEnabledForCdpUrl(normalized)) {
+          await ensureDownloadDeny(browser);
         }
         const connected: ConnectedBrowser = {
           browser,

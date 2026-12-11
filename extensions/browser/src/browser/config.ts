@@ -389,6 +389,7 @@ export function resolveProfile(
     color: DEFAULT_OPENCLAW_BROWSER_COLOR,
     driver,
     executablePath,
+    denyDownloads: profile.denyDownloads === true,
   };
 
   if (driver === "extension") {

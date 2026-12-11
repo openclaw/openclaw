@@ -83,6 +83,12 @@ const browserProfilesSchema = z.util.cached(() =>
           executablePath: z.string().optional(),
           /** If true, never launch a browser for this profile; only attach. Falls back to browser.attachOnly. */
           attachOnly: z.boolean().optional(),
+          /**
+           * Hard-deny downloads for this profile by forcing the CDP
+           * Browser.setDownloadBehavior to "deny" on every attach,
+           * independent of container policy or layout. Default: false.
+           */
+          denyDownloads: z.boolean().optional(),
         })
         .refine(
           (value) =>

@@ -42,6 +42,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Per-profile headless override for locally launched browser instances. Use this when one profile should stay headless without forcing browser.headless for every other profile.",
   "browser.profiles.*.attachOnly":
     "Per-profile attach-only override that skips local browser launch and only attaches to an existing CDP endpoint. Useful when one profile is externally managed but others are locally launched.",
+  "browser.profiles.*.denyDownloads":
+    'Hard-denies downloads for this profile by forcing the CDP Browser.setDownloadBehavior to "deny" on every attach. Use this for untrusted profiles that must never write downloads to the host, independent of container policy or layout. Default: false.',
   "browser.evaluateEnabled":
     "Enables browser-side evaluate helpers for runtime script evaluation capabilities where supported. Keep disabled unless your workflows require evaluate semantics beyond snapshots/navigation.",
   "browser.snapshotDefaults":
