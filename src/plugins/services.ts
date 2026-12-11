@@ -480,12 +480,20 @@ async function startPreparedPluginServices({
     const { health, revoke } = createPluginServiceHealthReporter(entry);
     lease.retain(revoke);
     const runtime = getPluginRegistryRuntime(registry);
-    const scheduling = runInServiceContext(() =>
-      createPluginServiceScheduler(
-        scheduler,
-        createPluginServiceSchedulerRunner({ registry, record, instance, lease }),
-      ),
-    );
+    const scheduling = runInServiceContext(() => {
+      const runScheduled = createPluginServiceSchedulerRunner({
+        registry,
+        record,
+        instance,
+        lease,
+      });
+      return createPluginServiceScheduler(scheduler, (work) =>
+        runScheduled(() => {
+          instance?.markServiceSchedulerCall();
+          return work();
+        }),
+      );
+    });
     const resolveGatewayContext = runtime ? getGatewayContextResolver(runtime) : undefined;
     const runServiceStart = runInServiceContext(() =>
       createScheduledGatewayRunner(resolveGatewayContext),
