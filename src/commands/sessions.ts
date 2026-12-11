@@ -287,8 +287,6 @@ export async function sessionsCommand(
         acpRuntime,
         acpBackend: acpMeta?.backend,
       });
-      // A synthetic ACP display identity owns no model catalog; asking an active
-      // Gateway for it only earns an "Unknown model catalog provider" rejection.
       const catalogKey = acpDisplayRef
         ? undefined
         : `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
