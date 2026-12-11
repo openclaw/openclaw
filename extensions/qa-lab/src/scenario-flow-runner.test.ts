@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import { describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
 import { QaSuiteScenarioSkipError } from "./errors.js";
+import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
 import {
   readQaScenarioById,
   readQaScenarioPack,
@@ -243,8 +245,26 @@ const planningEvidenceFixtures = readQaScenarioPack()
 const goalArtifact = "goal-continuance-live-00000000.txt";
 const goalArtifactText = "Goal continuance advanced the concrete next step.";
 
-function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact") {
+function runGoalFlow(
+  mode: "continue" | "premature-completion" | "early-artifact",
+  completion:
+    | "continue"
+    | "automatic"
+    | "stale"
+    | "deleted"
+    | "foreign"
+    | "empty"
+    | "silent"
+    | "direct"
+    | "lost"
+    | "late"
+    | "late-artifact"
+    | "late-publish"
+    | "edited" = "continue",
+  receiptKind: "direct" | "nested" = "direct",
+) {
   const state = createQaBusState();
+  let previewId: string | undefined;
   const sessionListCalls: string[] = [];
   const hasContinued = () =>
     state.getSnapshot().messages.some((m) => m.direction === "inbound" && m.text === "continue");
@@ -263,6 +283,7 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
                   key: "agent:qa:main",
                   hasActiveRun: mode !== "premature-completion" && sessionListCalls.length === 1,
                   goal: {
+                    id: "goal-1",
                     status: mode === "premature-completion" ? "complete" : "active",
                     objective: goalArtifact,
                   },
@@ -283,15 +304,150 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
           }
           throw new Error("goal artifact has not been written");
         },
+        stat: async () => {
+          const timestamp = state
+            .getSnapshot()
+            .messages.find((message) => message.text === "continue")!.timestamp;
+          return {
+            mtimeMs: timestamp + (completion === "late-artifact" ? 3 : 0),
+            ctimeMs: timestamp + (["late-artifact", "late-publish"].includes(completion) ? 3 : 0),
+          };
+        },
       },
       normalizeLowercaseStringOrEmpty,
-      waitForCompletedQaReply: (_state: unknown, inbound: { id: string; text: string }) =>
-        state.addOutboundMessage({
+      extractQaToolPayload,
+      extractGatewayMessageText,
+      readQaSessionTranscriptEvents: async () => {
+        const inbound = state
+          .getSnapshot()
+          .messages.find((message) => message.text === "continue")!;
+        const timestamp = inbound.timestamp + (completion === "direct" ? 2 : 0);
+        const runId = completion === "direct" ? "continue-run" : "completing-run";
+        const goalResult = {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                status: "updated",
+                goal: { id: "goal-1", status: "complete" },
+              }),
+            },
+          ],
+        };
+        const completionMessage =
+          receiptKind === "nested"
+            ? {
+                role: "custom",
+                customType: "openclaw.nested-tool.v1",
+                display: true,
+                excludeFromContext: true,
+                content: "",
+                timestamp,
+                details: {
+                  runId,
+                  scopeId: "scope",
+                  afterEntryId: null,
+                  startOrder: 0,
+                  toolCallId: "complete-call",
+                  toolName: "update_goal",
+                  isError: false,
+                  startedAt: timestamp,
+                  timestamp,
+                  input: { status: "complete" },
+                  result: goalResult,
+                },
+              }
+            : {
+                role: "toolResult",
+                toolName: "update_goal",
+                isError: false,
+                timestamp,
+                __openclaw: { runId },
+                ...goalResult,
+              };
+        const terminal = (id: string, text: string) => ({
+          message: {
+            role: "assistant",
+            stopReason: "stop",
+            __openclaw: {
+              runId: id,
+              ...(receiptKind === "direct"
+                ? { mirrorOrigin: "codex-app-server", runTerminal: true }
+                : {}),
+            },
+            content: [{ type: "text", text }],
+          },
+        });
+        const user = {
+          timestamp: new Date(inbound.timestamp + (completion === "direct" ? 0 : 2)).toISOString(),
+          message: {
+            role: "user",
+            content: "continue",
+            __openclaw: { transport: { messageId: inbound.id } },
+          },
+        };
+        const completing = [
+          { message: completionMessage },
+          terminal(runId, completion === "silent" ? "NO_REPLY" : "GOAL-CONTINUANCE-DONE"),
+        ];
+        return {
+          events:
+            completion === "continue"
+              ? []
+              : completion === "direct"
+                ? [user, ...completing]
+                : [...completing, user, terminal("continue-run", "GOAL-CONTINUANCE-DONE")],
+        };
+      },
+      waitForCompletedQaReply: (
+        _state: unknown,
+        inbound: { id: string; text: string; timestamp: number },
+      ) => {
+        const continued = inbound.text === "continue";
+        if (continued && completion === "edited") {
+          state.editMessage({
+            accountId: "qa-channel",
+            messageId: previewId!,
+            text: "GOAL-CONTINUANCE-DONE",
+            timestamp: inbound.timestamp + 1,
+          });
+        } else if (
+          (continued && !["continue", "stale", "silent", "direct"].includes(completion)) ||
+          (!continued && completion === "stale")
+        ) {
+          const marker = state.addOutboundMessage({
+            accountId: "qa-channel",
+            to:
+              completion === "foreign" ? "dm:another-goal" : "dm:goal-followthrough-live-00000000",
+            text: "GOAL-CONTINUANCE-DONE",
+            timestamp: inbound.timestamp + (completion === "late" ? 3 : 1),
+          });
+          if (completion === "deleted" || completion === "lost") {
+            state.deleteMessage({ accountId: marker.accountId, messageId: marker.id });
+          }
+        }
+        const reply = state.addOutboundMessage({
           accountId: "qa-channel",
           to: "dm:goal-followthrough-live-00000000",
           replyToId: inbound.id,
-          text: inbound.text === "continue" ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
-        }),
+          timestamp: inbound.timestamp + 4,
+          text: !continued
+            ? "GOAL-CONTINUANCE-READY"
+            : ["continue", "direct", "silent", "lost"].includes(completion)
+              ? "GOAL-CONTINUANCE-DONE"
+              : completion === "empty"
+                ? " "
+                : "Already complete; the file was created and verified.",
+        });
+        if (!continued && completion === "edited") {
+          previewId = state.addOutboundMessage({
+            accountId: "qa-channel",
+            to: "dm:goal-followthrough-live-00000000",
+            text: "Working on the goal.",
+          }).id;
+        }
+        return reply;
+      },
     },
   });
   return { result, state, sessionListCalls, hasContinued };
@@ -336,6 +492,62 @@ describe("scenario-flow-runner", () => {
     await expect(result).rejects.toThrow("goal created the second-step artifact before continue");
     expect(sessionListCalls).toHaveLength(2);
     expect(hasContinued()).toBe(false);
+  });
+
+  it.each([
+    ["automatic", "direct"],
+    ["automatic", "nested"],
+    ["direct", "direct"],
+    ["edited", "direct"],
+  ] as const)(
+    "retains %s goal completion with a %s receipt and a separate continue reply",
+    async (completion, receiptKind) => {
+      await expect(runGoalFlow("continue", completion, receiptKind).result).resolves.toMatchObject({
+        status: "pass",
+      });
+    },
+  );
+
+  it.each(["stale", "deleted", "foreign"] as const)(
+    "rejects %s completion evidence despite a retained continue reply",
+    async (completion) => {
+      await expect(runGoalFlow("continue", completion).result).rejects.toThrow(
+        "goal continuation omitted its retained completion marker after continue",
+      );
+    },
+  );
+
+  it.each(["direct", "nested"] as const)(
+    "rejects a later DONE after silent completion with a %s receipt",
+    async (receiptKind) => {
+      await expect(runGoalFlow("continue", "silent", receiptKind).result).rejects.toThrow(
+        "goal completing turn omitted its completion marker",
+      );
+    },
+  );
+
+  it.each(["lost", "late"] as const)(
+    "rejects %s completing-turn delivery despite later DONE",
+    async (completion) => {
+      await expect(runGoalFlow("continue", completion).result).rejects.toThrow(
+        "goal completing turn lost its retained completion marker",
+      );
+    },
+  );
+
+  it.each(["late-artifact", "late-publish"] as const)(
+    "rejects %s backfill after the completing reply",
+    async (completion) => {
+      await expect(runGoalFlow("continue", completion).result).rejects.toThrow(
+        "goal artifact postdated its completing reply",
+      );
+    },
+  );
+
+  it("requires a visible continue reply even after automatic completion", async () => {
+    await expect(runGoalFlow("continue", "empty").result).rejects.toThrow(
+      "goal continue completed without a visible reply",
+    );
   });
 
   it.each(planningEvidenceFixtures)(
