@@ -3,6 +3,8 @@ import { AcpRuntimeError, type AcpRuntimeHandle } from "../runtime-api.js";
 import { resolveAcpxSessionResource } from "./session-resource.js";
 export { resolveAcpxSessionResource } from "./session-resource.js";
 
+export const ACPX_STALE_HANDLE = "ACPX_STALE_HANDLE";
+
 function requireAcpxOwnerMigration(sessionKey: string): never {
   throw new AcpRuntimeError(
     "ACP_SESSION_INIT_FAILED",

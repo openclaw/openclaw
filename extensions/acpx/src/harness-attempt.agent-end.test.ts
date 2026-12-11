@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
@@ -15,8 +17,11 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AcpRuntimeError } from "../runtime-api.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import { ownerAgentScript, withProcessRuntime } from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { ACPX_STALE_HANDLE } from "./session-owner.js";
 
 const streamMock = vi.hoisted(() => ({
   consume: vi.fn(),
@@ -165,7 +170,11 @@ function makeRuntime(): CompleteAcpRuntime {
   } as unknown as CompleteAcpRuntime;
 }
 
-async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
+async function runAttempt(
+  input: AgentHarnessAttemptParamsV2,
+  runtime = makeRuntime(),
+  command = ["fixture"],
+) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
@@ -173,11 +182,130 @@ async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRunt
       agent: "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
-      command: ["fixture"],
+      command,
       generationSignal: new AbortController().signal,
     }),
   );
 }
+
+it("delivers a session-state wake once when the persistent backend rebinds before submission", async () => {
+  await withProcessRuntime(
+    "acpx-notice-rebind",
+    async ({ runtime: seed, create, directory, store }) => {
+      const runtime = create();
+      const ensure = runtime.ensureSession.bind(runtime);
+      const ensured = vi.spyOn(runtime, "ensureSession").mockImplementationOnce(async (target) => {
+        await seed.ensureSession(target);
+        await seed.shutdown();
+        return ensure(target);
+      });
+      const { consumeAcpTurnStream } = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/acp-runtime")
+      >("openclaw/plugin-sdk/acp-runtime");
+      streamMock.consume
+        .mockImplementation(consumeAcpTurnStream)
+        .mockImplementationOnce(async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          const { handle } = params.turn;
+          assert(handle.acpxRecordId && handle.backendSessionId);
+          const record = await store.load(handle.acpxRecordId);
+          assert(record);
+          await fs.copyFile(
+            path.join(directory, handle.backendSessionId + ".json"),
+            path.join(directory, "rebound.json"),
+          );
+          await store.save({ ...record, acpSessionId: "rebound" });
+          return consumeAcpTurnStream(params);
+        });
+      const input = makeInput({
+        modelId: "initial",
+        prompt: "Session state changed",
+        inputProvenance: { kind: "internal_system", sourceTool: "session_state" },
+        suppressNextUserMessagePersistence: true,
+        userTurnTranscriptRecorder: undefined,
+      });
+      const result = await runAttempt(input, runtime, [
+        process.execPath,
+        ownerAgentScript,
+        directory,
+        "--model-controls",
+      ]);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(ensured).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(result.assistantTexts[0]!)).toMatchObject({
+        sessionId: "rebound",
+        history: [expect.stringContaining("Session state changed")],
+      });
+    },
+  );
+});
+
+it.each(["healthy", "stale twice", "output before stale", "tool before stale"] as const)(
+  "does not replay a native prompt unnecessarily: %s",
+  async (scenario) => {
+    const runtime = makeRuntime();
+    const stale = new AcpRuntimeError("ACP_TURN_FAILED", "ownership mismatch", {
+      detailCode: ACPX_STALE_HANDLE,
+    });
+    if (scenario === "stale twice") {
+      vi.mocked(runtime.advertisesHttpMcp).mockRejectedValueOnce(stale);
+    }
+    const partial = vi.fn();
+    const tool = vi.fn();
+    streamMock.consume.mockImplementation(
+      async ({
+        onOutputEvent,
+      }: Parameters<typeof import("openclaw/plugin-sdk/acp-runtime").consumeAcpTurnStream>[0]) => {
+        if (scenario === "healthy") {
+          return { terminalStatus: "completed" };
+        }
+        if (scenario === "output before stale") {
+          await onOutputEvent?.({ type: "text_delta", stream: "output", text: "partial" });
+        }
+        if (scenario === "tool before stale") {
+          await onOutputEvent?.({ type: "tool_call", toolCallId: "tool-1", text: "one effect" });
+        }
+        throw stale;
+      },
+    );
+    const result = await runAttempt(
+      makeInput({ onPartialReply: partial, onToolResult: tool }),
+      runtime,
+    );
+    expect(result.terminal).toMatchObject(
+      scenario === "healthy" ? { kind: "ok" } : { kind: "failed", error: stale },
+    );
+    expect(runtime.ensureSession).toHaveBeenCalledTimes(scenario === "stale twice" ? 2 : 1);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    if (scenario !== "healthy") {
+      expect(result.replayMetadata?.replaySafe).toBe(false);
+    }
+    expect(partial).toHaveBeenCalledTimes(scenario === "output before stale" ? 1 : 0);
+    expect(tool).toHaveBeenCalledTimes(scenario === "tool before stale" ? 1 : 0);
+  },
+);
+
+it("does not replay a prepared turn against a different history cursor", async () => {
+  const runtime = makeRuntime();
+  const status = {
+    models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+  };
+  vi.mocked(runtime.getStatus)
+    .mockResolvedValueOnce(status)
+    .mockResolvedValue({
+      ...status,
+      lastRequestId: "concurrent-request",
+    });
+  streamMock.consume.mockRejectedValueOnce(
+    new AcpRuntimeError("ACP_TURN_FAILED", "record changed", { detailCode: ACPX_STALE_HANDLE }),
+  );
+  const result = await runAttempt(makeInput(), runtime);
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    error: expect.objectContaining({ message: expect.stringContaining("history") }),
+  });
+  expect(result.replayMetadata?.replaySafe).toBe(false);
+  expect(streamMock.consume).toHaveBeenCalledTimes(1);
+});
 
 function installAgentEndHook() {
   const agentEnd = vi.fn();

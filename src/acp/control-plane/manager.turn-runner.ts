@@ -318,6 +318,7 @@ export async function runManagerTurn(params: {
             );
           }
 
+          let resolveCurrentRecord = false;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const resolution =
               backendIdx === 0 && attempt === 0
@@ -366,6 +367,7 @@ export async function runManagerTurn(params: {
                 agentId,
                 meta: resolvedMeta,
                 selectedBackend: currentBackend,
+                resolveCurrentRecord,
                 isCurrentActor: params.isCurrentActor,
               });
               assertActorCurrent();
@@ -608,7 +610,7 @@ export async function runManagerTurn(params: {
                   : "Could not initialize ACP session runtime.",
               });
               assertActorCurrent();
-              retryFreshHandle = await prepareFreshManagerRuntimeHandleRetry({
+              const retry = await prepareFreshManagerRuntimeHandleRetry({
                 attempt,
                 cfg: input.cfg,
                 sessionKey,
@@ -623,7 +625,9 @@ export async function runManagerTurn(params: {
                 isCurrentActor: params.isCurrentActor,
               });
               assertActorCurrent();
-              if (retryFreshHandle) {
+              retryFreshHandle = Boolean(retry);
+              if (retry) {
+                resolveCurrentRecord = retry === "current-record";
                 continue;
               }
 

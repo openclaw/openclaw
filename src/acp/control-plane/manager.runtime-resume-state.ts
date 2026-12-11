@@ -25,11 +25,11 @@ const SESSION_RESUME_REQUIRED_DETAIL_CODE = "SESSION_RESUME_REQUIRED";
 
 // Backends wrap missing-session errors differently; the structured cause code
 // preserves recovery across their wording.
-function isRecoverableMissingManagerPersistentSessionError(error: AcpRuntimeError): boolean {
+function hasRuntimeDetailCode(error: AcpRuntimeError, code: string): boolean {
   let current: unknown = error;
   // Depth-capped to defend against self-referential cause cycles.
   for (let depth = 0; current && depth < 8; depth += 1) {
-    if ((current as { detailCode?: unknown }).detailCode === SESSION_RESUME_REQUIRED_DETAIL_CODE) {
+    if ((current as { detailCode?: unknown }).detailCode === code) {
       return true;
     }
     current = (current as { cause?: unknown }).cause;
@@ -51,7 +51,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   runtimeHandles: ManagerRuntimeHandleCache;
   writeSessionMeta: WriteManagerSessionMeta;
   isCurrentActor: () => boolean;
-}): Promise<boolean> {
+}): Promise<false | "fresh-handle" | "current-record"> {
   if (
     !params.isCurrentActor() ||
     isAcpOwnerRepairRequired(params.error) ||
@@ -61,18 +61,25 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   ) {
     return false;
   }
+  if (
+    params.meta?.mode === "persistent" &&
+    hasRuntimeDetailCode(params.error, "ACPX_STALE_HANDLE")
+  ) {
+    params.runtimeHandles.clear(params);
+    return "current-record";
+  }
   if (isRecoverableManagerAcpxExitError(params.error.message)) {
     params.runtimeHandles.clear(params);
     logVerbose(
       `acp-manager: retrying ${params.sessionKey} with a fresh runtime handle after early turn failure: ${params.error.message}`,
     );
-    return true;
+    return "fresh-handle";
   }
   if (
     !params.runtime ||
     !params.meta ||
     params.meta.mode !== "persistent" ||
-    !isRecoverableMissingManagerPersistentSessionError(params.error)
+    !hasRuntimeDetailCode(params.error, SESSION_RESUME_REQUIRED_DETAIL_CODE)
   ) {
     return false;
   }
@@ -110,7 +117,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   logVerbose(
     `acp-manager: retrying ${params.sessionKey} with a fresh persistent session after missing backend resume target: ${params.error.message}`,
   );
-  return true;
+  return "fresh-handle";
 }
 
 async function clearPersistedRuntimeResumeState(params: {

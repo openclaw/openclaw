@@ -72,6 +72,7 @@ import {
   createResetAwareSessionStore,
 } from "./runtime-session-store.js";
 import {
+  ACPX_STALE_HANDLE,
   assertAcpxSessionOwnerLocator,
   resolveAcpxSessionResource,
   toAcpxResourceInput,
@@ -653,6 +654,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       throw new AcpRuntimeError(
         "ACP_TURN_FAILED",
         "ACP handle no longer owns this runtime record.",
+        { detailCode: ACPX_STALE_HANDLE },
       );
     }
     const command =

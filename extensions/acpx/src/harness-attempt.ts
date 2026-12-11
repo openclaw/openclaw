@@ -38,11 +38,12 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
 import { lastRecordedRequestId } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { ACPX_STALE_HANDLE } from "./session-owner.js";
 
 type ToolLoopback = NonNullable<
   Awaited<
@@ -128,7 +129,7 @@ export async function runAcpHarnessAttempt(params: {
   if (!recorder && !input.suppressNextUserMessagePersistence) {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
-  let handle: AcpRuntimeHandle | undefined;
+  let replaySafe = true;
   let text = "";
   let streamedText = "";
   let segmentText = "";
@@ -203,6 +204,27 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     assertActive();
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+    const retryStaleHandle = async <T>(
+      run: () => Promise<T>,
+      refresh?: () => Promise<void>,
+    ): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (
+          !replaySafe ||
+          !(error instanceof AcpRuntimeError) ||
+          error.detailCode !== ACPX_STALE_HANDLE
+        ) {
+          throw error;
+        }
+        assertActive();
+        replaySafe = false;
+        await refresh?.();
+        assertActive();
+        return await run();
+      }
+    };
     const target = {
       agentId,
       sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
@@ -212,94 +234,102 @@ export async function runAcpHarnessAttempt(params: {
       bridgeSession: { agentId, sessionKey, native: true },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
     };
-    // Session initialization cannot guard model controls; select only with live turn authority below.
-    handle = await runtime.ensureSession(target);
-    assertActive();
-    if (await runtime.advertisesHttpMcp({ handle })) {
+    const prepareSession = async () => {
+      let handle = await runtime.ensureSession(target);
       assertActive();
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      await runtime.close({
-        handle,
-        reason: "native-tools-reattach",
-        discardPersistentState: false,
-      });
-      assertActive();
-      const attached = {
-        ...target,
-        bridgeSession: {
-          ...target.bridgeSession,
-          mcpServers: loopback
-            ? [
-                {
-                  type: "http" as const,
-                  name: "openclaw",
-                  url: loopback.url,
-                  headers: Object.entries(loopback.headers).map(([name, value]) => ({
-                    name,
-                    value,
-                  })),
-                },
-              ]
-            : [],
-        },
-      };
-      handle = await runtime.ensureSession(attached);
-      assertActive();
-    }
-    const status = await runtime.getStatus({ handle });
-    assertActive();
-    if (contained) {
-      await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
-    }
-    const modelChanged = status.models?.currentModelId !== input.modelId;
-    if (modelChanged) {
-      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
-    }
-    assertActive();
-    const compat = asOptionalRecord(input.model.compat);
-    const catalogDefault = compat?.defaultThinkingLevel;
-    const inheritedEffort =
-      typeof catalogDefault === "string" &&
-      Array.isArray(compat?.thinkingLevels) &&
-      compat.thinkingLevels.includes(catalogDefault)
-        ? catalogDefault
-        : undefined;
-    const effort =
-      params.agent === "antigravity" ? (input.requestedThinkLevel ?? inheritedEffort) : undefined;
-    if (effort !== undefined) {
-      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
-      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
-      if (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) {
-        const choices =
-          selected.models?.currentModelId === input.modelId && option?.values.length
-            ? ` Choose one of: ${option.values.join(", ")}.`
-            : " Choose a supported effort.";
-        throw new Error(
-          `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
-        );
+      const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
+      if (!supportsToolAttachment && loopback) {
+        throw new Error("ACP session no longer supports the active tool attachment.");
       }
-      if (option.currentValue !== effort) {
-        const accepted = await runtime.setConfigOption({
-          handle,
-          key: option.id,
-          value: effort,
-          signal,
-          assertActive,
+      if (supportsToolAttachment) {
+        assertActive();
+        loopback ??= await input.hostCapabilities.openToolLoopback?.({
+          ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+          excludedTools: ["sessions_yield"],
         });
         assertActive();
-        const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
-        if (applied?.id !== option.id || applied.currentValue !== effort) {
+        await runtime.close({
+          handle,
+          reason: "native-tools-reattach",
+          discardPersistentState: false,
+        });
+        assertActive();
+        const attached = {
+          ...target,
+          bridgeSession: {
+            ...target.bridgeSession,
+            mcpServers: loopback
+              ? [
+                  {
+                    type: "http" as const,
+                    name: "openclaw",
+                    url: loopback.url,
+                    headers: Object.entries(loopback.headers).map(([name, value]) => ({
+                      name,
+                      value,
+                    })),
+                  },
+                ]
+              : [],
+          },
+        };
+        handle = await runtime.ensureSession(attached);
+        assertActive();
+      }
+      const status = await runtime.getStatus({ handle });
+      assertActive();
+      if (contained) {
+        await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
+      }
+      const modelChanged = status.models?.currentModelId !== input.modelId;
+      if (modelChanged) {
+        await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+      }
+      assertActive();
+      const compat = asOptionalRecord(input.model.compat);
+      const catalogDefault = compat?.defaultThinkingLevel;
+      const inheritedEffort =
+        typeof catalogDefault === "string" &&
+        Array.isArray(compat?.thinkingLevels) &&
+        compat.thinkingLevels.includes(catalogDefault)
+          ? catalogDefault
+          : undefined;
+      const effort =
+        params.agent === "antigravity" ? (input.requestedThinkLevel ?? inheritedEffort) : undefined;
+      if (effort !== undefined) {
+        const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+        const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
+        if (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) {
+          const choices =
+            selected.models?.currentModelId === input.modelId && option?.values.length
+              ? ` Choose one of: ${option.values.join(", ")}.`
+              : " Choose a supported effort.";
           throw new Error(
-            `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
+            `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
           );
         }
+        if (option.currentValue !== effort) {
+          const accepted = await runtime.setConfigOption({
+            handle,
+            key: option.id,
+            value: effort,
+            signal,
+            assertActive,
+          });
+          assertActive();
+          const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
+          if (applied?.id !== option.id || applied.currentValue !== effort) {
+            throw new Error(
+              `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
+            );
+          }
+        }
       }
-    }
-    const lastRequestId = lastRecordedRequestId(status.lastRequestId);
+      return { handle, status, supportsToolAttachment };
+    };
+    const prepared = await retryStaleHandle(prepareSession);
+    let handle = prepared.handle;
+    const lastRequestId = lastRecordedRequestId(prepared.status.lastRequestId);
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
           (entry) =>
@@ -502,6 +532,7 @@ export async function runAcpHarnessAttempt(params: {
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      replaySafe = false;
       if (openclawToolTitles.has(request.raw.toolCall.title ?? "")) {
         return { outcome: "allow_once" };
       }
@@ -534,24 +565,27 @@ export async function runAcpHarnessAttempt(params: {
       await input.onPartialReply?.({ text: next });
     };
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
-    const turn: AcpRuntimeTurnInput &
+    const elicit = createLazyAcpElicitationHandler({
+      sourceSessionKey: sessionKey,
+      targetSessionKey: sessionKey,
+      outerRequestId: requestId,
+      agentId,
+      runId: input.runId,
+      delivery: input,
+      isActive: () => !signal.aborted,
+    });
+    const turn: Omit<AcpRuntimeTurnInput, "handle"> &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
-      handle,
       text: promptParts.join("\n\n"),
       mode: "prompt",
       requestId,
       signal,
       assertActive,
       onPermissionRequest,
-      onElicitation: createLazyAcpElicitationHandler({
-        sourceSessionKey: sessionKey,
-        targetSessionKey: sessionKey,
-        outerRequestId: requestId,
-        agentId,
-        runId: input.runId,
-        delivery: input,
-        isActive: () => !signal.aborted,
-      }),
+      onElicitation: (request, context) => {
+        replaySafe = false;
+        return elicit(request, context);
+      },
       ...(images.length
         ? {
             attachments: images.map((image) => ({
@@ -561,9 +595,7 @@ export async function runAcpHarnessAttempt(params: {
           }
         : {}),
     };
-    const outcome = await consumeAcpTurnStream({
-      runtime,
-      turn,
+    const delivery: Omit<Parameters<typeof consumeAcpTurnStream>[0], "runtime" | "turn"> = {
       eventGate,
       onBeforePrompt: assertActive,
       onEvent: (event) => {
@@ -572,6 +604,7 @@ export async function runAcpHarnessAttempt(params: {
         }
       },
       onPromptStarted: () => {
+        replaySafe = false;
         started = true;
         recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
@@ -579,6 +612,7 @@ export async function runAcpHarnessAttempt(params: {
       onOutputEvent: async (
         event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
       ) => {
+        replaySafe = false;
         assertActive();
         if (event.type === "text_delta") {
           if (event.stream === "thought") {
@@ -637,7 +671,22 @@ export async function runAcpHarnessAttempt(params: {
           await input.onToolResult?.({ text: event.text });
         }
       },
-    });
+    };
+    const outcome = await retryStaleHandle(
+      () => consumeAcpTurnStream({ runtime, turn: { ...turn, handle }, ...delivery }),
+      async () => {
+        const current = await prepareSession();
+        if (
+          lastRecordedRequestId(current.status.lastRequestId) !== lastRequestId ||
+          current.supportsToolAttachment !== prepared.supportsToolAttachment
+        ) {
+          throw new Error(
+            "ACP session history or tool attachment changed before prompt submission.",
+          );
+        }
+        handle = current.handle;
+      },
+    );
     assertActive();
     // Mixed turns keep their raw text, including literal control-token examples.
     if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
@@ -769,7 +818,7 @@ export async function runAcpHarnessAttempt(params: {
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: !started,
+      replaySafe,
     },
     itemLifecycle: {
       startedCount: toolMetas.length,
