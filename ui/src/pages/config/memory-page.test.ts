@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -353,6 +354,35 @@ it("keeps Dreams empty when no configured agent is available", async () => {
   expect(element.querySelector("openclaw-agent-memory-panel")).toBeNull();
   expect(element.querySelector("openclaw-agent-select")).toBeNull();
   expect(element.textContent).not.toContain("Schedule (cron)");
+});
+
+it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
+  const saved = { plugins: { slots: { memory: "knowledge" } } };
+  const { element, context, publishPluginGeneration } = createPage(
+    {
+      configObject: {},
+      routeData: memoryTabRoute("dreams"),
+      methods: ["doctor.memory.status", "doctor.memory.dreamDiary"],
+      settingsRequest: async (method) =>
+        method === "doctor.memory.status"
+          ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
+          : {},
+    },
+    false,
+  );
+  let supported = false;
+  vi.spyOn(context.runtimeConfig, "lookupSchemaPath").mockImplementation(async (path) => ({
+    schema: { additionalProperties: false },
+    children: supported || path !== "plugins.entries.knowledge.config" ? [{ key: "dreaming" }] : [],
+  }));
+  context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
+  mountMemoryPage(element);
+  await waitText(element, "Europe/Vienna");
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
+  supported = true;
+  publishPluginGeneration(2);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {

@@ -1,7 +1,14 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createDeferred } from "@solidjs/signals";
-import { action, createMemo, createOptimistic, createStore, onSettled } from "solid-js";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  createStore,
+  onSettled,
+} from "solid-js";
 import { pluginTabLocation } from "../../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGateway } from "../../../app/context.ts";
 import { hasOperatorReadAccess } from "../../../app/operator-access.ts";
@@ -11,7 +18,7 @@ import {
 } from "../../../components/confirm-dialog.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
-import { currentConfigObject } from "../../../lib/config/config-state-model.ts";
+import { currentDisplayConfig } from "../../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../../lib/gateway-page-binding.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
@@ -27,10 +34,12 @@ import {
   DREAM_PHRASE_KEYS,
   loadDreamingResource,
   resolveConfiguredDreaming,
+  resolveDreamingConfigPathSupport,
   resolveDreamingNextCycle,
   runDreamDiaryAction,
   updateDreamingEnabled,
   type DreamDiaryActionMethod,
+  type DreamingConfigPathSupport,
   type DreamingResourceKey,
   type DreamingState,
   type DreamingViewState,
@@ -63,13 +72,42 @@ export function createAgentMemory(
   getInitialAgentTarget: () => AgentMemoryTarget,
 ) {
   const config = projectOwner(context.runtimeConfig, (source) => source.state);
+  const schemaOwner = createMemo(() => {
+    const saved = currentDisplayConfig(config.read());
+    return saved && resolveConfiguredDreaming(saved).pluginId;
+  });
+  const [retry, setRetry] = createSignal(0);
+  let schemaGeneration: number | undefined;
+  const schema = createMemo(() => {
+    if (schemaOwner() !== "knowledge") {
+      return () => "supported" as const;
+    }
+    retry();
+    const { client, phase, hello } = context.gateway.snapshot;
+    if (!client || phase !== "connected" || !hasOperatorReadAccess(hello?.auth ?? null)) {
+      return () => "unknown" as const;
+    }
+    return createMemo<DreamingConfigPathSupport | "pending">(
+      () => resolveDreamingConfigPathSupport(context.runtimeConfig, "knowledge"),
+      { loadingValue: "pending" },
+    );
+  });
+  const showSwitch = createMemo(() => {
+    const support = schema()();
+    return support === "supported" || support === "unknown";
+  });
+
   let active = false;
   let publish = () => {};
   let dreaming = createDreamingState();
   let toggleRequest:
     | (ReturnType<typeof Promise.withResolvers<void>> & { pending: boolean })
     | undefined;
-  let pendingEnabled: boolean | null = null;
+  const confirmationScope = () => (schemaOwner() === "knowledge" ? schema() : null);
+  let pendingToggle: { enabled: boolean; scope: ReturnType<typeof confirmationScope> } | null =
+    null;
+  const pendingValue = () =>
+    pendingToggle && pendingToggle.scope === confirmationScope() ? pendingToggle.enabled : null;
   let wikiPreview: WikiPreviewRequest | null = null;
   let pendingWikiRead: { request: WikiPreviewRequest } | null = null;
   const [configOpenScope, setConfigOpenScope] = createOptimistic<DreamingState>();
@@ -155,7 +193,7 @@ export function createAgentMemory(
     wikiPreview = null;
     pendingWikiRead = null;
     retireToggle();
-    pendingEnabled = null;
+    pendingToggle = null;
   }
 
   function retireDiaryPresentation() {
@@ -205,6 +243,11 @@ export function createAgentMemory(
   }
 
   function applyGatewaySnapshot({ snapshot, initial, identityChanged }: GatewayPageChange) {
+    const nextGeneration = snapshot.pluginCapabilities?.generation;
+    if (initial || identityChanged || nextGeneration !== schemaGeneration) {
+      schemaGeneration = nextGeneration;
+      setRetry((value) => value + 1);
+    }
     if (
       initial ||
       identityChanged ||
@@ -306,6 +349,9 @@ export function createAgentMemory(
     ) {
       return;
     }
+    if (resource === "all" && refreshConfig && schema()() === "unknown") {
+      setRetry((value) => value + 1);
+    }
     const runtimeConfig = context.runtimeConfig;
     await (refreshConfig ? runtimeConfig.refresh() : runtimeConfig.ensureLoaded());
     if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
@@ -324,14 +370,15 @@ export function createAgentMemory(
 
   function setEnabled(enabled: boolean) {
     if (
+      !showSwitch() ||
       !canCallDreamingMethod(dreaming, "config.patch", "operator.admin") ||
       dreaming.dreamingModeSaving ||
       toggleRequest?.pending ||
-      pendingEnabled !== null
+      pendingValue() !== null
     ) {
       return;
     }
-    pendingEnabled = enabled;
+    pendingToggle = { enabled, scope: confirmationScope() };
     dreaming.dreamingStatusError = null;
     clearSettledDreamingRead(dreaming, "dreamingStatus");
     notify();
@@ -341,7 +388,7 @@ export function createAgentMemory(
     if (toggleRequest?.pending) {
       return;
     }
-    pendingEnabled = null;
+    pendingToggle = null;
     retireToggle();
     dreaming.dreamingStatusError = null;
     clearSettledDreamingRead(dreaming, "dreamingStatus");
@@ -355,7 +402,7 @@ export function createAgentMemory(
   }
 
   function confirmToggle(): Promise<void> | undefined {
-    const enabled = pendingEnabled;
+    const enabled = showSwitch() ? pendingValue() : null;
     if (
       enabled == null ||
       toggleRequest?.pending ||
@@ -415,7 +462,7 @@ export function createAgentMemory(
     if (!isTaskScopeCurrent(scope)) {
       return;
     }
-    pendingEnabled = null;
+    pendingToggle = null;
   }
 
   async function openWikiPage(lookup: string): Promise<WikiPagePreview | null> {
@@ -456,7 +503,7 @@ export function createAgentMemory(
 
   function read() {
     const configState = context.runtimeConfig.state;
-    const configObject = currentConfigObject(configState);
+    const configObject = currentDisplayConfig(configState);
     const configuredDreaming = resolveConfiguredDreaming(configObject);
     const agentId = dreaming.selectedAgentId;
     // The status RPC can complete after config switches the engine Off. Keep the
@@ -585,13 +632,11 @@ export function createAgentMemory(
           }),
       },
       toggle: {
-        open: pendingEnabled !== null,
-        enabling: pendingEnabled === true,
         disabled: !canUpdateConfig,
         onConfirm: confirmToggle,
         onCancel: cancelToggle,
         completion: toggleRequest?.pending ? undefined : toggleRequest?.promise,
-      } satisfies DreamingToggleConfirmationProps,
+      } satisfies Omit<DreamingToggleConfirmationProps, "open" | "enabling">,
     };
   }
 
@@ -701,7 +746,7 @@ export function createAgentMemory(
   };
   const statusDataRead = createMemo(() => {
     config.read();
-    const result = resolveConfiguredDreaming(currentConfigObject(context.runtimeConfig.state))
+    const result = resolveConfiguredDreaming(currentDisplayConfig(context.runtimeConfig.state))
       .engineOff
       ? { value: null }
       : resourceReads.dreamingStatus();
@@ -754,8 +799,16 @@ export function createAgentMemory(
       const model = projection.read();
       return {
         ...model,
+        toggle: {
+          ...model.toggle,
+          open: showSwitch() && pendingValue() !== null,
+          enabling: pendingValue() === true,
+        },
         dreaming: {
           ...model.dreaming,
+          active:
+            model.dreaming.active && (showSwitch() || dreaming.dreamingStatus?.enabled === true),
+          showDreamingSwitch: showSwitch(),
           viewState,
           onViewStateChange: updateViewState,
         },
