@@ -7,7 +7,6 @@ import {
   createOptimistic,
   createSignal,
   createStore,
-  isPending,
   onSettled,
 } from "solid-js";
 import { pluginTabLocation } from "../../../app-route-paths.ts";
@@ -107,7 +106,7 @@ export function createAgentMemory(
   const showSwitch = () => schema()() === "supported";
   const canConfirmSwitch = () => {
     const support = schema()();
-    return !isPending(schema()) && (support === "supported" || support === "unknown");
+    return support === "supported" || support === "unknown";
   };
   const knowledgeConfirmation = createMemo(
     () => schemaOwner() === "knowledge" && schema()() !== "unsupported",
@@ -398,7 +397,6 @@ export function createAgentMemory(
   function setEnabled(enabled: boolean) {
     if (
       !showSwitch() ||
-      isPending(schema()) ||
       !canCallDreamingMethod(dreaming, "config.patch", "operator.admin") ||
       dreaming.dreamingModeSaving ||
       toggleRequest?.pending ||

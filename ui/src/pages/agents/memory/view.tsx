@@ -120,7 +120,7 @@ function DreamingControls(props: DreamingProps) {
             tooltip={false}
             label={t("dreaming.header.refresh")}
             busy={props.header.refreshLoading}
-            aria-disabled={refreshUnavailable()}
+            aria-disabled={refreshUnavailable() ? "true" : undefined}
             onClick={() => {
               if (!refreshUnavailable()) {
                 props.onRefresh();
