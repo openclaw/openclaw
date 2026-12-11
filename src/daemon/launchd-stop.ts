@@ -5,7 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import JSON5 from "json5";
 import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
 import { resolveConfigIncludes } from "../config/includes.js";
-import { normalizeStateDirEnv, resolveConfigPath } from "../config/paths.js";
+import { resolveConfigForRead } from "../config/io.read-helpers.js";
+import { normalizeStateDirEnv, resolveConfigPath, resolveIncludeRoots } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { loadGlobalRuntimeDotEnvFilesAsync } from "../infra/dotenv-global.js";
@@ -468,7 +469,13 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
     let resolvedConfig: unknown;
     try {
       const parsedConfig = JSON5.parse(rawConfig);
-      resolvedConfig = resolveConfigIncludes(parsedConfig, afterDotEnvConfigPath);
+      const resolvedIncludes = resolveConfigIncludes(
+        parsedConfig,
+        afterDotEnvConfigPath,
+        undefined,
+        { allowedRoots: resolveIncludeRoots(jobEnv) },
+      );
+      resolvedConfig = resolveConfigForRead(resolvedIncludes, { ...jobEnv }).resolvedConfigRaw;
     } catch {
       break;
     }
