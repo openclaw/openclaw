@@ -276,6 +276,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         toolPolicy,
         entries: sessionManager[sessionManagerReadTranscriptBranch](),
         historyBoundaryCount: sessionManager.getBoundaryCount(),
+        coveredToolNames: uncompactedEffectiveTools.map((tool) => tool.name),
       }),
   );
   if (usesSystemPromptSeries) {

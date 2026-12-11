@@ -848,7 +848,13 @@ it("keeps the owner's write tools when a read-only participant starts the tool s
       "main",
       participationCeiling,
       (candidate) =>
-        hasSessionToolPin({ state: lease.state, routeKey, toolPolicy: candidate, entries }),
+        hasSessionToolPin({
+          state: lease.state,
+          routeKey,
+          toolPolicy: candidate,
+          entries,
+          coveredToolNames: built.map((tool) => tool.name),
+        }),
     );
     const tools = prepareSessionToolSurface({
       state: lease.state,
