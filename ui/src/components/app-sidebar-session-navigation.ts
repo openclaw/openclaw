@@ -11,6 +11,7 @@ import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
+  groupSidebarSessionRows,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
 import { runSessionNavigationIntent } from "../lib/sessions/navigation-handoff.ts";
@@ -667,6 +668,15 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         this.selectedAgentSessionRows(this.getSessionNavigationState()),
         (row) => row.key === sessionKey,
       ) ?? this.findSidebarSessionByKey(sessionKey)
+    );
+  }
+
+  isUngroupedPromotion(session: SidebarRecentSession): boolean {
+    return (
+      !isSubagentSessionKey(session.key) &&
+      groupSidebarSessionRows([session], { grouping: this.effectiveSessionsGrouping() }).some(
+        (section) => section.id === "ungrouped" && section.rows.length > 0,
+      )
     );
   }
 

@@ -9,6 +9,7 @@ import type { SessionDataOwner } from "./session-data.ts";
 export interface SessionOrganizerDependencies extends Pick<
   AppSidebarSessionNavigationElement,
   | "sidebarSnapshot"
+  | "isUngroupedPromotion"
   | "selectedAgentSessionResult"
   | "selectedAgentSessionRows"
   | "getSessionNavigationState"

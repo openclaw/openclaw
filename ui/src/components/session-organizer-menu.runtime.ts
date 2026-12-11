@@ -1,8 +1,6 @@
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { groupSidebarSessionRows } from "../lib/sessions/grouping.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
-import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import type { runSessionNavigationAction } from "../lib/sessions/session-menu-navigation.ts";
 import {
   storeSidebarSessionStatusFilter,
@@ -80,11 +78,8 @@ function canPreviewSidebarPromotion(
     !session.sessionId ||
     session.archived ||
     session.sidebarRoot ||
-    isSubagentSessionKey(session.key) ||
     organizer.isPersonalSessionPin(session.key) ||
-    !groupSidebarSessionRows([session], { grouping }).some(
-      (section) => section.id === "ungrouped" && section.rows.length > 0,
-    )
+    !organizer.deps.isUngroupedPromotion(session)
   ) {
     return false;
   }
