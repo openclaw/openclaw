@@ -40,6 +40,7 @@ import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
+import { reportSourceReplyTerminalOutcome } from "./source-reply-continuation.js";
 import { buildStalledTurnRecoveryRun, STALLED_TURN_GUIDANCE } from "./stalled-turn-recovery.js";
 
 export function prependCompactionNotices(
@@ -147,7 +148,6 @@ export async function executePreparedReplyAgentRun(
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const onAgentRunTerminalOutcome = context.opts?.onAgentRunTerminalOutcome;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
-  let publishSourceYield: (() => void) | undefined;
   const executionOpts = onAgentRunTerminalOutcome
     ? {
         ...context.opts,
@@ -173,9 +173,6 @@ export async function executePreparedReplyAgentRun(
     return await executePreparedReplyAgentRunWithCompletion(
       { ...context, activitySummaryCompletion },
       executionOpts,
-      (publish) => {
-        publishSourceYield = publish;
-      },
     );
   } catch (error) {
     // A stopped run that unwinds with an error still reads as stopped.
@@ -186,11 +183,12 @@ export async function executePreparedReplyAgentRun(
   } finally {
     try {
       activitySummaryCompletion?.release();
-      if (terminalOutcome) {
-        onAgentRunTerminalOutcome?.(terminalOutcome);
-      }
     } finally {
-      publishSourceYield?.();
+      reportSourceReplyTerminalOutcome(
+        context.followupRun,
+        terminalOutcome,
+        onAgentRunTerminalOutcome,
+      );
     }
   }
 }
@@ -198,7 +196,6 @@ export async function executePreparedReplyAgentRun(
 async function executePreparedReplyAgentRunWithCompletion(
   context: ExecutePreparedReplyAgentRunInput,
   executionOpts: ExecutePreparedReplyAgentRunInput["opts"],
-  afterAgentRunTerminalOutcome: (publish: () => void) => void,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const {
     activeSessionStore,
@@ -315,7 +312,6 @@ async function executePreparedReplyAgentRunWithCompletion(
             executeAgentTurn({
               ...context,
               opts: executionOpts,
-              afterAgentRunTerminalOutcome,
               resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
               replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
             }),

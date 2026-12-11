@@ -132,7 +132,7 @@ export async function dispatchA2aInbound(params: {
     await params.store.complete(params.taskId, text);
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
-  let yielded = false;
+  let completionRetained = false;
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -153,7 +153,6 @@ export async function dispatchA2aInbound(params: {
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.onYielded = () => {
-    yielded = true;
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
@@ -177,12 +176,15 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && !yielded) {
+          if (info.kind === "final" && !completionRetained) {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
         },
         onError: (error) => {
+          if (completionRetained) {
+            return;
+          }
           runFailed = true;
           void params.store.fail(params.taskId, error).catch(reportPersistenceError);
         },
@@ -201,7 +203,11 @@ export async function dispatchA2aInbound(params: {
           runStarted = true;
           activeRuns.set(route.sessionKey, run);
         },
-        onAgentRunTerminalOutcome: (outcome) => {
+        onAgentRunTerminalOutcome: (outcome, firstHandoff) => {
+          completionRetained ||= firstHandoff !== undefined;
+          if (completionRetained) {
+            return;
+          }
           if (outcome === "completed") {
             runCompleted = true;
           } else if (outcome === "failed") {
@@ -212,6 +218,9 @@ export async function dispatchA2aInbound(params: {
       },
       replyPipeline: {},
     });
+    if (completionRetained) {
+      return;
+    }
     if (dispatch.admission.kind !== "dispatch") {
       await params.store.reject(
         params.taskId,
@@ -237,15 +246,17 @@ export async function dispatchA2aInbound(params: {
       if (!runStarted && activeRuns.get(route.sessionKey) === run) {
         activeRuns.delete(route.sessionKey);
       }
-    } else if (!dispatch.dispatchResult.deferredToActiveRun && !yielded) {
+    } else if (!dispatch.dispatchResult.deferredToActiveRun) {
       await params.store.complete(params.taskId, undefined);
     }
   } catch (error) {
-    runFailed = true;
-    throw error;
+    if (!completionRetained) {
+      runFailed = true;
+      throw error;
+    }
   } finally {
     // A queued followup finishes with its terminal batch instead.
-    if (!queuedAsFollowup && !yielded) {
+    if (!queuedAsFollowup && !completionRetained) {
       await finishRun(
         runFailed
           ? { kind: "failed", error: "Agent run failed" }

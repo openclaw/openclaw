@@ -11,7 +11,7 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
-import { notifySourceReplyYield, replyCallbackCustody } from "../reply-callback-custody.js";
+import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
   resolveReplyPersonalToolTargets,
@@ -369,12 +369,10 @@ function collectReplyDisposition(
       {
         ownsCompletion: deliver?.ownsCompletion,
         onYielded: deliver?.onYielded
-          ? (runId: string) => {
-              for (const recipient of terminalRecipients) {
-                notifySourceReplyYield(recipient, runId);
-              }
-              notifySourceReplyYield(deliver, runId);
-            }
+          ? (runId: string) =>
+              Promise.all(
+                [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
+              )
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },
@@ -392,11 +390,12 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
   // Delivery-key equality proves every source has the same turn authority.
   // Preserve the exact carrier (including hidden intersections); never derive it from identity evidence.
   const authoritySource = items.at(-1);
-  const terminalObservers = items.flatMap((item) =>
-    item.runObservers?.onAgentRunTerminalOutcome
-      ? [item.runObservers.onAgentRunTerminalOutcome]
-      : [],
-  );
+  const terminalObservers = items.flatMap((item) => {
+    const report = item.runObservers?.onAgentRunTerminalOutcome;
+    return report
+      ? [{ report, receivesBatch: item.queuedFollowupReplyDisposition?.kind === "deliver" }]
+      : [];
+  });
   const groupParticipation =
     items.length > 0 && items.every((item) => item.groupParticipation)
       ? items.at(-1)?.groupParticipation
@@ -462,12 +461,16 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
         : {
             ...authoritySource?.runObservers,
             onAgentRunTerminalOutcome: (
-              outcome: Parameters<(typeof terminalObservers)[number]>[0],
+              ...args: Parameters<(typeof terminalObservers)[number]["report"]>
             ) => {
               const failures: unknown[] = [];
-              for (const observer of terminalObservers) {
+              for (const { report, receivesBatch } of terminalObservers) {
                 try {
-                  observer(outcome);
+                  if (receivesBatch) {
+                    report(...args);
+                  } else {
+                    report(args[0]);
+                  }
                 } catch (error) {
                   failures.push(error);
                 }

@@ -265,9 +265,6 @@ export class SessionFollowupCompletion<
     }
     if (reply.status === "ok" && reply.yielded && this.cohort) {
       this.execution.yielded = true;
-      if (this.execution.admittedCohort) {
-        this.request.sourceReply?.onSuccessorYielded(runId);
-      }
       return { kind: "yielded" };
     }
     const result: FollowupReply =

@@ -220,7 +220,7 @@ export async function runAgentTurnWithOutcome(
     try {
       source.close();
     } finally {
-      sourceContinuation?.close(params.afterAgentRunTerminalOutcome);
+      sourceContinuation?.close();
     }
   }
 }

@@ -505,9 +505,11 @@ when initialization must finish before the child runs.
 
       A source-owned `onQueuedFollowupReplyBatch` callback can retain the result across
       subagent yields by declaring `ownsCompletion(channel)` and the optional `onYielded(runId)`.
-      The host reports the physical turn through `onAgentRunTerminalOutcome` before
-      calling `onYielded` synchronously. Keep the task open until its terminal batch,
-      including when the original turn started directly. For collected inputs, the
+      On the first handoff, `onAgentRunTerminalOutcome(outcome, firstHandoff)` receives
+      `{ runId }` for the original physical turn. Its retained batch now owns the task's
+      final state, including when that turn reports `failed`. The host then calls
+      `onYielded(runId)` synchronously, once per source. A successor can yield again
+      while the same task waits for its terminal batch. This also applies to direct turns. For collected inputs, the
       primary source opts in for the group. Each source receives one terminal batch
       when the retained result settles.
       The host checks the current send policy before returning content through the

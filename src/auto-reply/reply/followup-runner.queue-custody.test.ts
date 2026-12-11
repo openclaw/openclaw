@@ -39,7 +39,10 @@ import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
 import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
-import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import {
+  prepareSourceReplyContinuation,
+  reportSourceReplyTerminalOutcome,
+} from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
@@ -104,12 +107,12 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   const pending = createDeferred();
   const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
     ownsCompletion: () => true,
-    onYielded: () => {
+    onYielded: vi.fn((_runId: string) => {
       if (mode === "allowed") {
         throw new Error("optional observer failed");
       }
       return pending.promise;
-    },
+    }),
   });
   const service = new AbortController();
   const stateDir =
@@ -183,6 +186,11 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     try {
       promoteFollowupYield({ requesterTurnRunId: root, entries: [child], rearmGeneration: 1 });
       await source.settle(execution);
+      reportSourceReplyTerminalOutcome(
+        turn.queued,
+        "completed",
+        turn.queued.runObservers?.onAgentRunTerminalOutcome,
+      );
     } finally {
       source.close();
     }
@@ -209,10 +217,30 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   if (storePath) {
     replaceSessionEntrySync({ storePath, sessionKey: key }, { ...entry, sendPolicy: "deny" });
   }
-  const successor = owner.successor([child], "successor", () => {});
-  await owner.prepareSuccessor(successor);
-  owner.adopt(successor);
-  owner.markAccepted(successor.runId);
+  const adopt = async (childRun: typeof child, id: string) => {
+    const next = owner.successor([childRun], id, () => {});
+    await owner.prepareSuccessor(next);
+    owner.adopt(next);
+    owner.markAccepted(next.runId);
+    return next;
+  };
+  let successor = await adopt(child, "successor");
+  if (mode === "allowed") {
+    const nextChild = createSubagentRunRecord({
+      runId: "second-child",
+      requesterSessionKey: key,
+      requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 2 },
+    });
+    promoteFollowupYield({
+      requesterTurnRunId: successor.runId,
+      entries: [nextChild],
+      rearmGeneration: 2,
+    });
+    await owner.settle(successor.runId, { status: "ok", yielded: true });
+    owner.finishExecution(successor.runId);
+    successor = await adopt(nextChild, "final-successor");
+    expect(primary.onYielded).toHaveBeenCalledExactlyOnceWith(root);
+  }
   const notice = markReplyPayloadForSourceSuppressionDelivery({ text: "Host notice" });
   SessionFollowupCompletion.recordPreparedReply(successor.runId, key, () => [
     { text: "ordinary text" },

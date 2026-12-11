@@ -73,16 +73,22 @@ export function registerFollowupDrainCases({
   runEmbeddedAgentMock,
   requireScheduledFollowupRunner,
 }: FollowupDrainFixture): void {
-  it.each(["direct", "queued"] as const)(
-    "reports one physical terminal before a source handoff (%s)",
-    async (mode) => {
+  it.each([
+    ["direct", "success"],
+    ["queued", "success"],
+    ["direct", "acquisition failure"],
+    ["queued", "acquisition failure"],
+    ["direct", "finalization failure"],
+  ] as const)(
+    "reports the physical outcome and first handoff (%s, %s)",
+    async (admission, result) => {
       const events: string[] = [];
       const lifetime = new AbortController();
       onTestFinished(() => lifetime.abort());
       const opts = {
         abortSignal: lifetime.signal,
-        onAgentRunTerminalOutcome: (outcome) => {
-          events.push(`physical:${outcome}`);
+        onAgentRunTerminalOutcome: (outcome, handoff?: { runId: string }) => {
+          events.push(`physical:${outcome}${handoff ? ":retained" : ""}`);
         },
         onQueuedFollowupReplyBatch: Object.assign(
           (batch: QueuedFollowupReplyBatch) => {
@@ -98,14 +104,28 @@ export function registerFollowupDrainCases({
           },
         ),
       } satisfies InternalGetReplyOptions;
+      const retain = vi.fn(() => () => {});
+      const failure = new Error(result);
       await mockAcceptedWaitingStatusRun(
         runEmbeddedAgentMock,
-        {
-          meta: { durationMs: 0, yielded: true },
+        async () => {
+          if (result === "acquisition failure") {
+            retain.mockImplementationOnce(() => {
+              throw failure;
+            });
+          }
+          return { meta: { durationMs: 0, yielded: true } };
         },
         "parent",
       );
-      const queued = mode === "queued";
+      if (result === "finalization failure") {
+        const accounting = await import("./agent-runner-result-accounting.js");
+        const fault = vi.spyOn(accounting, "accountAgentTurn").mockRejectedValueOnce(failure);
+        onTestFinished(() => {
+          fault.mockRestore();
+        });
+      }
+      const queued = admission === "queued";
       const { run, followupRun } = createMinimalRun({
         opts,
         isActive: queued,
@@ -115,18 +135,23 @@ export function registerFollowupDrainCases({
       });
       Object.assign(followupRun, prepareQueuedOriginDelivery(opts));
       followupRun.runObservers = { onAgentRunTerminalOutcome: opts.onAgentRunTerminalOutcome };
-      const retain = vi.fn(() => () => {});
       followupRun[replyCallbackCustody] = { retain };
-      await run();
       if (queued) {
-        retain.mockImplementation(() => {
-          throw new Error("Source callback custody closed");
-        });
+        await run();
         await requireScheduledFollowupRunner()(followupRun);
+      } else if (result === "success") {
+        await run();
+      } else {
+        await expect(run()).rejects.toThrow(failure.message);
       }
-      expect(events).toEqual(
-        queued ? ["physical:failed", "logical:failed"] : ["physical:completed", "yielded"],
-      );
+      if (result === "acquisition failure") {
+        expect(events).toEqual(
+          queued ? ["physical:failed", "logical:failed"] : ["physical:failed"],
+        );
+      } else {
+        const outcome = result === "finalization failure" ? "failed" : "completed";
+        expect(events).toEqual([`physical:${outcome}:retained`, "yielded"]);
+      }
     },
   );
 
