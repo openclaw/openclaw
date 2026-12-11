@@ -11,6 +11,22 @@ export const BROWSER_PRIVATE_SIGN_IN_MESSAGE =
   "The user is signing in privately. Wait until they hand the page back.";
 const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
 
+const handbackMessages = {
+  incomplete: "Finish signing in, then hand the page back.",
+  originalSite: "Return to the site where you started signing in, then hand the page back.",
+  noSession:
+    "Finish signing in first. If you’re already signed in, cancel and use another sign-in method.",
+  restore: "This site couldn’t keep you signed in. Cancel and use another sign-in method.",
+  owner: "Use the Browser panel where you started signing in.",
+  ended: "Private sign-in has ended. Ask the agent to request it again.",
+} as const;
+
+export class PrivateSignInHandbackError extends Error {
+  constructor(reason: keyof typeof handbackMessages) {
+    super(handbackMessages[reason]);
+  }
+}
+
 export type BrowserLoginOutcome = "handed_back" | "cancelled";
 
 export type PrivateBrowserPage = {
@@ -339,14 +355,14 @@ export async function finishBrowserPrivateSignIn(
     control?.controller?.connId !== requester.connId ||
     !requester.isCurrent()
   ) {
-    throw new Error("Return to the window where you started signing in.");
+    throw new PrivateSignInHandbackError("owner");
   }
   const finish = session.finish;
   session.finish = undefined;
   try {
     const signed = await finish();
     if (control.privateSignIn !== session || signed.signal.aborted) {
-      throw new Error("Private sign-in ended. Open it again to continue.");
+      throw new PrivateSignInHandbackError("ended");
     }
     const signedPages = (control.signedPages ??= new Map());
     const previous = signedPages.get(session.sourceTargetId);

@@ -9,16 +9,21 @@ const enBrowser = {
     remoteTab: "Agent browser tab",
     stop: "Stop loading",
     privateSignIn: "Private sign-in",
-    onlyYouCanSee: "The agent is waiting. Hand the page back after you sign in.",
+    onlyYouCanSee:
+      "The agent can’t see or use this form while you sign in. Hand it back to let the agent see and use the signed-in page.",
     openingPrivateWindow: "Opening your private window…",
-    privateWindowUnavailable: "Couldn’t open the private window.",
+    privateWindowUnavailable: "Couldn’t open private sign-in. Ask the agent to request it again.",
     handBack: "Hand back to agent",
+    handingBack: "Handing back…",
+    cancellingSignIn: "Cancelling…",
     cancelSignIn: "Cancel",
     signInCancelled: "Sign-in cancelled.",
     signInHandedBack: "The agent has control again.",
     takeControl: "Take control",
-    takeControlHint:
-      "Take control: the agent's browser actions wait until you release it or stop using the browser for 5 minutes",
+    takeControlPrivacy:
+      "You have control. The agent can still see this page. Wait for Private sign-in before entering a password.",
+    takeControlObservationHint:
+      "Pause the agent’s clicks and typing. The agent can still see the page.",
     releaseControl: "Release control",
     releaseControlHint: "Release control: let the agent use this browser again",
     controlReleased:

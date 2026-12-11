@@ -75,7 +75,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         if (client) {
           try {
             const control = await requestBrowserOperatorControl(client, "read");
-            if (live() && !control.byYou) {
+            if (live() && !control.byYou && !host.login?.pendingAction) {
               if (host.login) {
                 host.endLoginView();
               }

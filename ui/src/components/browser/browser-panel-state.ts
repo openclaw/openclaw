@@ -24,7 +24,11 @@ export type BrowserPanelState = {
   screenshotUnavailable: boolean;
   /** This panel's connection holds operator control; other browser input is paused. */
   controlling: boolean;
-  login: { sourceTargetId: string; privateTargetId?: string } | null;
+  login: {
+    sourceTargetId: string;
+    privateTargetId?: string;
+    pendingAction?: "handback" | "cancel";
+  } | null;
   /** The Gateway confirmed this route reaches a browser the panel can take control of. */
   controlAvailable: boolean;
   urlDraft: string;

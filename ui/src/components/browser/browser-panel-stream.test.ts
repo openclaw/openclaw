@@ -497,6 +497,31 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it("submits one handback and keeps the private form available after a recoverable failure", async () => {
+    const attempt = createDeferred<never>();
+    const { controller, calls } = setup(async (request) =>
+      request.path === "/control" ? attempt.promise : undefined,
+    );
+    const login = { sourceTargetId: "tab-a", privateTargetId: "private-tab" };
+    controller.setState("login", login);
+    const returning = controller.handBackLogin();
+    await controller.handBackLogin();
+    await controller.handBackLogin(true);
+    expect(calls("/control")).toHaveLength(1);
+    const message = "Finish signing in, then hand the page back.";
+    attempt.reject(
+      new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message,
+        details: { code: "PRIVATE_SIGN_IN_HANDBACK_FAILED", error: message },
+      }),
+    );
+    await returning;
+    await controller.runAction(async () => {}, false, { passive: true });
+    expect(controller.errorText).toBe(message);
+    expect(controller.login).toEqual(login);
+  });
+
   it("lets an explicit refresh replace an action's error", async () => {
     const { controller } = setup();
     await controller.runAction(async () => {

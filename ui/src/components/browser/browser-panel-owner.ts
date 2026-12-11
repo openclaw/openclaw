@@ -3,7 +3,7 @@ import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
-import { formatUiError } from "../../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import type { BrowserRequestClient } from "./browser-client.ts";
 import {
@@ -176,7 +176,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         ? t("browser.navigationBlocked")
         : formatUiError(error);
       panel.setState("errorRetry", retry);
-      panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
+      panel.setState(
+        "errorText",
+        error instanceof UserFacingError
+          ? detail
+          : t("browser.errors.requestFailed", { error: detail }),
+      );
     },
 
     async retryEmptyError(): Promise<void> {
@@ -663,26 +668,31 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     async handBackLogin(cancel = false): Promise<void> {
-      const client = operations.captureClient();
       const login = panel.login;
-      if (!client || !login?.privateTargetId) {
+      if (!login?.privateTargetId || login.pendingAction) {
         return;
       }
+      const targetId = login.privateTargetId;
+      const pending: NonNullable<BrowserPanelState["login"]> = {
+        ...login,
+        pendingAction: cancel ? "cancel" : "handback",
+      };
+      panel.setState("login", pending);
       try {
-        await requestBrowserOperatorControl(
-          client,
-          cancel ? "release" : "finishLogin",
-          login.privateTargetId,
-        );
-        if (panel.login === login) {
-          panel.endLoginView();
-          panel.setState(
-            "noticeText",
-            t(cancel ? "browser.signInCancelled" : "browser.signInHandedBack"),
-          );
+        await panel.runAction(async (client) => {
+          await requestBrowserOperatorControl(client, cancel ? "release" : "finishLogin", targetId);
+          if (panel.login === pending) {
+            panel.endLoginView();
+            panel.setState(
+              "noticeText",
+              t(cancel ? "browser.signInCancelled" : "browser.signInHandedBack"),
+            );
+          }
+        }, false);
+      } finally {
+        if (panel.login === pending) {
+          panel.setState("login", login);
         }
-      } catch (error) {
-        panel.reportError(error);
       }
     },
 

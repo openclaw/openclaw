@@ -434,6 +434,11 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  const notice = () =>
+    props.controller.noticeText ??
+    (props.controller.controlling && !props.controller.login
+      ? t("browser.takeControlPrivacy")
+      : null);
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -541,17 +546,27 @@ export function BrowserPanelChrome(
           </div>
           <button
             class="btn"
-            disabled={!props.controller.login.privateTargetId}
+            disabled={
+              !props.controller.login.privateTargetId || !!props.controller.login.pendingAction
+            }
             onClick={() => void props.controller.handBackLogin(true)}
           >
-            {t("browser.cancelSignIn")}
+            {t(
+              props.controller.login.pendingAction === "cancel"
+                ? "browser.cancellingSignIn"
+                : "browser.cancelSignIn",
+            )}
           </button>
           <button
             class="btn primary"
-            disabled={!props.controller.view}
+            disabled={!props.controller.view || !!props.controller.login.pendingAction}
             onClick={() => void props.controller.handBackLogin()}
           >
-            {t("browser.handBack")}
+            {t(
+              props.controller.login.pendingAction === "handback"
+                ? "browser.handingBack"
+                : "browser.handBack",
+            )}
           </button>
         </div>
       ) : (
@@ -569,15 +584,16 @@ export function BrowserPanelChrome(
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
         )
-      ) : props.controller.noticeText ? (
+      ) : notice() ? (
         <div class="bp-note" role="status">
-          {props.controller.noticeText}
+          {notice()}
         </div>
       ) : null}
       <div
         ref={(element) => (props.controller.input.elements.viewport = element)}
         id={panelId}
         class="bp-viewport"
+        inert={!!props.controller.login?.pendingAction}
         role="tabpanel"
         aria-hidden="false"
         aria-labelledby={

@@ -65,10 +65,9 @@ the stream: navigating to a blocked address stops it and clears the view.
 When you click a native dropdown in managed Chrome on macOS, the panel shows the
 page’s options. Click an option to select it or press Escape to close the list.
 
-The Browser panel and the agent can view the same browser at the same time. When
-a workflow hits a step you want to handle yourself, use **Take control** to
-pause agent input on that browser profile without losing the session or closing
-the tab.
+**Take control** pauses the agent’s clicks and typing. The agent can still read
+the page and take screenshots. For passwords and sign-in codes, wait for
+**Private sign-in** in the Browser panel.
 
 ### When your agent asks you to sign in
 
@@ -96,22 +95,20 @@ connection. It protects OpenClaw’s browser tools. The website controls what
 it displays on the page you hand back. **An agent with shell access on the
 computer running Chrome is outside this privacy boundary.**
 
-### When to use it
+<a id="when-to-use-it"></a>
 
-- **Sign-ins and 2FA:** Log into an account, complete a passkey or one-time
-  code challenge, or approve an OAuth consent screen.
-- **CAPTCHAs and human checks:** Solve interactive verification steps that the
-  agent should not attempt blindly.
-- **Sensitive forms and payments:** Enter payment details, manage saved
-  passwords, or review a final checkout/submission screen before handing back.
+### When to use Take control
+
+Use **Take control** for a step you are comfortable letting the agent see, such
+as solving a CAPTCHA, choosing an item from a menu, or reviewing a form before
+submitting it.
 
 ### Taking and releasing control
 
 1. Open the **Browser** panel in the Control UI (from the chat side panel's
    **+** menu, or by asking your agent to show the browser panel).
 2. Click **Take control** in the panel toolbar.
-3. Complete your sign-in, CAPTCHA, or form step directly in the live browser
-   view.
+3. Complete the step in the live browser view. The page remains visible to the agent.
 4. Click **Release control** when you are ready for the agent to continue.
 
 Control also releases automatically if you close the Control UI window, if the

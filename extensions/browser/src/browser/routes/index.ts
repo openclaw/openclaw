@@ -12,6 +12,7 @@ import {
   browserControlPages,
   browserObservationSignal,
   finishBrowserPrivateSignIn,
+  PrivateSignInHandbackError,
   readBrowserOperatorControl,
   requestBrowserLogin,
   releaseBrowserOperatorControl,
@@ -307,15 +308,17 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
           if (
             browserControlPages(state, profile)?.privateSignIn?.privateTargetId !== body.targetId
           ) {
-            return jsonError(res, 409, "This sign-in request has ended.");
+            throw new PrivateSignInHandbackError("ended");
           }
           res.json(await finishBrowserPrivateSignIn(state, profile, requester));
-        } catch {
-          jsonError(
-            res,
-            409,
-            "Couldn’t hand the page back. Finish signing in on the original site, or cancel.",
-          );
+        } catch (error) {
+          res.status(409).json({
+            code: "PRIVATE_SIGN_IN_HANDBACK_FAILED",
+            error:
+              error instanceof PrivateSignInHandbackError
+                ? error.message
+                : "Couldn’t hand the page back. Try again or cancel sign-in.",
+          });
         }
         return;
       }

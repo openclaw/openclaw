@@ -450,7 +450,7 @@ export function BrowserToolbar(
             title={t(
               props.controller.controlling
                 ? "browser.releaseControlHint"
-                : "browser.takeControlHint",
+                : "browser.takeControlObservationHint",
             )}
             pressed={props.controller.controlling}
             icon={<Icon name={props.controller.controlling ? "bot" : "hand"} />}

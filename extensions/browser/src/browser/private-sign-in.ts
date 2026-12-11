@@ -3,7 +3,11 @@ import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "playwright-core";
 import { omitChromeProxyEnv } from "./browser-proxy-mode.js";
 import type { BrowserNavigationPolicyOptions } from "./navigation-guard.js";
-import type { PrivateBrowserPage, PrivateSignInWindow } from "./operator-control.js";
+import {
+  PrivateSignInHandbackError,
+  type PrivateBrowserPage,
+  type PrivateSignInWindow,
+} from "./operator-control.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import { gotoPageWithNavigationGuard } from "./pw-session-navigation.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
@@ -82,15 +86,16 @@ export async function openPrivateSignIn(params: {
       finish: async () => {
         const landing = new URL(page.url());
         if (landing.origin !== start.origin) {
-          throw new Error("Return to the site you started from before handing it back.");
+          throw new PrivateSignInHandbackError("originalSite");
+        }
+        if (await page.locator('input[type="password"]:visible').count()) {
+          throw new PrivateSignInHandbackError("incomplete");
         }
         const cookies = (await context.cookies([start.href, landing.href])).filter(
           (cookie) => cookie.httpOnly,
         );
-        if (!cookies.length || (await page.locator('input[type="password"]:visible').count())) {
-          throw new Error(
-            "Finish signing in before handing this page back. This site must support a cookie-based sign-in.",
-          );
+        if (!cookies.length) {
+          throw new PrivateSignInHandbackError("noSession");
         }
         const next = await browser.newContext({ ...options, viewport: page.viewportSize() });
         try {
@@ -101,7 +106,7 @@ export async function openPrivateSignIn(params: {
             new URL(signedIn.url()).origin !== landing.origin ||
             (await signedIn.locator('input[type="password"]:visible').count())
           ) {
-            throw new Error("This site couldn’t keep you signed in.");
+            throw new PrivateSignInHandbackError("restore");
           }
           await context.close();
           return view(signedIn);

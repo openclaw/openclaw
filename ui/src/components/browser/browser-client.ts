@@ -9,6 +9,7 @@ import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
+import { UserFacingError } from "../../lib/format-error.ts";
 import { browserInspectScript } from "./browser-inspect-script.ts";
 import { browserRouteParams, browserSessionTabScope } from "./browser-session-tab-list.ts";
 import {
@@ -282,6 +283,16 @@ export async function requestBrowserOperatorControl(
       ...(action === "claimLogin" || action === "finishLogin"
         ? { body: { action, targetId } }
         : {}),
+    }).catch((error: unknown) => {
+      const details = error instanceof GatewayRequestError ? asRecord(error.details) : null;
+      if (
+        action === "finishLogin" &&
+        details?.code === "PRIVATE_SIGN_IN_HANDBACK_FAILED" &&
+        typeof details.error === "string"
+      ) {
+        throw new UserFacingError(details.error);
+      }
+      throw error;
     }),
   );
   if (
