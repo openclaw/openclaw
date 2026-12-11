@@ -213,7 +213,7 @@ export class CodexToolTranscriptProjection {
     if (!name) {
       return;
     }
-    const status = itemTerminalStatus(item);
+    const status = itemTerminalStatus(item, this.progress.outputTextByItem.get(item.id));
     const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
     this.recordToolResult({
       id: item.id,
@@ -516,7 +516,7 @@ export class CodexToolTranscriptProjection {
       return;
     }
     const name = itemName(item);
-    const status = itemTerminalStatus(item);
+    const status = itemTerminalStatus(item, this.progress.outputTextByItem.get(item.id));
     if (!name || status === "running") {
       return;
     }
