@@ -46,62 +46,55 @@ function isSameStoredTranscript(
   return Boolean(anchorSessionId && candidate?.sessionId.trim() === anchorSessionId);
 }
 
-function isPrivateConversation(params: {
+function resolveConversationKind(params: {
   agentId: string;
   entry: SessionStore[string] | undefined;
   key: string;
-}): boolean {
+}): "private" | "shared" | undefined {
   if (!params.entry) {
-    return false;
+    return undefined;
   }
   const key = params.key.trim().toLowerCase();
+  const prefix = `agent:${params.agentId.trim().toLowerCase()}:`;
+  if (key === "global" || key === `${prefix}global` || isActiveMemoryRecallSessionKey(key)) {
+    return undefined;
+  }
   const chatTypes = [params.entry.chatType, sessionDeliveryOrigin(params.entry)?.chatType].filter(
     (chatType): chatType is NonNullable<typeof chatType> => chatType !== undefined,
   );
-  if (
-    chatTypes.some((chatType) => chatType === "group" || chatType === "channel") ||
-    isActiveMemoryRecallSessionKey(key)
-  ) {
-    return false;
+  if (!key.startsWith(`${prefix}explicit:`)) {
+    if (/:(?:active-memory|cron|heartbeat|hook|node|subagent)(?::|$)/.test(key)) {
+      return undefined;
+    }
+    if (key.includes(":group:") || key.includes(":channel:")) {
+      chatTypes.push("group");
+    } else if (key.includes(":direct:") || key.includes(":dm:")) {
+      chatTypes.push("direct");
+    }
   }
-  const prefix = `agent:${params.agentId.trim().toLowerCase()}:`;
-  // Shared global sessions (session.scope="global") are one identity for every
-  // sender; direct chat metadata does not make them private conversations.
-  if (key === "global" || key === `${prefix}global`) {
-    return false;
+  if (chatTypes.length === 0) {
+    return undefined;
   }
-  if (key.startsWith(`${prefix}explicit:`)) {
-    // Gateway UI turns persist direct metadata before prompt hooks run. Requiring
-    // it distinguishes private UI sessions from headless/model-run explicit keys.
-    return chatTypes.length > 0 && chatTypes.every((chatType) => chatType === "direct");
+  if (chatTypes.every((chatType) => chatType === "direct")) {
+    return "private";
   }
-  if (
-    key.includes(":group:") ||
-    key.includes(":channel:") ||
-    /:(?:active-memory|cron|heartbeat|hook|node|subagent)(?::|$)/.test(key)
-  ) {
-    return false;
-  }
-  if (chatTypes.length > 0) {
-    return chatTypes.every((chatType) => chatType === "direct");
-  }
-  return key.includes(":direct:") || key.includes(":dm:");
+  return chatTypes.every((chatType) => chatType === "group" || chatType === "channel")
+    ? "shared"
+    : undefined;
 }
 
-function anchorAliasesArePrivate(params: {
+function anchorAliasesMatchConversation(params: {
   store: SessionStore;
   agentId: string;
   anchorSessionKey: string;
   anchorEntry: SessionStore[string] | undefined;
+  kind: ReturnType<typeof resolveConversationKind>;
 }): boolean {
-  // The anchor/destination must satisfy the same all-alias fail-closed policy as
-  // candidate sources: a direct key whose transcript identity also lives under a
-  // group/channel alias would leak recalled private context into a shared surface.
   return Object.entries(params.store).every(
     ([key, entry]) =>
       key === params.anchorSessionKey ||
       !isSameStoredTranscript(params.anchorEntry, entry) ||
-      isPrivateConversation({ agentId: params.agentId, entry, key }),
+      resolveConversationKind({ agentId: params.agentId, entry, key }) === params.kind,
   );
 }
 
@@ -275,10 +268,22 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     }).catch(() => ({ state: "invalid" }));
     return anchorResetCutoffPromise;
   };
+  const includesSharedConversations = conversationRecall?.scope === "same-agent";
+  const conversationOnly = conversationRecall?.scope === "conversation";
+  const anchorKind =
+    recallAgentId && anchorSessionKey
+      ? resolveConversationKind({
+          agentId: recallAgentId,
+          entry: anchorEntry,
+          key: anchorSessionKey,
+        })
+      : undefined;
   const recallAuthorized = Boolean(
     conversationRecall &&
     !params.sandboxed &&
-    conversationRecall.scope === "same-agent-private" &&
+    (conversationRecall.scope === "same-agent-private" ||
+      includesSharedConversations ||
+      conversationOnly) &&
     (conversationRecall.corpus === "sessions" || conversationRecall.corpus === "configured") &&
     anchorSessionKey &&
     isTrustedRecallRequester({
@@ -287,16 +292,13 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     }) &&
     normalizeAgentIdForCompare(recallAgentId) === normalizeAgentIdForCompare(scopedAgentId) &&
     recallAgentId &&
-    isPrivateConversation({
-      agentId: recallAgentId,
-      entry: anchorEntry,
-      key: anchorSessionKey,
-    }) &&
-    anchorAliasesArePrivate({
+    (anchorKind === "private" || (conversationOnly && anchorKind === "shared")) &&
+    anchorAliasesMatchConversation({
       store: combinedSessionStore,
       agentId: recallAgentId,
       anchorSessionKey,
       anchorEntry,
+      kind: anchorKind,
     }),
   );
   if (conversationRecall && !recallAuthorized) {
@@ -316,10 +318,18 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       return trustedAgentScope || guard?.check(visibilityKey).allowed === true;
     }
     const candidateEntry = combinedSessionStore[key];
+    if (
+      conversationOnly &&
+      key !== anchorSessionKey &&
+      !isSameStoredTranscript(anchorEntry, candidateEntry)
+    ) {
+      return false;
+    }
     // Canonical and legacy alias keys can identify one transcript. Exclude the
     // live anchor, but let prior archived generations pass the privacy checks below.
     if (
       !allowAnchorTranscript &&
+      !conversationOnly &&
       (key === anchorSessionKey || isSameStoredTranscript(anchorEntry, candidateEntry))
     ) {
       return false;
@@ -330,25 +340,33 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     ) {
       return false;
     }
-    return isPrivateConversation({
-      agentId: recallAgentId,
-      entry: candidateEntry,
-      key,
-    });
+    const kind = resolveConversationKind({ agentId: recallAgentId, entry: candidateEntry, key });
+    return kind === "private"
+      ? anchorKind === "private"
+      : (includesSharedConversations || conversationOnly) && kind === "shared";
   };
 
   const areSessionKeysAllowed = (keys: string[], allowAnchorTranscript = false): boolean => {
     // Product recall fails closed when aliases disagree about privacy. Ordinary
     // session-tool visibility keeps its existing any-visible-alias behavior.
-    if (!conversationRecall) {
+    if (!conversationRecall || !recallAgentId) {
       return keys.some((key) => isSessionKeyAllowed(key));
     }
+    const firstKey = keys[0];
+    const kind = firstKey
+      ? resolveConversationKind({
+          agentId: recallAgentId,
+          entry: combinedSessionStore[firstKey],
+          key: firstKey,
+        })
+      : undefined;
     return (
       keys.every((key) => isSessionKeyAllowed(key, allowAnchorTranscript)) &&
       Object.entries(combinedSessionStore).every(
         ([key, candidate]) =>
           !keys.some((source) => isSameStoredTranscript(combinedSessionStore[source], candidate)) ||
-          isSessionKeyAllowed(key, allowAnchorTranscript),
+          (resolveConversationKind({ agentId: recallAgentId, entry: candidate, key }) === kind &&
+            isSessionKeyAllowed(key, allowAnchorTranscript)),
       )
     );
   };

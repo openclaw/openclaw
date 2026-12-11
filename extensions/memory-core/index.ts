@@ -315,6 +315,7 @@ export default definePluginEntry({
       recallToolNames: ["memory_search", "memory_get"],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
+      supportsConversationTranscriptRecall: true,
       promptBuilder: (params) => {
         // Curated writes use file tools, so project guidance is independent of recall availability.
         const projectInstruction = buildProjectMemoryWriteInstruction(params.projectKey);

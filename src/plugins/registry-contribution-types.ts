@@ -319,6 +319,7 @@ export type MemoryPluginCapability = {
   deterministicRecallToolName?: string;
   /** Whether recall may read protected same-agent private session transcripts. */
   supportsPrivateTranscriptRecall?: boolean;
+  supportsConversationTranscriptRecall?: boolean;
 };
 
 /**

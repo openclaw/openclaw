@@ -68,6 +68,30 @@ current mutation guard to that same runtime instance. This keeps recall
 recording in the instance's configured state store so later dreaming sweeps
 can promote it. Other memory plugins continue to expose their own search tools.
 
+### Protected conversation recall
+
+The selected memory slot owner can declare
+`supportsConversationTranscriptRecall: true` alongside its
+`deterministicRecallToolName`. Active Memory then supplies a host-owned
+`conversationRecall` with one of these scopes:
+
+- `"conversation"`: group/channel product recall can read only its anchor
+  conversation, including retained history. Other rooms and private transcripts
+  are excluded. This pass uses only the deterministic recall tool and the
+  `"sessions"` corpus, not workspace memory tools.
+- `"same-agent"`: a host-admitted owner-private audience can recall that agent's
+  private, group, and channel transcripts.
+- `"same-agent-private"`: the existing private-only contract, retained for other
+  private destinations and providers declaring only
+  `supportsPrivateTranscriptRecall`.
+
+The provider must enforce these scopes, same-agent ownership, transcript
+identity, and sandbox restrictions before returning hits. Explicit advanced
+group configurations keep their existing provider/tool scope. Neither capability
+widens session-tool access or converts external content into trusted memory.
+Non-selected dreaming sidecars cannot lend either recall capability to the
+selected provider.
+
 ## Pre-compaction memory flush
 
 Register a flush resolver on `MemoryPluginCapability` to supply the silent

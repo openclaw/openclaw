@@ -182,7 +182,7 @@
     },
     "allowedChatTypes": {
       "label": "Allowed Chat Types",
-      "help": "Advanced: choose which conversation types may run configured Active Memory. Remember across conversations remains limited to private direct and explicit UI conversations regardless of this setting."
+      "help": "Advanced: choose which conversation types may run configured Active Memory; defaults to direct messages. Remember across conversations separately provides room-local transcript recall for groups and channels not selected here."
     },
     "allowedChatIds": {
       "label": "Allowed Chat IDs",
