@@ -129,10 +129,7 @@ export async function readUsageCostReportEntry(params: {
         return undefined;
       }
       for (const [key, bucket] of Object.entries(day.buckets)) {
-        if (
-          bucket.timestampMs >= startMs &&
-          (bucket.firstTimestampMs ?? bucket.timestampMs) <= endMs
-        ) {
+        if (bucket.timestampMs >= startMs && bucket.timestampMs <= endMs) {
           rollup.buckets[key] = bucket;
         }
       }
