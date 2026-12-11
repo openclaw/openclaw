@@ -25,7 +25,9 @@ export function createInviteRecipientPublisher(params: {
       changed = false;
       const record = params.current();
       const issuer = params.issuer();
-      if (!issuer || !record?.authority || !record.binding) return;
+      if (!issuer || !record?.authority || !record.binding) {
+        return;
+      }
       const signal = params.signal();
       const recipients: Record<string, { audience: InviteAudience; expires: number }> = {};
       for (const { cap, status } of Object.values(record.authority.invites)) {
@@ -38,7 +40,9 @@ export function createInviteRecipientPublisher(params: {
       }
       const url = new URL(`/invite-recipients/${record.claw_id}`, issuer);
       const identity = JSON.stringify([url.href, record.binding.body.binding_seq, recipients]);
-      if (identity === sent) continue;
+      if (identity === sent) {
+        continue;
+      }
       const { signer } = await params.signer();
       publishedAt = Math.max(Date.now(), publishedAt + 1);
       const body = JSON.stringify({ at: publishedAt, recipients });
@@ -59,8 +63,12 @@ export function createInviteRecipientPublisher(params: {
         signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
         redirect: "error",
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      if (!signal.aborted) sent = identity;
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      if (!signal.aborted) {
+        sent = identity;
+      }
     } while (changed);
   }
 
@@ -71,7 +79,9 @@ export function createInviteRecipientPublisher(params: {
       inFlight = Promise.resolve()
         .then(drain)
         .catch(() => {
-          if (signal.aborted) return;
+          if (signal.aborted) {
+            return;
+          }
           params.warn("openclaw-id: could not publish private invite recipients");
           if (!retry) {
             retry = setTimeout(() => {
@@ -83,7 +93,9 @@ export function createInviteRecipientPublisher(params: {
         })
         .finally(() => {
           inFlight = undefined;
-          if (changed && !retry && !params.signal().aborted) void sync();
+          if (changed && !retry && !params.signal().aborted) {
+            void sync();
+          }
         });
     }
     return inFlight;
