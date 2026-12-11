@@ -21,6 +21,7 @@ sidebarTitle: "Incident response"
 1. Rotate Gateway auth (`gateway.auth.token` / `gateway.auth.password`). Rotation hot-applies only when the effective auth mode stays the same; set `gateway.auth.mode` explicitly for SecretRefs. Restart for an auth-mode change or updated process environment credentials such as `OPENCLAW_GATEWAY_PASSWORD`.
 2. Rotate remote client secrets (`gateway.remote.token` / `.password`) on any machine that can call the Gateway.
 3. Rotate provider/API credentials (WhatsApp creds, Slack/Discord tokens, model/API keys in SQLite auth stores, and encrypted secrets payload values when used).
+4. Once the Gateway is running with the new credential, review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Independently paired CLI and node tokens survive shared-secret rotation by design; browser device tokens derived from the old shared secret are revoked. Remove unrecognized devices with [`openclaw devices remove <deviceId>`](/cli/devices). To revoke only a node role, use [`openclaw nodes remove --node <id>`](/cli/nodes#pairing). Use [`openclaw devices clear --yes`](/cli/devices) only if you intend to reset device pairings in bulk, including trusted pairings.
 
 ### Audit
 
