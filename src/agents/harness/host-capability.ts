@@ -20,6 +20,7 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import { isExactToolGrant, projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -39,7 +40,8 @@ import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
-import { isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
+import { isToolExecutionAllowed, copyToolGrant } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -109,10 +111,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
-  const loopbackAttempt = Object.freeze({
-    ...attempt,
-    toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
-  });
+  const runGrant = copyToolGrant(readToolGrant(attempt));
+  const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -423,6 +423,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     return {
       options: {
         ...effectiveOptions,
+        ...(isExactToolGrant(runGrant) && {
+          runtimeToolAllowlist: intersectRuntimeToolGrants(
+            runGrant,
+            effectiveOptions.runtimeToolAllowlist,
+          ),
+        }),
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
         ...toolConstructionFacts,

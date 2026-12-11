@@ -8,6 +8,7 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { exactToolGrant, toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../cli-backends.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./cli-backend-dispatch-eligibility.js";
@@ -61,14 +63,19 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   }
   // Only tools that may execute reach the CLI: a session fork lists every session tool but runs
   // only its own. An empty list is a tool-free run.
-  const allowed =
-    params.toolExecutionAllow?.filter(
-      (tool) => !params.toolsAllow || params.toolsAllow.includes(tool),
-    ) ?? params.toolsAllow;
+  const cap = params.toolsAllow;
+  const exact = isExactToolGrant(cap);
+  const runNames = toolGrantNames(cap);
+  const matches = exact
+    ? createRuntimeToolMatcher(cap)
+    : (name: string) => !runNames || runNames.includes(name);
+  const allowed = params.toolExecutionAllow?.filter(matches) ?? runNames;
   if (!allowed) {
     return undefined;
   }
-  const names = allowed.map(normalizeToolPolicyName);
+  const names = exact
+    ? allowed.map((name) => name.trim().toLowerCase())
+    : allowed.map(normalizeToolPolicyName);
   if (names.some((name) => !name || name.includes("*"))) {
     return undefined;
   }
@@ -158,10 +165,13 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         forkCliSessionOnResume: true,
         cliSessionResumeAt: nativeFork.resumeAt,
         toolExecutionAllow: toolsAllow,
+        ...(exact && { toolsAllow: exactToolGrant(toolsAllow) }),
         cwd: sourceCwd,
       }
     : {
-        cliToolAvailability: { native: [], openClaw: toolsAllow },
+        ...(exact
+          ? { toolsAllow: exactToolGrant(toolsAllow) }
+          : { cliToolAvailability: { native: [], openClaw: toolsAllow } }),
         // No implicit message sends without an explicit target.
         requireExplicitMessageTarget: true,
       };

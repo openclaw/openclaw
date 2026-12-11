@@ -753,6 +753,41 @@ describe("worker turn execution", () => {
   );
 
   it.each([false, true])(
+    "issues only concrete worker tool grants for an ordinary or exact read selector (exact: %s)",
+    async (exact) => {
+      await seedActivePlacement();
+      using authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const provider = credentialedProvider(
+        unusedTunnel({
+          launchTurn,
+          readLaunchCapabilities: async () => ({
+            ...(await readLaunchCapabilities()),
+            toolNames: [...CORE_WORKER_LAUNCH_TOOL_NAMES],
+          }),
+        }),
+      );
+      const input = turn("literal-worker-" + exact);
+      try {
+        await expect(
+          execute(provider, {
+            ...input,
+            toolsAllow: exact ? { mode: "exact", allow: ["read"] } : ["=read"],
+          }),
+        ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+        expect(authorize.mock.calls[0]?.[1]).toEqual(exact ? ["read"] : []);
+        expect(
+          launchTurn.mock.calls[0]?.[0].plan.assignment.toolAuthority.allowedToolNames,
+        ).toEqual(exact ? ["read"] : []);
+      } finally {
+        input.preparedRunAdmission.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
     "preserves recorded agent-workspace checkout context and limits launch authority to supervisor tools (declared: %s)",
     async (declared) => {
       await seedActivePlacement();

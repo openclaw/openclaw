@@ -1,5 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
@@ -19,7 +20,7 @@ import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
-import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
+import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
   readToolAllowlistIntersection,
@@ -116,19 +117,21 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   }
   const participationAllow =
     participationCeiling && participationToolPolicy(participationCeiling).allow;
-  const bundleToolsAllow = participationAllow
-    ? attachToolAllowlistIntersection(
-        [...participationAllow],
-        [
-          ...readToolAllowlistIntersection(participationAllow)!,
-          ...(params.attempt.toolsAllow
-            ? (readToolAllowlistIntersection(params.attempt.toolsAllow) ?? [
-                params.attempt.toolsAllow,
-              ])
-            : []),
-        ],
-      )
-    : params.attempt.toolsAllow;
+  const runGrant = readToolGrant(params.attempt);
+  const bundleToolsAllow =
+    participationAllow && isExactToolGrant(runGrant)
+      ? intersectRuntimeToolGrants(runGrant, participationAllow)
+      : participationAllow
+        ? attachToolAllowlistIntersection(
+            [...participationAllow],
+            [
+              ...readToolAllowlistIntersection(participationAllow)!,
+              ...(runGrant && !isExactToolGrant(runGrant)
+                ? (readToolAllowlistIntersection(runGrant) ?? [runGrant])
+                : []),
+            ],
+          )
+        : runGrant;
   // A fixed session listing builds bundle tools whatever this turn's run allowlist says, so a
   // later turn can call them; the allowlist refuses them below. Participation still narrows.
   const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
