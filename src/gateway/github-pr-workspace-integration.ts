@@ -231,9 +231,12 @@ export async function prepareWorkspacePullRequest(
       }
       return false;
     };
-    let disposable = emptySource
-      ? current === (await runGit(cwd, ["rev-parse", "refs/heads/main"])).stdout.trim()
-      : await publishedIn(baseCommit, head.commit);
+    // HEAD at the PR head is an import interrupted before recording completion.
+    let disposable =
+      current === head.commit ||
+      (emptySource
+        ? current === (await runGit(cwd, ["rev-parse", "refs/heads/main"])).stdout.trim()
+        : await publishedIn(baseCommit, head.commit));
     const projectBranch = parseGitHubPublicationBaseBranch(owner.worktree.baseRef, "");
     if (!disposable && originRepository && projectBranch) {
       // The selected project can be newer than the PR base; verify its recorded branch.

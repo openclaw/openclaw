@@ -116,29 +116,32 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.externalWrites).toEqual([]);
   });
 
-  it("recovers an initial import that stopped before recording completion", async () => {
-    const f = await fixture();
-    await f.invoke();
-    await fs.writeFile(path.join(f.projection, "pr.txt"), "guest edit after the import\n");
-    // A restart after the PR files were installed leaves the binding without its completion.
-    const scope = { agentId: "main", sessionKey: f.session.sessionKey };
-    await patchSessionEntryCore(scope, (entry) => ({
-      worktree: {
-        ...entry.worktree!,
-        githubPullRequest: {
-          ...entry.worktree!.githubPullRequest!,
-          preparedHeadCommit: undefined,
+  it.each([false, true])(
+    "recovers an initial import that stopped before recording completion (empty source=%s)",
+    async (empty) => {
+      const f = await fixture({ empty });
+      await f.invoke();
+      await fs.writeFile(path.join(f.projection, "pr.txt"), "guest edit after the import\n");
+      // A restart after the PR files were installed leaves the binding without its completion.
+      const scope = { agentId: "main", sessionKey: f.session.sessionKey };
+      await patchSessionEntryCore(scope, (entry) => ({
+        worktree: {
+          ...entry.worktree!,
+          githubPullRequest: {
+            ...entry.worktree!.githubPullRequest!,
+            preparedHeadCommit: undefined,
+          },
         },
-      },
-    }));
-    expect(f.readSession().worktree?.githubPullRequest?.preparedHeadCommit).toBeUndefined();
-    expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: f.headCommit });
-    expect(f.readSession().worktree?.githubPullRequest?.preparedHeadCommit).toBe(f.headCommit);
-    expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
-      "guest edit after the import\n",
-    );
-    expect(f.writes).toEqual([]);
-  });
+      }));
+      expect(f.readSession().worktree?.githubPullRequest?.preparedHeadCommit).toBeUndefined();
+      expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: f.headCommit });
+      expect(f.readSession().worktree?.githubPullRequest?.preparedHeadCommit).toBe(f.headCommit);
+      expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
+        "guest edit after the import\n",
+      );
+      expect(f.writes).toEqual([]);
+    },
+  );
 
   it("records a maintainer's foreign publisher-authored PR as imported", async () => {
     const f = await fixture({ linked: false });
