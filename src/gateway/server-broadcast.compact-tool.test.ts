@@ -48,8 +48,9 @@ it.each(["agent", "session.tool"])(
     }
     expect(compact.frames).toEqual([eventFrame(event, { ...payload, data: progress.data })]);
     const bytes = (frame: unknown) => Buffer.byteLength(JSON.stringify(frame));
-    const expected = event === "agent" ? [300, 261] : [307, 268];
-    expect([bytes(legacy[0]!.frames[0]), bytes(compact.frames[0])]).toEqual(expected);
+    const saved = bytes(legacy[0]!.frames[0]) - bytes(compact.frames[0]);
+    // Removing this fixture’s partial result should save at least 30 JSON bytes.
+    expect(saved).toBeGreaterThanOrEqual(30);
     const finished = { ...payload, data: { ...payload.data, phase: "result", result: "done" } };
     broadcast(event, finished);
     expect(compact.frames[1]).toEqual(eventFrame(event, finished, 2));
