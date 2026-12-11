@@ -31,9 +31,11 @@ export function isModelReferenceNode(
   return keys.length === 2 && schemaType(provider) === "string" && schemaType(model) === "string";
 }
 
-export function savedModelReference(value: unknown): SavedModelReference {
-  const provider = isRecord(value) ? value.provider : undefined;
-  const model = isRecord(value) ? value.model : undefined;
+export function effectiveModelReference(value: unknown, schema: JsonSchema): SavedModelReference {
+  const resolved = value === undefined ? schema.default : value;
+  const object = isRecord(resolved) ? resolved : undefined;
+  const provider = object?.provider ?? schema.properties?.provider?.default;
+  const model = object?.model ?? schema.properties?.model?.default;
   return {
     provider: typeof provider === "string" ? provider : "",
     model: typeof model === "string" ? model : "",

@@ -1,8 +1,8 @@
 import { expect } from "playwright/test";
 import { it } from "vitest";
 import type { PluginsInspectResult } from "../lib/plugins/index.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { pickerValue, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
+import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { openPicker, pickerValue, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
 import {
   configProof,
   configSchema,
@@ -101,7 +101,10 @@ const schemaResponse = configSchema(
         [pluginId]: objectSchema("", {
           enabled: { type: "boolean", title: "Enabled" },
           config: objectSchema("Configuration", {
-            base: modelReferenceObject(),
+            base: {
+              ...modelReferenceObject(),
+              default: savedConfig.plugins.entries[pluginId].config.base,
+            },
             fast: modelReferenceObject("Must use the same provider as base and a different model."),
           }),
         }),
@@ -184,5 +187,65 @@ suite.define(() => {
       await expect.poll(() => pickerValue(fastPicker)).toBe("openai/gpt-5.5-mini");
       await proof.capture(page, "04-plugin-settings-after-reload.png", true);
     });
+  });
+  it("shows inherited values, recovers a failed catalog, and refreshes after reconnect", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          operatorScopes: ["operator.read", "operator.admin"],
+          methodResponses: {
+            "plugins.list": { plugins: [demoRouter], diagnostics: [], mutationAllowed: true },
+            "plugins.inspect": demoRouterInspection,
+            "config.get": configSnapshot(
+              {
+                plugins: {
+                  entries: {
+                    [pluginId]: {
+                      enabled: true,
+                      config: {
+                        fast: savedConfig.plugins.entries[pluginId].config.fast,
+                      },
+                    },
+                  },
+                },
+              },
+              "config-hash-1",
+            ),
+            "config.schema": schemaResponse,
+            "models.list": {
+              __mockError: { code: "UNAVAILABLE", message: "Synthetic catalog failure" },
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}settings/plugins/${pluginId}?view=settings`);
+        const base = page.locator('.plugin-editor__row[data-setting="base"]');
+        const fast = page.locator('.plugin-editor__row[data-setting="fast"]');
+        const basePicker = base.locator("openclaw-select-picker");
+        const fastPicker = fast.locator("openclaw-select-picker");
+        const unavailable = base.getByRole("alert").getByText("Models unavailable");
+        await expect(unavailable).toBeVisible();
+        await proof.capture(page, "05-catalog-unavailable.png", true);
+        await expect(basePicker.locator(".picker-select__trigger")).toHaveAccessibleName(/Base/);
+        await expect(fastPicker.locator(".picker-select__trigger")).toHaveAccessibleName(/Fast/);
+        expect(await pickerValue(basePicker)).toBe("anthropic/claude-sonnet-4-6");
+        expect(await gateway.getRequests("config.set")).toHaveLength(0);
+
+        await gateway.setMethodResponse("models.list", { models: catalogModels });
+        await base.getByRole("button", { name: "Retry" }).click();
+        await expect(unavailable).toBeHidden();
+        await openPicker(basePicker);
+        await expect(basePicker.getByRole("option", { name: "GPT-5.5 Mini" })).toBeVisible();
+        await basePicker.locator(".picker-select__trigger").click();
+
+        await gateway.setMethodResponse("models.list", {
+          models: [{ id: "after-reconnect", name: "New after reconnect", provider: "openai" }],
+        });
+        await reconnectMockGateway(page, gateway);
+        await openPicker(basePicker);
+        await expect(basePicker.getByRole("option", { name: "New after reconnect" })).toBeVisible();
+        expect(await gateway.getRequests("config.set")).toHaveLength(0);
+      },
+    );
   });
 });
