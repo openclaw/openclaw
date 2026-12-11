@@ -84,3 +84,53 @@ it.each([
     expect(result.visible).toBe(visible);
   },
 );
+
+it("keeps matching map entry identities and order for equivalent Unicode queries", () => {
+  const seed = 0x5e771a65;
+  let state = seed;
+  const reservedKeys = new Set(["reserved"]);
+  for (const [word, lookalike] of [
+    ["Café", "Cafe"],
+    ["Ångström", "Angstrom"],
+    ["Crème brûlée", "Creme brulee"],
+    ["ガイド", "カイド"],
+    ["한글", "한굴"],
+  ] as const) {
+    const nfc = word.normalize("NFC");
+    const nfd = word.normalize("NFD");
+    const rows = Object.entries({
+      west: nfc,
+      east: nfd,
+      center: nfc,
+      preview: lookalike,
+      reserved: nfd,
+    });
+    for (let index = rows.length - 1; index > 0; index--) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const swap = Math.floor((state / 2 ** 32) * (index + 1));
+      [rows[index], rows[swap]] = [rows[swap]!, rows[index]!];
+    }
+    const value = Object.fromEntries(rows.map(([key]) => [key, "compact"]));
+    const hints = Object.fromEntries(
+      rows.map(([key, label]) => [`layouts.${key}`, { label: `${label} layout` }]),
+    );
+    const expected = rows
+      .map(([key]) => key)
+      .filter((key) => key !== "preview" && key !== "reserved");
+    for (const form of ["NFC", "NFD"] as const) {
+      const query = word.normalize(form);
+      const result = resolveConfigMapSearch({
+        schema: string(),
+        value,
+        path: ["layouts"],
+        hints,
+        reservedKeys,
+        searchCriteria: parse(query),
+      });
+      expect(
+        result.visibleEntries.map(([key]) => key),
+        `seed=${seed.toString(16)} ${form} query=${query} rows=${JSON.stringify(rows)}`,
+      ).toEqual(expected);
+    }
+  }
+});

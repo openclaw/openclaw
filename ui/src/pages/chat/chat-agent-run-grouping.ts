@@ -34,8 +34,6 @@ export type AgentRunFrameRenderItem = {
   key: string;
   runId: string;
   boundaryId: string;
-  /** Earlier run identities explicitly continued by a handoff in this frame. */
-  handoffRunIds?: readonly string[];
   outcome:
     | { kind: "active" }
     | { kind: "completed"; actionOwner: MessageGroup["messages"][number] | null }
@@ -162,6 +160,7 @@ export function coalesceAgentRunFrames(
   items: AgentRunFrameInput[],
   opts: {
     searchActive?: boolean;
+    showToolCalls?: boolean;
     /** Source history includes silent/empty terminals omitted from rendered groups. */
     messages?: readonly unknown[];
     activeRunId?: string | null;
@@ -198,14 +197,17 @@ export function coalesceAgentRunFrames(
   // A run that resumes a handoff continues the open frame: one answer, one
   // footer. The frame keeps the identity it opened with, so resuming reuses its
   // row; `resuming` lets exactly the next run in.
-  let opened: { runIds: string[]; boundaryId: string | undefined } | undefined;
+  let opened: { runId: string; boundaryId: string | undefined } | undefined;
   let resuming = false;
-  // Without a Resumed rule marking the handoff, operations on either side of it are one log.
+  // A background command wake can continue the visible operation log.
   let afterHandoff = false;
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
+    const wake = afterHandoff && last ? partContinuation(item) : undefined;
     const joined =
-      afterHandoff && last && !partContinuation(item) ? joinActivityRuns(last, item) : undefined;
+      afterHandoff && last && (!wake || (wake === "exec" && opts.showToolCalls !== false))
+        ? joinActivityRuns(last, item)
+        : undefined;
     afterHandoff = false;
     if (joined) {
       parts[parts.length - 1] = joined;
@@ -214,9 +216,9 @@ export function coalesceAgentRunFrames(
     }
   };
   const flush = (failed = false) => {
-    const frameRunId = opened?.runIds[0] ?? runId;
+    const frameRunId = opened?.runId ?? runId;
     const openedBoundaryId = opened ? opened.boundaryId : boundaryId;
-    const handoffRunIds = opened?.runIds;
+    const handedOff = opened !== undefined;
     opened = undefined;
     resuming = false;
     afterHandoff = false;
@@ -229,7 +231,7 @@ export function coalesceAgentRunFrames(
     // only the session's explicit abort marks it. Yielding to background work is not one.
     const interrupted =
       !active &&
-      !handoffRunIds &&
+      !handedOff &&
       !terminalRuns.has(runId) &&
       frameRunId !== opts.activeRunId &&
       opts.session?.abortedLastRun === true &&
@@ -266,7 +268,6 @@ export function coalesceAgentRunFrames(
       key,
       runId,
       boundaryId: frameBoundaryId,
-      ...(handoffRunIds ? { handoffRunIds } : {}),
       outcome: failed
         ? { kind: "failed" }
         : active
@@ -282,10 +283,7 @@ export function coalesceAgentRunFrames(
   };
   for (const item of items) {
     if (item.kind === "notice" && item.handoffBoundary && runId && parts.length > 0) {
-      opened ??= { runIds: [], boundaryId };
-      if (opened.runIds.at(-1) !== runId) {
-        opened.runIds.push(runId);
-      }
+      opened ??= { runId, boundaryId };
       resuming = true;
       afterHandoff = true;
       continue;

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
+import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
+import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -75,7 +77,11 @@ import {
   materializeRequesterScopedMcpToolsForHarnessRunCore,
   materializeStaticMcpToolsForHarnessRunCore,
 } from "./agent-bundle-mcp-harness.js";
-import { makeConnectRuntime, makeRuntime } from "./agent-bundle-mcp-harness.test-support.js";
+import {
+  makeConnectRuntime,
+  makeMixedAuthConnectRuntime,
+  makeRuntime,
+} from "./agent-bundle-mcp-harness.test-support.js";
 
 function staticTools(
   sessionId: string,
@@ -161,12 +167,12 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   const options = {
     cfg,
     policyContext: { senderIsOwner: true, chatType: "direct" },
-    isTurnTainted: () => false,
   };
   const owner = await staticTools(sessionId, options);
   expect(toolNames(owner.tools)).toEqual(["linear__connect"]);
   expect(await owner.tools[0]!.execute("connect", {})).toMatchObject({
-    content: [{ type: "text", text: expect.stringContaining("https://linear.example/authorize") }],
+    content: [{ type: "text", text: expect.stringContaining("sign-in button for linear") }],
+    details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize" } },
   });
   await owner.dispose();
   const group = await staticTools(sessionId, {
@@ -405,10 +411,19 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       .mcpAppPreview?.mcpApp?.viewId;
     const view = getMcpAppViewLease(viewId!, runtime)!;
     expect(view.allowedAppToolNames).toEqual(new Set(["safe-app", "show"]));
+    // App calls recheck current policy, so the probe supplies the session's Gateway context.
+    const cfg = { mcp: { apps: { enabled: true }, servers: { "user-mail": { command: "mail" } } } };
+    const entry = { sessionId: runtime.sessionId, updatedAt: 1 };
+    const projection = createSessionRowProjectionFixture({
+      cfg,
+      store: { "agent:main:main": entry },
+    });
+    const context = bindSessionRowProjection({ getRuntimeConfig: () => cfg }, () => projection);
     const callApp = (name: string) =>
       executeMcpAppOperation(
         { runtime, view },
         { method: "tools/call", params: { name, arguments: {} } },
+        { context },
       );
     await expect(callApp("unsafe-app")).rejects.toThrow(
       'MCP tool "unsafe-app" is not app-callable',
@@ -443,8 +458,8 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await result.dispose();
   });
 
-  it.each([false, true])(
-    "reports actual heartbeat omissions, not warnings (deny: %s)",
+  it.each(["none", "config", "session"] as const)(
+    "reports only unexpected heartbeat omissions (deny: %s)",
     async (deny) => {
       makeStaticRuntime("scheduled-group");
       const warnings: string[] = [];
@@ -455,16 +470,17 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
           ...heartbeatPolicy,
           config: {
             ...heartbeatPolicy.config,
-            ...(deny ? { tools: { deny: ["user-mail__inbox"] } } : {}),
+            ...(deny === "config" ? { tools: { deny: ["user-mail__inbox"] } } : {}),
           },
+          ...(deny === "session" ? { conversationToolPolicy: { deny: ["user-mail__inbox"] } } : {}),
         },
         warn: (message) => warnings.push(message),
       });
-      expect(toolNames(result.tools)).toEqual(deny ? [] : ["user-mail__inbox"]);
+      expect(toolNames(result.tools)).toEqual(deny === "none" ? ["user-mail__inbox"] : []);
       expect(warnings).toContain(
         "effective tool policy: dropping caller-provided groupId that does not match session-derived group context",
       );
-      if (deny) {
+      if (deny === "session") {
         expect(result.diagnosticNotice).toContain(
           "Configured MCP is incomplete for this scheduled run",
         );
@@ -504,6 +520,50 @@ afterEach(() => {
 });
 
 describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
+  it("advertises an unauthenticated server's connect tool alongside an already-authenticated server's tools", async () => {
+    readCredentialsStatus.mockResolvedValue([
+      { state: "unauthenticated" },
+      { state: "authorized" },
+    ]);
+    mocks.resolveRuntime.mockImplementation(async (params) =>
+      makeMixedAuthConnectRuntime({
+        sessionId: params.sessionId,
+        requesterSenderId: params.requesterSenderId ?? "alice",
+        publicOrigin: "https://gateway.example",
+      }),
+    );
+    const result = await materializeRequesterScopedMcpToolsForHarnessRunCore({
+      sessionId: "session-mixed-auth",
+      workspaceDir: "/workspace",
+      requesterSenderId: "alice",
+      messageChannel: "telegram",
+      agentAccountId: "bot",
+      cfg: {
+        gateway: { publicOrigin: "https://gateway.example" },
+        mcp: {
+          servers: {
+            "user-mail": {
+              url: "https://mcp.example/user-mail",
+              auth: "oauth",
+              oauth: { identity: "per-requester" },
+            },
+            calendar: {
+              url: "https://mcp.example/rpc",
+              auth: "oauth",
+              oauth: { identity: "per-requester" },
+            },
+          },
+        },
+      },
+    });
+
+    expect(result?.tools.map((tool) => tool.name)).toEqual([
+      "calendar__connect",
+      "user-mail__inbox",
+    ]);
+    await result!.dispose();
+  });
+
   it("returns undefined before any requester resolves", async () => {
     const result = await requesterTools("session-empty", { requesterSenderId: "guest" });
     expect(result).toBeUndefined();

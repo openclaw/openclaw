@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { CanonicalSessionRepairFact } from "../config/sessions/session-accessor.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-import { collectCanonicalSessionRepairGroups } from "./doctor-session-canonical-candidates.js";
+import { collectCanonicalSessionRepairPlan } from "./doctor-session-canonical-candidates.js";
 
 const inventory = vi.hoisted(() => ({
   listFacts:
@@ -42,7 +42,7 @@ it("preserves per-root cycle choices and database-local missing owners in repair
         : [{ sessionKey: key("remote"), rawCompareRequired: true }],
     );
 
-    const groups = collectCanonicalSessionRepairGroups(
+    const { groups } = collectCanonicalSessionRepairPlan(
       {
         cfg: {
           agents: { entries: { main: {} } },

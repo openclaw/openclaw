@@ -36,12 +36,12 @@ import {
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import type { UpdateRunPhase, UpdateRunRecord } from "../infra/update-run-record.js";
+import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import * as updateRunWrites from "../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   completeDoctorMigrationBackups,
   recordDoctorMigrationBackups,
@@ -51,6 +51,10 @@ import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.
 import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 import { cleanupCompletedUpdateRecovery } from "./update-automatic-cleanup.js";
+import {
+  cleanupUpdateCleanupTestState,
+  prepareUpdateCleanupTestState,
+} from "./update-cleanup.test-support.js";
 import { createMissingConfigRecoveryManifest } from "./update-recovery-manifest.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -59,31 +63,13 @@ let env: NodeJS.ProcessEnv;
 let stateDir: string;
 let now: number;
 beforeEach(() => {
-  const home = fs.realpathSync(dirs.make("automatic-recovery-cleanup-"));
-  stateDir = path.join(home, "state");
-  fs.mkdirSync(stateDir);
-  for (const [key, value] of Object.entries({
-    HOME: home,
-    OPENCLAW_HOME: "",
-    OPENCLAW_PROFILE: "",
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-  })) {
-    vi.stubEnv(key, value);
-  }
-  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{}\n");
-  env = { ...process.env };
+  ({ stateDir, env } = prepareUpdateCleanupTestState(dirs.make("automatic-recovery-cleanup-")));
   now = Date.now();
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
-afterEach(async () => {
-  await cleanupSessionStateForTest();
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(cleanupUpdateCleanupTestState);
 
 function capture(runId: string, doctor = false, age = 0) {
   const directory = path.join(resolveUpdateCaptureRoot(stateDir), runId);
@@ -290,7 +276,8 @@ it("retires remounted recovery after its Gateway writes the destination", async 
   expect(fs.existsSync(firstCapture)).toBe(false);
   expect(fs.existsSync(backup)).toBe(false);
   expect([secondCapture, failedCapture, orphan].map(fs.existsSync)).toEqual([true, true, true]);
-  expect(doctors.map(fs.existsSync)).toEqual([false, false, true, true, true]);
+  // Update cleanup applies the standalone Doctor policy: only the newest copy stays.
+  expect(doctors.map(fs.existsSync)).toEqual([false, false, false, false, true]);
 });
 
 it.each(["archive", "interrupted claim"] as const)(
@@ -376,8 +363,10 @@ it.each([true, false])(
       expect(output.run.steps).toContainEqual(warning("injected retirement failure"));
     } else {
       const printed = vi.mocked(defaultRuntime.log).mock.calls.flat().join("\n");
-      expect(printed).toContain("OpenClaw updated; 1 warning needs attention");
+      expect(printed).toContain("✅ OpenClaw updated.");
       expect(printed).toContain("injected retirement failure");
+      expect(printed).toContain("The update outcome is unchanged and the next update retries");
+      expect(printed).toContain("openclaw update cleanup --dry-run");
     }
     expect(getUpdateRun(second, { env })?.steps).toContainEqual(
       warning("injected retirement failure"),
@@ -935,49 +924,85 @@ it("retires an already-current run's own capture when that run ends", async () =
   expect(vi.mocked(defaultRuntime.log).mock.calls.flat()).toContain(summary);
 });
 
-it("retires a failed run's capture after a later verified update, and reruns cleanup once verification lands", async () => {
-  const { runId: failed, directory: failedCapture } = capturedRun(now - 240_000);
-  {
-    using clock = vi.spyOn(Date, "now");
-    clock.mockReturnValue(now - 200_000);
-    finishUpdateRun(failed, { status: "rolled-back" }, { env });
-  }
-  const { runId, directory } = capturedRun(now);
-  // An unreadable manifest makes the first cleanup warn; it is gone before the rerun.
-  const unreadable = path.join(resolveSessionSqliteMigrationRunsDir(env), "unreadable.json");
-  fs.mkdirSync(path.dirname(unreadable), { recursive: true });
-  fs.writeFileSync(unreadable, "{");
-  // Cleanup runs before the Gateway's health verification is recorded.
-  const first = (await complete(runId, now + 1_000)).steps.at(-1);
-  expect(first?.advisory?.message).toContain("unreadable-manifest");
-  expect([failedCapture, directory].map(fs.existsSync)).toEqual([true, true]);
-  fs.unlinkSync(unreadable);
-  {
-    using clock = vi.spyOn(Date, "now");
-    clock.mockReturnValue(now + 30_000);
-    verifyHealthy(runId);
-  }
-  const cleanup = await automaticallyCleanUpdateRecovery(runId, env);
-  expect(cleanup?.advisory).toBeUndefined();
-  expect([failedCapture, directory].map(fs.existsSync)).toEqual([false, false]);
-  // The run record now holds only the rerun's report: no earlier line or warning survives.
-  const report = getUpdateRun(runId, { env })!.steps.filter((step) =>
-    step.step.includes("recovery-artifact-cleanup"),
-  );
-  expect(report.map((step) => step.step).toSorted()).toEqual([
-    "diagnostic:recovery-artifact-cleanup",
-    "recovery-artifact-cleanup",
-    "warning:recovery-artifact-cleanup",
-  ]);
-  expect(report.find((step) => step.step.startsWith("diagnostic:"))?.detail).toBe(
-    cleanup?.diagnostics?.[0],
-  );
-  // The earlier warning no longer counts; the resolution is a diagnostic in the result.
-  expect(report.find((step) => step.step.startsWith("warning:"))).toMatchObject({
-    status: "skipped",
-  });
-  expect(report.find((step) => step.step.startsWith("warning:"))?.detail).toBeUndefined();
-  expect(cleanup?.diagnostics?.at(-1)).toBe(
-    "An earlier cleanup warning was resolved by a later cleanup.",
-  );
-});
+it.each([false, true])(
+  "settles late Gateway cleanup warnings (receipt write fails: %s)",
+  async (writeFails) => {
+    const { runId: failed, directory: failedCapture } = capturedRun(now - 240_000);
+    {
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now - 200_000);
+      finishUpdateRun(failed, { status: "rolled-back" }, { env });
+    }
+    const { runId, directory } = capturedRun(now);
+    // An unreadable manifest makes the first cleanup warn; it is gone before the rerun.
+    const unreadable = path.join(resolveSessionSqliteMigrationRunsDir(env), "unreadable.json");
+    fs.mkdirSync(path.dirname(unreadable), { recursive: true });
+    fs.writeFileSync(unreadable, "{");
+    recordUpdateRunStep(
+      runId,
+      { step: "warning:unrelated", status: "completed", detail: "other warning" },
+      { env },
+    );
+    // Cleanup runs before the Gateway's health verification is recorded.
+    const first = (await complete(runId, now + 1_000)).steps.at(-1);
+    expect(first?.advisory?.message).toContain("unreadable-manifest");
+    expect([failedCapture, directory].map(fs.existsSync)).toEqual([true, true]);
+    fs.unlinkSync(unreadable);
+    {
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now + 30_000);
+      verifyHealthy(runId);
+    }
+    await closeOpenClawStateDatabaseAsync();
+    const lock = await acquireGatewayLock({ env, role: "gateway", allowInTests: true });
+    expect(lock).toBeTruthy();
+    using receiptWrite = vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync");
+    if (writeFails) {
+      receiptWrite.mockRejectedValue(new Error("receipt write unavailable"));
+    }
+    let completed: UpdateRunRecord | undefined;
+    try {
+      completed = await finalizeRestartUpdateRun({
+        kind: "update",
+        status: "ok",
+        ts: now + 30_000,
+        stats: { runId },
+      });
+    } finally {
+      await lock?.release();
+    }
+    expect(completed?.status).toBe("succeeded");
+    const warnings = updateRunWarningMessages(completed!.steps);
+    expect(warnings).toContain("other warning");
+    expect(warnings.join("\n")).not.toContain("unreadable-manifest");
+    expect([failedCapture, directory].map(fs.existsSync)).toEqual([false, false]);
+    if (writeFails) {
+      expect(completed?.steps).toContainEqual(warning("receipt write unavailable"));
+      expect(getUpdateRun(runId, { env })?.steps).toContainEqual(warning("unreadable-manifest"));
+      return;
+    }
+    expect(warnings).toEqual(["other warning"]);
+    // The run record now holds only the rerun's report: no earlier line or warning survives.
+    const report = getUpdateRun(runId, { env })!.steps.filter((step) =>
+      step.step.includes("recovery-artifact-cleanup"),
+    );
+    expect(report.map((step) => step.step).toSorted()).toEqual([
+      "diagnostic:recovery-artifact-cleanup",
+      "recovery-artifact-cleanup",
+      "warning:recovery-artifact-cleanup",
+    ]);
+    expect(report.find((step) => step.step.startsWith("diagnostic:"))?.detail).toBe(
+      completed?.steps.find((step) => step.step === "diagnostic:recovery-artifact-cleanup")?.detail,
+    );
+    // The earlier warning no longer counts; the resolution is a diagnostic in the result.
+    expect(report.find((step) => step.step.startsWith("warning:"))).toMatchObject({
+      status: "skipped",
+    });
+    expect(report.find((step) => step.step.startsWith("warning:"))?.detail).toBeUndefined();
+    expect(
+      completed?.steps.some(
+        (step) => step.detail === "An earlier cleanup warning was resolved by a later cleanup.",
+      ),
+    ).toBe(true);
+  },
+);

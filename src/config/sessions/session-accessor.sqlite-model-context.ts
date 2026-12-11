@@ -70,6 +70,7 @@ import type {
   ModelContextRequest,
   ModelContextPrefix,
 } from "./session-model-context-window.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
@@ -81,6 +82,7 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
+  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
@@ -118,11 +120,7 @@ function validateContextVersion(
   consistency: "exact" | "prefix",
 ): void {
   const current = readTranscriptContextVersionInTransaction(database, sessionId);
-  if (
-    current.generation === version?.generation &&
-    current.rawSeq === version?.rawSeq &&
-    current.updatedAt === version?.updatedAt
-  ) {
+  if (sameSessionTranscriptContextVersion(current, version)) {
     return;
   }
   const changed = () =>
@@ -417,8 +415,8 @@ function withTranscriptContextSnapshot<T>(
                   .select([
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                    transcriptEventModelBytesSql(database.db, sql.lit(0)).as("model_bytes"),
-                    transcriptEventModelBytesSql(database.db, sql.lit(1)).as("retained_bytes"),
+                    transcriptEventModelBytesSql(database.db).as("model_bytes"),
+                    transcriptEventRetainedModelBytesSql(database.db).as("retained_bytes"),
                   ])
                   .orderBy("seq", "asc");
             for (const row of iterateSqliteQuerySync(database.db, query)) {
@@ -438,7 +436,7 @@ function withTranscriptContextSnapshot<T>(
               yield {
                 entry,
                 bytes: bytes(row.model_bytes, false),
-                withoutCheckpointBytes: bytes(row.retained_bytes, true),
+                withoutCheckpointBytes: bytes(row.retained_bytes ?? row.model_bytes, true),
                 // PostgreSQL rows JSONB cannot decode use the JavaScript projection owner.
                 ...(raw === null ? {} : { exceptional: true as const }),
               };

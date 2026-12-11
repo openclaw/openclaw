@@ -1,4 +1,4 @@
-import { realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import nativeFs, { realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import {
   createTempDirTracker,
   useAutoCleanupTempDirTracker,
 } from "../../../test/helpers/temp-dir.js";
+import * as directoryDurability from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -27,6 +28,7 @@ import {
   appendTranscriptMessageSync as appendMessage,
   applySessionEntryLifecycleMutation,
   createSessionEntryWithTranscript,
+  deleteSessionEntryLifecycle,
   forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
@@ -50,6 +52,7 @@ import {
 } from "./session-accessor.sqlite-conversation.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
 import { forkSessionEntryFromParentTargetWithPatch } from "./session-accessor.sqlite-parent-session.js";
+import { previewSessionStoreReset, resetSessionStore } from "./session-accessor.sqlite-reset.js";
 import {
   appendTranscriptEventSnapshotSync,
   appendTranscriptMessageSnapshotSync,
@@ -456,6 +459,93 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
+  it("deletes a cold stub without adding transcript bytes back to SQLite", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, scope, target } = fixture;
+    const archiveBytes = () =>
+      fixture
+        .database()
+        .prepare("SELECT sum(length(archive_blob)) AS bytes FROM session_transcript_archives")
+        .get();
+    const bytes = await fs.readFile(archivePath);
+    const before = archiveBytes();
+    const result = await deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
+    expect(result.deleted).toBe(true);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(fixture.database().prepare("SELECT session_id FROM transcript_events").all()).toEqual(
+      [],
+    );
+    expect(archiveBytes()).toEqual(before);
+    expect(result.archivedTranscripts).toEqual([]);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(
+      (await fs.readdir(path.dirname(scope.storePath))).filter((name) =>
+        name.includes(".deleted."),
+      ),
+    ).toEqual([]);
+  });
+
+  it("deletes without reading cold payloads and keeps their scoped reset custody", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, scope, target } = fixture;
+    const remove = () => deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
+    const bytes = await fs.readFile(archivePath);
+    const liveBackup = path.join(tempDirs.make("cold-reset-backup-"), "live.sqlite");
+    await createVerifiedSqliteSnapshot({ sourcePath: scope.storePath, targetPath: liveBackup });
+    await fs.writeFile(archivePath, "corrupt");
+    await expect(remove()).resolves.toMatchObject({ deleted: true });
+    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt");
+    await fs.writeFile(archivePath, bytes);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    const restored = {
+      ...scope,
+      storePath: path.join(path.dirname(scope.storePath), "restored.sqlite"),
+    };
+    await createVerifiedSqliteSnapshot({
+      sourcePath: scope.storePath,
+      targetPath: restored.storePath,
+    });
+    await resetSessionStore(restored);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([archivePath]);
+    const peer = {
+      ...scope,
+      storePath: path.join(path.dirname(scope.storePath), "live-peer.sqlite"),
+    };
+    await fs.copyFile(liveBackup, peer.storePath);
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
+    expect(
+      previewSessionStoreReset(peer, { previouslyReset: [scope.storePath] }).artifactPaths,
+    ).toEqual([archivePath]);
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    const damaged = path.join(path.dirname(peer.storePath), "truncated.sqlite");
+    await fs.writeFile(damaged, "SQLite format 3\0");
+    await expect(resetSessionStore(peer)).rejects.toThrow("Cold files were kept for retry");
+    expect(loadSessionEntry(peer)).toBeUndefined();
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    await fs.unlink(damaged);
+    const unlink = nativeFs.unlinkSync;
+    const failure = vi.spyOn(nativeFs, "unlinkSync").mockImplementation((file) => {
+      if (file === archivePath) {
+        throw new Error("synthetic unlink failure");
+      }
+      unlink(file);
+    });
+    await expect(resetSessionStore(peer)).rejects.toThrow("archive cleanup is incomplete");
+    failure.mockRestore();
+    expect(previewSessionStoreReset(peer).artifactPaths).toEqual([archivePath]);
+    const sync = vi.spyOn(directoryDurability, "syncDirectoryIfSupported");
+    sync.mockRejectedValueOnce(new Error("directory sync failed"));
+    await expect(resetSessionStore(peer)).rejects.toThrow("directory sync failed");
+    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
+    // A power loss can restore an unflushed directory entry.
+    await fs.writeFile(archivePath, bytes);
+    await resetSessionStore(peer);
+    sync.mockRestore();
+    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("refuses synchronous writes to cold current history without mutating or restoring it", async () => {
     const fixture = await createColdCurrentSession();
     const { scope, original, archivePath } = fixture;

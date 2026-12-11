@@ -332,6 +332,7 @@ export function createMcpAppView(
       return;
     }
     resources.disposed = true;
+    resources.iframe.style.visibility = "hidden";
     if (activeResources === resources) {
       activeResources = null;
     }
@@ -467,6 +468,7 @@ export function createMcpAppView(
           translate("mcpApp.errors.invalidSandboxUrl"),
         ),
         addCleanup,
+        () => void setup(currentBinding()),
         payload.sandboxShellHtml,
       );
       signal.throwIfAborted();

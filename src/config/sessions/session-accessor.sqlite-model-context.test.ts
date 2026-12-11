@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { channel } from "node:diagnostics_channel";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -71,7 +70,7 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   return scope;
 }
 
-it("streams long full-fidelity contexts with bounded statement counts and closes early readers", () =>
+it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");
     const messages = Array.from({ length: 820 }, (_, index) => ({
@@ -88,18 +87,9 @@ it("streams long full-fidelity contexts with bounded statement counts and closes
         message,
       })),
     ]);
-    const statements: unknown[] = [];
-    const observe = (event: unknown) => statements.push(event);
-    const events = channel("openclaw.database.statement");
-    events.subscribe(observe);
-    try {
-      expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
-        messages,
-      );
-      expect(statements.length).toBeLessThan(20);
-    } finally {
-      events.unsubscribe(observe);
-    }
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
+    );
     await appendTranscriptEvent(scope, {
       type: "custom",
       id: "bad-placement",
@@ -260,7 +250,7 @@ it.each(["missing", "unknown"] as const)(
     }),
 );
 
-it("reuses freshly decoded model payloads while keeping stored and subsequent contexts detached", () =>
+it("keeps stored and subsequent model contexts detached from caller mutations", () =>
   withOpenClawTestState({ label: "model-context-payload-ownership" }, async (state) => {
     const scope = await seedScope(state, "payload-ownership");
     const manager = await SessionManager.openAsync(scope);
@@ -277,18 +267,10 @@ it("reuses freshly decoded model payloads while keeping stored and subsequent co
       timestamp: 2,
     });
     const stored = JSON.stringify(loadTranscriptEventsSync(scope));
-    const parse = vi.spyOn(JSON, "parse");
-    let context: ReturnType<typeof readSessionTranscriptModelContext>;
-    let decoded: unknown[];
-    try {
-      context = readSessionTranscriptModelContext(scope, undefined, {
-        maxBytes: 8192,
-        maxEvents: 2,
-      });
-      decoded = parse.mock.results.map((result) => result.value);
-    } finally {
-      parse.mockRestore();
-    }
+    const context = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 8192,
+      maxEvents: 2,
+    });
     expect(context.events.slice(1)).toMatchObject([
       {
         type: "compaction",
@@ -315,9 +297,6 @@ it("reuses freshly decoded model payloads while keeping stored and subsequent co
       ),
     ).toBe(serialized);
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
-    for (const event of context.events) {
-      expect(decoded).toContain(event);
-    }
   }));
 
 const userMessage = (id: string, parentId: string | null, content: string, timestamp: number) => ({

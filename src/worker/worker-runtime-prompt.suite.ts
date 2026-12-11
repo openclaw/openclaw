@@ -69,7 +69,7 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
   });
 
   it.each([false, true])(
-    "runs and replays an embedded turn through remote inference (system updates: %s)",
+    "replays an embedded turn without legacy system-update policy (legacy flag: %s)",
     async (inHistorySystemUpdates) => {
       const { gateway, workspaceDir, launch } = await setup();
       await writeFile(path.join(workspaceDir, "AGENTS.md"), "ambient-worker-context", "utf8");
@@ -109,11 +109,7 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
         "worker-bootstrap-marker",
       );
       const firstCarrier = gateway.inferenceRequests[0]!.context.messages[1];
-      expect(firstCarrier).toMatchObject(
-        inHistorySystemUpdates
-          ? { role: "user", operatorMessage: { turnScoped: true } }
-          : { role: "user", runtimeContext: {} },
-      );
+      expect(firstCarrier).toMatchObject({ role: "user", runtimeContext: {} });
       expect(firstCarrier).not.toHaveProperty("runtimeContextCarrier");
       expect(firstCarrier?.content).toContain("Active exec sessions at turn start (snapshot):");
       expect(firstCarrier?.content).toContain(
@@ -122,26 +118,24 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
       expect(firstCarrier?.content).toContain(
         "No active exec-tool sessions in this scope at turn start.",
       );
-      if (!inHistorySystemUpdates) {
-        expect(firstCarrier).not.toHaveProperty("operatorMessage");
-        const inferenceRequest = gateway.inferenceRequests[0]!;
-        expect(
-          validateWorkerInferenceStartParams({
-            ...inferenceRequest,
-            context: {
-              ...inferenceRequest.context,
-              messages: [
-                {
-                  role: "user",
-                  content: "legacy facts",
-                  timestamp: 1,
-                  runtimeContextCarrier: true,
-                },
-              ],
-            },
-          }),
-        ).toBe(false);
-      }
+      expect(firstCarrier).not.toHaveProperty("operatorMessage");
+      const inferenceRequest = gateway.inferenceRequests[0]!;
+      expect(
+        validateWorkerInferenceStartParams({
+          ...inferenceRequest,
+          context: {
+            ...inferenceRequest.context,
+            messages: [
+              {
+                role: "user",
+                content: "legacy facts",
+                timestamp: 1,
+                runtimeContextCarrier: true,
+              },
+            ],
+          },
+        }),
+      ).toBe(false);
       expect(gateway.inferenceRequests[0]!.context.messages[0]).not.toHaveProperty(
         "operatorMessage",
       );
@@ -183,10 +177,8 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
       expect(gateway.transcriptRequests.flatMap((request) => request.messages)[1]).toMatchObject({
         role: "custom",
         display: false,
-        customType: inHistorySystemUpdates ? "openclaw.system-update" : "openclaw.runtime-context",
-        details: inHistorySystemUpdates
-          ? { kind: "runtime-context", turnScoped: true }
-          : { source: "openclaw-runtime-context", runtimeContextCarrier: true },
+        customType: "openclaw.runtime-context",
+        details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
       });
       const lastTranscript = gateway.transcriptRequests.at(-1);
       expect(result).toMatchObject({
@@ -224,15 +216,9 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
         timestamp: next.assignment.initialMessages[1]?.timestamp,
       });
       const currentCarrier = gateway.inferenceRequests[1]!.context.messages.at(-1);
-      expect(currentCarrier).toMatchObject(
-        inHistorySystemUpdates
-          ? { role: "user", operatorMessage: { turnScoped: true } }
-          : { role: "user", runtimeContext: {} },
-      );
+      expect(currentCarrier).toMatchObject({ role: "user", runtimeContext: {} });
       expect(currentCarrier).not.toHaveProperty("runtimeContextCarrier");
-      if (!inHistorySystemUpdates) {
-        expect(currentCarrier).not.toHaveProperty("operatorMessage");
-      }
+      expect(currentCarrier).not.toHaveProperty("operatorMessage");
     },
   );
 

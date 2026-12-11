@@ -2,7 +2,9 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
@@ -117,15 +119,29 @@ describe("managed removal custody", () => {
     }
   });
 
-  it("releases the checkout name while retired file deletion is pending", async () => {
+  it("preserves retired files through a yielded pass while releasing the checkout name", async () => {
     const created = await materialize("background-delete");
+    const queued = await materialize("queued-delete");
     const run = commandRunner.runCommandWithTimeout;
     const pending = createDeferred();
     const started = createDeferred();
     const completed = createDeferred();
+    const finished = new Set<string>();
+    let expectedDeletions = 1;
     let retired = "";
+    let passes = 0;
+    const pause = timers.setTimeout;
+    vi.spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+      if (ms !== 30_000) {
+        return await pause(ms, value, options);
+      }
+      started.resolve();
+      await pending.promise;
+      return value;
+    });
+    syncBuiltinESMExports();
     vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-      const target = argv.at(-1)!;
+      const target = argv.find((arg) => arg.includes(".openclaw-removing-")) ?? argv.at(-1)!;
       if (
         !target.includes(".openclaw-removing-") ||
         path.dirname(target) !== path.dirname(created.path)
@@ -133,26 +149,54 @@ describe("managed removal custody", () => {
         return await run(argv, options);
       }
       retired = target;
-      started.resolve();
-      await pending.promise;
+      if (passes++ === 0) {
+        return {
+          stdout: "",
+          stderr: "",
+          code: 75,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        };
+      }
       try {
         return await run(argv, options);
       } finally {
-        completed.resolve();
+        finished.add(target);
+        if (finished.size >= expectedDeletions) {
+          completed.resolve();
+        }
       }
     });
     try {
       const removed = await remove(created.id);
       await started.promise;
+      expect(path.basename(retired)).toContain(`.openclaw-removing-${created.id}.`);
+      expect(await read(retired)).toBe("base\n");
+      expect((await service.gc()).orphansDeleted).toBe(0);
       expect(await read(retired)).toBe("base\n");
       await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await git(repo, "branch", "--list", created.branch)).toBe("");
       const restored = await service.restore({ id: created.id });
       expect(await read(restored.path)).toBe("base\n");
       expect(await git(repo, "show", `${removed.snapshotRef}:README.md`)).toBe("base");
+      await remove(queued.id);
+      expectedDeletions = 2;
+      const parent = path.dirname(queued.path);
+      const siblings = (await fs.readdir(parent)).filter(
+        (name) => name.startsWith(".openclaw-removing-") && name !== path.basename(retired),
+      );
+      expect(siblings).toHaveLength(1);
+      const queuedRetirement = path.join(parent, siblings[0]!);
+      expect(await read(queuedRetirement)).toBe("base\n");
+      await expect(fs.lstat(path.join(queuedRetirement, ".git"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
       pending.resolve();
       await completed.promise;
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
     }
   });
 
@@ -617,6 +661,53 @@ describe("managed exact-state retirement", () => {
       /^[a-f0-9]{40}$/u,
     );
   });
+  it.skipIf(process.platform === "win32").each([
+    ["link", /regular file/],
+    ["bytes", /invalid exact-state index/],
+    ["index", /Invalid split-index dependency/],
+  ] as const)(
+    "keeps a planted split-index dependency (%s) out of Git objects",
+    async (kind, error) => {
+      const created = await fixture("planted-base");
+      const head = await exactGit(created.path, "rev-parse", "HEAD");
+      await exactGit(created.path, "checkout", "--detach", "HEAD");
+      const index = await indexPath(created.path);
+      const original = await fs.readFile(index);
+      // A link extension with a null base id makes Git name a shared index it never reads.
+      const body = Buffer.concat([
+        original.subarray(0, -20),
+        Buffer.from("link\0\0\0\x14"),
+        Buffer.alloc(20),
+      ]);
+      await fs.writeFile(index, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+      const shared = path.resolve(
+        created.path,
+        await exactGit(created.path, "rev-parse", "--shared-index-path"),
+      );
+      expect(path.basename(shared)).toBe(`sharedindex.${"0".repeat(40)}`);
+      const outside = path.join(stateDir, "outside-host-file");
+      await fs.writeFile(
+        outside,
+        kind === "index" ? original : "host bytes outside the checkout\n",
+      );
+      if (kind === "link") {
+        await fs.symlink(outside, shared);
+      } else {
+        await fs.copyFile(outside, shared);
+      }
+      const outcome = await retire(created, head).catch((cause: unknown) => cause);
+      await expect(
+        exactGit(
+          repo,
+          "cat-file",
+          "-e",
+          await exactGit(repo, "hash-object", "--no-filters", outside),
+        ),
+      ).rejects.toThrow();
+      expect(outcome).toMatchObject({ message: expect.stringMatching(error) });
+      expect(await fs.stat(created.path)).toBeTruthy();
+    },
+  );
   it("keeps resolve-undo and cache-tree dependencies after the original index is gone", async () => {
     await exactGit(repo, "commit", "--allow-empty", "-m", "recorded branch tip");
     const record = await fixture("resolve-undo");

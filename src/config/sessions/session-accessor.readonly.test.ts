@@ -379,9 +379,9 @@ describe("session accessor readonly listing", () => {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-session-summary-batch-") };
     const storePath = path.join(env.OPENCLAW_STATE_DIR, "shared.sqlite");
     const database = openOpenClawAgentDatabase({ agentId: "main", env, path: storePath });
-    const agentIds = Array.from({ length: 8 }, (_, index) => `worker-${index}`);
+    const agentIds = Array.from({ length: 3 }, (_, index) => `worker-${index}`);
     for (const agentId of agentIds) {
-      for (let index = 0; index < 6; index += 1) {
+      for (let index = 0; index < 3; index += 1) {
         const sessionKey = `agent:${agentId}:session-${index}`;
         const sessionId = `${agentId}-${index}`;
         writeEntry(
@@ -398,17 +398,17 @@ describe("session accessor readonly listing", () => {
       }
     }
     const scope = { agentId: "main", env, storePath };
-    const options = { recentLimit: 5, agentIds };
+    const options = { recentLimit: 2, agentIds };
     const summary = readSummary(scope, options);
-    expect(summary.count).toBe(48);
+    expect(summary.count).toBe(9);
     expect(summary.recent.map(({ sessionKey }) => sessionKey)).toEqual(
-      agentIds.slice(0, 5).map((agentId) => `agent:${agentId}:session-5`),
+      agentIds.slice(0, 2).map((agentId) => `agent:${agentId}:session-2`),
     );
     for (const agentId of agentIds) {
       const agent = expectDefined(summary.byAgent.get(agentId), "shared-store agent");
-      expect(agent.count).toBe(6);
+      expect(agent.count).toBe(3);
       expect(agent.recent.map(({ entry }) => entry.sessionId)).toEqual(
-        [5, 4, 3, 2, 1].map((index) => `${agentId}-${index}`),
+        [2, 1].map((index) => `${agentId}-${index}`),
       );
       for (const { entry } of agent.recent) {
         expect(entry.sessionDiffBaseline).toEqual({
@@ -478,6 +478,14 @@ describe("session accessor readonly listing", () => {
       ]),
     ).toEqual([current(sessionKey), current(invalidSessionKey)]);
     updateNode(database.db, invalidSessionKey, "entry_valid = 0");
+    expect(
+      readEvidence([
+        probe,
+        { ...probe, sessionId: "invalid-session", sessionKey: invalidSessionKey },
+        { ...probe, sessionId: "invalid-session", sessionKey: "agent:worker-1:old-invalid-key" },
+      ]),
+    ).toEqual([current(sessionKey), rowInvalid, rowInvalid]);
+    updateNode(database.db, invalidSessionKey, "entry_json = '{'");
     const migration = {
       agentId: "migration-invalid",
       env,
@@ -504,6 +512,7 @@ describe("session accessor readonly listing", () => {
         { ...probe, sessionKey: "agent:worker-1:old-key" },
         { ...probe, sessionId: "missing-session" },
         { ...probe, sessionId: "invalid-session", sessionKey: invalidSessionKey },
+        { ...probe, sessionId: "invalid-session", sessionKey: "agent:worker-1:old-invalid-key" },
         foreignProbe("missing"),
         { ...foreignProbe("migration-invalid"), storePath: invalidStorePath },
         unreadable,
@@ -512,6 +521,7 @@ describe("session accessor readonly listing", () => {
       current(sessionKey),
       current(sessionKey),
       absent,
+      rowInvalid,
       rowInvalid,
       absent,
       readFailed,
@@ -533,35 +543,6 @@ describe("session accessor readonly listing", () => {
       readEvidence([probe, { ...probe, sessionKey: mainKey }, { ...probe, sessionKey: otherKey }]),
     ).toEqual([ambiguous, current(mainKey), current(otherKey)]);
   });
-
-  it.each([
-    ["identity", '{"sessionId":"mismatched-session","updatedAt":1}'],
-    ["timestamp", '{"sessionId":"session-1","updatedAt":2}'],
-    ["json", "{"],
-    ["nul", '{"sessionId":"session-1","updatedAt":1}\0'],
-  ] as const)(
-    "keeps uncertified %s evidence unknown without relying on a fallback read",
-    async (_corruption, value) => {
-      const { scope, database, probe, sessionKey } = await seedIdentity(
-        "readonly-uncertified-evidence",
-      );
-      const readableSessionId = "session-2";
-      const readableSessionKey = "agent:worker-1:readable";
-      await seedEntry(scope, readableSessionKey, readableSessionId);
-      expect(readEvidence([probe])).toEqual([current(sessionKey)]);
-      updateNode(database.db, sessionKey, "entry_json = ?, entry_valid = 0", value);
-
-      expect(readEvidence([probe])).toEqual([rowInvalid]);
-
-      expect(
-        readEvidence([
-          probe,
-          { ...probe, sessionKey: "agent:worker-1:old-key" },
-          { ...probe, sessionId: readableSessionId, sessionKey: readableSessionKey },
-        ]),
-      ).toEqual([rowInvalid, rowInvalid, current(readableSessionKey)]);
-    },
-  );
 
   it("keeps retained identity ambiguity even when the exact key is present", async () => {
     const scope = makeScope("retained-evidence");

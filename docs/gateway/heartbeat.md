@@ -72,6 +72,8 @@ file, Doctor preserves the scratch and original file, prints a notice, and
 completes the conversion. Explicitly unset scratch stays unset. The automation
 uses its existing scratch; review the retained file before copying any wanted
 instructions into the job. Repeating Doctor keeps both originals and succeeds.
+`--set` and `--file` replace the whole scratch, so include any existing text you
+want to keep. See [Monitor scratch](/gateway/heartbeat#monitor-scratch).
 
 Doctor prints this one-time note when migration completes:
 
@@ -130,8 +132,15 @@ Doctor leaves an incomplete `HEARTBEAT.md` in place before importing it.
 
 ## First setup
 
-Explicit setup provisions one enabled **Proactive check** job for the ambient
-owner agent. It runs every 30 minutes unless the provider supplies a different
+Fresh setup creates one **Proactive check** job for the ambient owner agent and
+leaves it disabled. To turn it on, find its ID and enable it:
+
+```bash
+openclaw automations list --all
+openclaw automations enable <job-id>
+```
+
+Once enabled, it runs every 30 minutes unless the provider supplies a different
 initial cadence, uses the agent's main conversation, waits for idle execution,
 and delivers to a resolved owner DM. The job skips an explicitly empty scratch
 checklist; missing scratch still runs. Edit its schedule, prompt, model, or

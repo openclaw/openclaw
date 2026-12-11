@@ -28,7 +28,13 @@ per minute, independently of cron and cold storage. `mode: "warn"` and disabled
 archive retention preserve these archives from age-based deletion. Live references
 and pending publication protect both the canonical archive and its derived file.
 
-Reset boundaries start a fresh history window without deleting earlier transcript rows. When session rollover advances the live `sessionKey -> sessionId` mapping, the previous SQLite session, transcript, trajectory, and search rows also remain; ordinary entry and session lists show only the live mapping. Retained reset history is bounded by the disk budget, not by `resetArchiveRetention`, which only ages archive artifacts. Explicit deletion is different: it stores and verifies the compressed transcript archive in SQLite in the same transaction that removes the deleted session's rows. It then publishes, syncs, and reads back the derived `*.jsonl.deleted.<timestamp>.zst` file before reporting success when zstd is available.
+Reset boundaries start a fresh history window without deleting earlier transcript rows. When session rollover advances the live `sessionKey -> sessionId` mapping, the previous SQLite session, transcript, trajectory, and search rows also remain; ordinary entry and session lists show only the live mapping. Retained reset history is bounded by the disk budget, not by `resetArchiveRetention`, which only ages archive artifacts. Explicit deletion of a transcript that is not already in a cold file is different: it stores and verifies the compressed transcript archive in SQLite in the same transaction that removes the deleted session's rows. It then publishes, syncs, and reads back the derived `*.jsonl.deleted.<timestamp>.zst` file before reporting success when zstd is available.
+
+For a transcript already stored in a cold file, explicit deletion removes the
+SQLite session and transcript rows without reading the cold file or producing a
+separate deletion archive. The original cold files remain under the owning
+store's reset custody; ordinary archive expiry and disk-budget pruning do not
+remove them.
 
 If an archive file export fails after deletion commits, its stored archive
 remains in SQLite for retry. Creating an unrelated new session does not retry
@@ -143,9 +149,9 @@ is older than `afterDays`. Recent activity or a running status on the logical
 session protects its current window; historical windows use their own activity
 and running status. Recovery ownership, actual run admissions, and explicit
 history references such as checkpoints continue to protect the required
-windows. Pinning or archiving a session does not count as ongoing activity and
-does not by itself keep its
-payload in SQLite. The Gateway checks at startup and once a minute, running
+windows. Archiving, pinning, or unpinning a session by itself preserves its last
+activity time. Restoring the session to the active list refreshes that time.
+The Gateway checks at startup and once a minute, running
 background batches with work budgets of 128 transcripts and 64 MiB without
 requiring a new message. Changes to these settings apply to future work without
 restarting the Gateway; turning the feature off does not discard or strand
@@ -155,8 +161,9 @@ existing cold history.
 `session.maintenance.mode` is `warn`; that mode controls age, count, and
 disk-budget cleanup. Disable `coldStorage.enabled` to stop future extraction.
 
-Opening chat, requesting history, and channel writes restore cold history
-asynchronously before use. Bulk `sessions.preview` requests keep payloads archived
+Bounded chat history pages and initial message subscriptions use navigation rows
+in SQLite to read the selected archive chunks. Older archives awaiting navigation
+backfill still restore on these reads. Bulk `sessions.preview` requests keep payloads archived
 and return an explicit `cold` status so menu prewarming cannot refill the database.
 Session lists also keep cold payloads archived. When transcript title fields are
 not already cached, lists use session metadata and omit last-message previews
@@ -167,14 +174,17 @@ asynchronous restoration first. Storage and usage inventory can count cold
 transcripts without restoring them. Usage refreshes and exact-range reports read
 verified archive chunks directly when existing rollups cannot answer the request;
 they keep transcript payloads cold and store results in the existing usage cache.
-Full raw-transcript reads, exact event matching, message-presence checks, and
-latest-assistant text reads also consume verified archive chunks without restoring
-payloads. Matching preserves newest-first selection and active-branch membership;
-a stale active projection still uses restoration and reconciliation. These reads
-verify the entire archive before returning a result, so corruption cannot look
-like missing history. Repeated reads decompress the archive again rather than
-keeping its payload resident. Conversation writes, indexed chat pages, model-context
-reads, and activity-summary generation retain their existing restoration path.
+Full raw-transcript reads, restore, and explicit integrity verification read and
+verify every archive chunk. Exact event matching and latest-assistant reads scan
+newest-first; message-presence reads do the same. Each selective read verifies
+the chunk manifest and fully verifies every chunk it visits, then stops when its
+match is established. It may return without checking older chunks; a selective
+hit does not certify the untouched archive. Active matching uses the retained
+SQLite index and active projections when present. Legacy archives without the hot
+projection validate their archived index and active records, scanning all chunks;
+stale or unclassified projections still use restoration and reconciliation. Repeated
+reads decompress only visited chunks rather than keeping their payloads resident.
+Conversation writes, model-context reads, and activity-summary generation can restore the transcript.
 Archive/unarchive notifications check recap freshness before loading a transcript;
 a current recap does not trigger restoration. New activity and terminal runs still
 request recap work.
@@ -223,8 +233,12 @@ the worker checks the stored byte counts again without unpacking known-oversized
 events. An event whose encoded envelope and restore metadata cannot fit one chunk
 also stays in SQLite. Existing single-file archives remain readable unchanged.
 
-The worker writes, syncs, and verifies an immutable archive before a guarded
-transaction records its location. Readers then use the complete archive while
+The worker encodes and compresses chunks inside a read snapshot. It buffers up
+to 64 MiB of compressed chunks and closes the snapshot before verifying and
+publishing them. If a window exceeds that buffer, the worker publishes the
+buffered chunks and each remaining chunk in order inside the snapshot. A
+guarded writer transaction revalidates the session before recording its archive
+location. Readers then use the complete archive while
 background cleanup clears the retained navigation rows' payloads and search index.
 The archive preserves the original serialized events and their restore
 metadata. A failed or interrupted preparation leaves the SQLite transcript

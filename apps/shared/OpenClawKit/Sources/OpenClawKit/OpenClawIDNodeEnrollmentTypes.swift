@@ -3,7 +3,7 @@ import Foundation
 /// Stable failures never include the join secret, signature header or remote response text.
 public enum OpenClawIDNodeEnrollmentError: Error, Sendable, Equatable {
     case malformed, unsupportedVersion, invalidLink, discoveryOriginRequired
-    case keychain(Int32), invalidIdentity, badSignature, rootMismatch, wrongClaw, wrongHost
+    case keychain(Int32), invalidIdentity, badSignature, rootMismatch, ownerReset, wrongClaw, wrongHost
     case rollback, staleSnapshot, notAdmitted, timeout, responseTooLarge, redirect, unavailable
     case discoveryRejected(Int)
 }

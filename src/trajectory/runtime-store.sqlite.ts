@@ -31,7 +31,6 @@ import {
   readTrajectoryPayload,
   readTrajectoryStorageEncoding,
 } from "./runtime-payload.js";
-import { captureTrajectoryRuntimeRetentionMutation } from "./runtime-retention.sqlite.js";
 import type {
   SqliteTrajectoryRuntimeAppend,
   SqliteTrajectoryRuntimeReadScope,
@@ -102,9 +101,6 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
     retainedBytes += rowBytes;
   }
   const postgres = isPostgresSqlConnection(sourceDatabase.db);
-  const preparedRetention = postgres
-    ? undefined
-    : captureTrajectoryRuntimeRetentionMutation(sourceDatabase.db);
   const known = input.windowFacts;
   if (
     !postgres &&
@@ -113,8 +109,7 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
     rows.length <= TRAJECTORY_RUNTIME_INSERT_BATCH_SIZE &&
     !input.discardPrevious &&
     expiredThroughIndex < 0 &&
-    known.retainedBytes + retainedBytes <= maxRuntimeBytes &&
-    !preparedRetention
+    known.retainedBytes + retainedBytes <= maxRuntimeBytes
   ) {
     for (const [index, row] of rows.entries()) {
       row.seq = known.nextSeq + index;
@@ -146,9 +141,6 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
   return write("trajectory.runtime.append", (database) =>
     // Runtime event rows do not change session entries or transcript projections.
     withSqliteDatabaseWriteScope(database.db, [], () => {
-      const publishRetention = postgres
-        ? captureTrajectoryRuntimeRetentionMutation(database.db)
-        : preparedRetention;
       const db = getTrajectoryKysely(database.db);
       const window = prepareSqliteTrajectoryRuntimeWindow(database, sessionId, {
         maxRuntimeBytes,
@@ -178,7 +170,6 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
             .where("seq", "<=", window.removeThroughSeq),
         );
       }
-      publishRetention?.(sessionId);
       return {
         database,
         receipt: {

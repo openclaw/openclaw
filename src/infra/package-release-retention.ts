@@ -26,13 +26,15 @@ const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR
 
 /**
  * Where a release keeps its package: at the link's path below the prefix, or at npm's
- * `lib/node_modules/<name>`, where Git releases lived before they moved out (#201874).
+ * `lib/node_modules/<name>`, where Git releases lived before they moved out.
  */
 function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
   return [
     ...new Set([
       path.join(releasePrefix, path.relative(selected.prefix, selected.slot)),
       path.join(packageReleaseGlobalRoot(releasePrefix), path.basename(selected.slot)),
+      // Windows `npm install -g --prefix` puts the package under `<prefix>/node_modules`.
+      path.join(releasePrefix, "node_modules", path.basename(selected.slot)),
     ]),
   ];
 }

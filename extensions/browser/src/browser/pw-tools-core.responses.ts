@@ -1,18 +1,24 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Response } from "playwright-core";
+import { currentBrowserObservationSource } from "./cdp-observation-source.js";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import { getPageForTargetId } from "./pw-session.js";
 import { normalizeTimeoutMs } from "./pw-tools-core.shared.js";
 import { matchBrowserUrlPattern } from "./url-pattern.js";
 
-export async function responseBodyViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  url: string;
-  timeoutMs?: number;
-  maxChars?: number;
-  signal?: AbortSignal;
-}): Promise<{
+export async function responseBodyViaPlaywright(
+  opts: CurrentDocumentPolicy & {
+    cdpUrl: string;
+    cdpPolicy: SsrFPolicy;
+    targetId?: string;
+    url: string;
+    timeoutMs?: number;
+    maxChars?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{
   url: string;
   status?: number;
   headers?: Record<string, string>;
@@ -31,15 +37,31 @@ export async function responseBodyViaPlaywright(opts: {
   let cleanup!: () => void;
   const promise = new Promise<{ response: Response; buffer: Buffer }>((resolve, reject) => {
     let matched = false;
+    let active = true;
     const handler = (response: Response) => {
       if (matched || !matchBrowserUrlPattern(pattern, response.url())) {
         return;
       }
       matched = true;
       page.off("response", handler);
+      const source = currentBrowserObservationSource("response");
       // Response headers arrive before the body completes. Keep the same
       // deadline and cancellation owner until those bytes are available.
-      void response.body().then(
+      const read = async () => {
+        const check = opts.assertCurrentUrlAllowed;
+        if (check) {
+          if (!source?.length) {
+            throw new Error("Could not identify the response's producing document; retry.");
+          }
+          await Promise.all(source.map((url) => check(url, opts.signal)));
+          opts.signal?.throwIfAborted();
+        }
+        if (!active) {
+          throw new Error("Response request has ended.");
+        }
+        return await response.body();
+      };
+      void read().then(
         (buffer) => resolve({ response, buffer }),
         (error: unknown) =>
           reject(
@@ -61,6 +83,7 @@ export async function responseBodyViaPlaywright(opts: {
       );
     }, timeout);
     cleanup = () => {
+      active = false;
       clearTimeout(timer);
       page.off("response", handler);
       page.off("close", onClose);

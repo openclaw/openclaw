@@ -1,4 +1,4 @@
-// Line tests cover the pre-drain (#109655) spool upgrade migration.
+// Line tests cover the pre-drain spool upgrade migration.
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";

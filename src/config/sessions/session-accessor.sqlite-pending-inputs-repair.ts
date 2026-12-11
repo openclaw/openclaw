@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import {
   executeSqliteQuerySync,
@@ -127,6 +128,17 @@ export function copySessionPendingInputsForRepair(
   }
 }
 
+export class UnreadableInputCompletionError extends Error {}
+
+function isFinalRepairReceipt(json: string): boolean {
+  const outcome = safeParseJsonRecord(json);
+  if (!outcome) {
+    throw new UnreadableInputCompletionError("Doctor could not read a saved input result.");
+  }
+  // SAFETY: completion writers store typed outcomes; repair only compares their finality.
+  return isFinalInputCompletion(outcome as AgentRunTerminalOutcome);
+}
+
 /** Transfer terminal facts without transferring the old admission's execution authority. */
 export function copySessionInputCompletionsForRepair(
   source: PendingInputDatabase,
@@ -180,16 +192,12 @@ export function copySessionInputCompletionsForRepair(
       ) {
         throw new Error("Canonical repair found conflicting input completions");
       }
-      // SAFETY: the feature-owned receipt writer persists typed terminal outcomes.
-      const existingOutcome = JSON.parse(existing.outcome_json) as AgentRunTerminalOutcome;
       // A Stop is final even though it is not successful. Never replace a final
       // destination receipt with an older/retryable source attempt.
-      if (isFinalInputCompletion(existingOutcome)) {
+      if (isFinalRepairReceipt(existing.outcome_json)) {
         continue;
       }
-      // SAFETY: repair preserves feature-owned typed outcomes, just like the receipt reader.
-      const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;
-      if (!isFinalInputCompletion(outcome) && existing.completed_at >= row.completed_at) {
+      if (!isFinalRepairReceipt(row.outcome_json) && existing.completed_at >= row.completed_at) {
         continue;
       }
     }

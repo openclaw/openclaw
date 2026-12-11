@@ -138,6 +138,7 @@ function prepareSessionEntryDeletionInDatabase(
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
           archiveTranscript: params.archiveTranscript,
+          reclaimCold: params.archiveTranscript,
           database,
           entry,
           referencedSessionIds: referencedAfterDelete,
@@ -162,7 +163,10 @@ function prepareSessionEntryDeletionInDatabase(
     database,
     admissionIdentities: input.admissionIdentities,
   });
-  for (const sessionId of historicalGenerationIds) {
+  const admissionSessionIds = historicalGenerationIds.concat(
+    entryPlans.filter((plan) => plan.snapshot.coldArchiveSha256).map((plan) => plan.sessionId),
+  );
+  for (const sessionId of admissionSessionIds) {
     if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
       throw new Error(
         `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
@@ -171,7 +175,14 @@ function prepareSessionEntryDeletionInDatabase(
   }
   return {
     kind: "ready",
-    value: { archiveDirectory, current, entryPlans, historicalGenerationIds, targetSnapshot },
+    value: {
+      admissionSessionIds,
+      archiveDirectory,
+      current,
+      entryPlans,
+      historicalGenerationIds,
+      targetSnapshot,
+    },
   };
 }
 
@@ -209,6 +220,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
+    reclaimCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,
