@@ -120,34 +120,66 @@ describe("skill command discovery through workspace loading", () => {
           resolveSkillCommandInvocation({
             commandBodyNormalized: `/${cmd.name}`,
             skillCommands: local,
-          })?.command.skillFile,
-        ).toBe(cmd.skillFile);
+          })?.command.skillName,
+        ).toBe(cmd.skillName);
       }
       expect(shared.map((cmd) => cmd.name).toSorted()).toEqual([
         "code_review_2",
         "code_review_3",
         "code_review_3_2",
+        "manual",
       ]);
+      for (const [id, dir] of [
+        ["first", first],
+        ["second", second],
+      ] as const) {
+        const commands =
+          id === "second" ? local : await prepareSkillCommandsForAgents({ cfg, agentIds: [id] });
+        const manual = resolveSkillCommandInvocation({
+          commandBodyNormalized: "/manual",
+          skillCommands: commands,
+        });
+        expect(manual?.command.skillFile).toBe(
+          await fs.realpath(path.join(dir, "skills/manual/SKILL.md")),
+        );
+      }
     });
   });
 
-  it("reserves a shared shortcut when separate workspace hosts return the same skill path", async () => {
-    const root = tempDirs.make("bound-skill-commands-");
+  it("keeps a numbered alias that only one agent uses and reserves a genuinely ambiguous alias", async () => {
+    const root = tempDirs.make("shared-skill-alias-");
     const first = path.join(root, "first");
     const second = path.join(root, "second");
-    const hostPath = path.join(root, "remote");
-    await putSkill(path.join(hostPath, "skills"), "review");
-    using bindings = new DisposableStack();
-    bindings.use(registerNodeSkillWorkspace(first, hostPath));
-    bindings.use(registerNodeSkillWorkspace(second, hostPath));
-    const cfg = configFor(
-      { first: { workspace: first }, second: { workspace: second } },
-      { allowBundled: [], load: { watch: false } },
-    );
+    const common = path.join(root, "common");
+    await putSkill(common, "code-review");
+    await putSkill(path.join(first, "skills"), "code_review");
+    await fs.mkdir(second);
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: { first: { workspace: first }, second: { workspace: second } },
+      },
+      plugins: { enabled: false },
+      skills: { allowBundled: [], load: { extraDirs: [common], watch: false } },
+    };
     const reserved = new Set<string>();
     const shared = await prepareSkillCommandsForAgents({ cfg, collectReservedNames: reserved });
-    expect(shared.map((cmd) => cmd.name)).not.toContain("review");
-    const plugin = { name: "review", description: "Plugin command", acceptsArgs: false };
+    expect(shared.map(({ name, skillName }) => [name, skillName])).toEqual([
+      ["code_review_2", "code-review"],
+    ]);
+    for (const [agentId, expected] of [
+      ["first", "code-review"],
+      ["second", undefined],
+    ] as const) {
+      const local = await prepareSkillCommandsForAgents({ cfg, agentIds: [agentId] });
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/code_review_2",
+          skillCommands: local,
+        })?.command.skillName,
+      ).toBe(expected);
+    }
+    const plugin = { name: "code_review", description: "Plugin command", acceptsArgs: false };
     const other = { ...plugin, name: "other" };
     expect(
       mergeNativeCommandSpecs({

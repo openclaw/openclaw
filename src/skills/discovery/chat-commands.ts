@@ -18,7 +18,7 @@ import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
-import { dedupeByKey } from "../../shared/dedupe-by-key.js";
+import { dedupeByKey, indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import { resolveSessionSkillExecutionWorkspace } from "../loading/workspace-skill-roots.js";
 import { prepareRemoteSkillConnections } from "../runtime/remote-skills.js";
 import { getRemoteSkillEligibility } from "../runtime/remote.js";
@@ -28,7 +28,6 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
-import { skillCommandTargetKey } from "./skill-command-provenance.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -163,54 +162,28 @@ function mergeSkillCommandCatalogs(
   workspaces: SkillCommandSpec[][],
   collectReservedNames?: Set<string>,
 ): SkillCommandSpec[] {
-  const skillName = (cmd: SkillCommandSpec) =>
-    normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name;
-  const catalogs = workspaces.map((commands) => {
-    if (collectReservedNames) {
-      for (const cmd of commands) {
-        collectReservedNames.add(cmd.name);
-      }
-    }
-    return dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd));
-  });
-  const ambiguous = new Set<string>();
-  if (catalogs.length > 1) {
-    const targetByAlias = new Map<string, string>();
-    for (const workspace of workspaces) {
-      for (const cmd of workspace) {
-        const target = skillCommandTargetKey(cmd);
-        const previous = targetByAlias.get(cmd.name);
-        if (previous !== undefined && previous !== target) {
-          ambiguous.add(cmd.name);
-        }
-        targetByAlias.set(cmd.name, target);
-      }
-    }
-
-    const aliasByTarget = new Map<string, string>();
-    for (const catalog of catalogs) {
-      for (const cmd of catalog) {
-        const target = skillCommandTargetKey(cmd);
-        const previous = aliasByTarget.get(target);
-        if (previous !== undefined && previous !== cmd.name) {
-          ambiguous.add(previous);
-          ambiguous.add(cmd.name);
-        }
-        aliasByTarget.set(target, cmd.name);
+  const candidates = workspaces.flatMap((commands) =>
+    dedupeByKey(
+      commands,
+      (cmd) => cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
+    ),
+  );
+  const shared = indexFirstByKey(candidates, (cmd) => cmd.name);
+  for (const workspace of workspaces) {
+    for (const cmd of workspace) {
+      collectReservedNames?.add(cmd.name);
+      const listed = shared.get(cmd.name);
+      if (
+        listed &&
+        (listed.skillName !== cmd.skillName || listed.sourceFilePath !== cmd.sourceFilePath)
+      ) {
+        shared.delete(cmd.name);
       }
     }
   }
-
-  const seen = new Set<string>();
-  return catalogs
-    .flatMap((catalog) => {
-      const local = catalog.filter((cmd) => !ambiguous.has(cmd.name) && !seen.has(skillName(cmd)));
-      for (const cmd of local) {
-        seen.add(skillName(cmd));
-      }
-      return local;
-    })
-    .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
+  return [...shared.values()].toSorted((left, right) =>
+    left.skillName.localeCompare(right.skillName, "en"),
+  );
 }
 
 type AgentSkillCommandParams = {
