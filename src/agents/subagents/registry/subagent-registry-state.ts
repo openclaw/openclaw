@@ -143,9 +143,6 @@ export function bindSubagentRegistryRestore(owner: NonNullable<typeof registry>)
 
 /** Every committed row is resident once the registry has restored. */
 export async function prepareSubagentSessionListReadCache(): Promise<void> {
-  if (!registry) {
-    await import("./subagent-registry.js");
-  }
   await registry?.restore();
   getAsyncWorkSignal()?.throwIfAborted();
 }
