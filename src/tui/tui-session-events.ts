@@ -22,7 +22,10 @@ export function captureTuiSessionSelection(
 }
 
 /** A first durable ID may bind an unresolved selection, but a replacement retires it. */
-export function captureTuiSessionIncarnation(state: TuiStateAccess) {
+export function captureTuiSessionIncarnation(
+  state: TuiStateAccess,
+  matchesSelection = matchesTuiSessionSelection,
+) {
   const selection = captureTuiSessionSelection(state);
   const sessionId = state.currentSessionId;
   const generation = state.sessionGeneration ?? 0;
@@ -30,7 +33,7 @@ export function captureTuiSessionIncarnation(state: TuiStateAccess) {
     selection,
     sessionId,
     isCurrent: () =>
-      matchesTuiSessionSelection(state, selection) &&
+      matchesSelection(state, selection) &&
       (state.sessionGeneration ?? 0) === generation &&
       (sessionId === null || state.currentSessionId === sessionId),
   };

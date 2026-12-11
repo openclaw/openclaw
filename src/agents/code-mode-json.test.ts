@@ -140,7 +140,7 @@ describe("Code Mode JSON normalization", () => {
     "preserves successful output when %s guidance exceeds the model budget",
     (failure) => {
       const value = captureCodeModeValue({ text: "data".repeat(1_000) }, 4_096);
-      const budget = { maxChars: 160, maxContextChars: 2_048 };
+      const budget = { maxChars: 172, maxContextChars: 2_048 };
       const metadata = { status: "completed" };
       const original = new CodeModeOutputState(1_024, budget).takeResult(metadata, { value });
       expect(original).toMatchObject({ status: "completed", value: { truncated: true } });
@@ -191,18 +191,32 @@ describe("Code Mode JSON normalization", () => {
   });
 
   it.each([
-    { limit: 107, prefix: "", omittedBytes: 1000 },
-    { limit: 108, prefix: '"', omittedBytes: 999 },
-    { limit: 109, prefix: '"a', omittedBytes: 998 },
-  ])("fits marker digit-width transitions at $limit bytes", ({ limit, prefix, omittedBytes }) => {
-    expect(
-      new CodeModeOutputState(limit).take({ value: captureCodeModeValue("a".repeat(998), limit) })
-        .value,
-    ).toEqual({
-      truncated: true,
-      omittedBytes,
-      guidance: "Output truncated; rerun with narrower args.",
-      prefix,
+    { limit: 120, prefix: "", omittedBytes: 1000, suffix: "" },
+    { limit: 121, prefix: '"', omittedBytes: 999, suffix: "" },
+    { limit: 125, prefix: '"a', omittedBytes: 996, suffix: 'a"' },
+  ])(
+    "fits marker digit-width transitions at $limit bytes",
+    ({ limit, prefix, omittedBytes, suffix }) => {
+      expect(
+        new CodeModeOutputState(limit).take({ value: captureCodeModeValue("a".repeat(998), limit) })
+          .value,
+      ).toEqual({
+        truncated: true,
+        omittedBytes,
+        guidance: "Output truncated; rerun with narrower args.",
+        prefix,
+        suffix,
+      });
+    },
+  );
+
+  it("keeps the head and tail of a long value", () => {
+    const aggregated = `HEAD\n${"x".repeat(100_000)}\nTAIL exit 1`;
+    const value = captureCodeModeValue({ exitCode: 1, aggregated }, 4_096);
+    const marker = new CodeModeOutputState(4_096).take({ value }).value;
+    expect(marker).toMatchObject({
+      prefix: expect.stringMatching(/^\{"exitCode":1,"aggregated":"HEAD/),
+      suffix: expect.stringMatching(/TAIL exit 1"\}$/),
     });
   });
 

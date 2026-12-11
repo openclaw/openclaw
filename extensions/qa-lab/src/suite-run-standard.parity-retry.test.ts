@@ -9,6 +9,8 @@ import {
 } from "./evidence-summary.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import type { QaLabServerHandle } from "./lab-server.types.js";
+import { createParitySessionFixture } from "./runtime-parity-session.test-support.js";
+import type { captureRuntimeParityCell } from "./runtime-parity.js";
 import type { writeQaSuiteArtifacts } from "./suite-artifacts.js";
 import { runQaFlowSuiteStandard } from "./suite-run-standard.js";
 import { makeQaSuiteTestScenario } from "./suite-test-helpers.js";
@@ -24,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   captureTransportArtifacts: vi.fn(async () => ({
     artifacts: [{ kind: "channel-driver-smoke" as const, path: "readiness.json" }],
   })),
-  captureRuntimeParityCell: vi.fn(async (params: { runtime: "codex"; wallClockMs: number }) => ({
+  captureRuntimeParityCell: vi.fn<typeof captureRuntimeParityCell>(async (params) => ({
     runtime: params.runtime,
     transcriptBytes: "",
     toolCalls: [],
@@ -45,10 +47,12 @@ const mocks = vi.hoisted(() => ({
   createRuntimePreloads: vi.fn(() => ["file:///qa-transport-preload.mjs"]),
   startQaGatewayChild: vi.fn(async (_params: unknown) => ({
     baseUrl: "http://127.0.0.1:18789",
+    tempRoot: testOutputDir,
     token: "qa-test-token",
     cfg: {},
     getProcessCpuMs: () => null,
     getProcessRssBytes: () => null,
+    runtimeEnv: { OPENCLAW_STATE_DIR: testOutputDir },
     evidenceIdentity: null as { protocol: number; version: string } | null,
     stop: vi.fn(async () => {}),
   })),
@@ -169,6 +173,7 @@ function makeRetryTestResult(status: "pass" | "fail"): QaSuiteScenarioResult {
   };
 }
 
+const seedSession = createParitySessionFixture();
 const tempDirs = createTempDirHarness();
 let testOutputDir: string;
 
@@ -231,6 +236,28 @@ describe("QA suite Control UI ownership", () => {
     } else {
       expect(lab.setControlUi).not.toHaveBeenCalled();
     }
+  });
+});
+
+it("records a rolled-back update as the scenario result before publishing its evidence", async () => {
+  const context = makeRetryTestContext();
+  const scenario = context.selectedScenarios[0]!;
+  if (scenario.execution.kind !== "flow") {
+    throw new Error("expected a flow");
+  }
+  scenario.execution.retryCount = 0;
+  const result = await runQaFlowSuiteStandard({ lab: makeRetryTestLab() }, context, async (env) => {
+    const releases = path.join(env.gateway.runtimeEnv.OPENCLAW_STATE_DIR!, "git-install/releases");
+    await fs.mkdir(releases, { recursive: true });
+    await fs.writeFile(
+      path.join(releases, ".trial"),
+      JSON.stringify({ runId: "fresh", phase: "rolled-back", outcome: { status: "rolled-back" } }),
+    );
+    return makeRetryTestResult("pass");
+  });
+  expect(result.scenarios[0]).toMatchObject({
+    status: "fail",
+    details: expect.stringContaining("Update trial rolled back"),
   });
 });
 
@@ -316,10 +343,12 @@ describe("QA runtime parity scenario retry isolation", () => {
     };
     mocks.startQaGatewayChild.mockResolvedValueOnce({
       baseUrl: "http://127.0.0.1:18789",
+      tempRoot: testOutputDir,
       token: "qa-test-token",
       cfg: {},
       getProcessCpuMs: () => null,
       getProcessRssBytes: () => null,
+      runtimeEnv: { OPENCLAW_STATE_DIR: testOutputDir },
       get evidenceIdentity() {
         return identity;
       },
@@ -617,6 +646,71 @@ describe("QA runtime parity scenario retry isolation", () => {
     expect(mocks.waitForTransportReady).not.toHaveBeenCalled();
     expect(runScenario).toHaveBeenCalledOnce();
   });
+
+  it.each(["openclaw", "codex"] as const)(
+    "captures a late %s tool result in passing suite evidence",
+    async (runtime) => {
+      const sessionKey = "agent:qa:late-status-poll";
+      const sessionId = "late-status-poll";
+      const tool = { id: "status-poll", name: "exec" };
+      const tempRoot = await seedSession({
+        sessionKey,
+        sessionId,
+        messages: [
+          { role: "user", content: "Check image status after the pending work settles." },
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                ...tool,
+                arguments: { code: "return image_generate({ action: 'status' });" },
+              },
+            ],
+          },
+        ],
+      });
+      const gateway = await mocks.startQaGatewayChild(undefined);
+      mocks.startQaGatewayChild.mockResolvedValueOnce({ ...gateway, tempRoot });
+      const actual =
+        await vi.importActual<typeof import("./runtime-parity.js")>("./runtime-parity.js");
+      mocks.captureRuntimeParityCell.mockImplementationOnce((params) =>
+        actual.captureRuntimeParityCell({
+          ...params,
+          pendingToolResultPoll: async () => {
+            await seedSession({
+              tempRoot,
+              sessionKey,
+              sessionId,
+              messages: [
+                {
+                  role: "toolResult",
+                  toolCallId: tool.id,
+                  toolName: tool.name,
+                  isError: false,
+                  content: [{ type: "text", text: "No active image generation task." }],
+                },
+              ],
+            });
+          },
+        }),
+      );
+
+      const result = await runQaFlowSuiteStandard(
+        { lab: makeRetryTestLab(), forcedRuntime: runtime, captureRuntimeParityCell: true },
+        makeRetryTestContext(),
+        async () => ({ ...makeRetryTestResult("pass"), runtimeParitySessionKeys: [sessionKey] }),
+      );
+
+      expect(result.scenarios[0]?.status).toBe("pass");
+      expect(result.runtimeParityCell?.toolCalls).toEqual([
+        { tool: "exec", argsHash: expect.any(String), resultHash: expect.any(String) },
+      ]);
+      expect(result.runtimeParityCell?.transcriptBytes).toContain(
+        "No active image generation task.",
+      );
+    },
+  );
 
   it("captures one failed parity attempt without replaying its transcript or usage", async () => {
     const runScenario = vi

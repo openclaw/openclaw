@@ -62,6 +62,12 @@ it("validates the bounded invalidation payload", () => {
   expect(normalizeWorkboardChange({ ...valid, revision: Number.NaN })).toBeNull();
   expect(normalizeWorkboardChange({ ...valid, cards: [] })).toBeNull();
   expect(normalizeWorkboardChange({ ...valid, sessionsRevision: -1 })).toBeNull();
+  // Card lists echo the caller's readable board references back as sinceRevision.
+  expect(normalizeWorkboardChange({ ...valid, references: "abc" })).toEqual({
+    ...valid,
+    references: "abc",
+  });
+  expect(normalizeWorkboardChange({ ...valid, references: "x".repeat(129) })).toBeNull();
 });
 
 it("rereads canonical cards and ignores stale revisions", async () => {

@@ -148,9 +148,17 @@ suite.define(() => {
     await gateway.rejectDeferred("connect", mismatch);
     const failure = page.locator('.login-gate__failure[data-kind="protocol-mismatch"]');
     await failure.waitFor();
-    expect((await failure.textContent())?.toLowerCase()).toContain(
-      "this page and the gateway use different versions",
+    expect(await failure.locator(".login-gate__failure-title").textContent()).toBe(
+      "Incompatible versions",
     );
+    expect(await failure.locator(".login-gate__failure-summary").textContent()).toBe(
+      "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
+    );
+    expect(await failure.locator(".login-gate__failure-steps li").allTextContents()).toEqual([
+      "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
+      "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
+      "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
+    ]);
     const refresh = failure.locator(".login-gate__failure-refresh");
     expect(await refresh.isVisible()).toBe(true);
     await page.clock.runFor(120_000);
@@ -224,7 +232,17 @@ suite.define(() => {
       controlUiE2eBuiltModuleRequest("ui/src/lib/sessions/session-mutation-operations.runtime.ts"),
     );
     const sessionKey = "agent:main:offline-actions";
-    const gateway = await installMockGateway(page, { sessionKey });
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [
+        {
+          key: sessionKey,
+          kind: "direct",
+          label: "Offline review",
+          worktree: { id: "review", repoRoot: "/workspace/review", branch: "offline-review" },
+        },
+      ],
+    });
 
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"), {
       waitUntil: "commit",
@@ -246,6 +264,8 @@ suite.define(() => {
     }
     const sideHeader = page.locator('[data-region-header="side"]');
     await sideHeader.waitFor();
+    const details = header.getByRole("button", { name: "Details", exact: true });
+    await details.waitFor();
     await gateway.setOnline(false);
 
     await expectReconnecting(page);
@@ -267,9 +287,7 @@ suite.define(() => {
     expect(await deleteSession.isEnabled()).toBe(true);
     await actions.click();
     await deleteSession.waitFor({ state: "hidden" });
-    expect(await header.getByRole("button", { name: "Details", exact: true }).isEnabled()).toBe(
-      true,
-    );
+    expect(await details.isEnabled()).toBe(true);
     const position = sideHeader.getByRole("button", { name: "Panel position", exact: true });
     expect(await position.isEnabled()).toBe(true);
     await position.click();
@@ -310,7 +328,7 @@ suite.define(() => {
   });
 
   it("retries pending pairing and enters the app after approval without clicks", async () => {
-    const page = await newPage();
+    const page = await newPage({ viewport: { width: 390, height: 844 } });
     const gateway = await installMockGateway(page, { deferredMethods: ["connect"] });
     const pairingError = {
       code: "NOT_PAIRED",
@@ -330,9 +348,19 @@ suite.define(() => {
     const failure = page.locator('.login-gate__failure[data-kind="pairing-required"]');
     await failure.waitFor();
     await gateway.waitForRequest("connect", { after: 1 });
-    expect(await failure.textContent()).toContain(
+    const waiting = failure.getByText(
       "Waiting for approval… This page connects automatically once approved.",
+      { exact: true },
     );
+    const lineStarts = await waiting.evaluate(async (paragraph) => {
+      await document.fonts.ready;
+      const range = document.createRange();
+      const text = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()!;
+      range.selectNodeContents(text);
+      return [...range.getClientRects()].map((line) => line.left);
+    });
+    expect(lineStarts.length).toBeGreaterThan(1);
+    expect(Math.max(...lineStarts) - Math.min(...lineStarts)).toBeLessThanOrEqual(1);
     expect(await failure.getByRole("button", { name: "Check now", exact: true }).isEnabled()).toBe(
       true,
     );

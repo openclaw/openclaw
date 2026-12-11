@@ -81,6 +81,26 @@ function createUiFixture() {
 }
 
 describe("Crabbox PR-derived gate plan", () => {
+  it("plans concrete tests for security review and shared guard changes", () => {
+    const sources = ["scripts/github/security-review.mjs", "scripts/github/guard-review.mjs"];
+    const tests = [
+      "dependency-guard-script",
+      "security-sensitive-guard-script",
+      "security-review-script",
+      "security-review-admission",
+      "security-review-workflow",
+      "pr-merge-prior-ci",
+    ].map((name) => `test/scripts/${name}.test.ts`);
+    const cwd = createTrackedFixture(
+      Object.fromEntries([...sources, ...tests].map((file) => [file, "export {};\n"])),
+    );
+    for (const source of sources) {
+      expect(planFixture(cwd, [source]).targets).toContain(
+        "test/scripts/security-review-script.test.ts",
+      );
+    }
+  });
+
   it("resolves Vitest inventory helpers to their concrete consumers without executing them", () => {
     const agents = "test/vitest/vitest.agents-paths.mjs";
     const cli = "test/vitest/vitest.cli-process-paths.mjs";

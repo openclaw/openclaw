@@ -22,6 +22,27 @@ struct ChatMermaidRenderModelTests {
         #expect(!self.request(width: 8192, scale: 2).isValid)
     }
 
+    @Test func `render selection ignores duplicate requests`() {
+        var selection = ChatMermaidRenderSelection()
+        let portrait = self.request(width: 370)
+        let landscape = self.request(width: 702)
+        let cases: [(request: ChatMermaidRequest?, retry: Bool, expected: Bool)] = [
+            (nil, false, false),
+            (portrait, false, true),
+            (self.request(width: 370), false, false),
+            (landscape, false, true),
+            (self.request(width: 702, scale: 3), false, true),
+            (portrait, false, true),
+            (portrait, true, true),
+            (nil, false, true),
+            (portrait, false, true),
+        ]
+        for step in cases {
+            let changed = selection.update(step.request, retry: step.retry)
+            #expect(changed == step.expected)
+        }
+    }
+
     @Test func `old bridge responses cannot settle a newer job`() throws {
         let body = try self.message(id: UUID(), width: 320, height: 120)
         #expect(try ChatMermaidResponse(body: body, expectedID: UUID(), request: self.request()) == nil)

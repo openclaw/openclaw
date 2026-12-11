@@ -308,7 +308,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   if (initialTheme === "light" || initialTheme === "dark") document.documentElement.style.colorScheme = initialTheme;
 </script>
 <title>MCP App sandbox</title>
-<style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}</style>
+<style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}@media (width:0px){iframe{width:var(--widget-slot-width,100%)}}</style>
 <body>
 <script>
 (() => {
@@ -332,6 +332,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
     return frame;
   };
   let inner = createInner();
+  let slotObserver;
   document.body.appendChild(inner);
   const widgetPortsOffered = new Set();
   const blockDescendantFrames = ${blockDescendantFrames};
@@ -362,18 +363,40 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
           // Replace the browsing context so a superseded document cannot race
           // the new wrapper's first private bridge-port offer.
           const nextInner = createInner(params.allowScripts !== false);
-          nextInner.addEventListener("load", () => {
-            if (inner !== nextInner || typeof params.renderId !== "string") return;
-            window.parent.postMessage({
-              jsonrpc: "2.0",
-              method: "ui/notifications/sandbox-resource-loaded",
-              params: { renderId: params.renderId },
-            }, hostOrigin);
-          }, { once: true });
+          const navigate = () => {
+            nextInner.addEventListener("load", () => {
+              if (inner !== nextInner || typeof params.renderId !== "string") return;
+              window.parent.postMessage({
+                jsonrpc: "2.0",
+                method: "ui/notifications/sandbox-resource-loaded",
+                params: { renderId: params.renderId },
+              }, hostOrigin);
+            }, { once: true });
+            nextInner.srcdoc = guardedHtml;
+          };
+          slotObserver?.disconnect();
+          slotObserver = undefined;
           widgetPortsOffered.clear();
-          nextInner.srcdoc = guardedHtml;
+          const fitToSlot = Number.isFinite(params.slotWidth) && params.slotWidth >= 0;
+          if (fitToSlot && params.slotWidth > 0) nextInner.style.setProperty("--widget-slot-width", params.slotWidth + "px");
+          if (!fitToSlot) navigate();
           inner.replaceWith(nextInner);
           inner = nextInner;
+          if (fitToSlot) {
+            // The host width is only a fallback for a zero viewport. Flush the
+            // new frame's layout so its first script sees the real slot width.
+            if (nextInner.clientWidth > 0) {
+              navigate();
+            } else {
+              slotObserver = new ResizeObserver(([entry], observer) => {
+                if (inner !== nextInner || !entry || entry.contentRect.width <= 0) return;
+                observer.disconnect();
+                slotObserver = undefined;
+                navigate();
+              });
+              slotObserver.observe(nextInner);
+            }
+          }
         }
         return;
       }

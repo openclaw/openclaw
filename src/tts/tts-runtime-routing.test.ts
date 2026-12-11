@@ -87,6 +87,95 @@ describe("TTS runtime native voice-note routing", () => {
 
   afterEach(resetTtsRuntime);
 
+  it.each(["primary", "fallback"])(
+    "normalizes a saved %s through its speech provider",
+    async (kind) => {
+      installSpeechProviders([
+        createMockSpeechProvider("mock", {
+          defaultModel: "current-speech",
+          models: ["current-speech", "fast-speech"],
+          parseDirectiveToken: ({ value }) => ({
+            handled: true,
+            overrides: { model: value === "retired-speech" ? "current-speech" : value },
+          }),
+        }),
+      ]);
+      const cfg = mockConfig({});
+      cfg.agents = {
+        defaults: {
+          voiceModel:
+            kind === "primary"
+              ? { primary: "mock/retired-speech" }
+              : {
+                  primary: "mock/fast-speech",
+                  fallbacks: ["mock/unknown", "mock/transcription-only", "mock/retired-speech"],
+                },
+        },
+      };
+      const saved = JSON.stringify(cfg);
+      if (kind === "fallback") {
+        synthesizeMock.mockRejectedValueOnce(new Error("Fast speech model unavailable"));
+      }
+      const result = await synthesizeSpeech({
+        text: "Use my saved voice model.",
+        cfg,
+        disableFallback: kind === "primary",
+      });
+
+      expect(result.success).toBe(true);
+      expect(synthesizeMock.mock.calls.map(([request]) => request.providerConfig.model)).toEqual(
+        kind === "primary" ? ["current-speech"] : ["fast-speech", "current-speech"],
+      );
+      expect(JSON.stringify(cfg)).toBe(saved);
+    },
+  );
+
+  it.each(["provider", "persona"] as const)(
+    "produces fallback audio after the explicit %s model fails",
+    async (pinSource) => {
+      const requestedModels: unknown[] = [];
+      const audioBuffer = Buffer.from("fallback audio");
+      installSpeechProviders([
+        createMockSpeechProvider("mock", {
+          models: ["primary", "pinned", "fallback"],
+          synthesize: async ({ providerConfig }) => {
+            expect(providerConfig.speakerVoice).toBe("narrator");
+            expect(providerConfig.instructions).toBe("Speak calmly.");
+            requestedModels.push(providerConfig.modelId);
+            if (providerConfig.modelId !== "fallback") {
+              throw new Error("Speech model unavailable");
+            }
+            return {
+              audioBuffer,
+              fileExtension: ".mp3",
+              outputFormat: "mp3",
+              voiceCompatible: false,
+            };
+          },
+        }),
+      ]);
+      const pin = { modelId: "pinned", speakerVoice: "narrator", instructions: "Speak calmly." };
+      const cfg = mockConfig(pinSource === "provider" ? pin : {});
+      if (pinSource === "persona") {
+        cfg.tts!.persona = "narrator";
+        cfg.tts!.personas = { narrator: { provider: "mock", providers: { mock: pin } } };
+      }
+      cfg.agents = {
+        defaults: {
+          voiceModel: { primary: "mock/primary", fallbacks: ["mock/fallback"] },
+        },
+      };
+
+      const saved = JSON.stringify(cfg);
+      const result = await synthesizeSpeech({ text: "Use my fallback voice model.", cfg });
+
+      expect(result.success).toBe(true);
+      expect(result.audioBuffer).toEqual(audioBuffer);
+      expect(requestedModels).toEqual(["pinned", "fallback"]);
+      expect(JSON.stringify(cfg)).toBe(saved);
+    },
+  );
+
   it("offers [[tts]] directive guidance only when model overrides are enabled", () => {
     const hint = (enabled: boolean) =>
       buildTtsSystemPromptHint(

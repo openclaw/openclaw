@@ -1,19 +1,25 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
-import { setQwenChatTemplateThinking } from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  resolveOpenAICompletionsResponseFormat,
+  setQwenChatTemplateThinking,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { createProviderWaitObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { LLAMA_CPP_PROVIDER_ID } from "../defaults.js";
+import { asRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 
 /** Maps shared structured-output requests to the shape accepted by older llama-server builds. */
 function normalizeLlamaServerResponseFormat(
   payload: Record<string, unknown>,
-  requestedResponseFormat?: Record<string, unknown>,
+  requestedResponseFormat: Record<string, unknown> | undefined,
+  supportsJsonSchemaResponseFormat: boolean,
 ): void {
   const responseFormat = isRecord(payload.response_format)
     ? payload.response_format
-    : requestedResponseFormat;
+    : supportsJsonSchemaResponseFormat
+      ? requestedResponseFormat
+      : resolveOpenAICompletionsResponseFormat(requestedResponseFormat, false);
   if (!responseFormat || responseFormat.type === "text") {
     return;
   }
@@ -31,10 +37,13 @@ function normalizeLlamaServerResponseFormat(
 }
 
 /** Keeps the shared OpenAI transport and adjusts llama-server request compatibility. */
-export function wrapLlamaServerStream(ctx: ProviderWrapStreamFnContext): StreamFn {
+export function wrapLlamaServerStream(
+  ctx: ProviderWrapStreamFnContext,
+  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
+): StreamFn {
   const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
-    if (model.provider !== LLAMA_CPP_PROVIDER_ID) {
+    if (model.provider !== server.id) {
       return underlying(model, context, options);
     }
     const onPayload = options?.onPayload;
@@ -49,7 +58,11 @@ export function wrapLlamaServerStream(ctx: ProviderWrapStreamFnContext): StreamF
             if ((options?.reasoning ?? ctx.thinkingLevel) === "off") {
               setQwenChatTemplateThinking(customized, false);
             }
-            normalizeLlamaServerResponseFormat(customized, options?.responseFormat);
+            normalizeLlamaServerResponseFormat(
+              customized,
+              options?.responseFormat,
+              asRecord(model.compat).supportsJsonSchemaResponseFormat !== false,
+            );
           }
           wait.start();
           return customized;

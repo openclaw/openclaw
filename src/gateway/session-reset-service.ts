@@ -32,6 +32,7 @@ import {
   resetSessionEntryLifecycle,
 } from "../config/sessions.js";
 import { rebindCliSessionReseedReceiptsForReset } from "../config/sessions/cli-session-binding.js";
+import { applySessionPermissionSelection } from "../config/sessions/permission-selection.js";
 import { preserveResetSessionPresentation } from "../config/sessions/reset-preserved-presentation.js";
 import { resolveResetPreservedSelection } from "../config/sessions/reset-preserved-selection.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
@@ -113,6 +114,10 @@ import {
   retireSessionWorkerPlacementBeforeMutation,
 } from "./worker-environments/session-placement-lifecycle.js";
 
+// Reset starts no model work, so a pending provider review does not block it; its new
+// lifecycle drops the review.
+const RESET_WORK = { allowPendingWorkspace: true, purpose: "lifecycle-reset" } as const;
+
 export {
   emitGatewayBeforeResetPluginHook,
   emitGatewaySessionEndPluginHook,
@@ -131,7 +136,7 @@ export async function performGatewaySessionReset(
       ok: true;
       key: string;
       entry: SessionEntry;
-      resolved: { modelProvider: string; model: string };
+      resolved: { modelProvider?: string; model?: string };
       agentId: string;
       storePath: string;
     }
@@ -278,9 +283,7 @@ async function performPreparedGatewaySessionReset({
       return errorShape(ErrorCodes.INVALID_REQUEST, placementError.message);
     }
     // Reset drains pending preparation before replacing the session.
-    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, {
-      allowPendingWorkspace: true,
-    });
+    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, RESET_WORK);
     if (archivedSessionError) {
       return errorShape(ErrorCodes.INVALID_REQUEST, archivedSessionError);
     }
@@ -332,7 +335,7 @@ async function performPreparedGatewaySessionReset({
       preempt: {
         activeRun: "abort",
         waitingInputs: "cancel",
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
         stopChildren: async (applyParentStop) => {
           const cleanup = await prepareSessionResetCleanupGuard({
@@ -769,6 +772,7 @@ async function performPreparedGatewaySessionReset({
                 : {};
             const nextEntry: InternalSessionEntry = {
               sessionId: nextSessionId,
+              previousSessionId: currentEntry?.previousSessionId,
               lifecycleRevision: randomUUID(),
               updatedAt: now,
               sessionStartedAt: now,
@@ -841,9 +845,14 @@ async function performPreparedGatewaySessionReset({
               totalTokensFresh: true,
               totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
             };
+            applySessionPermissionSelection(
+              nextEntry,
+              nextEntry.permissionMode,
+              params.recordFullAccessConsent === true && params.permissionMode === "full",
+            );
             // Drop CLI provider bindings so the next turn after reset starts a fresh
             // CLI conversation on the provider side. Preserved only for spawned
-            // subagents (canonical `:subagent:` keys), where Tak Hoffman's fa56682b3ced
+            // subagents (canonical `:subagent:` keys), where Tak Hoffman's
             // regression fix intentionally protects CLI continuity for
             // orchestration-driven resets. Non-subagent sessions that happen to set
             // `parentSessionKey` (e.g. dashboard children) are not exempt.
@@ -997,8 +1006,8 @@ async function performPreparedGatewaySessionReset({
         const next = lifecycle.nextEntry;
         const selectedModel = resolveSessionModelRef(cfg, next, target.agentId);
         const resolved = {
-          modelProvider: selectedModel.provider,
-          model: selectedModel.model,
+          modelProvider: selectedModel?.provider,
+          model: selectedModel?.model,
         };
         // Runtime model identity is a response projection, not reset persistence. Keep the
         // established RPC entry shape while the stored row retains selection intent only.
@@ -1039,4 +1048,3 @@ async function performPreparedGatewaySessionReset({
     throw error;
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

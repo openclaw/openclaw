@@ -14,7 +14,7 @@
 // with content, the largest distance from the starting position with its time, and the
 // unexplained frames with the first one's time. The ignored columns hold floating controls that
 // move by design, like the jump-to-latest button.
-// The view tree and the DEBUG probe report layout passes that never reach the screen (#192232);
+// The view tree and the DEBUG probe report layout passes that never reach the screen;
 // this reads what was drawn.
 import AVFoundation
 import Foundation

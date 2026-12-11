@@ -16,6 +16,7 @@ type FailoverDecisionLoggerInput = {
     | "continue_normal";
   runId?: string;
   rawError?: string;
+  errorCode?: string;
   failoverReason: FailoverReason | null;
   profileFailureReason?: AuthProfileFailureReason | null;
   provider: string;
@@ -64,7 +65,9 @@ export function createFailoverDecisionLogger(
     if (level === "debug" && !log.isEnabled(level)) {
       return;
     }
-    const observedError = buildApiErrorObservationFields(normalizedBase.rawError);
+    const observedError = buildApiErrorObservationFields(normalizedBase.rawError, {
+      code: normalizedBase.errorCode,
+    });
     const retryCount = extra?.retryCount ?? normalizedBase.retryCount;
     const profileRotationCount = extra?.profileRotationCount ?? normalizedBase.profileRotationCount;
     log[level]("embedded run failover decision", {

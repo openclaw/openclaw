@@ -7,10 +7,11 @@ import { buildWidgetDocument, WIDGET_SIZE_CONFIRMATION_HTML } from "./wrap.js";
 it("confirms current widget height on each parent chat-host notification", () => {
   const postMessage = vi.fn();
   const parent = { postMessage };
+  const viewport = { parent, innerWidth: 0 };
   let height = 120;
   let receive: (event: unknown) => void = () => {};
   runInNewContext(WIDGET_SIZE_CONFIRMATION_HTML.slice(8, -9), {
-    window: { parent },
+    window: viewport,
     document: {
       body: {
         get scrollHeight() {
@@ -29,6 +30,8 @@ it("confirms current widget height on each parent chat-host notification", () =>
   receive({ source: parent, data: { type: "openclaw:widget-chat-host" } });
   expect(postMessage).not.toHaveBeenCalled();
   const data = { type: "openclaw:widget-chat-host", measure: true };
+  receive({ source: parent, data });
+  viewport.innerWidth = 668;
   receive({ source: {}, data });
   expect(postMessage).not.toHaveBeenCalled();
   receive({ source: parent, data });
@@ -110,9 +113,9 @@ it("keeps the wrapped document bytes stable", () => {
 
   expect(html).toContain("--scrollbar-thumb-near:color-mix(in srgb,var(--muted) 16%,transparent)");
   expect(html).toContain("border:var(--scrollbar-thumb-inset,calc(var(--scrollbar-size)/4))");
-  expect(Buffer.byteLength(html)).toBe(18297);
+  expect(Buffer.byteLength(html)).toBe(22964);
   expect(createHash("sha256").update(html).digest("hex")).toBe(
-    "3f0bb5db25e373433f624ff2f152509661ec1f1615320fda7480624db1142848",
+    "5be8f568e4c4845a463f21115e202834dbf359003cd362f9e1f2446a2f7b9517",
   );
 });
 // The host side reads port data through the pristine getter, so a widget
