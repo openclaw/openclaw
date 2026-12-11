@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -28,8 +29,9 @@ export function captureMemoryImportStart(
   runId: string,
   memoryImport: unknown,
   authority: AdmittedRunOperatorAuthority | undefined,
+  originatingChannel: string | undefined,
 ) {
-  if (!isMemoryScribeSelection(memoryImport)) {
+  if (originatingChannel !== INTERNAL_MESSAGE_CHANNEL || !isMemoryScribeSelection(memoryImport)) {
     return undefined;
   }
   const admittedSource = captureQueuedOperatorRecoverySource(authority);

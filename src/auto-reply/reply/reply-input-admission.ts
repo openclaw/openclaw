@@ -121,7 +121,12 @@ export function createReplyInputAdmission(params: {
             "chat-send") ||
           (followupRun.run.internalEventExecution?.requiredQueuedStartScope === "operator.write" &&
             followupRun.run.inputProvenance?.sourceTool === "restart"))
-          ? captureMemoryImportStart(params.runId, selection, followupRun.operatorAuthority)
+          ? captureMemoryImportStart(
+              params.runId,
+              selection,
+              followupRun.operatorAuthority,
+              followupRun.originatingChannel,
+            )
           : undefined;
       if (
         !stagedWorkerInput &&
