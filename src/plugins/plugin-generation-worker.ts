@@ -2,6 +2,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
@@ -62,6 +63,8 @@ import type {
   PluginSourceSnapshotBinding,
   PluginSourceSnapshotDescriptor,
 } from "./plugin-source-snapshot.types.js";
+
+const PLUGIN_CAPTURE_TIMEOUT_MS = 15 * 60_000;
 
 export type PreparedPluginGenerationArtifact = {
   artifact: PluginGenerationArtifact;
@@ -460,6 +463,14 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     }
     return codec.decode(reply.value);
   }
+  function captureTimeoutError(error: unknown): Error {
+    return new Error(
+      `Plugin capture did not complete within ${(PLUGIN_CAPTURE_TIMEOUT_MS / 1000).toFixed(1)}s ` +
+        `(capture ${captureId}, root ${params.rootDir}); the preparation worker stayed silent. ` +
+        "Retry once the host is idle.",
+      { cause: error },
+    );
+  }
   async function request(command: GenerationWorkerInput, sourceCapture = false): Promise<unknown> {
     if (closing) {
       throw new Error("Plugin preparation worker has closed");
@@ -479,19 +490,29 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
           },
         });
       }
+      const captureBudget = command.operation === "capture" || sourceCapture;
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
         {
           // Capture cost scales with package size and filesystem latency. Its owner
-          // controls retirement; an arbitrary deadline can reject healthy plugins.
-          ...(command.operation === "capture" || sourceCapture ? {} : { timeoutMs: 120_000 }),
+          // controls retirement; the budget stays generous but no longer unbounded.
+          timeoutMs: captureBudget ? PLUGIN_CAPTURE_TIMEOUT_MS : 120_000,
           progressSignal: waitSignal,
           transferList: (value) =>
             value.operation === "capture" && value.callbackPort ? [value.callbackPort] : [],
         },
       );
       pendingNativeLoads.clear();
-      const value = accept(await task.result, metrics);
+      let reply: GenerationWorkerReply;
+      try {
+        reply = await task.result;
+      } catch (error) {
+        if (captureBudget && error instanceof WorkerTaskError && error.code === "timeout") {
+          throw captureTimeoutError(error);
+        }
+        throw error;
+      }
+      const value = accept(reply, metrics);
       // Async preparation/disposal joins the captured admission owner. Sync lazy
       // imports only queue facts, so they cannot block the host's async writes.
       await settlePluginNativeAdmissionState(admission);
@@ -548,14 +569,26 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       }
     };
     try {
+      // Recovery and custody copies have the same owner-controlled lifetime as
+      // initial capture. Keep ordinary synchronous methods bounded.
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
-        // Recovery and custody copies have the same owner-controlled lifetime as
-        // initial capture. Keep ordinary synchronous methods bounded.
-        { progressSignal: waitSignal, ...(sourceCapture ? {} : { timeoutMs: 30_000 }) },
+        {
+          progressSignal: waitSignal,
+          timeoutMs: sourceCapture ? PLUGIN_CAPTURE_TIMEOUT_MS : 30_000,
+        },
       );
       pendingNativeLoads.clear();
-      return accept(join(task), metrics);
+      let reply: GenerationWorkerReply;
+      try {
+        reply = join(task);
+      } catch (error) {
+        if (sourceCapture && error instanceof WorkerTaskError && error.code === "timeout") {
+          throw captureTimeoutError(error);
+        }
+        throw error;
+      }
+      return accept(reply, metrics);
     } finally {
       try {
         if (task) {
