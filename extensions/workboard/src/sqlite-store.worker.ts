@@ -55,6 +55,12 @@ export function createSqliteWorkerBackend(
     "attachments.lookup": kernel.attachments.lookup.bind(kernel.attachments),
     "attachments.delete": kernel.attachments.delete.bind(kernel.attachments),
     "attachments.entries": kernel.attachments.entries.bind(kernel.attachments),
+    "publicationApprovals.issue": kernel.publicationApprovals.issue.bind(
+      kernel.publicationApprovals,
+    ),
+    "publicationApprovals.consume": kernel.publicationApprovals.consume.bind(
+      kernel.publicationApprovals,
+    ),
   };
   function execute<K extends keyof WorkboardSqliteOperations>(
     command: SqliteWorkerCommand<Pick<WorkboardSqliteOperations, K>>,

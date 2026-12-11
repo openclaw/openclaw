@@ -20,6 +20,7 @@ type WorkboardSqliteTestStores = Omit<
 > & { runWithWriteAuthority?: WorkboardWriteAuthority };
 
 type WorkboardSqliteTestOptions = {
+  dbPath?: string;
   createStores?: (dbPath: string) => WorkboardSqliteTestStores;
   beforeCardWrite?: (key: string, value: PersistedWorkboardCard) => void | Promise<void>;
   beforeCardLookup?: (key: string) => void | Promise<void>;
@@ -73,8 +74,10 @@ function withCardHooks(
 
 export function createWorkboardSqliteTestHarness(options: WorkboardSqliteTestOptions = {}) {
   // openclaw-temp-dir: allow closes the SQLite owner before removing database files.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-workboard-test-"));
-  const dbPath = path.join(dir, "workboard.sqlite");
+  const dir = options.dbPath
+    ? path.dirname(options.dbPath)
+    : fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-workboard-test-"));
+  const dbPath = options.dbPath ?? path.join(dir, "workboard.sqlite");
   let sqlite: WorkboardSqliteTestStores;
   try {
     sqlite = options.createStores
@@ -122,6 +125,22 @@ export function createWorkboardSqliteTestStore(options: WorkboardSqliteTestOptio
 }
 
 export function sqliteTestAuxStores(stores: WorkboardSqliteTestStores) {
-  const { boards, sessionsBoard, subscriptions, attachments, ready, readWriteToken } = stores;
-  return { boards, sessionsBoard, subscriptions, attachments, ready, readWriteToken };
+  const {
+    boards,
+    sessionsBoard,
+    subscriptions,
+    attachments,
+    publicationApprovals,
+    ready,
+    readWriteToken,
+  } = stores;
+  return {
+    boards,
+    sessionsBoard,
+    subscriptions,
+    attachments,
+    publicationApprovals,
+    ready,
+    readWriteToken,
+  };
 }

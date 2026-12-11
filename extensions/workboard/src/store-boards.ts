@@ -15,6 +15,7 @@ import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
   WorkboardCardStore,
+  WorkboardPersistence,
   WorkboardKeyedStore,
   WorkboardSessionPlacementWrite,
   WorkboardSessionsBoardStore,
@@ -37,6 +38,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   protected readonly boardStore: WorkboardKeyedStore<PersistedWorkboardBoard>;
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
   protected readonly attachmentStore: WorkboardKeyedStore<PersistedWorkboardAttachment>;
+  readonly publicationApprovals: WorkboardPersistence["publicationApprovals"];
   private readonly sessionsBoardStore: WorkboardSessionsBoardStore;
 
   constructor(
@@ -46,6 +48,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       sessionsBoard: WorkboardSessionsBoardStore;
       subscriptions: WorkboardSubscriptionStore;
       attachments: WorkboardKeyedStore<PersistedWorkboardAttachment>;
+      publicationApprovals: WorkboardPersistence["publicationApprovals"];
       ready?: Promise<void>;
       close?: () => void | Promise<void>;
       runWithWriteAuthority?: WorkboardWriteAuthority;
@@ -64,6 +67,11 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       ...this.track(stores.attachments, { notifyChanges: false }),
       // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
+    };
+    this.publicationApprovals = {
+      issue: (approval) => this.runOperation(() => stores.publicationApprovals.issue(approval)),
+      consume: (grantHash, bindings, now) =>
+        this.runOperation(() => stores.publicationApprovals.consume(grantHash, bindings, now)),
     };
   }
 

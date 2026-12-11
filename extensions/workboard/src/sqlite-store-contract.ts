@@ -14,7 +14,8 @@ type WorkboardSqliteStoreMethods = StoreMethods<"cards", WorkboardPersistence["c
   StoreMethods<"boards", WorkboardPersistence["boards"]> &
   StoreMethods<"sessionsBoard", WorkboardPersistence["sessionsBoard"]> &
   StoreMethods<"subscriptions", WorkboardPersistence["subscriptions"]> &
-  StoreMethods<"attachments", WorkboardPersistence["attachments"]>;
+  StoreMethods<"attachments", WorkboardPersistence["attachments"]> &
+  StoreMethods<"publicationApprovals", WorkboardPersistence["publicationApprovals"]>;
 
 type WorkboardSqliteStoreOperations = {
   [Key in keyof WorkboardSqliteStoreMethods]: Operation<WorkboardSqliteStoreMethods[Key]>;

@@ -30,6 +30,7 @@ import type {
   WorkboardPersistence,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
+import { WorkboardSqlitePublicationApprovalStore } from "./sqlite-store-publication-approval.js";
 import {
   blobToBase64,
   jsonValue,
@@ -719,6 +720,7 @@ export function createWorkboardSqliteKernel(
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
+    publicationApprovals: new WorkboardSqlitePublicationApprovalStore(db),
     close,
     withWriteTransaction: (operation, options) =>
       runSqliteImmediateTransactionSync(db, operation, options),
