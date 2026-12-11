@@ -50,7 +50,10 @@ it.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])(
       modelId !== "gpt-daybreak-red-latest" ? ["default", "priority"] : ["default"],
     );
     expect(
-      resolveServiceTiers({ ...context, supportedServiceTiers: ["priority", "ultrafast"] }),
+      resolveServiceTiers({
+        ...context,
+        supportedServiceTiers: ["default", "priority", "ultrafast"],
+      }),
     ).toEqual(resolveServiceTiers(context));
     expect(resolveServiceTiers({ ...context, runtimeId: "codex" })).toBeUndefined();
     expect(

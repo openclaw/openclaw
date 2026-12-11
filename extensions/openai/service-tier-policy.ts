@@ -11,13 +11,18 @@ export function resolveOpenAIServiceTierPolicy(params: {
     return undefined;
   }
   const [blue, red] = OPENAI_DAYBREAK_MODEL_IDS;
-  if (params.modelId === blue || params.modelId === red) {
+  const aliasTiers =
+    params.modelId === blue
+      ? ["default", "priority"]
+      : params.modelId === red
+        ? ["default"]
+        : undefined;
+  const declared = params.supportedServiceTiers;
+  if (declared !== undefined) {
     return {
-      tiers: params.modelId === blue ? ["default", "priority"] : ["default"],
-      enforceDeclaredTiers: false,
+      tiers: aliasTiers ? declared.filter((tier) => aliasTiers.includes(tier)) : declared,
+      enforceDeclaredTiers: true,
     };
   }
-  return params.supportedServiceTiers === undefined
-    ? undefined
-    : { tiers: params.supportedServiceTiers, enforceDeclaredTiers: true };
+  return aliasTiers ? { tiers: aliasTiers, enforceDeclaredTiers: false } : undefined;
 }

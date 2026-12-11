@@ -220,6 +220,31 @@ describe("configured speed defaults", () => {
     }
   });
 
+  it.each([
+    ["gpt-daybreak-blue-latest", ["default"], true],
+    ["gpt-daybreak-red-latest", ["default", "priority", "ultrafast"], true],
+    ["gpt-daybreak-blue-latest", ["default", "priority", "ultrafast"], "ultrafast"],
+  ] as const)(
+    "rejects a paid speed outside either the alias or the account ceiling on %s",
+    async (id, tiers, fastMode) => {
+      const selected = { ...model, id, compat: { supportedServiceTiers: [...tiers] } };
+      const before = params.length;
+      const send = wrapOpenAIResponsesStream({
+        provider: "openai",
+        modelId: id,
+        model: selected,
+        streamFn: streamSimple,
+        nativeWebSearchAllowedByToolPolicy: false,
+        extraParams: { fastMode },
+      });
+      const message = await (
+        await send(selected, { messages: [] }, { apiKey: "synthetic-test-key" })
+      ).result();
+      expect(message.errorMessage).toContain("does not support");
+      expect(params).toHaveLength(before);
+    },
+  );
+
   it("adopts the declared tiers without substituting a paid tier on withdrawal", async () => {
     for (const allowed of [["priority"], ["priority", "ultrafast"], [], ["priority"]]) {
       const selected = {

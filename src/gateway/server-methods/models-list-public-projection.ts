@@ -36,7 +36,7 @@ export function hasModelChoiceAccountPin(choice: ModelChoice): boolean {
 /** Account observations are never model metadata donors or native-login readiness. */
 function resolveModelCatalogServiceTiers(params: {
   snapshot: ModelCatalogSnapshot;
-  entry: Pick<ModelCatalogEntry, "provider" | "id" | "compat">;
+  entry: Pick<ModelCatalogEntry, "provider" | "id">;
   evaluation: ModelAuthAvailabilityEvaluation;
   runtimeId?: string;
   modelServiceTiers?: readonly string[];
@@ -73,8 +73,10 @@ function resolveModelCatalogServiceTiers(params: {
     supportsOpenAIResponsesFastMode({ provider: "openai", ...route })
   ) {
     return [
-      ...(limitModelServiceTiers(params.entry.compat?.supportedServiceTiers, accountTiers) ??
-        params.modelServiceTiers ?? ["priority", "ultrafast"]),
+      ...(limitModelServiceTiers(params.modelServiceTiers, accountTiers) ?? [
+        "priority",
+        "ultrafast",
+      ]),
     ];
   }
   return credential.source === "profile" ? accountTiers : undefined;
