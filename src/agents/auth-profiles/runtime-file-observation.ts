@@ -47,10 +47,29 @@ export function createRuntimeAuthProfileFileObservation({
     rowsCache.recordSource(databasePath, `${identity.key}:${identity.birthtime ?? ""}`, store);
   }
 
-  /** Explicit refresh retires cached rows; the next owner read reloads persisted facts. */
-  async function refreshRuntimeAuthProfileStoreSources(): Promise<void> {
+  async function refreshRuntimeAuthProfileStoreSources(
+    paths: readonly string[] = [],
+  ): Promise<void> {
     await refreshAuthProfileFileState();
-    rowsCache.invalidateRows();
+    if (paths.length === 0) {
+      rowsCache.invalidateRows();
+      return;
+    }
+    for (const databasePath of paths) {
+      rowsCache.invalidateRows(databasePath);
+    }
+  }
+
+  async function refreshRuntimeAuthProfileStoreExternal(
+    paths: readonly string[],
+  ): Promise<boolean> {
+    await refreshRuntimeAuthProfileStoreSources(paths);
+    try {
+      return (await refreshExternalAuth?.(paths)) === true;
+    } catch (error) {
+      reportCommittedInlineAuthFailure("Auth runtime refresh failed", error);
+      return false;
+    }
   }
 
   registerAgentDatabaseReaderCloser((candidates, retainedPaths) => {
@@ -139,6 +158,7 @@ export function createRuntimeAuthProfileFileObservation({
   return {
     recordRuntimeAuthProfilePersistedStore,
     refreshRuntimeAuthProfileStoreSources,
+    refreshRuntimeAuthProfileStoreExternal,
     registerRuntimeAuthProfileExternalRefresh,
     reset() {
       externalRefreshRevision += 1;

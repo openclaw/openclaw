@@ -33,6 +33,7 @@ import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
+import { retireRuntimeAuthProfileStoreFacts } from "./auth-profiles/runtime-snapshots.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -43,6 +44,7 @@ import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime
 import {
   OAUTH_ACCESS_HASH,
   assertProviderAuthSupportsHttp,
+  isProviderAuthError,
   ProviderAuthError,
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
@@ -181,7 +183,7 @@ export async function resolveProviderEntryApiKeyAuth(params: {
 }
 
 /** Resolves the credential that should be used for one provider request. */
-export async function resolveApiKeyForProviderCore(input: {
+async function resolveApiKeyForProviderCoreOnce(input: {
   provider: string;
   cfg?: OpenClawConfig;
   profileId?: string;
@@ -436,7 +438,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
         modelApi: params.modelApi,
       })
     ) {
-      return resolveApiKeyForProviderCore({
+      return resolveApiKeyForProviderCoreOnce({
         ...params,
         store,
         profileId: undefined,
@@ -533,7 +535,10 @@ async function resolveApiKeyForProviderCoreInner(input: {
   if (params.credentialPrecedence === "env-first") {
     const auth = await resolveEnvAuth();
     if (auth === "incompatible") {
-      return resolveApiKeyForProviderCore({ ...params, credentialPrecedence: "profile-first" });
+      return resolveApiKeyForProviderCoreOnce({
+        ...params,
+        credentialPrecedence: "profile-first",
+      });
     }
     if (auth) {
       return auth;
@@ -771,4 +776,18 @@ async function resolveApiKeyForProviderCoreInner(input: {
       `Configure an API key (${formatCliCommand(`openclaw models auth paste-api-key --provider ${provider}`)}; add --agent <id> for a non-default agent) or copy only portable static auth profiles from the main agentDir.`,
     ].join(" "),
   );
+}
+
+export async function resolveApiKeyForProviderCore(
+  input: Parameters<typeof resolveApiKeyForProviderCoreOnce>[0],
+): Promise<ResolvedProviderAuth> {
+  try {
+    return await resolveApiKeyForProviderCoreOnce(input);
+  } catch (error) {
+    if (input.store || !isProviderAuthError(error, "missing-provider-auth")) {
+      throw error;
+    }
+    await retireRuntimeAuthProfileStoreFacts(input.agentDir);
+    return resolveApiKeyForProviderCoreOnce(input);
+  }
 }
