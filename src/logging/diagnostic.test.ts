@@ -232,7 +232,7 @@ describe("stuck session diagnostics threshold", () => {
   });
 
   it("projects the oldest five non-private stuck sessions and clears progress without another heartbeat", () => {
-    startHeartbeat({ testTimings: {} });
+    startHeartbeat({ testTimings: undefined });
     logSessionStateChange({
       sessionKey: "agent:main:dashboard:incognito-private",
       state: "processing",

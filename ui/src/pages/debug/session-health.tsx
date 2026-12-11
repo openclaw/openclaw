@@ -15,11 +15,21 @@ function tone(value: number | undefined, warn: number, critical: number) {
 
 function Card(props: { label: string; value?: number | string; tone: string; note?: string }) {
   return (
-    <div class="session-health__card" data-tone={props.tone}>
-      <dt>{props.label}</dt>
-      <dd>{props.value ?? "—"}</dd>
+    <div
+      class={[
+        "session-health__card callout",
+        {
+          success: props.tone === "ok",
+          warn: props.tone === "warn",
+          danger: props.tone === "critical",
+        },
+      ]}
+      data-tone={props.tone}
+    >
+      <dt class="label">{props.label}</dt>
+      <dd class="sparkline-tile__value">{props.value ?? "—"}</dd>
       <Show when={props.note}>
-        <small>{props.note}</small>
+        <small class="muted">{props.note}</small>
       </Show>
     </div>
   );
@@ -40,10 +50,10 @@ export function SessionHealthSection(props: {
       <Show
         when={!props.loading}
         fallback={
-          <div class="session-health__grid" role="status" aria-label={t("common.loading")}>
+          <div class="gateway-vitals" role="status" aria-label={t("common.loading")}>
             <Repeat count={4}>
               {() => (
-                <div class="session-health__card" aria-hidden="true">
+                <div class="callout" aria-hidden="true">
                   <div class="skeleton debug-overlay__placeholder-line" />
                   <div class="skeleton debug-overlay__placeholder-value" />
                 </div>
@@ -52,7 +62,7 @@ export function SessionHealthSection(props: {
           </div>
         }
       >
-        <dl class="session-health__grid">
+        <dl class="gateway-vitals">
           <Card
             label={t("debug.overlay.stuckSessions")}
             value={props.health?.stuckCount}

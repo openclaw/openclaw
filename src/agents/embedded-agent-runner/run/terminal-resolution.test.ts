@@ -450,7 +450,9 @@ describe("terminal resolution", () => {
         expectComplete(resolved);
         expect(resolved.result.meta.error).toBeUndefined();
         expect(resolved.result.meta.aborted).toBe(aborted);
-        if (!aborted) expect(resolved.result.meta.stopReason).toBeUndefined();
+        if (!aborted) {
+          expect(resolved.result.meta.stopReason).toBeUndefined();
+        }
         expect(readSessionTurnHealth()).toEqual({
           turnErrors: aborted ? 0 : 1,
           replyLatency: { p95Ms: null, sampleCount: 0 },
