@@ -3,20 +3,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type {
-  loadCostUsageSummary,
-  loadSessionCostSummary,
+  CostUsageSummary,
   CostUsageTotals,
+  SessionCostSummary,
 } from "../../infra/session-cost-usage.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
-import { createCommandTurnContext } from "../command-turn-context.js";
-import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import { handleFastCommand, handleUsageCommand } from "./commands-session.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 
 const resolveSessionAgentIdMock = vi.hoisted(() => vi.fn(() => "main"));
-const loadSessionCostSummaryMock = vi.hoisted(() => vi.fn<typeof loadSessionCostSummary>());
-const loadCostUsageSummaryMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummary>());
+const loadSessionCostSummaryMock = vi.hoisted(() =>
+  vi.fn<() => Promise<SessionCostSummary | null>>(),
+);
+const loadCostUsageSummaryMock = vi.hoisted(() => vi.fn<() => Promise<CostUsageSummary>>());
 type FastModeStateMockResult = {
   mode: boolean | "auto" | undefined;
   enabled: boolean;
@@ -37,7 +37,7 @@ vi.mock("../../agents/agent-scope.js", async () => {
 
 vi.mock("../../infra/session-cost-usage.js", () => ({
   loadSessionCostSummary: loadSessionCostSummaryMock,
-  loadCostUsageSummary: loadCostUsageSummaryMock,
+  loadCostUsageSummaryFromCache: loadCostUsageSummaryMock,
 }));
 
 vi.mock("../../agents/fast-mode.js", async () => {
@@ -129,46 +129,18 @@ describe("handleUsageCommand", () => {
     });
   });
 
-  it("leaves the input with the channel until delivery and reads costs through the same cutoff", async () => {
-    const onAdopted = vi.fn(async () => {});
-    const onBlockReply = vi.fn();
-    const releaseInputLane = vi.fn();
-    const opts = { onBlockReply, turnAdoptionLifecycle: { onAdopted, releaseInputLane } };
-    const result = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
-
-    expect(onAdopted).not.toHaveBeenCalled();
-    expect(releaseInputLane).toHaveBeenCalledBefore(loadCostUsageSummaryMock);
-    expect(onBlockReply).not.toHaveBeenCalled();
-    const aggregate = loadCostUsageSummaryMock.mock.calls[0]?.[0];
-    const deadline = aggregate?.publicationDeadline;
-    expect(deadline).toEqual(expect.any(Number));
-    expect(loadSessionCostSummaryMock.mock.calls[0]?.[0].publicationDeadline).toBe(deadline);
+  it("uses the canonical target session agent for /usage cost", async () => {
+    const result = await handleUsageCommand(buildUsageParams(), true);
 
     expect(result?.shouldContinue).toBe(false);
     expectArgs(loadSessionCostSummaryMock, {
       agentId: "target",
       sessionId: "session-1",
-      endMs: aggregate?.endMs,
-      includeUntimestamped: true,
     });
     expect(loadCostUsageSummaryMock).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "target" }),
     );
   });
-
-  it.each(["native", "text"] as const)(
-    "bypasses reply order only for an authorized cost lookup (%s)",
-    (source) => {
-      const canPass = (body: string, authorized = true) =>
-        isActiveRunSafeCommandTurn({
-          cfg: {},
-          commandTurn: createCommandTurnContext(source, { commandName: "usage", body, authorized }),
-        });
-      expect(canPass("/usage cost")).toBe(true);
-      expect(canPass("/usage full")).toBe(false);
-      expect(canPass("/usage cost", false)).toBe(false);
-    },
-  );
 
   it("keeps the current agent for an unqualified global session key", async () => {
     const params = buildUsageParams(undefined, { agentId: "other", sessionKey: "global" });

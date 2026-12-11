@@ -193,25 +193,22 @@ export function createUsageCostPublicationDeadline(): number {
   return monotonicDeadlineAfter(USAGE_REPORT_REFRESH_WAIT_MS);
 }
 
+export function defaultCostUsageWindow(endMs: number) {
+  const start = new Date(endMs);
+  return { startMs: start.setDate(start.getDate() - 29), endMs };
+}
+
 export async function loadCostUsageSummary(params: {
-  publicationDeadline?: number;
   startMs?: number;
   endMs?: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
   agentId: string;
 }): Promise<CostUsageSummary> {
-  const now = Date.now();
-  const refreshFirst = params.publicationDeadline === undefined;
-  const defaultStart = new Date(now);
-  defaultStart.setDate(defaultStart.getDate() - 29);
+  const window = defaultCostUsageWindow(Date.now());
   return loadAggregateCostUsageSummary(
-    {
-      ...params,
-      startMs: params.startMs ?? defaultStart.getTime(),
-      endMs: params.endMs ?? now,
-    },
-    refreshFirst,
+    { ...params, startMs: params.startMs ?? window.startMs, endMs: params.endMs ?? window.endMs },
+    true,
   );
 }
 
@@ -269,27 +266,14 @@ async function loadAggregateCostUsageSummary(
   } else {
     result = await runUsageReportAfterRefresh(prepared, params, run);
   }
-  if (
-    refreshFirst
-      ? result.invalidRows.length > 0
-      : params.requestRefresh !== false &&
-        result.summary.cacheStatus!.staleFiles > 0 &&
-        result.staleSessionFiles.length === 0
-  ) {
-    const queued = enqueueUsageCostCacheRefresh({
+  if (refreshFirst && result.invalidRows.length > 0) {
+    requestCostUsageCacheRefresh({
       config: params.config,
       agentId: params.agentId,
       storePath,
       rebuildRows: result.invalidRows,
       sessionActor: prepared.sessionActor,
     });
-    if (queued?.completion && params.publicationDeadline !== undefined) {
-      await waitForUsageCostPublication(
-        queued.completion,
-        Math.max(0, params.publicationDeadline - monotonicNow()),
-      );
-      result = await run();
-    }
   }
   const { summary } = result;
   const cacheStatus = summary.cacheStatus!;
@@ -313,7 +297,7 @@ async function loadAggregateCostUsageSummary(
  * refresh that outlasts the wait leaves the second answer partial; it is not retried.
  */
 export async function runUsageReportAfterRefresh<
-  T extends { staleSessionFiles: string[]; invalidRows: SessionCostUsageRollupRow[] },
+  T extends Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
 >(
   prepared: PreparedUsageCostWorker,
   params: { config?: OpenClawConfig; agentId: string; publicationDeadline?: number },
@@ -321,30 +305,40 @@ export async function runUsageReportAfterRefresh<
 ): Promise<T> {
   const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
   const remaining = () => Math.max(0, deadline - monotonicNow());
-  const request = (result: T) =>
-    enqueueUsageCostCacheRefresh({
+  const request = (result: T) => {
+    const wholeActor =
+      result.kind === "summary" &&
+      !result.staleSessionFiles.length &&
+      (result.summary.cacheStatus?.staleFiles ?? 0) > 0;
+    if (!wholeActor && !result.staleSessionFiles.length && !result.invalidRows.length) {
+      return undefined;
+    }
+    return enqueueUsageCostCacheRefresh({
       config: params.config,
       agentId: params.agentId,
       storePath: prepared.location.storePath,
-      sessionFiles: result.staleSessionFiles,
+      sessionFiles: wholeActor ? undefined : result.staleSessionFiles,
       rebuildRows: result.invalidRows,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
+  };
   await flushPendingUsageCostRefresh(prepared, undefined, remaining());
   const first = await run();
-  if (first.staleSessionFiles.length === 0 && first.invalidRows.length === 0) {
+  const refresh = request(first);
+  if (!refresh) {
     return first;
   }
-  if (!request(first)) {
+  if (first.staleSessionFiles.length) {
+    await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());
+  } else if (params.publicationDeadline !== undefined && refresh.completion) {
+    await waitForUsageCostPublication(refresh.completion, remaining());
+  } else {
     return first;
   }
-  await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());
   const second = await run();
-  if (second.staleSessionFiles.length > 0 || second.invalidRows.length > 0) {
-    request(second);
-  }
+  request(second);
   return second;
 }
 

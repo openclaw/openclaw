@@ -3,8 +3,14 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createUsageCostPublicationDeadline } from "../../infra/session-cost-usage-cache-runtime.js";
-import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
+import {
+  createUsageCostPublicationDeadline,
+  defaultCostUsageWindow,
+} from "../../infra/session-cost-usage-cache-runtime.js";
+import {
+  loadCostUsageSummaryFromCache,
+  loadSessionCostSummary,
+} from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
@@ -32,7 +38,7 @@ function resolveSessionCostAgentId(params: SessionCostTarget): string {
 /** Lifetime usage of the current session instance, shared by `/usage cost` and `/context`. */
 export async function loadCurrentSessionCostSummary(
   params: SessionCostTarget,
-  reportWindow?: { publicationDeadline: number; endMs: number },
+  reportWindow?: { publicationDeadline: number; endMs: number; onSourceCaptured?: () => void },
 ) {
   const agentId = resolveSessionCostAgentId(params);
   return await loadSessionCostSummary({
@@ -60,20 +66,22 @@ export async function loadCurrentSessionCostSummary(
   });
 }
 
-export async function formatSessionUsageCostSummary(params: SessionCostTarget): Promise<string> {
+export async function formatSessionUsageCostSummary(
+  params: SessionCostTarget,
+  releaseInputLane?: () => void,
+): Promise<string> {
   const agentId = resolveSessionCostAgentId(params);
   const publicationDeadline = createUsageCostPublicationDeadline();
-  const endMs = Date.now();
-  const summary = await loadCostUsageSummary({
-    config: params.cfg,
-    agentId,
-    endMs,
-    publicationDeadline,
-  });
-  const sessionSummary = await loadCurrentSessionCostSummary(params, {
-    publicationDeadline,
-    endMs,
-  });
+  const window = defaultCostUsageWindow(Date.now());
+  const { endMs } = window;
+  const [sessionSummary, summary] = await Promise.all([
+    loadCurrentSessionCostSummary(params, {
+      publicationDeadline,
+      endMs,
+      onSourceCaptured: releaseInputLane,
+    }),
+    loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, publicationDeadline }),
+  ]);
 
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens

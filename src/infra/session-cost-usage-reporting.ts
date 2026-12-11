@@ -147,13 +147,16 @@ export async function loadSessionCostSummary(params: {
   endMs?: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  onSourceCaptured?: () => void;
 }): Promise<SessionCostSummary | null> {
   const source = await resolveUsageSessionSource(params);
-  if (!source) {
+  const prepared =
+    source && prepareUsageCostWorker({ ...params, sessionFiles: [source.sessionFile] });
+  params.onSourceCaptured?.();
+  if (!source || !prepared) {
     return null;
   }
   const { sessionFile } = source;
-  const prepared = prepareUsageCostWorker({ ...params, sessionFiles: [sessionFile] });
   const result = await runUsageReportAfterRefresh(prepared, params, () =>
     loadCapturedSessionCostSummariesFromCache(
       {

@@ -17,7 +17,6 @@ import { refreshCostUsageCacheForAgent as refreshAgent } from "./session-cost-us
 import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
-  loadCostUsageSummary,
   loadCostUsageSummaryFromCache as loadSummary,
   loadSessionCostSummary,
   loadSessionCostSummariesFromCache as loadSessions,
@@ -294,7 +293,7 @@ it("returns a single aggregate including usage published before its deadline", a
       vi.useFakeTimers({ toFake: ["clearTimeout", "setTimeout", "performance"] });
       const startMs = Date.UTC(2026, 8, 18);
       const reading = scope.track(() =>
-        loadCostUsageSummary({
+        loadSummary({
           config,
           agentId,
           startMs,

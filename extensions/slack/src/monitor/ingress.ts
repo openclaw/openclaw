@@ -364,6 +364,7 @@ export function createSlackDurableIngress(
           releaseBuffer?.(true);
           lifecycle.onAdoptionFinalizing();
         },
+        releaseInputLane: () => releaseSession?.(),
         onSessionRouted: async (sessionKey, onWaiting) => {
           if (routedSession !== undefined) {
             if (routedSession !== sessionKey) {

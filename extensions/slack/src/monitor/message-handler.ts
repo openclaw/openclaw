@@ -321,17 +321,14 @@ export function createSlackMessageHandler(params: {
                   releaseClaims();
                   return true;
                 }
+                const routed = batch ? entries.at(-1)?.opts.turnAdoptionLifecycle : lastLifecycle;
                 if (batch) {
-                  // The last physical row owns the buffering fence, even if its logical
-                  // message was a twin. Never queue batch members behind each other.
-                  await entries
-                    .at(-1)
-                    ?.opts.turnAdoptionLifecycle?.onSessionRouted?.(
-                      prepared.route.sessionKey,
-                      batch.onAdoptionFinalizing,
-                    );
+                  await routed?.onSessionRouted?.(
+                    prepared.route.sessionKey,
+                    batch.onAdoptionFinalizing,
+                  );
                 } else {
-                  await lastLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
+                  await routed?.onSessionRouted?.(prepared.route.sessionKey);
                 }
                 admissionLifecycle.abortSignal.throwIfAborted();
                 const deferredHeartbeatIntervals = [
@@ -346,6 +343,10 @@ export function createSlackMessageHandler(params: {
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
+                  releaseInputLane: () => {
+                    routed?.releaseInputLane?.();
+                    admissionLifecycle.releaseInputLane?.();
+                  },
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
