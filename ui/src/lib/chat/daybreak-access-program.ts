@@ -10,9 +10,7 @@ export function resolveDaybreakAccessProgram(
       ? selectedDaybreak
       : programs?.find((value) => value !== "standard");
   const locked = program !== undefined && programs?.includes("standard") === false;
-  const visible =
-    program !== undefined ||
-    (selectedDaybreak !== undefined && programs?.includes("standard") === true);
+  const visible = program !== undefined;
   const on = visible && (locked || selectedDaybreak !== undefined);
   const remap = on && program !== selected ? program : undefined;
   return {
@@ -25,13 +23,18 @@ export function resolveDaybreakAccessProgram(
   };
 }
 
-/** Keep Daybreak on across supported models and clear it when the destination has none. */
 export function resolveDaybreakModelSwitch(
   programs: readonly CyberAccessProgram[] | undefined,
   current: CyberAccessProgram | undefined,
   stored: CyberAccessProgram | undefined,
 ) {
+  if (programs === undefined) {
+    return undefined;
+  }
   const { on, program } = resolveDaybreakAccessProgram(programs, current);
-  const next = on ? program : stored === "standard" ? stored : undefined;
+  const next = on ? program : current === undefined ? undefined : "standard";
+  if (next === "standard" && current === "standard" && stored === undefined) {
+    return undefined;
+  }
   return next === stored ? undefined : (next ?? null);
 }
