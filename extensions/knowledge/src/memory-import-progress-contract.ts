@@ -113,7 +113,7 @@ const datePattern =
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 type ClaimDateField = (typeof dateFields)[number];
 const dateRoles = {
-  due_at: /\b(?:by|due(?:[ _]date)?(?:\s+(?:is|on|at|by))?|deadline(?:\s+(?:is|on|at))?)[\s:=]*$/iu,
+  due_at: /\b(?:by|(?:due(?:[ _]date)?|deadline)(?:\s+is)?(?:\s+(?:on|at|by|in))?)[\s:=]*$/iu,
   valid_from:
     /\b(?:valid[ _]from|effective(?:\s+(?:from|on|as of))?|takes effect(?:\s+(?:from|on))?)[\s:=]*$/iu,
   expires_at:
@@ -301,7 +301,7 @@ export function importClaimDates<
       typeof value === "string" &&
       Check(claim.properties[field], value) &&
       (field !== "due_at" || item.kind === "commitment") &&
-      (isOccurrencePeriod(value) || validSourceDate(value));
+      (validSourceDate(value) || (field === "occurred_at" && isOccurrencePeriod(value)));
     if (
       valid &&
       stated.every((d) => supportsValue(d.value, value) || isLessPreciseDate(d.value, value))

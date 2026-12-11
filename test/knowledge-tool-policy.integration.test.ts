@@ -478,7 +478,8 @@ it("keeps dates in their cited temporal roles", async () => {
   const summary = "The Rowan committee committed to filing its application by December 15, 2026";
   const window =
     "The Birch pass is valid from 2026-12-01T00:00:00Z and expires at 2026-12-10T12:00:00Z.";
-  const excerpt = due + " " + window;
+  const partial = "The renewal is due in March 2022.";
+  const excerpt = [due, window, partial].join(" ");
   await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
   const [file] = (await check("workspace")).files;
   await run({
@@ -495,6 +496,7 @@ it("keeps dates in their cited temporal roles", async () => {
           expires_at: "2026-12-10T12:00:00Z",
         },
         { text: due, kind: "commitment", due_at: "2026-12-15", date_clause: due },
+        { text: partial, kind: "commitment", date_clause: partial },
         {
           text: "The committee promised to file its application.",
           kind: "commitment",
@@ -522,6 +524,8 @@ it("keeps dates in their cited temporal roles", async () => {
       records.find((record) => record?.body?.trim() === text),
       "saved claim",
     ).metadata;
+  expect(metadata(partial).due_at).toBeUndefined();
+  expect(metadata(partial).occurred_at).toBeUndefined();
   expect(metadata(due).due_at).toBe("2026-12-15");
   expect(metadata("The committee promised to file its application.").due_at).toBe("2026-12-15");
   const commitment = metadata(summary);
