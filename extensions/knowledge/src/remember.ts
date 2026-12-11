@@ -45,6 +45,11 @@ const normalize = (value: string) =>
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((v) => b.includes(v));
 
+function compatibleSubjectHint(record: LoadedRecord, about: string | undefined) {
+  const hint = record.metadata.subject_hint;
+  return !about || !hint || normalize(hint) === normalize(about);
+}
+
 function citationContains(
   inspector: EvidenceInspector,
   citation: Evidence,
@@ -99,6 +104,15 @@ export function planDiaryObservation(
       normalize(record.body) !== text
     ) {
       continue;
+    }
+    if (record.id !== plan.duplicateOf) {
+      const compatible =
+        plan.subjectId && record.metadata.entities?.length
+          ? sameSubject(record)
+          : compatibleSubjectHint(record, item.about);
+      if (!compatible) {
+        continue;
+      }
     }
     const occurrence = readClaimOccurrence(record.metadata);
     const date = recordOccurrence(record.metadata, occurrence);
@@ -441,7 +455,11 @@ export function planRemember(
     // A null match means multiple corrections identify the remembered excerpt.
     let correction: LoadedRecord | null | undefined;
     const matches = (record: LoadedRecord) =>
-      normalize(record.body) === text && sameSet(record.metadata.entities ?? [], entities);
+      normalize(record.body) === text &&
+      sameSet(record.metadata.entities ?? [], entities) &&
+      (item.origin !== "agent_inference" ||
+        Boolean(resolution.subjectId) ||
+        compatibleSubjectHint(record, item.about));
     for (const r of claims) {
       if (r.metadata.claim_kind !== item.kind || !matches(r)) {
         continue;

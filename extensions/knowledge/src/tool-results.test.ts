@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -174,6 +174,59 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   expect((await save("gate", daily, first)).alreadyKnown).toBe(1);
   expect((await save("gate", daily, second)).saved).toBe(1);
 });
+
+it.each([true, false])(
+  "keeps identical diary observations on distinct subjects (linked: %s)",
+  async (linked) => {
+    const { f, context, write, tool } = await registered();
+    const subjects = ["Birch", "Cedar"];
+    const observation = "It seemed delayed.";
+    const passages = subjects.map((subject) => `${subject}: ${observation}`);
+    const diary = passages.join("\n");
+    const file = { path: "DREAMS.md", sha256: createHash("sha256").update(diary).digest("hex") };
+    if (linked) {
+      for (const title of subjects) {
+        await write("knowledge_save_page", { type: "project", title, body: "Project notes." });
+      }
+    }
+    writeFileSync(path.join(f.stateRoot, file.path), diary);
+    context.workspaceDir = f.stateRoot;
+    context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
+    const checkpoints = new Map<string, string>();
+    Object.assign(f.api.runtime.state, {
+      openKeyedStoreV2: () => ({
+        lookup: checkpoints.get.bind(checkpoints),
+        register: checkpoints.set.bind(checkpoints),
+      }),
+    });
+    for (const [i, about] of subjects.entries()) {
+      const result = await tool("knowledge_memory_import_progress", {
+        operation: i === 0 ? "save" : "complete",
+        file,
+        result: { about, observation, excerpt: passages[i] },
+      });
+      expect(result.saved).toBe(1);
+    }
+    expect([...checkpoints.values()]).toEqual([file.sha256]);
+    const { hits } = await tool("knowledge_grep", { query: observation, kind: "claim" });
+    expect(hits).toHaveLength(2);
+    const remaining = new Set(subjects);
+    for (const hit of hits) {
+      const { record, evidence } = await tool("knowledge_record", {
+        id: hit.id,
+        includeEvidence: true,
+      });
+      expect(remaining.delete(record.subjectHint)).toBe(true);
+      if (linked)
+        expect(record.about.map((page: { title: string }) => page.title)).toEqual([
+          record.subjectHint,
+        ]);
+      expect(evidence.map((citation: { excerpt: string }) => citation.excerpt)).toEqual([
+        `${record.subjectHint}: ${observation}`,
+      ]);
+    }
+  },
+);
 
 it("reports the resolved scope before a store is provisioned", async () => {
   const { f, context, tool } = await registered();
