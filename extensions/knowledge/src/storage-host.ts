@@ -69,6 +69,11 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createClaim"]>; actor: string },
   ) => s.createClaim(input.value, a, input.actor),
+  createClaims: (
+    s: Storage,
+    a: Access,
+    input: { values: In<Storage["createClaims"]>; actor: string },
+  ) => s.createClaims(input.values, a, input.actor),
   createRelationship: (
     s: Storage,
     a: Access,

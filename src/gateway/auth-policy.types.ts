@@ -28,6 +28,13 @@ export type GatewayAuthPolicy = Readonly<{
   browserOrigin?: Readonly<GatewayWsBrowserOrigin>;
 }>;
 
+export type GatewayCredentialAuthPolicy = Pick<
+  GatewayAuthPolicy,
+  "generation" | "grantGeneration" | "role" | "authMethod" | "authModeOverride" | "verifiedIdentity"
+> & {
+  browserOrigin?: Readonly<Omit<GatewayWsBrowserOrigin, "remoteControlUiIngress">>;
+};
+
 /** Authentication evidence retained in memory independently of durable-source bounds. */
 export type GatewayAuthPolicyFacts = Readonly<
   Omit<GatewayAuthPolicy, "generation" | "browserOrigin"> & {

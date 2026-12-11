@@ -198,7 +198,8 @@ export async function resolveGatewayConnectProfileAdmission(params: {
     Parameters<typeof rejectUnavailableProfileConnect>[0] & {
       handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
     };
-  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod">;
+  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod"> &
+    Partial<Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat">>;
   ownerProfileExpected: boolean;
   /** Effective connection scopes; hello publishes the activity viewer they imply. */
   connectionScopes: readonly string[];
@@ -210,6 +211,23 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   assertCurrent?: () => void;
 }): Promise<{ ok: true; prepared?: PreparedConnectProfile } | { ok: false }> {
   const { context, state, ownerProfileExpected, authenticatedUserId } = params;
+  if (state.authResult.deviceTokenPerson) {
+    try {
+      const prepared = await resolveAuthenticatedProfile(
+        state.authResult.deviceTokenPerson.profileId,
+        0,
+        params.assertCurrent,
+        context.recordAttachTiming,
+      );
+      if (prepared.profile.profileId !== state.authResult.deviceTokenPerson.profileId) {
+        throw new Error("Personal device credential identity changed");
+      }
+      return { ok: true, prepared };
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return { ok: false };
+    }
+  }
   if (params.linkedOwnerProfile) {
     // Attribution only: a profile that vanished since the lookup returns the owner device
     // to the shared owner rather than refusing its certificate.
@@ -235,6 +253,11 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   }
   const profileRequired =
     Boolean(state.authResult.delegation) ||
+    Boolean(
+      state.role === "operator" &&
+      (state.isBrowserOperatorUi || state.isWebchat) &&
+      authenticatedUserId,
+    ) ||
     isNamedOperatorRoleEnforcementEnabled(context.configSnapshot) ||
     Boolean(context.configSnapshot.gateway?.openclawId?.enabled) ||
     hasGatewayOperatorAccessPolicies(context.configSnapshot, {

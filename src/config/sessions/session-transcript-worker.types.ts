@@ -486,6 +486,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       hotTranscripts: number;
       coldTranscripts: number;
       embeddedArchiveBytes: number;
+      detachPreview?: { eligible: number; skipped: number };
     };
     "sqlite-target": { target: ResolvedSqliteStoreTarget };
     "branch-summaries": { kind: "branch-summaries"; result: SessionBranchSummaryReadResult };

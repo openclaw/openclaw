@@ -47,6 +47,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         "--include-default-customizations=false",
       ],
       cwd: path.join(contained, "cwd"),
+      geminiDir: path.join(contained, "gemini"),
     });
     expect(JSON.parse(await fs.readFile(hooks, "utf8"))).toEqual({
       "openclaw-contained": {
@@ -177,6 +178,17 @@ describe.skipIf(process.platform === "win32")("contained deny hook", () => {
   it.each([
     [JSON.stringify({ toolCall: { name: "run_command" } }), "run_command"],
     [JSON.stringify({ toolCall: { name: "a_tool_added_later" } }), "a_tool_added_later"],
+    [
+      JSON.stringify({
+        toolCall: { name: "call_mcp_tool", args: { ServerName: "github", ToolName: "read" } },
+      }),
+      "call_mcp_tool",
+    ],
+    [JSON.stringify({ toolCall: { name: "call_mcp_tool" } }), "call_mcp_tool"],
+    [
+      JSON.stringify({ toolCall: { name: "list_resources", args: { ServerName: "openclaw" } } }),
+      "list_resources",
+    ],
     ["not json", "tool"],
   ])("denies %s", async (stdin, name) => {
     await expect(decide(stdin)).resolves.toEqual({
@@ -185,9 +197,13 @@ describe.skipIf(process.platform === "win32")("contained deny hook", () => {
     });
   });
 
-  it("allows OpenClaw's own MCP tools", async () => {
-    await expect(
-      decide(JSON.stringify({ toolCall: { name: "mcp_openclaw_message" } })),
-    ).resolves.toEqual({ decision: "allow" });
+  it.each([
+    [{ name: "mcp_openclaw_message" }, "allow"],
+    [
+      { name: "call_mcp_tool", args: { ServerName: "openclaw", ToolName: "read", Arguments: {} } },
+      "auto_approve",
+    ],
+  ])("allows OpenClaw's own MCP tools: %j", async (toolCall, decision) => {
+    await expect(decide(JSON.stringify({ toolCall }))).resolves.toEqual({ decision });
   });
 });
