@@ -90,6 +90,7 @@ export type GatewayClientInfo = {
 
 /** Capability flags a client may advertise during the gateway handshake. */
 export const GATEWAY_CLIENT_CAPS = {
+  HELLO_FEATURE_CATALOG: "hello-feature-catalog-v1",
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
