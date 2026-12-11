@@ -155,7 +155,7 @@ export function createChatSessionSharingMobileAdapter(
       return source()?.onToolGrantRevoke
         ? (identityId: string, tool: string) => {
             if (!permissions.toolGrantRevokeDisabledReason && !pending()) {
-              void presentation.select(`tool-grant:${JSON.stringify([identityId, tool])}`);
+              void presentation.select(`tool-grant:${identityId}\0${tool}`);
             }
           }
         : undefined;

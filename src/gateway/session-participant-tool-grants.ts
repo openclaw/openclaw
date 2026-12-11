@@ -41,6 +41,18 @@ export function canGrantParticipantToolForSession(ceiling: ParticipationCeiling,
   );
 }
 
+export function withSessionToolGrants(
+  invited: readonly string[],
+  entry: SessionSharingTarget["entry"],
+  profileId: string,
+  sessionKey: string,
+): string[] {
+  const granted = listSessionParticipantGrantedTools(entry, profileId).filter((tool) =>
+    canGrantParticipantToolForSession({ kind: "send", profileId, sessionKey }, tool),
+  );
+  return [...new Set([...invited, ...granted])];
+}
+
 function grantScope(target: SessionSharingTarget) {
   return { agentId: target.agentId, sessionKey: target.storeKey, storePath: target.storePath };
 }

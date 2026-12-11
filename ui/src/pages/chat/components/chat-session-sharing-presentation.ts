@@ -56,7 +56,10 @@ function selectChatSessionSharingItem(
     return;
   }
   if (value?.startsWith("tool-grant:")) {
-    const [identityId, tool] = JSON.parse(value.slice("tool-grant:".length)) as [string, string];
+    const [identityId, tool, ...rest] = value.slice("tool-grant:".length).split("\0");
+    if (!identityId || !tool || rest.length > 0) {
+      return { status: "unavailable" };
+    }
     const grant = projectChatSessionToolGrants(props.state?.result)
       .get(identityId)
       ?.find((row) => row.tool === tool);
