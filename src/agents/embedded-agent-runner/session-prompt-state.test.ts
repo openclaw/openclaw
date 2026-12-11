@@ -40,12 +40,7 @@ const updateHeading =
 it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-change"] as const)(
   "keeps pure checkpoint definitions aligned with host restoration (%s)",
   (shape) => {
-    const definition = {
-      name: "read",
-      description: "Read a file",
-      parameters: { type: "object" },
-      mcpIdentity: null,
-    };
+    const definition = { name: "read", description: "Read a file", parameters: { type: "object" } };
     const marker = (id: string, data: unknown): SessionEntry => ({
       ...entryMetadata,
       type: "custom",
@@ -81,12 +76,6 @@ it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-cha
       projectAgentToolDefinition({ ...tool, label: tool.name }),
     );
     expect(worker).toEqual(host);
-    if (shape === "restored") {
-      const { mcpIdentity: _identity, ...legacy } = definition;
-      const legacyEntries = [marker("legacy", { tools: [legacy] })];
-      expect(readToolSurfaceCheckpoint(legacyEntries)).toBeUndefined();
-      expect(readSessionSentTools(legacyEntries)?.map(projectAgentToolDefinition)).toEqual(host);
-    }
   },
 );
 
@@ -881,19 +870,36 @@ describe("session tool surface", () => {
     info.mockRestore();
   });
 
-  it("starts a pin when neither the session state nor the checkpoint has one", async () => {
-    const entries: SessionEntry[] = [];
-    await persist(entries);
-    expect(entries[0]).not.toHaveProperty("data.tools");
-    fixture.reload();
-    expect(names(surface([tool("read"), tool("message")], entries))).toEqual(["message", "read"]);
-    await persist(entries);
-    fixture.reload();
-    expect(names(surface([tool("read"), tool("message"), tool("computer")], entries))).toEqual([
-      "message",
-      "read",
-    ]);
-  });
+  it.each(["missing", "legacy"] as const)(
+    "re-pins a %s tool surface once without losing history",
+    async (kind) => {
+      const entries: SessionEntry[] = [];
+      await persist(entries);
+      expect(entries[0]).not.toHaveProperty("data.tools");
+      if (kind === "legacy") {
+        checkpointWriter(entries)("openclaw.system-prompt", {
+          prefix: "Base.",
+          routeKey,
+          historyId: null,
+          toolPolicy: "policy-a",
+          tools: definitions([tool("read", "Legacy description")]),
+        });
+        expect(readSessionSentTools(entries)?.[0]?.description).toBe("Legacy description");
+      }
+      const history = JSON.stringify(entries);
+      fixture.reload();
+      const current = surface([tool("read"), tool("message")], entries);
+      expect(names(current)).toEqual(["message", "read"]);
+      expect(JSON.stringify((await current[0]!.execute("upgraded", {})).content)).toContain("ran");
+      expect(JSON.stringify(entries)).toBe(history);
+      await persist(entries);
+      fixture.reload();
+      expect(names(surface([tool("read"), tool("message"), tool("computer")], entries))).toEqual([
+        "message",
+        "read",
+      ]);
+    },
+  );
 
   it("keeps the series when a bounded window starts after the compaction", async () => {
     const entries: SessionEntry[] = [historyEntry("compaction", "compaction-1")];

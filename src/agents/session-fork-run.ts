@@ -50,7 +50,6 @@ import {
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
-import { hasSessionToolIdentities } from "./embedded-agent-runner/session-tool-definition.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
@@ -344,9 +343,6 @@ export async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  if (!hasSessionToolIdentities(tools)) {
-    return undefined;
-  }
   return {
     prefix: data.prefix,
     tools,
@@ -422,16 +418,8 @@ export async function runSessionFork<T>(
       let outcome: SessionForkOutcome;
       try {
         const result = await runSessionForkInner(params, abortSignal);
-        if (result) {
-          assertSessionForkRunSucceeded(result);
-          outcome = { ok: true, result };
-        } else {
-          outcome = {
-            ok: false,
-            error: "No eligible saved prompt for cache prewarm.",
-            cancelled: true,
-          };
-        }
+        assertSessionForkRunSucceeded(result);
+        outcome = { ok: true, result };
       } catch (error) {
         outcome = {
           ok: false,
@@ -482,7 +470,14 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       });
     const full = await open();
     assertPreparationCurrent();
-    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
+    let pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
+    if (
+      !params.cachePrewarm &&
+      !params.cachedReply &&
+      pin?.tools.some((tool) => tool.mcpIdentity === undefined)
+    ) {
+      pin = undefined;
+    }
     let sessionManager = full;
     const contextTokens = resolveContextTokensForModel({
       cfg: config,
@@ -702,9 +697,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
   const cacheRead = params.cachePrewarm ?? params.cachedReply;
-  if (params.cachePrewarm && !pin && !live && params.tools.length === 0) {
-    return undefined;
-  }
   if (cacheRead && (live || !pin || params.tools.length > 0)) {
     throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
   }

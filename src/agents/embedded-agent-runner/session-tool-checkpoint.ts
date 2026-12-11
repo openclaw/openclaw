@@ -10,10 +10,7 @@ import {
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
-import {
-  hasSessionToolIdentities,
-  type describeSessionToolDefinition,
-} from "./session-tool-definition.js";
+import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
 type PublicationListing = Omit<ToolDefinition, "mcpIdentity"> &
@@ -33,11 +30,6 @@ export type ToolSurface = {
 
 /** The latest checkpointed pin, unless a later model change retired it. */
 export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
-  const checkpoint = readRecordedToolSurfaceCheckpoint(entries);
-  return checkpoint && hasSessionToolIdentities(checkpoint.tools) ? checkpoint : undefined;
-}
-
-export function readRecordedToolSurfaceCheckpoint(entries: SessionEntry[]) {
   const entry = selectToolSurfaceCheckpoint(
     entries,
     (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",

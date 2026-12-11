@@ -20,6 +20,7 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const route = parseSystemPromptRouteKey(pin?.routeKey);
   if (
     !pin ||
+    pin.tools.some((tool) => tool.mcpIdentity === undefined) ||
     typeof pin.prefix !== "string" ||
     !route ||
     route.provider !== attempt.provider ||

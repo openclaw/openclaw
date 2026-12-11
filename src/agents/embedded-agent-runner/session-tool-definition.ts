@@ -10,10 +10,6 @@ export type SessionToolDefinition = Pick<AnyAgentTool, "name" | "description" | 
   mcpIdentity?: string | null;
 };
 
-export function hasSessionToolIdentities(tools: readonly SessionToolDefinition[]): boolean {
-  return tools.every((tool) => tool.mcpIdentity !== undefined);
-}
-
 export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
   const mcp = getPluginToolMeta(tool)?.mcp;
   return mcp

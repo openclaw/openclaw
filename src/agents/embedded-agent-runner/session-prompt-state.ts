@@ -30,7 +30,6 @@ import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "./session-prompt-update.js";
 import {
-  readRecordedToolSurfaceCheckpoint,
   readToolSurfaceCheckpoint,
   type ToolDefinition,
   type ToolSurface,
@@ -258,6 +257,7 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   const restored = (): ToolSurface | undefined => {
     const pin = readToolSurfaceCheckpoint(params.entries);
     return pin &&
+      pin.tools.every((tool) => tool.mcpIdentity !== undefined) &&
       sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
       pin.historyId === historyId &&
       pin.toolPolicy === params.toolPolicy
@@ -284,19 +284,16 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
 }
 
 export function readSessionPinnedTools(
-  params: Omit<ToolSurfaceInput, "tools"> & {
-    requesterMcpListingKey?: string;
-  },
+  params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
 ): readonly ToolDefinition[] | undefined {
   const known = resolveSessionToolSurface({ ...params, tools: [] }).known;
   if (
-    !known?.tools ||
-    (params.requesterMcpListingKey !== undefined &&
-      params.requesterMcpListingKey !== known.requesterMcpListingKey)
+    params.requesterMcpListingKey !== undefined &&
+    params.requesterMcpListingKey !== known?.requesterMcpListingKey
   ) {
     return undefined;
   }
-  return known.tools;
+  return known?.tools;
 }
 
 /** Discovery refreshes execution, not an established series' publication definition. */
@@ -316,20 +313,22 @@ export function prepareSessionPublicationToolListing(
     entries: params.getEntries(),
   });
   const previous = known?.publicationListing;
-  let listing = previous;
-  if (!listing || (known?.tools === undefined && (listing.scope !== scope || params.refresh))) {
-    const { name, description, parameters } =
-      known?.tools?.find((tool) => tool.name === current.name) ??
-      describeSessionToolDefinition(current);
-    listing = {
-      scope,
-      name,
-      description,
-      parameters,
-      label: current.label,
-      async: current.async,
-      catalogMode: current.catalogMode,
-    };
+  const { name, description, parameters } =
+    known?.tools?.find((tool) => tool.name === current.name) ??
+    describeSessionToolDefinition(current);
+  const listing =
+    previous && (known?.tools !== undefined || (previous.scope === scope && !params.refresh))
+      ? previous
+      : {
+          scope,
+          name,
+          description,
+          parameters,
+          label: current.label,
+          async: current.async,
+          catalogMode: current.catalogMode,
+        };
+  if (listing !== previous) {
     params.state.pendingToolSurface = {
       ...(known ?? { routeKey: params.routeKey, historyId, toolPolicy: params.toolPolicy }),
       publicationListing: listing,
@@ -450,7 +449,7 @@ function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
 
 /** Tools last sent to the provider (undefined before a pin), for compaction estimates. */
 export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
-  return readRecordedToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
+  return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
 }
 
 /** Unsent preparation belongs to its attempt. */
@@ -534,7 +533,7 @@ export function prepareSessionSystemPrompt(params: {
       : shareSystemPromptPrefix(systemPrompt);
   const previousSurface =
     params.requesterMcpListingKey !== undefined && !params.state.pendingSystemPrompt
-      ? (params.state.toolSurface ?? readRecordedToolSurfaceCheckpoint(params.entries))
+      ? (params.state.toolSurface ?? readToolSurfaceCheckpoint(params.entries))
       : undefined;
   const requesterMcpListingChanged =
     previousSurface?.tools !== undefined &&
