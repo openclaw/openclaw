@@ -41,6 +41,7 @@ import {
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
+import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -80,7 +81,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
   const turnInterrupt = createCliTurnInterruptRequest();
-  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt);
+  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt, {
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(context.params),
+  });
   const shouldSuppressAssistantOutput = yieldTurnEnd.suppressesAssistantOutput;
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
