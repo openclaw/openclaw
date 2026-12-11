@@ -25,6 +25,7 @@ const fixture = vi.hoisted(() => {
     unregisterRoot: vi.fn(),
     write: vi.fn<() => Promise<unknown>>(),
     read: vi.fn(),
+    pause: vi.fn(async () => {}),
     releaseReader: vi.fn<() => void>(() => {
       throw readerFailure;
     }),
@@ -33,6 +34,11 @@ const fixture = vi.hoisted(() => {
     }),
   };
 });
+
+vi.mock("node:timers/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:timers/promises")>()),
+  setTimeout: fixture.pause,
+}));
 
 // mock-isolation: Capture lifecycle callbacks without poisoning the real failed-close registries.
 vi.mock("../state/openclaw-agent-db-resources.js", () => ({
@@ -209,3 +215,41 @@ it.each(["refresh", "error"] as const)(
     }
   },
 );
+
+it("bounds backlog work and resumes on an append at the next hourly interval", async () => {
+  const request = createRequest(tempDirs.make("trajectory-retention-backlog-"));
+  const now = Date.parse("2026-07-26T00:00:00Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  fixture.releaseReader.mockImplementation(() => {});
+  fixture.releaseExecution.mockResolvedValue(undefined);
+  fixture.read.mockResolvedValue({ runs: [], sessionId: "current", cutoff: 0, maxBytes: 1 });
+  fixture.write.mockResolvedValueOnce("sweep");
+  for (let batch = 0; batch < 128; batch++) {
+    fixture.write.mockResolvedValueOnce({
+      complete: false,
+      refresh: false,
+      deleted: 16,
+      deletedBytes: 10 * 1024 * 1024,
+    });
+  }
+  fixture.write.mockResolvedValue({ complete: true, deleted: 0, deletedBytes: 0 });
+
+  try {
+    const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(pending).toBeDefined();
+    await pending;
+    expect(fixture.write).toHaveBeenCalledTimes(129);
+    expect(fixture.pause).toHaveBeenCalledTimes(127);
+    expect(fixture.read).toHaveBeenCalledOnce();
+
+    clock.mockReturnValue(now + 60 * 60 * 1_000 - 1);
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+    clock.mockReturnValue(now + 60 * 60 * 1_000);
+    const next = scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(next).toBeDefined();
+    await next;
+    expect(fixture.read).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});

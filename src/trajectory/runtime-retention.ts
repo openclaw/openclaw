@@ -30,6 +30,7 @@ import { invalidateTrajectoryRuntimeWindowFacts } from "./runtime-window-facts.j
 const log = createSubsystemLogger("trajectory");
 const CONFLICT_RETRY_MS = 60_000;
 const DELETE_BATCH_PAUSE_MS = 100;
+const MAX_DELETE_BATCHES_PER_SWEEP = 128;
 
 /** One lifecycle-owned sweep; reads never hold the canonical writer reservation. */
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
@@ -175,7 +176,11 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
             timeoutMs,
           },
         );
-      for (;;) {
+      outcome = "batch limit reached";
+      for (let batch = 0; batch < MAX_DELETE_BATCHES_PER_SWEEP; batch++) {
+        if (batch > 0) {
+          await pause(DELETE_BATCH_PAUSE_MS, undefined, { signal: controller.signal });
+        }
         assertCurrent();
         const result = await execute((worker) => {
           invalidateTrajectoryRuntimeWindowFacts(identity);
@@ -194,12 +199,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
           }
           break;
         }
-        await pause(DELETE_BATCH_PAUSE_MS, undefined, { signal: controller.signal });
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        outcome = `deferred: ${String(error)}`;
-      }
+      outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {
       const summary = `Trajectory retention for agent ${options.agentId}: ${outcome}; deleted ${deleted} runs (${deletedBytes} logical bytes)`;
       if (outcome.startsWith("deferred:")) {
