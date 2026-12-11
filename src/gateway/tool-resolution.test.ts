@@ -16,6 +16,8 @@ import {
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunApprovalAuthority,
@@ -37,6 +39,7 @@ import {
   createDirectOutboundTestAdapter,
   createTestRegistry,
 } from "../test-utils/channel-plugins.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { computerCapabilities } from "./desktop/computer.test-support.js";
 import {
   McpLoopbackToolCache,
@@ -59,6 +62,11 @@ async function resolveTools(
 const toolNames = (result: { tools: { name: string }[] }) => result.tools.map(({ name }) => name);
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const sessionDirs = useSessionStoreTempDirs(afterEach, "openclaw-gateway-media-session-");
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/BsAAAAASUVORK5CYII=",
+  "base64",
+);
 
 beforeEach(() => setRuntimeConfigSnapshot({}));
 
@@ -291,6 +299,194 @@ it("keeps default-agent credentials out of unbound gateway calls", async () => {
   const grantBound = await resolveTools({ cfg, agentDir: "/agents/cli" });
   expect(toolNames(unbound)).not.toContain("view_image");
   expect(toolNames(grantBound)).toContain("view_image");
+});
+
+it.each([
+  ["unset", {}],
+  ["explicit false", { fs: { workspaceOnly: false } }],
+] as const)(
+  "reads outside images through gateway-resolved view_image with workspaceOnly %s",
+  async (_name, toolsConfig) => {
+    const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+    const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+    const outside = path.join(outsideDir, "outside.png");
+    await fs.writeFile(outside, png);
+
+    const result = await resolveTools({
+      cfg: {
+        plugins: { enabled: false },
+        tools: { profile: "coding", ...toolsConfig },
+        agents: {
+          defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+        },
+      },
+      workspaceDir,
+      agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+      modelHasVision: true,
+      senderIsOwner: true,
+    });
+    const image = result.tools.find((tool) => tool.name === "view_image");
+    assert(image, "Expected view_image");
+
+    const output = await image.execute("outside-image", { path: outside });
+    expect(output.content).toContainEqual(
+      expect.objectContaining({ type: "image", mimeType: "image/png" }),
+    );
+  },
+);
+
+it("keeps gateway-resolved view_image inside an explicit workspace-only policy", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding", fs: { workspaceOnly: true } },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
+});
+
+it("does not expand host media when the gateway caller cannot read", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding", deny: ["read"] },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
+});
+
+it("does not expand host media when a subagent inherits a read denial", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+  const storePath = path.join(sessionDirs.make(), "sessions.json");
+  const sessionKey = "agent:main:subagent:media-read-denied";
+  await replaceSessionEntry({ storePath, sessionKey }, {
+    sessionId: `${sessionKey}-session`,
+    updatedAt: Date.now(),
+    spawnedBy: "agent:main:main",
+    spawnDepth: 1,
+    subagentRole: "orchestrator",
+    subagentControlScope: "children",
+    inheritedToolPolicyVersion: 1,
+    inheritedToolDeny: ["read"],
+  } as SessionEntry);
+
+  const result = await resolveTools({
+    cfg: {
+      session: { store: storePath },
+      plugins: { enabled: false },
+      tools: { profile: "coding" },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    sessionKey,
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
+});
+
+it("keeps host media readable when the CLI tool grant omits read", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding" },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    toolsAllow: ["view_image"],
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  const output = await image.execute("outside-image", { path: outside });
+  expect(output.content).toContainEqual(
+    expect.objectContaining({ type: "image", mimeType: "image/png" }),
+  );
+});
+
+it("keeps sandboxed gateway-resolved view_image out of host directories", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding" },
+      agents: {
+        defaults: {
+          sandbox: { mode: "all" },
+          imageModel: { primary: "anthropic/deepseek-v4.1-flash" },
+        },
+      },
+    },
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
 });
 
 it("keeps unknown and disabled model vision distinct in cached tools", async () => {
