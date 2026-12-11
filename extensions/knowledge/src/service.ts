@@ -444,7 +444,7 @@ export function createKnowledgeService(
                 }
                 if (!learning && !reviewed && hasMemorySourceSelection(selection)) {
                   const outcome = diary
-                    ? "Give result.observation and result.excerpt, or explain why there are no grounded observations in result.noGroundedObservations."
+                    ? "Give result.about, result.observation and their supporting result.excerpt, or explain why the diary contains no grounded observations in result.noGroundedObservations."
                     : "Give result.excerpt and result.items, or explain why there are no durable facts in result.noDurableFacts.";
                   throw new Error(`Cannot complete ${path} without a source outcome. ${outcome}`);
                 }

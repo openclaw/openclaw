@@ -88,26 +88,31 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   context.workspaceDir = f.stateRoot;
   context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
   Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
-  const save = (quote: string, excerpt = quote, occurredAt?: string) =>
+  const save = (about: string, quote: string, excerpt = quote, occurredAt?: string) =>
     tool("knowledge_memory_import_progress", {
       operation: "save",
       file,
       result: {
         excerpt,
+        about,
         observation: quote,
         ...(occurredAt ? { occurred_at: occurredAt } : {}),
       },
     });
-  await expect.soft(save(old)).rejects.toThrow(new RegExp(`${legacyId}.*knowledge_resume`));
+  await expect
+    .soft(save("Amber labels", old))
+    .rejects.toThrow(new RegExp(`${legacyId}.*knowledge_resume`));
   const legacy = await tool("knowledge_resume", { requestId: legacyId });
-  expect.soft((await save(old)).alreadyKnown).toBe(1);
+  expect.soft((await save("Amber labels", old)).alreadyKnown).toBe(1);
   const restarted = new KnowledgeStorage(f.config);
   await restarted.withdraw(
     { requestId: randomUUID(), ...fence(legacy), reason: "Retire this observation." },
     accessFor(toolContext(f.api, "research"), true),
     "agent",
   );
-  expect.soft((await save(old, `${old}\n${fresh}`, "2026-12-10")).alreadyKnown).toBe(1);
+  expect
+    .soft((await save("Amber labels", old, `${old}\n${fresh}`, "2026-12-10")).alreadyKnown)
+    .toBe(1);
   const input = {
     requestId: randomUUID(),
     attribution: file.path,
@@ -131,7 +136,7 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     .resolves.toMatchObject({ items: [{ id: related.id, status: "duplicate" }] });
   const later = `${fresh}\nA later shift used a wider aisle.`;
   writeFileSync(path.join(f.stateRoot, file.path), original + later);
-  expect((await save(fresh, later, "2026-12")).alreadyKnown).toBe(1);
+  expect((await save("Cobalt labels", fresh, later, "2026-12")).alreadyKnown).toBe(1);
   const record = await tool("knowledge_record", { id: related.id, includeEvidence: true });
   expect(
     record.evidence.map((citation: { excerpt: string }) => citation.excerpt).toSorted(),
@@ -139,29 +144,32 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   const text = "Release risk felt low.";
   const entries = [`First rehearsal. ${text}`, `Second rehearsal. ${text}`] as const;
   writeFileSync(path.join(f.stateRoot, file.path), entries[0]);
-  expect((await save(text, text, "2026-12")).saved).toBe(1);
-  expect((await save(text, entries[0], "2026-12")).alreadyKnown).toBe(1);
+  expect((await save("Release risk", text, text, "2026-12")).saved).toBe(1);
+  const search = () => tool("knowledge_grep", { query: text, kind: "claim" });
+  const { hits } = await search();
+  expect(hits).toHaveLength(1);
+  await save("Release risk", text, entries[0], "2026-12");
+  expect((await search()).hits).toEqual(hits);
   writeFileSync(path.join(f.stateRoot, file.path), entries.join("\n"));
-  await expect(save(text, text, "2026-12")).rejects.toThrow(/more than once/);
-  const { hits } = await tool("knowledge_grep", { query: text, kind: "claim" });
+  await expect(save("Release risk", text, text, "2026-12")).rejects.toThrow(/more than once/);
   await write("knowledge_annotate", {
     ...fence(hits[0]),
     addEvidence: [await attach(entries[1], "DREAMS.md (imported by main)")],
     reason: "Corroboration from the second rehearsal.",
   });
-  expect((await save(text, entries[1], "2026-12")).saved).toBe(1);
+  expect((await save("Release risk", text, entries[1], "2026-12")).saved).toBe(1);
   const daily = "The gate stuck.";
   const [first, second] = entries.map((entry) => entry.replace(text, daily));
   writeFileSync(path.join(f.stateRoot, file.path), [first, second].join("\n"));
-  expect((await save(daily, first, "2026-12-01")).saved).toBe(1);
+  expect((await save("gate", daily, first, "2026-12-01")).saved).toBe(1);
   const day = (await tool("knowledge_grep", { query: daily, kind: "claim" })).hits[0];
   await write("knowledge_annotate", {
     ...fence(day),
     addEvidence: [await attach(second!, "Independent notes")],
     reason: "Additional rehearsal notes.",
   });
-  expect((await save(daily, first)).alreadyKnown).toBe(1);
-  expect((await save(daily, second)).saved).toBe(1);
+  expect((await save("gate", daily, first)).alreadyKnown).toBe(1);
+  expect((await save("gate", daily, second)).saved).toBe(1);
 });
 
 it("reports the resolved scope before a store is provisioned", async () => {

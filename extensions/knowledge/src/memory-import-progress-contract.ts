@@ -13,7 +13,13 @@ const reviewed = Type.Object(
 );
 const diaryObservation = Type.Object(
   {
-    ...Type.Omit(RememberItem, ["text", "kind", "origin"]).properties,
+    ...Type.Omit(RememberItem, ["text", "kind", "origin", "about"]).properties,
+    about: Type.String({
+      minLength: 1,
+      maxLength: 200,
+      description:
+        "The specific person, activity or thing this entry makes an observation about. Copy the name or phrase from the supporting passage.",
+    }),
     observation: Type.String({
       ...RememberItem.properties.text,
       description: "Verbatim words of one observation in this diary, including its uncertainty.",
@@ -23,7 +29,12 @@ const diaryObservation = Type.Object(
   { additionalProperties: false },
 );
 const diaryReviewed = Type.Object(
-  { noGroundedObservations: reviewed.properties.noDurableFacts },
+  {
+    noGroundedObservations: Type.String({
+      ...reviewed.properties.noDurableFacts,
+      description: "Why the entry has no substantive observation to retain.",
+    }),
+  },
   { additionalProperties: false },
 );
 const file = Type.Object(
@@ -73,13 +84,18 @@ export function memoryImportResult(
           "The observation does not occur in the supporting passage. Quote the diary's exact words.",
         );
       }
+      if (!details.about.trim() || !excerpt.includes(details.about)) {
+        throw new Error(
+          "The subject must occur in the supporting passage. If the entry makes no observation about a specific subject, complete with result.noGroundedObservations.",
+        );
+      }
       return { excerpt, items: [{ ...details, text: observation, kind: "belief" }] };
     }
     if ("noGroundedObservations" in result && result.noGroundedObservations.trim()) {
       return { noGroundedObservations: result.noGroundedObservations.trim() };
     }
     throw new Error(
-      "Give the quoted observation and its supporting excerpt, or explain in result.noGroundedObservations why the diary contains no grounded observations.",
+      "Give the subject, the quoted observation and their supporting excerpt, or explain in result.noGroundedObservations why the diary contains no grounded observations.",
     );
   }
   if ("items" in result) {

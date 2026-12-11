@@ -122,28 +122,28 @@ export class MemoryScribeWork {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its supported items without a checkpoint and report that the file could not be confirmed.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
-      const diary = path === "DREAMS.md";
+      const complete = (result: Record<string, unknown>) =>
+        JSON.stringify({ operation: "complete", file: { path, sha256: file.sha256 }, result });
+      if (path === "DREAMS.md") {
+        const empty = complete({ noGroundedObservations: "" });
+        const observed = complete({ about: "", observation: "", excerpt: "" });
+        return `${read} What does the diary tell you about a specific subject? Choose one knowledge_memory_import_progress call and fill its blank fields. If the entry only reports the status of the diary, or has no grounded observation, give the reason in ${empty}. If it makes an observation about a subject, fill ${observed}. Copy the subject into about and its observation into observation from the supporting excerpt, preserving any uncertainty. Use operation "save" for earlier observations and "complete" for the final result.`;
+      }
       const noteDate = /^memory\/(\d{4}-\d{2}-\d{2})\b/.exec(path)?.[1];
-      const result = diary
-        ? {
-            observation: "<exact words of the diary observation>",
-            excerpt: "<supporting passage from the entry>",
-          }
-        : {
-            excerpt: "<exact passage>",
-            items: [
-              {
-                kind: "fact",
-                text: "<fact from that passage>",
-                ...(noteDate ? { occurred_at: noteDate } : {}),
-              },
-            ],
-          };
-      const complete = { operation: "complete", file: { path, sha256: file.sha256 }, result };
-      const guidance = diary
-        ? "Retain a grounded reflection even when it is tentative. Quote the observation with its stated uncertainty and include its dated context when available. If the diary contains no grounded observations, give result.noGroundedObservations with the reason."
-        : `Give the durable items in the passage, including those already known. If the file has none, explain why in result.noDurableFacts.${noteDate ? " Use the note’s date for each item unless the text gives another date." : ""}`;
-      return `${read} ${guidance} Use knowledge_memory_import_progress with ${JSON.stringify(complete)} for the final result. Use operation "save" for earlier passages.`;
+      const result = {
+        excerpt: "<exact passage>",
+        items: [
+          {
+            kind: "fact",
+            text: "<fact from that passage>",
+            ...(noteDate ? { occurred_at: noteDate } : {}),
+          },
+        ],
+      };
+      const dating = noteDate
+        ? " Use the note’s date for each item unless the text gives another date."
+        : "";
+      return `${read} Give the durable items in the passage, including those already known. If the file has none, explain why in result.noDurableFacts.${dating} Use knowledge_memory_import_progress with ${complete(result)} for the final result. Use operation "save" for earlier passages.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
