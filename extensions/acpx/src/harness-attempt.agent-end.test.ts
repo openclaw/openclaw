@@ -1247,10 +1247,10 @@ it("forwards matched per-request usage and reasoning tokens into attemptUsage", 
     },
   );
   const runtime = makeRuntime();
-  runtime.getStatus = vi.fn(async () => ({
-    models: { currentModelId: "test-model" },
-    ...(turnRequestId
+  vi.mocked(runtime.getStatus).mockImplementation(async () =>
+    turnRequestId
       ? {
+          models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
           usage: {
             perRequest: {
               [turnRequestId]: {
@@ -1263,8 +1263,8 @@ it("forwards matched per-request usage and reasoning tokens into attemptUsage", 
             },
           },
         }
-      : {}),
-  }));
+      : { models: { currentModelId: "test-model", availableModelIds: ["test-model"] } },
+  );
   const result = await runAttempt(makeInput(), runtime);
   expect(result.attemptUsage).toEqual({
     input: 1_200,
