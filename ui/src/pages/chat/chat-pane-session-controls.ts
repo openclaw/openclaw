@@ -20,6 +20,7 @@ import {
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { createFailedChatModelSwitch } from "./chat-default-model-switch.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
@@ -180,6 +181,7 @@ export function renderChatPaneComposerControls(params: {
     component: typeof ChatPaneModelControl;
   };
   permissionPicker: ChatPermissionPickerProps;
+  readFailedChatModelSwitch?: ChatProps["readFailedChatModelSwitch"];
 } {
   const {
     state,
@@ -288,6 +290,16 @@ export function renderChatPaneComposerControls(params: {
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
   return {
+    readFailedChatModelSwitch:
+      modelAccess.allowed && !cachedSessionStatePending && !historyLoading
+        ? (failure) =>
+            createFailedChatModelSwitch(
+              state,
+              failure,
+              agentDefaultModel,
+              () => ownsSelection() && state.readChatAgentsList() === agents,
+            )
+        : undefined,
     composerControls: {
       component: ChatPaneModelControl,
       model: {

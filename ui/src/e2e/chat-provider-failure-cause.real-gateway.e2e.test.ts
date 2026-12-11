@@ -72,7 +72,10 @@ const suite = createControlUiE2eSuite({
       api: "openai-completions",
       apiKey: "sk-synthetic-revoked",
       baseUrl,
-      models: [{ id: "current", name: "Fixture model" }],
+      models: [
+        { id: "current", name: "Fixture model" },
+        { id: "alternate", name: "Fixture alternate" },
+      ],
     };
     instance = await createChatGatewayInstance({
       name: "chat-provider-failure-cause",
@@ -136,6 +139,64 @@ async function open(route: string) {
 }
 
 suite.define(() => {
+  it("switches a failed chat to the configured default without sending another message", async () => {
+    providerFailure = { status: 404, code: "model_not_found", message: "Model not found" };
+    try {
+      await suite.withPage(
+        {
+          locale: "en-US",
+          colorScheme: "light",
+          serviceWorkers: "block",
+          viewport: { width: 1280, height: 900 },
+        },
+        async ({ page }) => {
+          const sends: unknown[] = [];
+          const modelPatches: unknown[] = [];
+          page.on("websocket", (socket) => {
+            socket.on("framesent", ({ payload }) => {
+              const request = JSON.parse(payload.toString());
+              if (request.method === "chat.send") {
+                sends.push(request.params);
+              } else if (request.method === "sessions.patch" && "model" in request.params) {
+                modelPatches.push(request.params.model);
+              }
+            });
+          });
+          await page.goto(await open("chat"));
+          await waitForControlUiGatewayReady(page);
+          await openChatModelPicker(page);
+          await selectChatModelOption(page, "fixture/alternate");
+          await page
+            .getByRole("textbox", { name: "Chat composer", exact: true })
+            .fill("Summarize the project notes.");
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          const failure = page.locator(".chat-run-failure").last();
+          await failure.waitFor({ timeout: 60_000 });
+          await failure.locator(".chat-run-failure__toggle").click();
+          await failure.locator(".chat-run-failure__log:visible").waitFor();
+          if (process.env.OPENCLAW_E2E_SHOT) {
+            await page.screenshot({ path: process.env.OPENCLAW_E2E_SHOT, animations: "disabled" });
+          }
+          const upstreamBeforeSwitch = upstreamRequests;
+          const action = failure.getByRole("button", {
+            name: "Switch to configured default",
+            exact: true,
+          });
+          await action.click({ timeout: 5_000 });
+          await expect.poll(() => modelPatches).toEqual(["fixture/alternate", "fixture/current"]);
+          await expect
+            .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+            .toContain("Fixture model");
+          await action.waitFor({ state: "hidden" });
+          expect(sends).toHaveLength(1);
+          expect(upstreamRequests).toBe(upstreamBeforeSwitch);
+        },
+      );
+    } finally {
+      providerFailure = undefined;
+    }
+  });
+
   it("keeps the blank tool call explanation in the saved chat", async () => {
     blankToolStream = true;
     try {

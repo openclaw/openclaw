@@ -266,6 +266,13 @@ The selection source controls whether the fallback chain is allowed:
 - **Legacy session override**: session entries written before v2026.4.26 may have `modelOverride` without `modelOverrideSource`. OpenClaw treats those as user overrides so an explicit old selection is not silently converted into fallback behavior.
 - **Cron payload model**: a cron job `payload.model` / `--model` is a job primary, not a user session override. It uses configured fallbacks unless the job provides `payload.fallbacks`. `payload.fallbacks: []` makes the cron run strict.
 
+After a failed reply on an explicitly selected model, the Control UI's failure
+details can offer **Switch to configured default** when the default is available
+on the same provider. This changes the session's selection for the next message
+you send. It does not retry the failed message, rerun tools, or alter configured
+fallbacks. The normal model-switch confirmation and compatible runtime and
+account pins still apply.
+
 Creating a session with the agent's effective configured primary, including a
 remembered new-session default, stores no provider/model override. A different
 requested model remains an explicit selection.

@@ -383,8 +383,9 @@ export async function switchChatModel(
   targetSessionKey = host.sessionKey,
   agentRuntime?: string | null,
   agentDefaultModel?: string,
+  canSwitch = () => true,
 ): Promise<boolean> {
-  if (!host.client || !host.connected) {
+  if (!host.client || !host.connected || !canSwitch()) {
     return false;
   }
   const activeRow = readChatSettingsTargetRow(host, targetSessionKey);
@@ -456,6 +457,7 @@ export async function switchChatModel(
   };
   const canDispatch = () =>
     ownsSelection() &&
+    canSwitch() &&
     readSessionMethodScopeAccess(host.hello?.auth, {
       method: "sessions.patch",
       params: { key: targetSessionKey, ...patch },
@@ -517,7 +519,14 @@ export async function switchChatModel(
         const { recoverChatModelSwitch } = await retryControlUiImport(
           () => import("./chat-model-recovery.runtime.ts"),
         );
-        return await recoverChatModelSwitch(host, err, targetSessionKey, patch, selection);
+        return await recoverChatModelSwitch(
+          host,
+          err,
+          targetSessionKey,
+          patch,
+          selection,
+          canSwitch,
+        );
       } catch (error) {
         if (ownsSelection()) {
           setChatError(host, t("chat.settingErrors.model", { error: formatUiError(error) }));
