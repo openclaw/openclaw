@@ -71,6 +71,7 @@ async function createSession(name: string) {
     records: unknown[],
     mode: "exit" | "fail" | "hang" = "exit",
     stopWhenStreamed?: string,
+    params: object = {},
   ) => {
     turn += 1;
     const recordsFile = path.join(root, `records-${turn}.json`);
@@ -88,6 +89,7 @@ async function createSession(name: string) {
       storePath: target.storePath,
       persistAssistantTranscript: true,
       abortSignal: abort.signal,
+      ...params,
     });
     Object.assign(context.preparedBackend.backend, {
       command: process.execPath,
@@ -106,10 +108,10 @@ async function createSession(name: string) {
       }
     });
     try {
-      await withTestRunAdmission(context.params, async (admitted) => {
+      return await withTestRunAdmission(context.params, async (admitted) => {
         context.params.admittedRunContext = admitted;
         // Failed and stopped runs reject; history is the observable outcome.
-        await runPreparedCliAgent(context).catch(() => undefined);
+        return await runPreparedCliAgent(context).catch(() => undefined);
       });
     } finally {
       unsubscribe();
@@ -202,4 +204,54 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
   const session = await createSession("partial-stop");
   await session.run([init("native-a"), reply("native-a", "a-1", "Hello", true)], "hang", "Hello");
   expect(await session.history()).toEqual([{ text: "Hello", stop: "aborted" }]);
+});
+
+it.each([
+  ["an answer", "Three orders are due today."],
+  ["a silent reply", "NO_REPLY"],
+])("keeps a note written before a tool call out of %s", async (name, final) => {
+  const session = await createSession(`pre-tool-note-${name.replaceAll(" ", "-")}`);
+  const block = (index: number, content_block: Record<string, unknown>) =>
+    claudeStreamEvent({ type: "content_block_start", index, content_block });
+  const tool = { type: "tool_use", id: "toolu-1", name: "Read", input: {} };
+  const records = [
+    init("native-a"),
+    claudeStreamEvent({ type: "message_start", message: { id: "message-step" } }),
+    block(0, { type: "text", text: "" }),
+    claudeTextDelta("Reading back.", 0),
+    claudeStreamEvent({ type: "content_block_stop", index: 0 }),
+    reply("native-a", "step", "Reading back."),
+    block(1, tool),
+    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
+    {
+      type: "assistant",
+      session_id: "native-a",
+      uuid: "step-tool",
+      message: { id: "message-step", role: "assistant", content: [tool] },
+    },
+    claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+    claudeStreamEvent({ type: "message_stop" }),
+    {
+      type: "user",
+      session_id: "native-a",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu-1", content: "ok" }],
+      },
+    },
+    claudeStreamEvent({ type: "message_start", message: { id: "message-a-3" } }),
+    block(0, { type: "text", text: "" }),
+    claudeTextDelta(final, 0),
+    claudeStreamEvent({ type: "content_block_stop", index: 0 }),
+    reply("native-a", "a-3", final),
+    claudeStreamEvent({ type: "message_stop" }),
+    result("native-a", final),
+  ];
+  const run = await session.run(records, "exit", undefined, {
+    terminalReplyExpectation: "optional",
+  });
+  const visible = final === "NO_REPLY" ? [] : [final];
+  expect(run?.meta.error).toBeUndefined();
+  expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(visible);
+  expect(run?.meta.finalAssistantVisibleText).toBe(visible[0]);
 });

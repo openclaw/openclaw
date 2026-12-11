@@ -172,7 +172,7 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe("Done.");
   });
 
-  it("preserves tool-split snapshots when commentary is disabled", () => {
+  it("streams tool-split snapshots but replies with the result when commentary is disabled", () => {
     const boundaries: Array<true | undefined> = [];
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({
@@ -198,7 +198,7 @@ describe("Claude CLI assistant snapshots", () => {
       { text: "Inspecting now.\n\nDone.", delta: "\n\nDone." },
     ]);
     expect(boundaries).toEqual([true]);
-    expect(parser.getOutput()?.text).toBe("Inspecting now.\n\nDone.");
+    expect(parser.getOutput()?.text).toBe("Done.");
   });
 
   it("does not bind text after a tool in a mixed native snapshot", () => {

@@ -196,7 +196,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
 
     expect(thinking.map((entry) => entry.text)).toEqual(["First thought.", "Second thought."]);
     expect(assistant.at(-1)?.text).toBe("Before tool.\n\nFinal answer.");
-    expect(parser.getOutput()?.text).toBe("Before tool.\n\nFinal answer.");
+    expect(parser.getOutput()?.text).toBe("Final answer.");
   });
 
   it.each([
