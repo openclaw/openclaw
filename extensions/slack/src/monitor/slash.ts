@@ -722,9 +722,7 @@ export function createSlackCommandHandler(params: {
         payload: Parameters<typeof deliverSlackSlashReplies>[0]["replies"][number];
         finalization: ReturnType<typeof createDeferred<{ visibleReplySent: boolean }>>;
       }> = [];
-      const shouldDeliverBlockImmediately =
-        commandDefinition?.key === "login" ||
-        (commandDefinition?.key === "usage" && /^\/usage\s+cost$/iu.test(prompt.trim()));
+      const shouldDeliverBlockImmediately = commandDefinition?.key === "login";
 
       const builtInDispatch = p.builtInCommand
         ? {
@@ -750,6 +748,8 @@ export function createSlackCommandHandler(params: {
         dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
         replyPipeline: { transformReplyPayload: sanitizeSlackMonitorReplyPayload },
         dispatcherOptions: {
+          // /login must expose its device code before the auth flow can finish. Other block
+          // streams stay batched so the response_url planner can honor Slack's five-call cap.
           onSettled: async () => {
             if (pendingSlashReplies.length === 0) {
               return;

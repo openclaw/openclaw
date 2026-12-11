@@ -8,6 +8,7 @@ import {
 } from "../../gateway/server-methods/chat-send-command-replies.js";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import type {
+  loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
   CostUsageTotals,
   SessionCostSummary,
@@ -24,6 +25,7 @@ const resolveSessionAgentIdMock = vi.hoisted(() => vi.fn(() => "main"));
 const loadSessionCostSummaryMock = vi.hoisted(() =>
   vi.fn<() => Promise<SessionCostSummary | null>>(),
 );
+const loadSingleCostMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummary>());
 const loadCachedCostMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummaryFromCache>());
 type FastModeStateMockResult = {
   mode: boolean | "auto" | undefined;
@@ -46,6 +48,7 @@ vi.mock("../../agents/agent-scope.js", async () => {
 vi.mock(import("../../infra/session-cost-usage.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
+  loadCostUsageSummary: loadSingleCostMock,
   loadCostUsageSummaryFromCache: loadCachedCostMock,
 }));
 
@@ -116,15 +119,17 @@ describe("handleUsageCommand", () => {
     loadSessionCostSummaryMock.mockResolvedValue(
       buildCostTotals({ totalCost: 1.23, totalTokens: 100 }),
     );
-    loadCachedCostMock.mockResolvedValue({
+    const summary = {
       updatedAt: 0,
       days: 30,
       daily: [],
       totals: buildCostTotals({ totalCost: 4.56 }),
-    });
+    };
+    loadSingleCostMock.mockResolvedValue(summary);
+    loadCachedCostMock.mockResolvedValue({ ...summary, totals: buildCostTotals({ totalCost: 1 }) });
   });
 
-  it("uses the canonical target session agent for /usage cost", async () => {
+  it("refreshes the selected agent before returning a single cost reply", async () => {
     const result = await handleUsageCommand(buildUsageParams(), true);
 
     expect(result?.shouldContinue).toBe(false);
@@ -132,9 +137,8 @@ describe("handleUsageCommand", () => {
       agentId: "target",
       sessionId: "session-1",
     });
-    expect(loadCachedCostMock).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "target", requestRefresh: "background" }),
-    );
+    expect(result?.reply?.text).toContain("Last 30d $4.56");
+    expect(loadSingleCostMock).toHaveBeenCalledWith(expect.objectContaining({ agentId: "target" }));
   });
 
   it("lets cost lookups release reply order while footer changes keep their place", () => {
@@ -147,12 +151,13 @@ describe("handleUsageCommand", () => {
     expect(canRunAlongside("/usage full")).toBe(false);
   });
 
-  it.each(["fresh", "failed"] as const)(
+  it.each(["fresh", "recovered", "failed"] as const)(
     "shows partial costs while the refresh runs and handles a %s reread",
     async (outcome) => {
       vi.useFakeTimers();
       try {
         const report = { updatedAt: Date.now(), days: 30, daily: [] };
+        let rereads = 0;
         loadCachedCostMock.mockImplementation(async ({ requestRefresh }) => {
           if (requestRefresh === "background") {
             return {
@@ -161,7 +166,8 @@ describe("handleUsageCommand", () => {
               cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
             };
           }
-          if (outcome === "failed") {
+          rereads++;
+          if (outcome === "failed" || (outcome === "recovered" && rereads === 1)) {
             throw new Error("refresh unavailable");
           }
           return {
@@ -182,7 +188,7 @@ describe("handleUsageCommand", () => {
         );
         await vi.runAllTimersAsync();
         const correction = (await answer)?.reply;
-        if (outcome === "fresh") {
+        if (outcome !== "failed") {
           const partial = onBlockReply.mock.lastCall?.[0];
           assert(partial?.text && correction?.text, "The reread must return the published total");
           const savedText = (final: ReplyPayload) =>

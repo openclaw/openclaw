@@ -216,14 +216,17 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
     const mode = normalizeLowercaseStringOrEmpty(rawArgs);
     if (mode.startsWith("cost")) {
       const { getSessionUsageCostReport } = await import("./commands-session-cost.runtime.js");
-      const report = await getSessionUsageCostReport({
-        cfg: params.cfg,
-        sessionKey: params.sessionKey,
-        agentId: params.agentId,
-        sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
-        storePath: params.storePath,
-      });
       const sendPartial = mode === "cost" ? params.opts?.onBlockReply : undefined;
+      const report = await getSessionUsageCostReport(
+        {
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
+          storePath: params.storePath,
+        },
+        sendPartial ? "progressive" : "single",
+      );
       if (!report.readUpdate || !sendPartial) {
         return sessionCommandReply(report.text);
       }

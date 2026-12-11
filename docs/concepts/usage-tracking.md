@@ -59,8 +59,8 @@ Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change
 Since v2026.5.7, `openclaw channels list` no longer prints provider usage; it points users to `openclaw status` or `openclaw models list` instead.
 
 `/usage cost` shows the available **Today** and **Last 30d** totals while usage is
-updating. In chat and the TUI, the command checks again after five seconds and,
-if needed, ten seconds later. It sends the updated totals in the same conversation
+updating. In chats that support follow-up replies and in the TUI, the command
+checks again after five seconds and, if needed, ten seconds after that check. It sends the updated totals in the same conversation
 when they are ready. In the embedded TUI, keep the original session open to see
 the correction. If the warning remains, you can run the command again.
 The **Session** total waits up to ten seconds for pending
