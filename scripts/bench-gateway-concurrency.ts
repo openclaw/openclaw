@@ -1943,6 +1943,7 @@ async function runGatewaySample(
     deadlineAt: number;
     signal?: AbortSignal;
   },
+  retryPortCollision = true,
 ): Promise<
   | BenchmarkAttempt
   | {
@@ -1991,6 +1992,8 @@ async function runGatewaySample(
     index === 0 ? "main" : `bench-agent-${index + 1}`,
   );
   let gateway: ChildProcess | undefined;
+  let failedGatewayStartupPort: number | undefined;
+  let retryGatewayPort = false;
   let mockProvider: ChildProcessWithoutNullStreams | undefined;
   const spawnedChildren: ChildProcess[] = [];
   let client: Awaited<ReturnType<typeof connectGateway>> | undefined;
@@ -2265,6 +2268,9 @@ async function runGatewaySample(
         startAt: runStartedAt,
       });
       if (ready.status !== 200) {
+        if (gateway.exitCode !== null) {
+          failedGatewayStartupPort = port;
+        }
         throw new Error(`gateway did not become ready\n${gatewayOutput.readFailureOutput()}`);
       }
       await waitForGatewayDispatchReady(
@@ -3198,7 +3204,18 @@ async function runGatewaySample(
         }
         return;
       }
-      if (options.diagnosticsTimeline && gateway) {
+      retryGatewayPort =
+        retryPortCollision &&
+        failedGatewayStartupPort !== undefined &&
+        !live &&
+        !activityDiagnostics &&
+        !options.controlUiLoad &&
+        gatewayOutput
+          .readOutput()
+          .includes(
+            `listen EADDRINUSE: address already in use 127.0.0.1:${failedGatewayStartupPort}\n`,
+          );
+      if (options.diagnosticsTimeline && gateway && !retryGatewayPort) {
         if (!gatewayExit || gatewayExit.exitCode !== 0 || gatewayExit.signal !== null) {
           throw new Error(
             formatRunFailure(
@@ -3349,6 +3366,19 @@ async function runGatewaySample(
   }
   if (completedRun && errors.length === 0) {
     return { status: "success", run: completedRun };
+  }
+  if (
+    retryGatewayPort &&
+    options.signal?.aborted !== true &&
+    remainingMs(options.deadlineAt) > 0 &&
+    errors.length === 1 &&
+    errors[0]?.phase === "workload" &&
+    cleanup.rootRemoved === true
+  ) {
+    console.error(
+      "[bench-gateway-concurrency] Gateway startup port occupied; retrying with a fresh port",
+    );
+    return runGatewaySample(options, false);
   }
   partialRun.durationMs = performance.now() - runStartedAt;
   if (options.controlUiLoad) {
