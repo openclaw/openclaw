@@ -141,6 +141,7 @@ export async function ensureManagerRuntimeHandle(
       return {
         runtime: cached.runtime,
         handle: cached.handle,
+        lastRequestId: typeof reusable === "object" ? (reusable.lastRequestId ?? null) : undefined,
         meta: params.meta,
       };
     }
@@ -157,10 +158,9 @@ export async function ensureManagerRuntimeHandle(
   const previousMeta = params.meta;
   const persistedIdentity = resolveSessionIdentityFromMeta(previousMeta);
   // Identifiers belong to their persisted backend; a new backend may recover its own named session.
-  const backendOwnsPreviousIdentity = previousMeta.backend === backend.id;
-  const previousIdentity =
-    backendOwnsPreviousIdentity && !params.resolveCurrentRecord ? persistedIdentity : undefined;
-  const persistedHandle = backendOwnsPreviousIdentity
+  const reusePersisted = previousMeta.backend === backend.id && !params.resolveCurrentRecord;
+  const previousIdentity = reusePersisted ? persistedIdentity : undefined;
+  const persistedHandle = reusePersisted
     ? persistedAcpRuntimeHandle(params, previousMeta)
     : undefined;
   let identityForEnsure = previousIdentity;
@@ -373,6 +373,7 @@ export async function ensureManagerRuntimeHandle(
     return {
       runtime,
       handle: nextHandle,
+      lastRequestId: ensured.lastRequestId,
       meta: nextMeta,
     };
   } catch (error) {

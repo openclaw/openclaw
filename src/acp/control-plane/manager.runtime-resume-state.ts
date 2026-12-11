@@ -3,7 +3,7 @@ import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
-import type { AcpRuntimeError } from "../runtime/errors.js";
+import { ACPX_STALE_HANDLE, type AcpRuntimeError } from "../runtime/errors.js";
 import type { AcpSessionControlBinding } from "../runtime/session-meta-control.types.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import {
@@ -61,11 +61,11 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   ) {
     return false;
   }
-  if (
-    params.meta?.mode === "persistent" &&
-    hasRuntimeDetailCode(params.error, "ACPX_STALE_HANDLE")
-  ) {
+  if (params.meta?.mode === "persistent" && hasRuntimeDetailCode(params.error, ACPX_STALE_HANDLE)) {
     params.runtimeHandles.clear(params);
+    logVerbose(
+      `acp-manager: retrying ${params.sessionKey} with the current persistent record after a stale handle`,
+    );
     return "current-record";
   }
   if (isRecoverableManagerAcpxExitError(params.error.message)) {

@@ -269,23 +269,38 @@ describe("AcpSessionManager turn results", () => {
     expect(states.at(-1)).toBe("error");
   });
 
-  it("re-resolves the named persistent record without resuming or discarding its old backend", async () => {
-    const { state } = setupPersistentRuntime();
-    state.runTurn.mockImplementationOnce(async function* () {
-      yield {
-        type: "error",
-        code: "ACP_TURN_FAILED",
-        detailCode: "ACPX_STALE_HANDLE",
-        message: "handle no longer owns the record",
-      };
-    });
-    await expect(state.run()).resolves.toBeUndefined();
-    expect(state.ensureSession).toHaveBeenCalledTimes(2);
-    expect(state.ensureSession.mock.calls[0]?.[0].resumeSessionId).toBe("acpx-sid-stale");
-    expect(state.ensureSession.mock.calls[1]?.[0].resumeSessionId).toBeUndefined();
-    expect(state.runTurn.mock.calls[1]?.[0].handle.backendSessionId).toBe("acpx-sid-fresh");
-    expect(state.prepareFreshSession).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    "checks the rebound history before submission (advanced=%s)",
+    async (advanced) => {
+      const { state } = setupPersistentRuntime();
+      state.ensureSession.mockImplementation(async ({ sessionKey, resumeSessionId }) =>
+        runtimeHandle(sessionKey, sessionKey, {
+          backendSessionId: resumeSessionId ?? "acpx-sid-fresh",
+          lastRequestId: !resumeSessionId && advanced ? "newer" : "original",
+        }),
+      );
+      state.runTurn.mockImplementationOnce(async function* () {
+        yield {
+          type: "error",
+          code: "ACP_TURN_FAILED",
+          detailCode: "ACPX_STALE_HANDLE",
+          message: "handle no longer owns the record",
+        };
+      });
+      if (advanced) {
+        await expect(state.run()).rejects.toThrow("before your message was sent");
+        expect(state.runTurn).toHaveBeenCalledTimes(1);
+      } else {
+        await state.run();
+        expect(state.runTurn.mock.calls[1]?.[0].handle.backendSessionId).toBe("acpx-sid-fresh");
+      }
+      expect(state.ensureSession).toHaveBeenCalledTimes(2);
+      expect(state.ensureSession.mock.calls[0]?.[0].resumeSessionId).toBe("acpx-sid-stale");
+      expect(state.ensureSession.mock.calls[1]?.[0].resumeSessionId).toBeUndefined();
+      expect(state.ensureSession.mock.calls[1]?.[0].persistedHandle).toBeUndefined();
+      expect(state.prepareFreshSession).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["event", "cause"] as const)(
     "discards stale persistent identity for a structured resume-required %s with generic wording",

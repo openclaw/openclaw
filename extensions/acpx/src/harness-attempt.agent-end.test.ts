@@ -17,11 +17,10 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AcpRuntimeError } from "../runtime-api.js";
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { ownerAgentScript, withProcessRuntime } from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
-import { ACPX_STALE_HANDLE } from "./session-owner.js";
 
 const streamMock = vi.hoisted(() => ({
   consume: vi.fn(),
@@ -167,6 +166,7 @@ function makeRuntime(): CompleteAcpRuntime {
     advertisesHttpMcp: vi.fn(async () => false),
     getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
     setModel: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
   } as unknown as CompleteAcpRuntime;
 }
@@ -240,50 +240,84 @@ it("delivers a session-state wake once when the persistent backend rebinds befor
   );
 });
 
-it.each(["healthy", "stale twice", "output before stale", "tool before stale"] as const)(
-  "does not replay a native prompt unnecessarily: %s",
-  async (scenario) => {
-    const runtime = makeRuntime();
-    const stale = new AcpRuntimeError("ACP_TURN_FAILED", "ownership mismatch", {
-      detailCode: ACPX_STALE_HANDLE,
+const staleHandle = new AcpRuntimeError("ACP_TURN_FAILED", "ownership mismatch", {
+  detailCode: ACPX_STALE_HANDLE,
+});
+type StreamInput = Parameters<
+  typeof import("openclaw/plugin-sdk/acp-runtime").consumeAcpTurnStream
+>[0];
+
+it.each([
+  ["healthy", 1, 1, true],
+  ["stale in preparation and submission", 3, 2, true],
+  ["transport after preparation refresh", 2, 1, true],
+  ["stale at both submissions", 2, 2, true],
+  ["output before stale", 1, 1, false],
+  ["tool before stale", 1, 1, false],
+] as const)("%s", async (scenario, ensures, submissions, replaySafe) => {
+  const runtime = makeRuntime();
+  if (scenario.includes("preparation")) {
+    vi.mocked(runtime.advertisesHttpMcp).mockRejectedValueOnce(staleHandle);
+  }
+  streamMock.consume.mockResolvedValue({ terminalStatus: "completed" });
+  if (scenario !== "healthy") {
+    streamMock.consume.mockImplementationOnce(async ({ onOutputEvent }: StreamInput) => {
+      if (scenario === "output before stale") {
+        await onOutputEvent?.({ type: "text_delta", text: "partial" });
+      }
+      if (scenario === "tool before stale") {
+        await onOutputEvent?.({ type: "tool_call", text: "effect" });
+      }
+      if (scenario === "transport after preparation refresh") {
+        throw new Error("offline");
+      }
+      throw staleHandle;
     });
-    if (scenario === "stale twice") {
-      vi.mocked(runtime.advertisesHttpMcp).mockRejectedValueOnce(stale);
-    }
-    const partial = vi.fn();
-    const tool = vi.fn();
-    streamMock.consume.mockImplementation(
-      async ({
-        onOutputEvent,
-      }: Parameters<typeof import("openclaw/plugin-sdk/acp-runtime").consumeAcpTurnStream>[0]) => {
-        if (scenario === "healthy") {
-          return { terminalStatus: "completed" };
-        }
-        if (scenario === "output before stale") {
-          await onOutputEvent?.({ type: "text_delta", stream: "output", text: "partial" });
-        }
-        if (scenario === "tool before stale") {
-          await onOutputEvent?.({ type: "tool_call", toolCallId: "tool-1", text: "one effect" });
-        }
-        throw stale;
-      },
-    );
-    const result = await runAttempt(
-      makeInput({ onPartialReply: partial, onToolResult: tool }),
-      runtime,
-    );
-    expect(result.terminal).toMatchObject(
-      scenario === "healthy" ? { kind: "ok" } : { kind: "failed", error: stale },
-    );
-    expect(runtime.ensureSession).toHaveBeenCalledTimes(scenario === "stale twice" ? 2 : 1);
-    expect(streamMock.consume).toHaveBeenCalledTimes(1);
-    if (scenario !== "healthy") {
-      expect(result.replayMetadata?.replaySafe).toBe(false);
-    }
-    expect(partial).toHaveBeenCalledTimes(scenario === "output before stale" ? 1 : 0);
-    expect(tool).toHaveBeenCalledTimes(scenario === "tool before stale" ? 1 : 0);
-  },
-);
+  }
+  if (scenario === "stale at both submissions") {
+    streamMock.consume.mockRejectedValueOnce(staleHandle);
+  }
+  const result = await runAttempt(makeInput(), runtime);
+  expect(result.terminal.kind).toBe(
+    scenario === "healthy" || scenario === "stale in preparation and submission" ? "ok" : "failed",
+  );
+  expect(result.replayMetadata?.replaySafe).toBe(replaySafe);
+  expect(runtime.ensureSession).toHaveBeenCalledTimes(ensures);
+  expect(streamMock.consume).toHaveBeenCalledTimes(submissions);
+});
+
+it("releases the latest acquired handle if attachment initialization is aborted", async () => {
+  const abort = new AbortController();
+  const runtime = toolsRuntime();
+  const handle = { sessionKey: "native", backend: "acpx", runtimeSessionName: "attached" };
+  vi.mocked(runtime.ensureSession)
+    .mockResolvedValueOnce({ ...handle, runtimeSessionName: "initial" })
+    .mockImplementationOnce(async () => {
+      abort.abort();
+      return handle;
+    });
+  expect(
+    (await runToolsTurn(makeInput({ abortSignal: abort.signal }), runtime)).terminal.kind,
+  ).toBe("aborted");
+  expect(runtime.close).toHaveBeenLastCalledWith({
+    handle,
+    reason: "native-preparation-failed",
+    discardPersistentState: false,
+  });
+});
+
+it("reuses the admitted tool attachment on refresh", async () => {
+  const runtime = toolsRuntime();
+  streamMock.consume
+    .mockRejectedValueOnce(staleHandle)
+    .mockResolvedValue({ terminalStatus: "completed" });
+  expect((await runToolsTurn(makeInput(), runtime)).terminal.kind).toBe("ok");
+  const ensured = vi.mocked(runtime.ensureSession).mock.calls;
+  expect(ensured).toHaveLength(3);
+  expect(ensured[2]).toEqual(ensured[1]);
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(runtime.close).toHaveBeenCalledTimes(1);
+});
 
 it("does not replay a prepared turn against a different history cursor", async () => {
   const runtime = makeRuntime();
@@ -296,15 +330,15 @@ it("does not replay a prepared turn against a different history cursor", async (
       ...status,
       lastRequestId: "concurrent-request",
     });
-  streamMock.consume.mockRejectedValueOnce(
-    new AcpRuntimeError("ACP_TURN_FAILED", "record changed", { detailCode: ACPX_STALE_HANDLE }),
-  );
+  streamMock.consume.mockRejectedValueOnce(staleHandle);
   const result = await runAttempt(makeInput(), runtime);
   expect(result.terminal).toMatchObject({
     kind: "failed",
-    error: expect.objectContaining({ message: expect.stringContaining("history") }),
+    error: expect.objectContaining({
+      userMessage: expect.stringMatching(/before your message was sent.*Send your message again/),
+    }),
   });
-  expect(result.replayMetadata?.replaySafe).toBe(false);
+  expect(result.replayMetadata?.replaySafe).toBe(true);
   expect(streamMock.consume).toHaveBeenCalledTimes(1);
 });
 

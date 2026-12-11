@@ -319,6 +319,7 @@ export async function runManagerTurn(params: {
           }
 
           let resolveCurrentRecord = false;
+          let originalCursor: string | null | undefined;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const resolution =
               backendIdx === 0 && attempt === 0
@@ -385,6 +386,16 @@ export async function runManagerTurn(params: {
               // Publish custody before controls or state persistence can yield, so a
               // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
+              if (
+                resolveCurrentRecord &&
+                (originalCursor === undefined || ensured.lastRequestId !== originalCursor)
+              ) {
+                throw new AcpRuntimeError(
+                  "ACP_TURN_FAILED",
+                  "The conversation changed before your message was sent. Send your message again.",
+                );
+              }
+              originalCursor = ensured.lastRequestId;
               if (!signal.aborted) {
                 await applyManagerRuntimeControls({
                   sessionKey,

@@ -2,6 +2,8 @@ import { mapErrorCauseChain } from "@openclaw/normalization-core/error-coercion"
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { redactSensitiveText, stringifyNonErrorCause } from "../error-format.js";
 
+export const ACPX_STALE_HANDLE = "ACPX_STALE_HANDLE";
+
 export const ACP_ERROR_CODES = [
   "ACP_BACKEND_MISSING",
   "ACP_BACKEND_UNAVAILABLE",

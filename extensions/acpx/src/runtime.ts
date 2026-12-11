@@ -23,6 +23,7 @@ import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString as normalizeAgentName } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
+  ACPX_STALE_HANDLE,
   AcpRuntimeError,
   type AcpRuntime,
   type AcpRuntimeCapabilities,
@@ -72,7 +73,6 @@ import {
   createResetAwareSessionStore,
 } from "./runtime-session-store.js";
 import {
-  ACPX_STALE_HANDLE,
   assertAcpxSessionOwnerLocator,
   resolveAcpxSessionResource,
   toAcpxResourceInput,
@@ -977,8 +977,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const ensured = await this.generationRegistry.runAdmission(resource, (generation) =>
       this.runInGeneration(input, { generation }, async () => {
         this.generationRegistry.assertCurrentGeneration(generation);
+        const resolved = await this.ensureSessionUnlocked(input, generation);
+        const record = generation.records.get(resolved.acpxRecordId ?? resource);
         const handle = {
-          ...(await this.ensureSessionUnlocked(input, generation)),
+          ...resolved,
+          ...(record && record.acpSessionId === resolved.backendSessionId
+            ? { lastRequestId: record.lastRequestId ?? null }
+            : {}),
           [acpxGenerationKey]: generation,
         };
         if (generation.retired && !this.generationRegistry.isStopping) {
