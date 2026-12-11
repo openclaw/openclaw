@@ -35,23 +35,37 @@ struct ChatForwardedAttributionLine: View {
         if let source = self.model.forwardedSource(for: self.message) {
             let title = source.name.map { String(format: String(localized: "From %@"), $0) }
                 ?? String(localized: "Forwarded message")
-            let label = Label {
+            let label = HStack(spacing: 5) {
+                Image(systemName: "arrow.turn.up.right")
+                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .imageScale(.small)
+                    .foregroundStyle(OpenClawChatTheme.muted)
                 Text(verbatim: title)
                     .font(OpenClawChatTypography.footnoteSemiBold)
-            } icon: {
-                Image(systemName: "arrowshape.turn.up.right")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
             Group {
                 if let link = source.link, let open {
-                    Button { open(link) } label: { label }
-                        .buttonStyle(.borderless)
-                        .accessibilityAddTraits(.isLink)
+                    Button { open(link) } label: {
+                        label
+                            .foregroundStyle(.primary)
+                            .frame(minHeight: 44, alignment: .bottomLeading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: title))
+                    .accessibilityHint(Text("Opens the source chat"))
+                    .accessibilityAddTraits(.isLink)
                 } else {
                     label.foregroundStyle(OpenClawChatTheme.muted)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: title))
                 }
             }
-            .padding(.leading, self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
             .accessibilityIdentifier("chat-forwarded-attribution")
+            .padding(.leading, self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
     }
 }

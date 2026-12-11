@@ -49,6 +49,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
         "senderSession":{"sessionKey":"legacy-room","label":"Field notes"}
         """)
         XCTAssertEqual(model.forwardedSource(for: legacy), ChatForwardedSource(name: "Field notes", link: nil))
+        let unnamed = try message(#""provenance":{"kind":"inter_session","sourceTool":"sessions_send"}"#)
+        XCTAssertEqual(model.forwardedSource(for: unnamed), ChatForwardedSource(name: nil, link: nil))
     }
 
     func testForwardedSourceResolvesRosterTitleWithoutChangingTheLink() throws {
