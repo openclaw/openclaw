@@ -6,7 +6,7 @@ import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Check } from "typebox/value";
 import {
-  diaryMarker,
+  DiaryLines,
   type DiaryPosition,
   MEMORY_IMPORT_CHECK_LIMIT,
   MemoryImportPath,
@@ -105,57 +105,32 @@ export class DiaryQuoteMismatch extends Error {
   }
 }
 
-async function* diaryLineParts(chunks: AsyncIterable<Buffer>, hash: ReturnType<typeof createHash>) {
-  let carry: Buffer = Buffer.alloc(0);
+type DiaryChunks = AsyncIterable<Buffer> | readonly Buffer[];
+
+async function* diarySourceLines(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
+  const reader = new DiaryLines();
   for await (const chunk of chunks) {
     hash.update(chunk);
-    const bytes = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-    let start = 0;
-    while (start < bytes.length) {
-      const newline = bytes.indexOf(10, start);
-      if (newline < 0 && bytes.length - start <= REMEMBER_EXCERPT_MAX_BYTES) {
-        break;
-      }
-      const end = newline < 0 ? bytes.length : newline + 1;
-      yield bytes.subarray(start, end);
-      start = end;
-    }
-    carry = bytes.subarray(start);
+    yield* reader.read(chunk);
   }
-  if (carry.length) {
-    yield carry;
-  }
+  yield* reader.read();
 }
 
-async function* diarySections(chunks: AsyncIterable<Buffer>, hash: ReturnType<typeof createHash>) {
+async function* diarySections(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
   let anchor = "",
     entry = 0,
-    afterDivider = false,
-    lineStart = true;
-  let parts: Buffer[] = [],
     size = 0;
-  for await (const part of diaryLineParts(chunks, hash)) {
-    const line =
-      lineStart && part.length <= REMEMBER_EXCERPT_MAX_BYTES ? part.toString("utf8") : undefined;
-    const marker = line === undefined ? undefined : diaryMarker(line, anchor);
-    const boundary = marker !== undefined && !(afterDivider && marker);
-    if (parts.length && (boundary || size >= sourcePageBytes)) {
+  let parts: Buffer[] = [];
+  for await (const line of diarySourceLines(chunks, hash)) {
+    if (size && (line.entry !== entry || size >= sourcePageBytes)) {
       yield { anchor, entry, bytes: Buffer.concat(parts, size) };
       parts = [];
       size = 0;
     }
-    if (boundary) {
-      entry++;
-    }
-    if (marker !== undefined) {
-      anchor = marker;
-      afterDivider = marker === "";
-    } else if (line === undefined || line.trim()) {
-      afterDivider = false;
-    }
-    parts.push(part);
-    size += part.length;
-    lineStart = part.at(-1) === 10;
+    anchor = line.anchor;
+    entry = line.entry;
+    parts.push(line.bytes);
+    size += line.bytes.length;
   }
   if (size) {
     yield { anchor, entry, bytes: Buffer.concat(parts, size) };
@@ -163,7 +138,7 @@ async function* diarySections(chunks: AsyncIterable<Buffer>, hash: ReturnType<ty
 }
 
 async function inspectDiary(
-  chunks: AsyncIterable<Buffer>,
+  chunks: DiaryChunks,
   locator: string,
   observation: string,
   about: string,
@@ -244,39 +219,6 @@ case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1`;
 
-async function* sandboxPages(
-  sandbox: NonNullable<OpenClawPluginToolContext["sandbox"]>,
-  file: string,
-  signal?: AbortSignal,
-) {
-  for (let page = 0; ; page++) {
-    const result = await sandbox.run({
-      argv: [
-        "sh",
-        "-c",
-        `${sandboxFileGuard}
-{ dd if="$1" bs="$2" skip="$3" count=1 2>/dev/null || echo "source read failed" >&2; } | base64`,
-        "memory-import",
-        file,
-        String(sourcePageBytes),
-        String(page),
-      ],
-      signal,
-      maxOutputBytes: sourcePageBytes * 2,
-    });
-    if (result.code !== 0 || result.stderr.includes("source read failed")) {
-      throw new Error(`Could not read the selected source in the sandbox: ${file}`);
-    }
-    const bytes = Buffer.from(result.stdout, "base64");
-    if (bytes.length) {
-      yield bytes;
-    }
-    if (bytes.length < sourcePageBytes) {
-      return;
-    }
-  }
-}
-
 export async function resolveMemoryImportFile(
   file: { path: string; sha256?: string },
   tool: OpenClawPluginToolContext,
@@ -286,19 +228,15 @@ export async function resolveMemoryImportFile(
 ): Promise<{ path: string; sha256?: string; excerpt?: string; entry?: DiaryPosition } | undefined> {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
-    if (observation && excerpt !== undefined) {
-      return inspectDiary(
-        sandboxPages(tool.sandbox, file.path, signal),
-        excerpt,
-        observation.text,
-        observation.about,
-      );
-    }
+    const captureDiary = observation && excerpt !== undefined;
     const result = await tool.sandbox.run({
       argv: [
         "sh",
         "-c",
-        `${sandboxFileGuard}
+        captureDiary
+          ? `${sandboxFileGuard}
+exec base64 < "$1"`
+          : `${sandboxFileGuard}
 sha256sum < "$1"
 [ "$2" = hash ] || LC_ALL=C awk '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
@@ -309,8 +247,12 @@ sha256sum < "$1"
         file.path,
         excerpt === undefined ? "hash" : "quote",
       ],
-      input: excerpt,
+      input: captureDiary ? undefined : excerpt,
       signal,
+      ...(captureDiary && {
+        maxOutputBytes: (await import("openclaw/plugin-sdk/sandbox"))
+          .SANDBOX_COMMAND_MAX_BUFFER_BYTES,
+      }),
     });
     if (result.code === 3) {
       return undefined;
@@ -318,6 +260,14 @@ sha256sum < "$1"
     if (result.code !== 0) {
       throw new Error(
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
+      );
+    }
+    if (captureDiary) {
+      return inspectDiary(
+        [Buffer.from(result.stdout, "base64")],
+        excerpt,
+        observation.text,
+        observation.about,
       );
     }
     return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
@@ -386,15 +336,19 @@ export async function verifyMemoryImportSource(
     (!tool.workspaceDir && !tool.fsPolicy?.root && !tool.sandbox) ||
     (tool.sandboxed && !tool.sandbox)
   ) {
+    if (file.path === "DREAMS.md") {
+      throw new Error(
+        "The selected diary cannot be verified. Read it through the authorized workspace before saving.",
+      );
+    }
     if (
-      file.path === "DREAMS.md" ||
-      !file.sha256 ||
+      file.sha256 &&
       createHash("sha256")
         .update(excerpt ?? "")
         .digest("hex") !== file.sha256
     ) {
       throw new Error(
-        "The selected workspace source cannot be verified. Read it through the authorized workspace before saving.",
+        "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
     return { excerpt, entry: undefined };

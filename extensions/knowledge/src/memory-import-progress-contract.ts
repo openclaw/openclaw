@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { RememberInput, RememberItem } from "./remember-contract.js";
+import { REMEMBER_EXCERPT_MAX_BYTES, RememberInput, RememberItem } from "./remember-contract.js";
 
 export type DiaryPosition = {
   anchor: string;
@@ -21,6 +21,62 @@ export function diaryMarker(line: string, anchor = ""): string | undefined {
     return text;
   }
   return undefined;
+}
+
+export class DiaryLines {
+  private tail = Buffer.alloc(0);
+  private start = 0;
+  private normalizedStart = 0;
+  private number = 1;
+  private anchor = "";
+  private entry = 0;
+  private afterDivider = false;
+  private previousByte?: number;
+
+  *read(chunk?: Uint8Array) {
+    const bytes =
+      chunk && !this.tail.length
+        ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        : chunk
+          ? Buffer.concat([this.tail, chunk])
+          : this.tail;
+    let from = 0;
+    while (from < bytes.length) {
+      const newline = bytes.indexOf(10, from);
+      if (chunk && newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) break;
+      const end = newline < 0 ? bytes.length : newline + 1;
+      const part = bytes.subarray(from, end);
+      const line =
+        (this.start === 0 || this.previousByte === 10) && part.length <= REMEMBER_EXCERPT_MAX_BYTES
+          ? part.toString("utf8")
+          : undefined;
+      const marker = line === undefined ? undefined : diaryMarker(line, this.anchor);
+      const prose = marker === undefined && (line === undefined || Boolean(line.trim()));
+      if (marker !== undefined) {
+        if (!(this.afterDivider && marker)) this.entry++;
+        this.anchor = marker;
+        this.afterDivider = marker === "";
+      } else if (prose) {
+        this.afterDivider = false;
+      }
+      yield {
+        bytes: part,
+        prose,
+        start: this.start,
+        normalizedStart: this.normalizedStart,
+        number: this.number,
+        entry: this.entry,
+        anchor: this.anchor,
+      };
+      const crlf = newline >= 0 && (part.length === 1 ? this.previousByte : part.at(-2)) === 13;
+      this.start += part.length;
+      this.normalizedStart += part.length - Number(crlf);
+      if (newline >= 0) this.number++;
+      this.previousByte = part.at(-1);
+      from = end;
+    }
+    this.tail = Buffer.from(bytes.subarray(from));
+  }
 }
 
 const MemoryImportPath = Type.String({
