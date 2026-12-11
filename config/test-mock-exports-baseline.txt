@@ -1509,7 +1509,6 @@
 ["src/agents/embedded-agent-runner/run/provider-review-run.test.ts","../../model-thinking-default.js","7e06318b7e316bb0fa92634dec6bda082724fa1ece2a5d9fc1b785236572688e",1]
 ["src/agents/embedded-agent-runner/run/provider-review-run.test.ts","./terminal-outcome.js","e4c68aa1bd710042809e22efb062efbe4fa14ee863e7afd28373de4a71d3b393",1]
 ["src/agents/embedded-agent-runner/run/run-attempt-dispatch.owner.test.ts","../../git-coauthor-prompt.js","90887f66a0179bfc38dad4d1e7e8f884c0b17991c9ad299a3ac3f8946474bbe0",1]
-["src/agents/embedded-agent-runner/run/run-attempt-dispatch.owner.test.ts","../../runtime-plan/build.js","7a14a5acd4dd2ec1b30b3b536714f1a24cbd17be5b8ccb38f0133ac0dd1e0412",1]
 ["src/agents/embedded-agent-runner/run/runtime-preparation.thinking.test.ts","../../harness/runtime-plugin.js","1129fb0a8ddf7620abb116b14c84c982022289e4c9d72ebf123d2ac2013ae43d",1]
 ["src/agents/embedded-agent-runner/run/settled-turn-finalization.stale-error.test.ts","./backend.js","87534d7412c31c39d092a1711a87c400c2f748a28343caa85e7a58aa6e9a9913",1]
 ["src/agents/embedded-agent-runner/run/settled-turn-finalization.test.ts","./backend.js","83def1360f79b6e448494d435d75e904017bc6229edbe50ef3c8cbff3c0fc163",1]

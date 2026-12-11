@@ -68,7 +68,8 @@ beforeEach(() => {
   vi.mocked(resolveSessionGitCoauthorPrompt).mockReset();
 });
 
-vi.mock("../../runtime-plan/build.js", () => ({
+vi.mock("../../runtime-plan/build.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../runtime-plan/build.js")>()),
   buildAgentRuntimePlan: ({
     provider,
     modelId,
