@@ -198,7 +198,7 @@ async function plan(
       bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
       abortSignal: abort.signal,
       executeCodeModeTool: async (request) => {
-        const { tool, toolCallId, input, signal, onUpdate, acceptResultBeforeProjection } = request;
+        const { toolCallId, input, signal, onUpdate, acceptResultBeforeProjection } = request;
         const { ExtensionRunner, createExtensionRuntime } =
           await import("../../sessions/extensions/index.js");
         const context = new ExtensionRunner(
@@ -209,7 +209,7 @@ async function plan(
           attempt.modelRegistry,
         ).createContext();
         return acceptResultBeforeProjection(
-          await tool.execute(toolCallId, input, signal, onUpdate, context),
+          await request.tool.execute(toolCallId, input, signal, onUpdate, context),
         );
       },
     });
