@@ -92,13 +92,22 @@ function conversationFor(
   ]);
 }
 
-function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
-  return (
-    notice.custody?.kind === "scheduled" &&
-    notice.custody.handoffRunAtMs !== null &&
-    job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
-    (job.state.lastRunAtMs ?? -1) >= (notice.custody.handoffRunAtMs ?? notice.notBeforeRunAtMs)
-  );
+function noticeHandoffState(job: Pick<CronJob, "state">, notice: Notice) {
+  const custody = notice.custody;
+  if (custody?.kind === "scheduled") {
+    const { handoffRunAtMs } = custody;
+    if (typeof handoffRunAtMs === "number") {
+      return handoffRunAtMs === job.state.runningAtMs ? "live" : "spent";
+    }
+    if (
+      handoffRunAtMs === undefined &&
+      job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+      (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
+    ) {
+      return "spent";
+    }
+  }
+  return "pending";
 }
 
 /** Resolve and admit scheduler events against the current roster and canonical session owner. */
@@ -353,7 +362,7 @@ export function createGatewayCronTargetResolver(
               value.conversation === absent &&
               value.custody?.kind === "scheduled" &&
               !adopted.get(owner)?.has(id) &&
-              !interruptedNotice(receiver, value),
+              noticeHandoffState(receiver, value) !== "spent",
           )
         ) {
           if (incoming.notice.custody?.kind === "manual") {
@@ -724,10 +733,14 @@ export function createGatewayCronTargetResolver(
             }
             continue;
           }
+          const handoff = noticeHandoffState(job, value);
+          if (handoff === "live" && value.conversation === conversation) {
+            continue;
+          }
           if (
             value.conversation !== conversation ||
             adopted.get(key)?.has(id) ||
-            interruptedNotice(job, value)
+            handoff === "spent"
           ) {
             withdrawAutomationSystemEvents("durableKey", id);
             stale.push(id);
