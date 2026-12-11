@@ -486,6 +486,8 @@ export async function describeImagesWithModelPayloadTransformCore(
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
         const streamOptions = {
+          ...(model.api === "ollama" &&
+            params.requestEndpoint && { requestEndpoint: params.requestEndpoint }),
           apiKey,
           maxTokens,
           signal: requestSignal,

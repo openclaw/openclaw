@@ -284,6 +284,24 @@ it.each(["restart-pending", "unclaimed"] as const)(
   },
 );
 
+it.each([
+  ["no auth order", undefined],
+  ["the user's auth order", { sample: ["sample:plan"] }],
+])("saving a key beside a subscription sign-in keeps %s", async (_, order) => {
+  const signIn = { provider: "sample", mode: "oauth" as const };
+  writeConfig({
+    plugins: { allow: [] },
+    auth: { profiles: { "sample:plan": signIn }, ...(order ? { order } : {}) },
+  });
+
+  await save();
+
+  expect((await readConfig()).auth).toEqual({
+    profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
+    ...(order ? { order } : {}),
+  });
+});
+
 it.each(["configured", "explicit", "ordered"])(
   "replaces the %s key at its owner, preserving metadata and unselected accounts",
   async (selection) => {
@@ -894,4 +912,16 @@ it("keeps the active OAuth connection when saving an explicit backup profile", a
   });
   expect((await readConfig()).models?.providers?.sample).toEqual(provider);
   expect(savedProfile("sample:backup")).toMatchObject({ key: "backup-key" });
+});
+
+it("stores the llmman local marker as the provider's key without writing a connection", async () => {
+  expect(await save("llmman-local", undefined, { provider: "llmman" })).toMatchObject({
+    profileId: "llmman:manual",
+  });
+  expect(savedProfile("llmman:manual")).toMatchObject({
+    type: "api_key",
+    provider: "llmman",
+    key: "llmman-local",
+  });
+  expect((await readConfig()).models?.providers?.llmman).toBeUndefined();
 });

@@ -1,7 +1,6 @@
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asOptionalRecord,
@@ -9,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveCodexCyberAccessProgram } from "./access-program.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { codexSandboxPolicyForTurn, type CodexAppServerRuntimeOptions } from "./config.js";
 import {
   neutralizeCodexExplicitMentionSigils,
@@ -39,7 +39,7 @@ type CodexCurrentSender = {
   username?: string;
 };
 
-function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentSender | undefined {
+function readCodexCurrentSender(params: CodexRunAttemptParams): CodexCurrentSender | undefined {
   const metadata = asOptionalRecord(
     asOptionalRecord(params.userTurnTranscriptRecorder?.message)?.["__openclaw"],
   );
@@ -60,7 +60,7 @@ function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentS
 }
 
 export function buildCodexHistoryProvenancePrefix(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
 ): string | undefined {
   const sender = readCodexCurrentSender(params);
   // A label is not identity. Native thread history must only attach provenance
@@ -73,7 +73,7 @@ export function buildCodexHistoryProvenancePrefix(
 }
 
 export async function buildTurnStartParams(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     threadId: string;
     cwd: string;
@@ -105,11 +105,14 @@ export async function buildTurnStartParams(
         agentDir: params.agentDir,
         config: params.config,
       });
-  const collaborationMode = modelSelection
-    ? buildTurnCollaborationMode(params, {
-        model: modelSelection.model,
-      })
-    : undefined;
+  // Collaboration settings override native effort too. With no requested level,
+  // omit the whole override so the thread keeps its current effort.
+  const collaborationMode =
+    modelSelection && params.thinkLevel !== undefined
+      ? buildTurnCollaborationMode(params, {
+          model: modelSelection.model,
+        })
+      : undefined;
   if (collaborationMode && options.parentLocalEgress) {
     // Catalog collaboration stays native; parent-local context exists only at inference egress.
     collaborationMode.settings.developer_instructions = null;
@@ -117,7 +120,7 @@ export async function buildTurnStartParams(
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
   // Codex emits only changed values and cannot retract omitted fragments from model history.
-  // Always send configured-or-host context so warm threads see rollover and removed overrides.
+  // Always send the current calendar so warm threads see sender changes, rollover and removed overrides.
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
@@ -153,14 +156,6 @@ export async function buildTurnStartParams(
     additionalContext.openclaw_current_sender = {
       kind: "untrusted",
       value: JSON.stringify({ sender: currentSender }),
-    };
-  }
-  if (params.permissionChange?.notice) {
-    // Application context is a developer message in Codex 0.151.0 and also
-    // reaches native-preserved threads without overriding their turn settings.
-    additionalContext.openclaw_permission_change = {
-      kind: "application",
-      value: params.permissionChange.notice,
     };
   }
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
@@ -224,13 +219,14 @@ export async function buildTurnStartParams(
 }
 
 export function buildCodexTemporalAdditionalContext(
-  params: Pick<EmbeddedRunAttemptParams, "config">,
+  params: Pick<CodexRunAttemptParams, "config" | "userTurnTranscriptRecorder">,
   options: { sessionStatusAvailable: boolean },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
     openclaw_temporal_context: {
       kind: "application",
       value: buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: options.sessionStatusAvailable,
       }),
@@ -241,7 +237,7 @@ export function buildCodexTemporalAdditionalContext(
 type CodexTurnCollaborationMode = NonNullable<CodexTurnStartParams["collaborationMode"]>;
 
 export function buildTurnCollaborationMode(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     model?: string;
   } = {},
@@ -251,35 +247,26 @@ export function buildTurnCollaborationMode(
     mode: "default",
     settings: {
       model,
-      reasoning_effort: resolveCodexAppServerReasoningEffort({
-        thinkLevel: params.thinkLevel,
-        modelId: model,
-        supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
-      }),
+      reasoning_effort:
+        resolveCodexAppServerReasoningEffort({
+          thinkLevel: params.thinkLevel,
+          modelId: model,
+          supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
+        }) ?? null,
       developer_instructions: params.trigger === "cron" ? CRON_COLLABORATION_INSTRUCTIONS : null,
     },
   };
 }
 
+/** Stable shared context rides the cached thread carrier; only the personal overlay stays parent-local. */
 export function buildCodexParentLocalInstructions(
-  params: EmbeddedRunAttemptParams,
-  options: {
-    personaInstructions?: string;
-    skillsInstructions?: string;
-    memoryInstructions?: string;
-    sessionProjectGuidance?: string;
-  } = {},
+  params: CodexRunAttemptParams,
+  personalPersonaInstructions?: string,
 ): string | null {
-  const contextInstructions = joinPresentSections(
-    options.personaInstructions,
-    options.skillsInstructions,
-    options.memoryInstructions,
-    options.sessionProjectGuidance,
-  );
   if (params.trigger === "cron") {
-    return joinPresentSections(CRON_COLLABORATION_INSTRUCTIONS, contextInstructions);
+    return joinPresentSections(CRON_COLLABORATION_INSTRUCTIONS, personalPersonaInstructions);
   }
-  return contextInstructions || null;
+  return personalPersonaInstructions || null;
 }
 
 const CRON_COLLABORATION_INSTRUCTIONS = [

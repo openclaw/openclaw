@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { text, id, Envelope } from "./model.js";
-import { requestId, Receipt } from "./mutation-contract.js";
+import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 /** Largest conversation excerpt one remember call retains; one attachment chunk. */
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
@@ -29,7 +29,7 @@ export const RememberItem = Type.Object(
         minLength: 1,
         maxLength: 200,
         description:
-          'What the claim is about, in your own words from context (e.g. "bundled plugin hot reload, PR #180466"); no lookup needed. Stored with the claim and used to link it now or by later maintenance.',
+          'What the claim is about, in your own words from context (e.g. "bundled plugin hot reload"); no lookup needed. Stored with the claim and used to link it now or by later maintenance.',
       }),
     ),
     infer_subject: Type.Optional(
@@ -44,7 +44,7 @@ export const RememberItem = Type.Object(
           "Default source: stated in the excerpt. user_belief: the user's own belief. Agent inference is not remembered.",
       }),
     ),
-    occurred_at: Envelope.properties.occurred_at,
+    occurred_at: ClaimInput.properties.occurred_at,
     due_at: Envelope.properties.due_at,
     valid_from: Envelope.properties.valid_from,
     expires_at: Envelope.properties.expires_at,
@@ -59,7 +59,7 @@ export const RememberInput = Type.Object(
       Type.String({
         ...requestId,
         description:
-          "Generate a lowercase UUID per call. Omit only during a host pre-compaction memory flush.",
+          "Omit for a new save. For exact recovery across calls or Code Mode cell executions, retain a fresh UUID before saving and reuse it with identical input.",
       }),
     ),
     expectedVaultId: Type.Optional(requestId),
@@ -80,6 +80,94 @@ export const RememberInput = Type.Object(
   { additionalProperties: false },
 );
 export type RememberInput = Static<typeof RememberInput>;
+
+export const ConversationPlanInput = Type.Object(
+  {
+    sources: Type.Array(
+      Type.Object(
+        {
+          sessionKey: Type.String({ minLength: 1, maxLength: 512, pattern: "^\\S+$" }),
+          updatedAt: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+        },
+        { additionalProperties: false },
+      ),
+      { maxItems: 200 },
+    ),
+  },
+  { additionalProperties: false },
+);
+export type ConversationPlanInput = Static<typeof ConversationPlanInput>;
+export const ConversationPlan = Type.Object(
+  {
+    pending: Type.Array(Type.String()),
+    previousCursors: Type.Optional(
+      Type.Array(Type.Object({ sessionKey: Type.String(), through: Type.Integer() })),
+    ),
+    covered: Type.Array(
+      Type.Object({
+        sessionKey: Type.String(),
+        through: Type.Integer(),
+        updatedAt: Type.Integer(),
+        requestId: Type.Optional(requestId),
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export type ConversationPlan = Static<typeof ConversationPlan>;
+
+export const FinishConversationInput = Type.Object(
+  {
+    sessionKey: Type.String({
+      minLength: 1,
+      maxLength: 512,
+      pattern: "^\\S+$",
+      description: "Exact key from the current in-scope history result.",
+    }),
+    through: Type.Integer({
+      minimum: 0,
+      maximum: 8_640_000_000_000_000,
+      description: "Timestamp in milliseconds of the last message actually processed.",
+    }),
+    lessons: Type.Array(
+      Type.Object(
+        { ...RememberItem.properties, excerpt: RememberInput.properties.excerpt },
+        { additionalProperties: false },
+      ),
+      { maxItems: 24 },
+    ),
+  },
+  { additionalProperties: false },
+);
+export type FinishConversationInput = Static<typeof FinishConversationInput>;
+
+export const conversationTools = {
+  plan_conversations: {
+    kind: "query",
+    description:
+      "Plan a page of this Scribe's in-scope session list. Pass every selected source's exact sessionKey and updatedAt. Knowledge compares the listed activity with the activity recorded at publication. For pending sources with a previous cursor, learn only newer messages. Covered windows need no further work; requestId identifies their original receipt. This does not grant history access or advance any checkpoint.",
+    input: ConversationPlanInput,
+    output: ConversationPlan,
+    tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },
+  },
+  finish_conversation: {
+    kind: "action",
+    description:
+      "Finish one fully read conversation window. Publishes its new, excerpt-backed lessons and its checkpoint together. An empty lessons array means you read the window and found no new lesson. Never call for a missing, incomplete or failed history. No separate checkpoint or claim write; a recovered receipt (alreadyPublished) adds zero claims or pages to this run.",
+    input: FinishConversationInput,
+    output: Type.Object(
+      {
+        ...Receipt.properties,
+        alreadyPublished: Type.Optional(Type.Literal(true)),
+        sessionKey: FinishConversationInput.properties.sessionKey,
+        through: FinishConversationInput.properties.through,
+      },
+      { additionalProperties: false },
+    ),
+    tool: { name: "knowledge_finish_conversation", label: "Finish learning a conversation" },
+  },
+} as const;
 
 export const RememberResult = Type.Object(
   {
@@ -107,6 +195,7 @@ export const RememberOutput = Type.Object(
   {
     items: Type.Array(RememberResult, { maxItems: REMEMBER_ITEMS_MAX }),
     receipt: Type.Union([Receipt, Type.Null()]),
+    requestId: Type.Optional(requestId),
     message: text(500),
   },
   { additionalProperties: false },

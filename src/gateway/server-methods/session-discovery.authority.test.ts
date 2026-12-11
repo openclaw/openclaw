@@ -16,6 +16,7 @@ import { createRequestGate } from "../server-methods.request-gate.test-support.j
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
+import * as sharingRead from "../session-sharing-target-read.js";
 import { commandsHandlers } from "./commands.js";
 import { withSessionDiscoveryAccess } from "./session-discovery-access.js";
 import { handleSkillsStatus } from "./skills-status.js";
@@ -68,7 +69,11 @@ async function withDiscoveryState(
     projection: Awaited<ReturnType<typeof createSessionRowProjection>>;
     context: GatewayRequestContext;
     setConfig: (cfg: OpenClawConfig) => void;
-    call: (method: keyof typeof handlers, client?: GatewayClient) => Promise<Parameters<RespondFn>>;
+    call: (
+      method: keyof typeof handlers,
+      client?: GatewayClient,
+      key?: string,
+    ) => Promise<Parameters<RespondFn>>;
   }) => Promise<void>,
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -93,11 +98,11 @@ async function withDiscoveryState(
           cfg = value;
           setRuntimeConfigSnapshot(cfg);
         },
-        async call(method, client) {
+        async call(method, client, key = sessionKey) {
           const responses: Parameters<RespondFn>[] = [];
           await handlers[method]({
             req: { type: "req", id: method, method },
-            params: { sessionKey, agentId: "main" },
+            params: { sessionKey: key, agentId: "main" },
             client: client ?? participant(),
             context,
             isWebchatConnect: () => true,
@@ -117,6 +122,16 @@ async function seed() {
   await upsertSessionEntryCore(scope, sessionEntry);
   addSessionMember(scope, { identityId: "alice", addedBy: "owner" });
 }
+
+it("lists agent commands before the first chat.send creates an explicit session", async () => {
+  await withDiscoveryState(async ({ call }) => {
+    const [ok, result] = await call("commands.list", participant(), "agent:main:not-created");
+    expect(ok).toBe(true);
+    expect(result).toMatchObject({
+      commands: expect.arrayContaining([expect.objectContaining({ name: "help" })]),
+    });
+  });
+});
 
 it.each(["commands.list", "skills.status"] as const)(
   "%s discovers for a participant before and after topology invalidation without caller-thread SQL",
@@ -262,17 +277,20 @@ it("uses captured display selections and observes a committed change on the next
 });
 
 it.each(["ready", "rejected", "replaced"] as const)(
-  "keeps the original target across membership preparation (%s)",
+  "keeps the original target across the committed access read (%s)",
   async (outcome) => {
-    await withDiscoveryState(async ({ call, projection }) => {
+    await withDiscoveryState(async ({ call }) => {
       using gate = createRequestGate();
-      const prepare = projection.prepareMembership.bind(projection);
-      vi.spyOn(projection, "prepareMembership").mockImplementationOnce(async () => {
+      const prepare = sharingRead.prepareSessionSharingRead;
+      // Pause after the committed read so a replacement lands between read and discovery.
+      vi.spyOn(sharingRead, "prepareSessionSharingRead").mockImplementationOnce(async (params) => {
+        const read = await prepare(params);
         await gate.pause();
         if (outcome === "rejected") {
+          read.release();
           throw new Error("membership unavailable");
         }
-        await prepare();
+        return read;
       });
       sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
       discovery.mockClear();
@@ -281,7 +299,7 @@ it.each(["ready", "rejected", "replaced"] as const)(
         awaitGateBeforeSettlement(
           gate.entered,
           pending,
-          "discovery skipped membership preparation",
+          "discovery skipped the committed access read",
         ),
         () => {
           expect(discovery).not.toHaveBeenCalled();

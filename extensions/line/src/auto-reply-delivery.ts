@@ -7,12 +7,13 @@ import {
   readErrorName,
 } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { chunkMarkdownText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import type { FlexContainer } from "./flex-templates/types.js";
-import { processLineMessage } from "./markdown-to-line.js";
+import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import {
@@ -91,6 +92,7 @@ export async function deliverLineAutoReply(params: {
   replyTokenUsed: boolean;
   accountId?: string;
   cfg: OpenClawConfig;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   textLimit: number;
   onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
@@ -230,7 +232,7 @@ export async function deliverLineAutoReply(params: {
     (segment) =>
       segment.type === "flex"
         ? [createFlexMessage(segment.message.altText, segment.message.contents)]
-        : chunkMarkdownText(segment.text, textLimit).map((text) => ({
+        : chunkLineText(segment, textLimit, chunkMarkdownText).map(({ text }) => ({
             type: "text" as const,
             text,
           })),
@@ -242,6 +244,9 @@ export async function deliverLineAutoReply(params: {
   // failures remain full failures.
   const mediaUrls = resolveSendableOutboundReplyParts(payload).mediaUrls;
   const mediaOpts: Parameters<typeof buildLineMediaMessage>[1] = {
+    cfg: params.cfg,
+    accountId,
+    mediaAccess: params.mediaAccess,
     mediaKind: lineData.mediaKind,
     previewImageUrl: lineData.previewImageUrl,
     durationMs: lineData.durationMs,

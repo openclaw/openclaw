@@ -180,7 +180,9 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
       sessionKey,
     );
     const marker = JSON.parse(String(session?.entry_json)).resumeAfterRestart;
-    expect(marker).toEqual({});
+    expect(marker).toEqual({
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+    });
     const [stored] = readClosedDatabase(
       databasePath,
       "SELECT state, message_json, run_id, origin_source_json FROM session_pending_inputs WHERE input_id = ?",

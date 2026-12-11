@@ -28,8 +28,6 @@ const FileFetchToolSchema = Type.Object({
   maxBytes: optionalPositiveIntegerSchema({
     description: "Max bytes to fetch. Default 8 MB, hard ceiling 16 MB (single round-trip).",
   }),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
 });
 
@@ -57,8 +55,6 @@ const DirListToolSchema = Type.Object({
   maxEntries: optionalPositiveIntegerSchema({
     description: `Max entries per page. Default ${DIR_LIST_DEFAULT_MAX_ENTRIES}, hard ceiling ${DIR_LIST_HARD_MAX_ENTRIES}.`,
   }),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
 });
 
@@ -81,8 +77,6 @@ const DirFetchToolSchema = Type.Object({
     description:
       "Max gzipped tarball bytes to fetch. Default 8 MB, hard ceiling 16 MB (single round-trip).",
   }),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
 });
 

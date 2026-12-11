@@ -62,7 +62,6 @@ graphql_push_to_fork() {
   local branch="$2"
   local expected_oid="$3"
   local pr="$4" observation="$5" prepared_head="$6"
-  local max_blob_bytes=$((5 * 1024 * 1024))
 
   verify_prep_head_extends_hosted_head "$expected_oid" || return 1
 
@@ -100,13 +99,6 @@ graphql_push_to_fork() {
 
       if [ "$file_type" != "blob" ] || [ "$file_mode" = "160000" ]; then
         echo "GraphQL push only supports blob files; refusing $fpath (mode=$file_mode type=$file_type)" >&2
-        return 1
-      fi
-
-      local blob_size
-      blob_size=$(pr_git cat-file -s "$file_oid")
-      if [ "$blob_size" -gt "$max_blob_bytes" ]; then
-        echo "GraphQL push refused large file $fpath (${blob_size} bytes > ${max_blob_bytes})" >&2
         return 1
       fi
 

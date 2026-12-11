@@ -17,24 +17,30 @@ import { resolveRuntimeOsLabel } from "../../infra/os-summary.js";
 import { privateFileStore } from "../../infra/private-file-store.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { ImageContent } from "../../llm/types.js";
-import type { MediaFact } from "../../media/media-facts.js";
+import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
+import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import {
   detectAndLoadPromptImages,
   detectImageReferences,
+  formatPromptImageHydrationError,
 } from "../embedded-agent-runner/run/images.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import { resolveExecConfigState } from "../exec-defaults.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
-import { detectRuntimeShell } from "../shell-utils.js";
+import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
+import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { cliBackendLog } from "./log.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
@@ -79,7 +85,7 @@ export function resolveCliRunQueueKey(params: {
   return params.backendId;
 }
 
-export function buildCliAgentSystemPrompt(params: {
+export async function buildCliAgentSystemPrompt(params: {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
   prepareSessionProjectGuidance?: () => Promise<string | undefined>;
@@ -139,7 +145,14 @@ export function buildCliAgentSystemPrompt(params: {
       node: process.version,
       model: params.modelDisplay,
       defaultModel: defaultModelLabel,
-      shell: detectRuntimeShell(),
+      shell: await resolveRuntimeShell({
+        execHost: resolveExecConfigState({
+          cfg: params.config,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.preparedSessionEntry,
+        }).host,
+      }),
       channel: params.runtimeChannel,
       chatType: params.runtimeChatType,
       capabilities: params.runtimeCapabilities,
@@ -180,14 +193,13 @@ export function buildCliAgentSystemPrompt(params: {
   });
 }
 
+export function findCliModelAlias(modelId: string, backend: CliBackendConfig): string | undefined {
+  return backend.modelAliases?.[modelId] || backend.modelAliases?.[modelId.toLowerCase()];
+}
+
 export function normalizeCliModel(modelId: string, backend: CliBackendConfig): string {
   const trimmed = modelId.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-  return (
-    backend.modelAliases?.[trimmed] || backend.modelAliases?.[trimmed.toLowerCase()] || trimmed
-  );
+  return (trimmed && findCliModelAlias(trimmed, backend)) || trimmed;
 }
 
 export function resolveSystemPromptUsage(params: {
@@ -316,17 +328,26 @@ type CliPromptImageInput = {
   prompt: string;
   imagePrompt?: string;
   workspaceDir: string;
-  localRoots?: readonly string[];
+  agentId?: string;
+  /** Owning run config: its filesystem policy and image limits apply to hydration. */
+  config?: OpenClawConfig;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
   mediaImageLayout?: MediaImageLayout;
   media?: MediaFact[];
+  /** Steered input: its recorded media facts own image hydration. */
+  userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
 };
 
 export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
   const imagePrompt = params.imagePrompt ?? params.prompt;
+  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
+    cfg: params.config,
+    agentId: params.agentId,
+  });
   const needsHydration =
     params.imagePrompt !== undefined ||
+    params.userTurnTranscriptRecorder !== undefined ||
     Boolean(params.media?.length) ||
     Boolean(params.mediaImageLayout) ||
     (!params.images?.length && detectImageReferences(imagePrompt).length > 0);
@@ -339,16 +360,39 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
         existingImages: params.images,
         imageOrder: params.imageOrder,
         mediaImageLayout: params.mediaImageLayout,
+        userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         maxBytes: MAX_IMAGE_BYTES,
-        localRoots: params.localRoots,
+        maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
+        workspaceOnly,
+        localRoots: workspaceOnly
+          ? undefined
+          : getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
       })
     : undefined;
   if (imageResult?.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${imageResult.failedMediaCount} structured image attachment(s) for CLI input`,
-    );
+    throw new Error(formatPromptImageHydrationError(imageResult, "CLI"));
   }
   return imageResult?.images ?? params.images ?? [];
+}
+
+/** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
+export function selectCliForkImages(
+  prompt: string,
+  current: ImageContent[],
+  requester: ImageContent[],
+) {
+  let remaining = 6 * 1024 * 1024 - JSON.stringify(prompt).length;
+  for (const image of current) {
+    remaining -= image.data.length + 128;
+  }
+  return requester.filter(({ data }) => {
+    const chars = data.length + 128;
+    if (chars > remaining) {
+      return false;
+    }
+    remaining -= chars;
+    return true;
+  });
 }
 
 export async function prepareCliPromptImagePayload(
@@ -364,6 +408,16 @@ export async function prepareCliPromptImagePayload(
 }> {
   let prompt = params.prompt;
   const resolvedImages = params.preparedImages ?? (await loadCliPromptImages(params));
+  const inlinePaths =
+    !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
+  // Documents expand into model-facing text without an @image path. Correlate
+  // that native prompt with its persisted attachment turn just as for images.
+  if (
+    params.imageTurnKey &&
+    (params.media?.some(isMeaningfulMediaFact) || (resolvedImages.length && inlinePaths))
+  ) {
+    prompt = `${prompt.trimEnd()}\n\n${formatCliImageTurnContext(params.imageTurnKey)}`;
+  }
   if (resolvedImages.length === 0) {
     return { prompt };
   }
@@ -372,14 +426,7 @@ export async function prepareCliPromptImagePayload(
     workspaceDir: params.workspaceDir,
     images: resolvedImages,
   });
-  if (
-    !params.backend.imageArg ||
-    params.backend.input === "stdin" ||
-    params.backend.imageArg === "@"
-  ) {
-    if (params.imageTurnKey) {
-      prompt = `${prompt.trimEnd()}\n\n${formatCliImageTurnContext(params.imageTurnKey)}`;
-    }
+  if (inlinePaths) {
     prompt = appendImagePathsToPrompt(
       prompt,
       imagePaths,

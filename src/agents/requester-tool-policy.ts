@@ -16,6 +16,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "./agent-tools.policy.js";
+import { readPersonalCronGrant } from "./cron-creator-authority-context.js";
 import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
@@ -81,6 +82,7 @@ export function isInternalOwnerRequester(params: {
 }
 
 type RequesterToolPolicyParams = {
+  runId?: string;
   requesterOrigin?: RequesterOrigin;
   conversationId?: string | null;
   chatType?: string;
@@ -92,7 +94,6 @@ type RequesterToolPolicyParams = {
   preparedSessionCapabilityStore?: SessionCapabilityStore;
   spawnedBy?: string | null;
   messageProvider?: string | null;
-  groupId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -186,6 +187,10 @@ function resolveDelegatedPolicy(
         const envelope = resolvePersistedSubagentToolPolicyEnvelope(currentSessionKey, {
           cfg: config,
           store: completionStore,
+          directCompletion:
+            depth === 0 && !settleBatch && params.trustedInternalHandoff?.oneShotSourceRevision
+              ? params.trustedInternalHandoff
+              : undefined,
         });
         if (!envelope) {
           return undefined;
@@ -313,7 +318,7 @@ export function resolveRequesterConversationToolPolicy(
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
-          groupId: requester.groupId,
+          groupId: params.requesterOrigin?.groupId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,
@@ -364,6 +369,7 @@ export function resolveRequesterToolPolicies(
     })
       ? resolveSubagentToolPolicyForSession(params.config, subagentSessionKey, {
           store: subagentStore,
+          personalAutomations: Boolean(readPersonalCronGrant(params.runId)),
         })
       : undefined;
   // Preserved origin supplies requester facts for a new admission without
@@ -429,11 +435,10 @@ export function resolveRequesterToolPolicies(
     groupPolicy,
     senderPolicy,
     inheritedToolPolicySource:
-      inheritedEnvelope?.inheritedToolPolicySource === "sender" ||
-      toolPolicyRestrictsTools(groupPolicy) ||
-      toolPolicyRestrictsTools(senderPolicy)
+      inheritedEnvelope?.inheritedToolPolicySource ??
+      (toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
         ? "sender"
-        : undefined,
+        : undefined),
 
     subagentPolicy,
     inheritedToolPolicy,

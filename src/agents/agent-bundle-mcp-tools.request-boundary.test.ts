@@ -16,7 +16,7 @@ import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// Regression #76063: configured MCP tools must survive materialization, policy, and SDK splitting.
+// Configured MCP tools must survive materialization, policy, and SDK splitting.
 function makeConfiguredRuntime(
   params: {
     serverName?: string;

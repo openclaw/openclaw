@@ -52,8 +52,14 @@ function aggregateSessionBackfillBatches(
   const total = (
     field: "candidateCount" | "stagedEntries" | "writtenDiaryEntries" | "replacedDiaryEntries",
   ) => executions.reduce((sum, { result }) => sum + result[field], 0);
+  const legacyProgress = new Map(
+    executions.flatMap(({ result }) =>
+      (result.legacyProgress ?? []).map((entry) => [entry.source, entry] as const),
+    ),
+  );
   return {
     ...first,
+    ...(legacyProgress.size ? { legacyProgress: [...legacyProgress.values()] } : {}),
     days: [...days.values()].toSorted((a, b) => a.day.localeCompare(b.day)),
     candidateCount: total("candidateCount"),
     stagedEntries: total("stagedEntries"),

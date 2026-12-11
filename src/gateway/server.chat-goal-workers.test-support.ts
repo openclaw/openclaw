@@ -14,7 +14,6 @@ import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
@@ -27,9 +26,11 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-m
 import {
   createGoalChatStartRequest,
   createGoalChatRunGate,
+  registerGoalChatRejectedStartCases,
   readGoalChatUserMessages,
 } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { prepareGatewayReplyRuntimeForTest } from "./test-helpers.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import { result as workerCommandResult } from "./worker-environments/bootstrap.test-support.js";
@@ -180,6 +181,7 @@ export function registerWorkerGoalChatCases(
       await patchSessionEntryCore(scope(), () => ({
         agentHarnessId: implicitRuntime ? undefined : runtime,
         modelSelectionLocked: !implicitRuntime,
+        abortedLastRun: mode === "continue",
       }));
       if (implicitRuntime) {
         expect(
@@ -358,6 +360,11 @@ export function registerWorkerGoalChatCases(
         }
       }
       async function runModel() {
+        await persistGatewaySessionLifecycleEvent({
+          agentId: "main",
+          sessionKey,
+          event: { runId: input.runId, ts: Date.now(), data: { phase: "start" } },
+        });
         const calls = runEmbeddedAgent.mock.calls.length;
         expect(loadSessionEntry(scope())?.goal?.status).toBe("active");
         modelExecuted();
@@ -371,6 +378,7 @@ export function registerWorkerGoalChatCases(
           meta: {
             durationMs: 1,
             stopReason: "end_turn",
+            toolSummary: { calls: 1, tools: ["exec"] },
             agentMeta: {
               sessionId: input.sessionId,
               provider: "test",
@@ -419,6 +427,22 @@ export function registerWorkerGoalChatCases(
         await runModel();
         const manager = await SessionManager.openAsync({
           ...scope(),
+        });
+        const toolCallId = `call-${runEmbeddedAgent.mock.calls.length}`;
+        await manager.appendMessageAsync(
+          makeAgentAssistantMessage({
+            content: [{ type: "toolCall", id: toolCallId, name: "exec", arguments: {} }],
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+        );
+        await manager.appendMessageAsync({
+          role: "toolResult",
+          toolCallId,
+          toolName: "exec",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          timestamp: Date.now(),
         });
         const leaf = await manager.appendMessageAsync(
           makeAgentAssistantMessage({
@@ -572,7 +596,11 @@ export function registerWorkerGoalChatCases(
         await waitForDispatchEnd();
         const first = loadSessionEntry(scope())!.goal!;
         expect(first).toMatchObject({ status: "paused", continuationTurns: 0 });
-        expect(userMessages()).toHaveLength(1);
+        const goalMessage = (kind: string, operationId: string) => ({
+          __openclaw: { intent: { kind, version: 1, goalId: first.id, operationId } },
+        });
+        const startMessage = goalMessage("session-goal-start", request.idempotencyKey);
+        expect(userMessages()).toMatchObject([startMessage]);
         const resumeRequest = {
           sessionKey,
           sessionId,
@@ -628,7 +656,10 @@ export function registerWorkerGoalChatCases(
         expect(loadSessionEntry(scope())?.goal?.tokensUsed).toBeGreaterThan(0);
         expect(runEmbeddedAgent).toHaveBeenCalledTimes(4);
         expect(modelExecuted).toHaveBeenCalledTimes(4);
-        expect(userMessages()).toHaveLength(2);
+        expect(userMessages()).toMatchObject([
+          startMessage,
+          goalMessage("session-goal-resume", resumeRequest.operationId),
+        ]);
         context.dedupe.clear();
         const replay = await send();
         expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, goalId: first.id });
@@ -684,38 +715,5 @@ export function registerWorkerGoalChatCases(
       }
     },
   );
-  it.each([
-    { caseName: "the existing session is busy", busy: true, entry: {} },
-    {
-      caseName: "the session used the native Codex harness",
-      entry: { agentHarnessId: "codex" },
-    },
-  ])("leaves no Goal or turn when $caseName", async ({ entry, busy }) => {
-    const { sessionKey, sessionId } = scope();
-    await patchSessionEntryCore(scope(), () => entry);
-    const runId = "existing-goal-session-run";
-    if (busy) {
-      registerAgentRunContext(runId, {
-        sessionKey,
-        sessionId,
-        agentId: "main",
-        projectSessionActive: true,
-      });
-    }
-    try {
-      const result = await rpc(
-        "chat.send",
-        createGoalChatStartRequest(scope(), "Finish the release checklist", randomUUID()),
-      );
-      expect(result).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "INVALID_REQUEST" }),
-      );
-      expectNoGoalInput();
-      expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    } finally {
-      clearAgentRunContext(runId);
-    }
-  });
+  registerGoalChatRejectedStartCases({ scope, runEmbeddedAgent, rpc });
 }

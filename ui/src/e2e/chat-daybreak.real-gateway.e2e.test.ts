@@ -222,7 +222,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
-                params: { transport: "sse", responsesServerCompaction: false },
+                params: { transport: "sse" },
               },
             },
           },
@@ -471,24 +471,28 @@ suite.define(() => {
       const wait = (runId: string) =>
         call<{ status: string; error?: string }>("agent.wait", { runId, timeoutMs: 10_000 });
       const initialRequests = receipts.length;
+      programs = undefined;
+      expect(await catalog(control)).toBeUndefined();
+      programs = ["standard", "daybreak_blue"];
       const positive = await send(control, "Daybreak dispatch positive control.");
       expect((await wait(positive.runId)).status).toBe("ok");
       expect(receipts.slice(initialRequests)).toEqual([
         expect.objectContaining({ credential: "configured", access: { cyber: "daybreak_blue" } }),
       ]);
       const trace = [];
+      const rejection = "Daybreak setting";
       for (const phase of ["before-admission", "during-preparation"] as const) {
         await configureKey("sk-synthetic-configured-fixture");
         const key = "agent:main:dispatch-" + phase;
         await create(key);
         expect(await catalog(key)).toEqual(["standard", "daybreak_blue"]);
-        const before = receipts.length;
+        const before = inferenceRequests;
         let runId: string;
         if (phase === "during-preparation") {
           preparationGate = undefined;
           runId = (await send(key, "DAYBREAK_REPLACEMENT_BARRIER")).runId;
           await expect.poll(() => Boolean(preparationGate)).toBe(true);
-          expect(receipts).toHaveLength(before);
+          expect(inferenceRequests).toBe(before);
         }
         await configureKey(unentitledKey);
         const selectedPrograms = await catalog(key);
@@ -502,15 +506,12 @@ suite.define(() => {
           runId = (await send(key, "Reject the unentitled configured credential.")).runId;
         }
         const terminal = await wait(runId!);
-        expect(["ok", "error"]).toContain(terminal.status);
-        const history = await call("chat.history", { sessionKey: key, limit: 20 });
-        // Replacement retires the prepared runtime before transport; a fresh run reaches Access.
-        const rejection =
-          phase === "during-preparation"
-            ? "prepared model runtime publication was superseded"
-            : "not advertised for the current account";
-        expect(JSON.stringify({ terminal, history })).toContain(rejection);
-        expect(receipts).toHaveLength(before);
+        expect(inferenceRequests).toBe(before);
+        // A safe retry after replacement must still check the new credential before dispatch.
+        expect(terminal).toMatchObject({
+          status: "error",
+          error: expect.stringContaining(rejection),
+        });
         trace.push({
           phase,
           selectedPrograms,
@@ -518,7 +519,7 @@ suite.define(() => {
           terminal: terminal.status,
           rejection,
           preparationBarrierObserved: phase === "during-preparation",
-          outboundResponsesRequests: receipts.length - before,
+          outboundResponsesRequests: inferenceRequests - before,
         });
       }
       proof.directCredentialAuthority = { complete: true, positiveRequests: 1, cases: trace };
@@ -863,33 +864,29 @@ suite.define(() => {
         await open();
         await menu.getByText("Blue", { exact: true }).waitFor();
         await snapshot("blue-only");
-        programs = [];
-        await call("models.list", { agentId: "main", refresh: true });
-        await page.reload();
-        await waitForControlUiGatewayReady(page);
-        await open();
-        expect(await menu.locator(".chat-controls__access-caption").count()).toBe(0);
-        await expect.poll(() => toggle.isChecked()).toBe(true);
-        expect((await row()).cyberAccessProgram).toBe("daybreak_blue");
-        await snapshot("no-access");
-        programs = undefined;
-        await call("models.list", { agentId: "main", refresh: true });
-        await page.reload();
-        await waitForControlUiGatewayReady(page);
-        await open();
-        expect(await menu.locator(".chat-controls__access-caption").count()).toBe(0);
-        await expect.poll(() => toggle.isChecked()).toBe(true);
-        expect((await row()).cyberAccessProgram).toBe("daybreak_blue");
-        await snapshot("unknown");
-        // Turning off the last stale selection removes this switch.
-        await toggle.press("Space");
-        await expect.poll(async () => (await row()).cyberAccessProgram).toBe("standard");
-        await expect.poll(() => toggle.count()).toBe(0);
-        await snapshot("stale-selection");
+        for (const advertised of [undefined, []]) {
+          programs = advertised;
+          const catalog = await call<ModelCatalogResult>("models.list", {
+            agentId: "main",
+            sessionKey: key,
+            refresh: true,
+          });
+          const model = catalog.models.find((entry) => entry.id === "gpt-6.1-sol");
+          expect(model?.availableAccessPrograms?.cyber).toEqual(advertised);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await open();
+          expect(await toggle.count()).toBe(0);
+          expect((await row()).cyberAccessProgram).toBe("daybreak_blue");
+          await snapshot(advertised ? "no-access" : "unknown");
+        }
+        await picker.locator("summary").click();
         const before = receipts.length;
-        await send("Continue after disabling stale Access.");
+        await page.locator(".agent-chat__composer-combobox textarea").fill("Continue on Standard.");
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
         await expect.poll(() => receipts.length).toBe(before + 1);
         expect(receipts[before]?.access).toEqual({ cyber: "standard" });
+        expect((await row()).cyberAccessProgram).toBeUndefined();
         await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
       },
     );
