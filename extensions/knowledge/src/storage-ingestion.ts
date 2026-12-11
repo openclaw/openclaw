@@ -700,7 +700,7 @@ export class StorageIngestion extends StorageLifecycle {
           attribution: sourceLabel,
           excerpt: document ? document.passage : sourceExcerpt,
         };
-        const plan = this.store.withDatabase((db) => {
+        const decisions = this.store.withDatabase((db) => {
           const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
           if (!diary) {
             return planRemember(data, eligible(data, withdrawn, false), learning, withdrawn);
@@ -728,7 +728,7 @@ export class StorageIngestion extends StorageLifecycle {
         return {
           attribution: sourceLabel,
           documentEvidence: document?.evidence,
-          plan,
+          plan: decisions,
           fingerprint: data.ontology?.fingerprint,
         };
       },
