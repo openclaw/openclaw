@@ -115,6 +115,26 @@ function expectArgs(mock: { mock: { calls: unknown[][] } }, expected: object) {
 
 describe("handleUsageCommand", () => {
   const report = { updatedAt: 0, days: 30, daily: [] };
+  const initial = {
+    ...report,
+    totals: buildCostTotals({ totalCost: 1 }),
+    cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 } as const,
+  };
+  const progress = { ...initial, totals: buildCostTotals({ totalCost: 3 }) };
+  const complete = {
+    ...progress,
+    cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0, staleFiles: 0 } as const,
+  };
+  const archiveGap = {
+    ...progress,
+    cacheStatus: {
+      status: "partial",
+      cachedFiles: 2,
+      pendingFiles: 1,
+      staleFiles: 0,
+      partial: { reason: "aggregate-boundary", message: "Archived detail unavailable" },
+    } as const,
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -126,11 +146,7 @@ describe("handleUsageCommand", () => {
       ...report,
       totals: buildCostTotals({ totalCost: 4.56 }),
     });
-    loadCachedCostMock.mockResolvedValue({
-      ...report,
-      totals: buildCostTotals({ totalCost: 1 }),
-      cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
-    });
+    loadCachedCostMock.mockReset().mockResolvedValue(initial);
   });
 
   it.each(["no callback", "cancelled block"] as const)(
@@ -168,46 +184,32 @@ describe("handleUsageCommand", () => {
   });
 
   it("returns a final partial total when archived detail is unavailable", async () => {
-    loadCachedCostMock.mockResolvedValueOnce({
-      ...report,
-      totals: buildCostTotals({ totalCost: 1 }),
-      cacheStatus: {
-        status: "partial",
-        cachedFiles: 1,
-        pendingFiles: 1,
-        staleFiles: 0,
-        partial: { reason: "aggregate-boundary", message: "Archived detail unavailable" },
-      },
-    });
+    loadCachedCostMock.mockResolvedValueOnce(archiveGap);
     const opts = { onBlockReply: () => assert.fail("Unexpected provisional reply") };
     const answer = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
-    expect(answer?.reply?.text).toContain("Last 30d $1.00");
+    expect(answer?.reply?.text).toContain("Last 30d $3.00");
   });
 
-  it.each(["fresh", "recovered", "failed"] as const)(
-    "shows partial costs while the refresh runs and handles a %s reread",
-    async (outcome) => {
+  it.each([
+    { outcome: "fresh", reads: [complete], finalStatus: "fresh" },
+    { outcome: "recovered", reads: [null, complete], finalStatus: "fresh" },
+    { outcome: "remaining archive gap", reads: [archiveGap], finalStatus: "partial" },
+    { outcome: "failure after progress", reads: [progress, null], finalStatus: "refreshing" },
+    { outcome: "failed", reads: [null, null], finalStatus: null },
+    { outcome: "unchanged", reads: [initial, initial], finalStatus: null },
+  ])(
+    "shows partial costs while the refresh runs and handles a $outcome reread",
+    async ({ reads, finalStatus }) => {
       vi.useFakeTimers();
       try {
-        let rereads = 0;
-        loadCachedCostMock.mockImplementation(async ({ requestRefresh }) => {
-          if (requestRefresh === "background") {
-            return {
-              ...report,
-              totals: buildCostTotals({ totalCost: 1 }),
-              cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
-            };
+        loadCachedCostMock.mockResolvedValueOnce(initial);
+        for (const read of reads) {
+          if (read) {
+            loadCachedCostMock.mockResolvedValueOnce(read);
+          } else {
+            loadCachedCostMock.mockRejectedValueOnce(new Error("refresh unavailable"));
           }
-          rereads++;
-          if (outcome === "failed" || (outcome === "recovered" && rereads === 1)) {
-            throw new Error("refresh unavailable");
-          }
-          return {
-            ...report,
-            totals: buildCostTotals({ totalCost: 3 }),
-            cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0, staleFiles: 0 },
-          };
-        });
+        }
         const onBlockReply = vi.fn<(payload: ReplyPayload) => void>();
         const answer = handleUsageCommand(
           buildUsageParams(undefined, { opts: { onBlockReply } }),
@@ -220,7 +222,8 @@ describe("handleUsageCommand", () => {
         );
         await vi.runAllTimersAsync();
         const correction = (await answer)?.reply;
-        if (outcome !== "failed") {
+        expect(loadCachedCostMock).toHaveBeenCalledTimes(1 + reads.length);
+        if (finalStatus) {
           const partial = onBlockReply.mock.lastCall?.[0];
           assert(partial?.text && correction?.text, "The reread must return the published total");
           const savedText = (final: ReplyPayload) =>
@@ -235,6 +238,9 @@ describe("handleUsageCommand", () => {
               }),
             );
           expect(correction.text).toContain("Last 30d $3.00");
+          if (finalStatus !== "fresh") {
+            expect(correction.text).toContain(`Usage totals may be incomplete (${finalStatus})`);
+          }
           expect(savedText(correction)).toBe(correction.text);
           expect(savedText({ text: correction.text })).toContain(partial.text);
         } else {

@@ -60,9 +60,11 @@ Since v2026.5.7, `openclaw channels list` no longer prints provider usage; it po
 
 `/usage cost` shows the available **Today** and **Last 30d** totals while usage is
 updating. In chats that support follow-up replies and in the TUI, the command
-checks again after five seconds and, if needed, ten seconds after that check. It sends the updated totals in the same conversation
-when they are ready. In the embedded TUI, keep the original session open to see
-the correction. If the warning remains, you can run the command again.
+checks again after five seconds and, if needed, ten seconds after that check.
+It sends one update in the same conversation if the figures or their status change.
+Updated totals can still carry an incomplete-data warning when archive details are
+missing. In the embedded TUI, keep the original session open to see the update.
+If usage is still being counted, you can run the command again later.
 The **Session** total waits up to ten seconds for pending
 refreshes, then shows the last known total marked **stale** while refresh continues.
 Without a cached total, it shows **Session n/a**. The CLI

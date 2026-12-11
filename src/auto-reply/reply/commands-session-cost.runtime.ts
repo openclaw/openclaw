@@ -96,32 +96,29 @@ export async function getSessionUsageCostReport(
     text,
     readSingle,
     async readUpdate(signal?: AbortSignal): Promise<string | undefined> {
+      let latest: CostUsageSummary | undefined;
       for (const delayMs of [5_000, 10_000]) {
         try {
           await sleep(delayMs, signal);
-          const updated = await loadCostUsageSummaryFromCache(query);
-          if (signal?.aborted) {
-            return undefined;
-          }
-          if (updated.cacheStatus?.status === "fresh") {
-            const latestSession =
-              session?.staleSince !== undefined || (!session && params.sessionEntry?.sessionId)
-                ? await loadCurrentSessionCostSummary(params)
-                : session;
-            return signal?.aborted
-              ? undefined
-              : formatSessionUsageCostSummary(latestSession, updated, today);
-          }
-          if (!hasRefreshableUsage(updated)) {
-            return undefined;
+          latest = await loadCostUsageSummaryFromCache(query);
+          if (!hasRefreshableUsage(latest)) {
+            break;
           }
         } catch {
           if (signal?.aborted) {
-            return undefined;
+            break;
           }
         }
       }
-      return undefined;
+      if (!latest || signal?.aborted) {
+        return undefined;
+      }
+      const latestSession =
+        session?.staleSince !== undefined || (!session && params.sessionEntry?.sessionId)
+          ? await loadCurrentSessionCostSummary(params).catch(() => session)
+          : session;
+      const updatedText = formatSessionUsageCostSummary(latestSession, latest, today);
+      return signal?.aborted || updatedText === text ? undefined : updatedText;
     },
   };
 }
