@@ -696,16 +696,21 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
 
 describe("runReplyAgent messaging tool dedupe", () => {
   it.each([
-    { isStatusNotice: false, withMedia: true },
-    { isStatusNotice: true, withMedia: true },
-    { isStatusNotice: true, withMedia: false },
+    { isStatusNotice: false, mediaShape: "separate" },
+    { isStatusNotice: true, mediaShape: "separate" },
+    { isStatusNotice: true, mediaShape: "none" },
+    { isStatusNotice: true, mediaShape: "combined" },
   ])(
-    "does not replace deduped text with usage (status=$isStatusNotice, media=$withMedia)",
-    async ({ isStatusNotice, withMedia }) => {
+    "does not replace deduped text with usage (status=$isStatusNotice, media=$mediaShape)",
+    async ({ isStatusNotice, mediaShape }) => {
       const text = "Already sent to the source.";
       const media = { mediaUrl: "https://example.com/result.png" };
+      const reply = { text, isStatusNotice };
       runEmbeddedAgentMock.mockResolvedValueOnce({
-        payloads: [{ text, isStatusNotice }, ...(withMedia ? [media] : [])],
+        payloads:
+          mediaShape === "combined"
+            ? [{ ...reply, ...media }]
+            : [reply, ...(mediaShape === "separate" ? [media] : [])],
         sourceReplyDeliveryState: "delivered",
         messagingToolSentTexts: [text],
         messagingToolSentTargets: [{ tool: "message", provider: "slack", to: "channel:C1" }],
@@ -714,7 +719,7 @@ describe("runReplyAgent messaging tool dedupe", () => {
       const result = await channelRun("slack", "channel:C1", {
         run: { config: { messages: { responseUsage: "tokens" } } },
       }).run();
-      if (withMedia) {
+      if (mediaShape !== "none") {
         expect(result).toMatchObject(media);
         expect(result).not.toHaveProperty("text", expect.any(String));
       } else {
