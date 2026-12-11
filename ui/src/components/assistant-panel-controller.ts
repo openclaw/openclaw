@@ -388,7 +388,11 @@ export function createAssistantPanel(
     if (typeof destination === "string") {
       builtInDestination = destination;
     }
-    openDestination({ params: structuredClone(params), activation });
+    const { context, label } = params;
+    openDestination({
+      params: structuredClone({ ...params, context: context && { title: label, ...context } }),
+      activation,
+    });
   }
 
   function closeSession(activation?: object): void {
@@ -429,6 +433,11 @@ export function createAssistantPanel(
         claimInput("page");
         if (destination === "home") {
           openHomePage();
+        } else if (typeof destination !== "string" && destination.params.context) {
+          const pane = props.getPrimaryChatPane?.(props.pageSessionKey);
+          if (pane) {
+            pane.workContextAttachment = destination.params.context;
+          }
         }
       }
     }

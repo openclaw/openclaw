@@ -27,6 +27,7 @@ const mocks = runLoopFixture;
 const managedUpdateSuccessorOwner = {
   kind: "managed-update-handoff",
   handoffId: "handoff-under-test",
+  updateRunId: "f26dc4be-a0cb-43f9-a051-c33cab975ac4",
   installRoot: "/openclaw/install",
 } as const;
 
@@ -434,6 +435,7 @@ describe("runGatewayLoop", () => {
         expect(secondAgentEventGeneration).not.toBe(firstAgentEventGeneration);
 
         testLoop.expectRestartCloseCall(closeFirst);
+        expect(closeFirst.mock.lastCall?.[0]).not.toHaveProperty("updateRunId");
         await startedThird.promise;
         expect(secondRestartDrainSignal?.aborted).toBe(true);
         const thirdAgentEventGeneration = agentEventsActual.getAgentEventLifecycleGeneration();

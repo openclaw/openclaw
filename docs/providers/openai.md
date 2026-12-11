@@ -126,10 +126,7 @@ working. Each entry points at the page that now holds the content.
 - <a id="transport-websocket-vs-sse" />[Transport (WebSocket vs SSE)](/providers/openai/advanced#transport-websocket-vs-sse)
 - <a id="fast-mode" />[Fast mode](/providers/openai/advanced#fast-mode)
 - <a id="openai-api-fast-mode-with-service-tier" />[OpenAI API Fast mode with service_tier](/providers/openai/advanced#openai-api-fast-mode-with-service-tier)
-- <a id="server-side-compaction-responses-api" />[Server-side compaction (Responses API)](/providers/openai/advanced#server-side-compaction-responses-api)
-- <a id="enable-explicitly" />[Enable explicitly](/providers/openai/advanced#enable-explicitly)
-- <a id="custom-threshold" />[Custom threshold](/providers/openai/advanced#custom-threshold)
-- <a id="disable" />[Disable](/providers/openai/advanced#disable)
+- <a id="saved-item-conflicts-responses-api" />[Saved item conflicts (Responses API)](/providers/openai/advanced#saved-item-conflicts-responses-api)
 - <a id="strict-agentic-gpt-mode" />[Strict-agentic GPT mode](/providers/openai/advanced#strict-agentic-gpt-mode)
 - <a id="native-vs-openai-compatible-routes" />[Native vs OpenAI-compatible routes](/providers/openai/advanced#native-vs-openai-compatible-routes)
 

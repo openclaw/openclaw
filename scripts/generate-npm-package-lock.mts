@@ -20,7 +20,7 @@ import { Worker } from "node:worker_threads";
 import { parsePkgAndParentSelector, type PackageSelector } from "@pnpm/parse-overrides";
 import pMap from "p-map";
 import semver from "semver";
-import { list as listTar } from "tar/raw";
+import { listSync as listTar } from "tar/raw";
 import { parse as parseYaml } from "yaml";
 import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { resolveRuntimeToolingEntrypointUrl } from "../src/infra/runtime-process-manifest.ts";
@@ -1145,6 +1145,9 @@ const NPM_BUNDLED_DEPENDENCY_POLICIES = new Map<
       exceptions: new Map([
         ["node_modules/npm/node_modules/minimatch", "10.2.5"],
         ["node_modules/npm/node_modules/ip-address", "10.7.2"],
+        // npm ships its own tar; the generated lock records npm's bundle, not a
+        // dependency OpenClaw publishes, so the workspace tar override cannot apply.
+        ["node_modules/npm/node_modules/tar", "7.5.22"],
       ]),
     },
   ],
@@ -1776,11 +1779,10 @@ function verifiedNpmBundlePackages(
       `npm bundled dependency tarball does not match the pnpm-locked npm@${npmVersion ?? "unknown"} integrity`,
     );
   }
-  let parseError: Error | undefined;
-  const parser = listTar({
-    sync: true,
+  listTar({
+    input: tarball,
     strict: true,
-    onReadEntry(entry) {
+    onEntry(entry) {
       if (!entry.path.startsWith("package/") || !entry.path.endsWith("/package.json")) {
         return;
       }
@@ -1791,24 +1793,13 @@ function verifiedNpmBundlePackages(
       if (entry.type !== "File" || entry.linkpath || manifests.has(relative)) {
         throw new Error(`invalid npm bundled package manifest: ${entry.path}`);
       }
-      const chunks: Buffer[] = [];
-      entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-      entry.on("end", () => {
-        const manifest = parseJsonObject(Buffer.concat(chunks).toString("utf8"));
-        if (typeof manifest.name !== "string" || typeof manifest.version !== "string") {
-          throw new Error(`invalid npm bundled package identity: ${entry.path}`);
-        }
-        manifests.set(relative, { name: manifest.name, version: manifest.version });
-      });
+      const manifest = parseJsonObject(Buffer.from(entry.bytes()).toString("utf8"));
+      if (typeof manifest.name !== "string" || typeof manifest.version !== "string") {
+        throw new Error(`invalid npm bundled package identity: ${entry.path}`);
+      }
+      manifests.set(relative, { name: manifest.name, version: manifest.version });
     },
   });
-  parser.on("error", (error: Error) => {
-    parseError = error;
-  });
-  parser.end(tarball);
-  if (parseError) {
-    throw parseError;
-  }
   const root = manifests.get("");
   if (root?.name !== "npm" || root.version !== npmVersion) {
     throw new Error("npm bundled dependency tarball has an unexpected package identity");

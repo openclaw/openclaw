@@ -5,11 +5,13 @@ import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugi
 import { createPluginLoadResult, createPluginRecord } from "../plugins/status.test-fixtures.js";
 import { collectWorkspaceStatusHealthFindings } from "./doctor-workspace-status.js";
 
+const hookNotice = { pluginId: "legacy-plugin", code: "hook-only", message: "is hook-only" };
+
 const mocks = vi.hoisted(() => ({
   listAgentIds: vi.fn<(_cfg: OpenClawConfig) => string[]>(() => ["default"]),
   resolveAgentWorkspaceDir: vi.fn(),
   buildPluginRegistrySnapshotReport: vi.fn(),
-  buildPluginCompatibilityWarnings: vi.fn(),
+  buildPluginCompatibilityNotices: vi.fn(),
 }));
 
 vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
@@ -18,11 +20,12 @@ vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
   resolveAgentWorkspaceDir: (...args: unknown[]) => mocks.resolveAgentWorkspaceDir(...args),
 }));
 
-vi.mock("../plugins/status.js", () => ({
+vi.mock("../plugins/status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/status.js")>()),
   buildPluginRegistrySnapshotReport: (...args: unknown[]) =>
     mocks.buildPluginRegistrySnapshotReport(...args),
-  buildPluginCompatibilityWarnings: (...args: unknown[]) =>
-    mocks.buildPluginCompatibilityWarnings(...args),
+  buildPluginCompatibilityNotices: (...args: unknown[]) =>
+    mocks.buildPluginCompatibilityNotices(...args),
 }));
 
 describe("collectWorkspaceStatusHealthFindings", () => {
@@ -51,14 +54,18 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ...createPluginLoadResult({ plugins: [], diagnostics: [diagnostic] }),
       };
     });
-    mocks.buildPluginCompatibilityWarnings.mockImplementation(({ workspaceDir }) => {
-      expect(activeWorkspace).toBe(workspaceDir);
-      return ["legacy-plugin is hook-only"];
+    mocks.buildPluginCompatibilityNotices.mockImplementation(({ report }) => {
+      expect(activeWorkspace).toBe(report.workspaceDir);
+      return [
+        hookNotice,
+        { pluginId: "codex", code: "deprecated-sdk-api", removalDate: "2026-10-01" },
+      ];
     });
 
     const findings = collectWorkspaceStatusHealthFindings({}, { runWithPluginMetadataSnapshot });
     expect(findings.map((finding) => finding.message)).toEqual([
       'Agent "alpha": legacy-plugin is hook-only',
+      "Plugin codex uses older OpenClaw APIs. Migration date: 2026-10-01.",
       'Agent "alpha": board widget registration has invalid kind',
       'Agent "beta": legacy-plugin is hook-only',
     ]);
@@ -78,7 +85,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ],
       }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
     expect(collectWorkspaceStatusHealthFindings({})).toEqual([
       expect.objectContaining({
         target: "broken",
@@ -94,7 +101,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       workspaceDir: "/workspace",
       ...createPluginLoadResult({ plugins: [] }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
 
     const findings = collectWorkspaceStatusHealthFindings(
       {
@@ -137,7 +144,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       workspaceDir: "/workspace",
       ...createPluginLoadResult({ plugins: [] }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
 
     const findings = collectWorkspaceStatusHealthFindings(
       { plugins: { entries: { brave: { enabled: true } } } },
@@ -203,7 +210,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ],
       }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue(["legacy-plugin is hook-only"]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([hookNotice]);
     const findings = collectWorkspaceStatusHealthFindings({});
 
     expect(findings).toEqual([
@@ -256,7 +263,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
             : [],
       }),
     }));
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
 
     const findings = collectWorkspaceStatusHealthFindings({});
 

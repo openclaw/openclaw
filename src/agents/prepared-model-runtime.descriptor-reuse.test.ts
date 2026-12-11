@@ -8,6 +8,7 @@ import * as replyContext from "../auto-reply/reply/get-reply-run-context.js";
 import * as replyExecution from "../auto-reply/reply/get-reply-run-execute.js";
 import { runPreparedReply } from "../auto-reply/reply/get-reply-run.js";
 import type { RunPreparedReplyParams } from "../auto-reply/reply/get-reply-run.types.js";
+import { createModelSelectionStateFixture } from "../auto-reply/reply/model-selection.test-support.js";
 import { bindPreparedReplyDispatchRuntime } from "../auto-reply/reply/prepared-reply-dispatch-context.js";
 import type { FollowupRun } from "../auto-reply/reply/queue.js";
 import { createPluginMetadataSnapshot } from "../config/plugin-auto-enable.test-helpers.js";
@@ -145,7 +146,10 @@ describe("prepared reply fallback authority", () => {
   beforeEach(async () => {
     reply.context.mockReset();
     reply.execute.mockReset();
-    vi.spyOn(replyContext, "prepareReplyRunContext").mockImplementation(reply.context);
+    vi.spyOn(replyContext, "prepareReplyRunContext").mockImplementation(async (params) => ({
+      ...(await reply.context(params)),
+      params,
+    }));
     vi.spyOn(replyAdmission, "prepareReplyRunAdmission").mockImplementation(
       async (context) => context as never,
     );
@@ -206,6 +210,11 @@ describe("prepared reply fallback authority", () => {
         sessionCtx: {},
         cfg: previous,
         agentId: captured.agentId,
+        modelState: createModelSelectionStateFixture({
+          agentCfg: undefined,
+          provider: "custom",
+          model: "model",
+        }),
       } as RunPreparedReplyParams),
     );
     await expect(execute()).resolves.toEqual({ text: "reply completed after reload" });
@@ -236,7 +245,7 @@ describe("prepared reply fallback authority", () => {
     });
     const dispatch = (await loadDispatch({ agentId: "secondary" }))!;
     reply.context.mockResolvedValue({
-      kind: "run",
+      kind: "ready",
       workspaceDir: dispatch.workspaceDir,
       thinkingRuntime: "openclaw",
     });
@@ -282,6 +291,11 @@ describe("prepared reply fallback authority", () => {
         sessionCtx: {},
         cfg: config,
         agentId: dispatch.agentId,
+        modelState: createModelSelectionStateFixture({
+          agentCfg: config.agents?.defaults,
+          provider: "selected",
+          model: "model",
+        }),
       } as RunPreparedReplyParams),
     );
 
@@ -362,7 +376,11 @@ describe("prepared reply fallback authority", () => {
         modelSelectionLocked: locked,
         hasAutoFallbackProvenance: true,
       } as FollowupRun["run"];
-      reply.context.mockResolvedValue({ kind: "run", workspaceDir: dispatch.workspaceDir });
+      reply.context.mockResolvedValue({
+        kind: "ready",
+        workspaceDir: dispatch.workspaceDir,
+        thinkingRuntime: "openclaw",
+      });
       reply.execute.mockImplementation(async () => {
         const pluginGeneration = getPreparedModelRuntimePluginGeneration()!;
         const candidates = resolveModelCandidateChain({
@@ -394,6 +412,11 @@ describe("prepared reply fallback authority", () => {
           sessionCtx: {},
           cfg: config,
           agentId: dispatch.agentId,
+          modelState: createModelSelectionStateFixture({
+            agentCfg: config.agents?.defaults,
+            provider: run.provider,
+            model: run.model,
+          }),
         } as RunPreparedReplyParams),
       );
       await expect(execute()).resolves.toEqual({ text: "fallback admitted" });

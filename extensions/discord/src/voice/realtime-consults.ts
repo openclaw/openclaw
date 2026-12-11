@@ -380,6 +380,7 @@ export class DiscordRealtimeConsults {
       entry: this.params.entry,
       accountId: this.params.accountId,
       context,
+      userId: context.userId,
       toolsAllow: this.params.consultToolsAllow(),
       resolveContext: () => this.params.resolveSpeakerContext(context.userId),
       isCurrent: () => !this.params.stopped() && providerEpoch === this.params.providerEpoch(),

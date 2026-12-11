@@ -1,8 +1,11 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
+import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
+import { resolveNativeCliLaunch } from "./native-cli-launch.js";
+import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
@@ -125,6 +128,19 @@ const NATIVE_TOOL_REQUIREMENTS = {
   ],
 } as const;
 
+// ACP SDK RequestError.authRequired reserves this code/message pair;
+// a generic JSON-RPC server error with the same code is not an auth rejection.
+function isAuthRequiredError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "RequestError" &&
+    "code" in error &&
+    error.code === -32000 &&
+    (error.message === "Authentication required" ||
+      error.message.startsWith("Authentication required: "))
+  );
+}
+
 export function createAcpAgentHarness(params: {
   agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
   label: string;
@@ -135,6 +151,7 @@ export function createAcpAgentHarness(params: {
 }): AgentHarnessV2 {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
+  const contained = params.agent === "antigravity";
   let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
   const inspectAgent = () =>
     (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
@@ -145,6 +162,24 @@ export function createAcpAgentHarness(params: {
       stateDir: params.api.runtime.state.resolveStateDir(),
       logger: params.api.logger,
     });
+  const modelInspectionOptions = (
+    agentCommand: string[],
+    signal: AbortSignal,
+    workspaceDir?: string,
+  ) => {
+    const config = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig, workspaceDir });
+    return {
+      agentCommand,
+      cwd: workspaceDir ?? config.cwd,
+      signal,
+      agentProcessEnvAllow: config.agentProcessEnvAllow,
+      agentProcessEnvBlock: config.agentProcessEnvBlock,
+      timeoutMs:
+        config.timeoutSeconds === undefined
+          ? undefined
+          : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
+    };
+  };
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
   const retire = async (
@@ -153,18 +188,21 @@ export function createAcpAgentHarness(params: {
   ) => {
     const runtime = await runtimeFor();
     assertCurrent();
-    const handle = await runtime.findSession({
-      sessionKey: resource(input.agentId, input.sessionId),
-      agent: params.agent,
-      agentId: input.agentId,
-    });
-    assertCurrent();
-    if (handle) {
-      const ownedHandle = {
-        ...handle,
-        bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
-      };
-      await runtime.prepareFreshSession({ handle: ownedHandle });
+    const base = resource(input.agentId, input.sessionId);
+    for (const sessionKey of contained ? [base, `${base}:contained`] : [base]) {
+      const handle = await runtime.findSession({
+        sessionKey,
+        agent: params.agent,
+        agentId: input.agentId,
+      });
+      assertCurrent();
+      if (handle) {
+        const ownedHandle = {
+          ...handle,
+          bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
+        };
+        await runtime.prepareFreshSession({ handle: ownedHandle });
+      }
     }
   };
   return {
@@ -175,9 +213,18 @@ export function createAcpAgentHarness(params: {
     authBootstrap: "harness",
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
+    ...(contained
+      ? {
+          conversationToolPolicySupport: "exact" as const,
+          conversationToolPolicySafeDenyTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
+        }
+      : {}),
     supports: ({ provider, requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
+      }
+      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
+        return { supported: false, reason: `${params.label} does not own the ${provider} route` };
       }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
@@ -190,7 +237,7 @@ export function createAcpAgentHarness(params: {
         modelProvider?.endpointOverrides === "present" ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
-        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds.includes(id))
+        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
       ) {
         return {
           supported: false,
@@ -208,45 +255,22 @@ export function createAcpAgentHarness(params: {
       if (inspection?.launch.kind !== "installed") {
         return { entries: [] };
       }
-      const config = resolveAcpxPluginConfig({
-        rawConfig: params.api.pluginConfig,
-        workspaceDir: input.workspaceDir,
-      });
       try {
-        const { inspectAgentModels } = await import("acpx/runtime");
-        const models = await inspectAgentModels({
-          agentCommand: inspection.launch.argv,
-          cwd: input.workspaceDir ?? config.cwd,
-          signal: generation.signal,
-          agentProcessEnvAllow: config.agentProcessEnvAllow,
-          agentProcessEnvBlock: config.agentProcessEnvBlock,
-          timeoutMs:
-            config.timeoutSeconds === undefined
-              ? undefined
-              : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
-        });
+        const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
+        const entries = await inspectNativeModelCatalog(
+          params.agent,
+          modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
+          (value) => params.api.runtime.agent.normalizeThinkingLevel(value),
+        );
         generation.signal.throwIfAborted();
         // A settings change takes effect on the next catalog request.
         return {
-          entries: (models?.availableModels ?? []).map((model) => ({
-            provider: id,
-            id: model.modelId,
-            name: model.name,
-            nativeRuntime: id,
-          })),
+          entries,
           outcomes: [{ provider: id, status: "ready" as const }],
         };
       } catch (error) {
         generation.signal.throwIfAborted();
-        // ACP SDK RequestError.authRequired reserves this code/message pair;
-        // a generic JSON-RPC server error with the same code is not an auth rejection.
-        const authRequired =
-          error instanceof Error &&
-          error.name === "RequestError" &&
-          "code" in error &&
-          error.code === -32000 &&
-          (error.message === "Authentication required" ||
-            error.message.startsWith("Authentication required: "));
+        const authRequired = isAuthRequiredError(error);
         return {
           entries: [],
           outcomes: [
@@ -257,6 +281,49 @@ export function createAcpAgentHarness(params: {
             },
           ],
         };
+      }
+    },
+    async signIn(ctx) {
+      // Only the agent's own CLI launch has a sign-in OpenClaw can run; a configured
+      // command or the registry runtime signs in outside OpenClaw.
+      const configured = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig });
+      const cli = Object.hasOwn(configured.agents, params.agent)
+        ? undefined
+        : resolveNativeCliLaunch(params.agent);
+      if (!cli) {
+        return;
+      }
+      const signal = AbortSignal.any([generation.signal, ctx.signal]);
+      const signedIn = async () => {
+        try {
+          const { inspectAgentModels } = await import("acpx/runtime");
+          await inspectAgentModels(modelInspectionOptions(cli.argv, signal));
+          return true;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (isAuthRequiredError(error)) {
+            return false;
+          }
+          throw new Error(
+            `${params.label} could not list models. Update it with ${renderAgentCommand(cli.updateCommand)}, then try again.`,
+            { cause: error },
+          );
+        }
+      };
+      if (await signedIn()) {
+        return;
+      }
+      ctx.assertCurrent();
+      await runNativeCliSignIn({
+        command: cli.signInCommand,
+        agentProcessEnvAllow: configured.agentProcessEnvAllow,
+        agentProcessEnvBlock: configured.agentProcessEnvBlock,
+        label: params.label,
+        ctx: { ...ctx, signal },
+      });
+      ctx.assertCurrent();
+      if (!(await signedIn())) {
+        throw new Error(`${params.label} still asks to sign in. Start sign-in again.`);
       }
     },
     async runAttempt(input) {
@@ -273,6 +340,12 @@ export function createAcpAgentHarness(params: {
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      const config = contained
+        ? resolveAcpxPluginConfig({
+            rawConfig: params.api.pluginConfig,
+            workspaceDir: input.workspaceDir,
+          })
+        : undefined;
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -281,6 +354,15 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(config
+          ? {
+              containment: {
+                stateDir: params.api.runtime.state.resolveStateDir(),
+                agentProcessEnvAllow: config.agentProcessEnvAllow,
+                agentProcessEnvBlock: config.agentProcessEnvBlock,
+              },
+            }
+          : {}),
       });
     },
     async reset(input) {

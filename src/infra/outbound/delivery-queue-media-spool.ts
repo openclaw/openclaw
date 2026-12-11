@@ -25,7 +25,6 @@ import { generateSecureUuid } from "../secure-random.js";
 import { peekSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
 import {
   ARTIFACT_NAME_RE,
-  collectEntrySpoolPaths,
   payloadMediaSources,
   spoolRelativePath,
 } from "./delivery-queue-media-paths.js";
@@ -249,10 +248,11 @@ export async function pruneOrphanedDeliveryQueueMedia(
       { expireBeforeMs: cutoffMs },
       captured,
     );
+    const retainedMedia = snapshot.mediaSources
+      .filter((source) => path.isAbsolute(source) && spoolRelativePath(source, stateDir))
+      .map((source) => path.resolve(source));
     retainPaths = new Set(
-      snapshot.stagedArtifacts
-        .concat(snapshot.payloads.flatMap((payloads) => collectEntrySpoolPaths(payloads, stateDir)))
-        .map((entry) => path.resolve(entry)),
+      snapshot.stagedArtifacts.concat(retainedMedia).map((entry) => path.resolve(entry)),
     );
     return retainPaths;
   };

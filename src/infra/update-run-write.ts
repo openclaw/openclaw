@@ -11,6 +11,7 @@ import { claimUpdateResultInTransaction } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 import { encodeRun, type UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { UpdateRunPhasePatch } from "./update-run-mutation.types.js";
+import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js";
 import { decodeRun, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import {
   finishUpdateRunRecord,
@@ -82,15 +83,6 @@ export function applyUpdateRunStep(
   record: UpdateRunRecord,
   { reason, ...step }: UpdateRunStep & { reason?: string },
 ): void {
-  // Completion delivery is a separate durable fact for every terminal outcome.
-  if (
-    record.finishedAtMs !== null &&
-    step.step === "notice:finished" &&
-    (step.status === "completed" || step.status === "skipped")
-  ) {
-    upsertStep(record, step);
-    return;
-  }
   // Post-completion advice may add diagnostics, never change the terminal outcome.
   if (
     record.finishedAtMs !== null &&
@@ -109,6 +101,13 @@ export function applyUpdateRunStep(
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
     upsertStep(record, step);
+    if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
+      const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
+      upsertStep(
+        record,
+        updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
+      );
+    }
     return;
   }
   if (record.status === "running") {

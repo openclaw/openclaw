@@ -94,7 +94,10 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         return bundleId
     }
 
+    private var retryGatewayBootstrapOnUnlock = !UIApplication.shared.isProtectedDataAvailable
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
+    private var shareAuthUpdateLink: UIUpdateLink?
+    private var didScheduleShareAuthCleanup = false
     private var pendingAPNsDeviceToken: Data?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
@@ -163,6 +166,12 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         return true
     }
 
+    func applicationProtectedDataDidBecomeAvailable(_: UIApplication) {
+        guard self.retryGatewayBootstrapOnUnlock else { return }
+        self.retryGatewayBootstrapOnUnlock = false
+        GatewaySettingsStore.bootstrapPersistence()
+    }
+
     private func registerForRemoteNotificationsIfEnrollmentReady(_ application: UIApplication) async {
         guard NotificationServingPreference.isEnabled() else { return }
         guard !PushBuildConfig.current.usesOpenClawHostedRelay
@@ -226,8 +235,30 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         if phase == .background {
+            self.shareAuthUpdateLink?.isEnabled = false
+            self.shareAuthUpdateLink = nil
             self.scheduleBackgroundWakeRefresh(afterSeconds: 120, reason: "scene_background")
+        } else if phase == .active {
+            self.scheduleShareAuthCleanupAfterFrame()
         }
+    }
+
+    private func scheduleShareAuthCleanupAfterFrame() {
+        guard !self.didScheduleShareAuthCleanup, self.shareAuthUpdateLink == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                  .first(where: { $0.activationState == .foregroundActive })
+        else { return }
+        let link = UIUpdateLink(windowScene: scene)
+        self.shareAuthUpdateLink = link
+        link.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+            link.isEnabled = false
+            guard let self, self.shareAuthUpdateLink === link else { return }
+            self.shareAuthUpdateLink = nil
+            self.didScheduleShareAuthCleanup = true
+            Task(priority: .utility) { await GatewayConnectionController.discardLegacyShareDeviceAuth() }
+        }
+        link.requiresContinuousUpdates = true
+        link.isEnabled = true
     }
 
     private func registerBackgroundWakeRefreshTask() {
@@ -265,26 +296,35 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     }
 
     private func handleBackgroundWakeRefresh(task: BGAppRefreshTask) {
-        self.scheduleBackgroundWakeRefresh(afterSeconds: 15 * 60, reason: "reschedule")
+        let attempt = self.handleBackgroundWakeRefresh(
+            reschedule: { self.scheduleBackgroundWakeRefresh(afterSeconds: 15 * 60, reason: "reschedule") },
+            completion: { task.setTaskCompleted(success: $0) })
+        task.expirationHandler = { attempt.expire() }
+    }
+
+    @discardableResult
+    func handleBackgroundWakeRefresh(
+        reschedule: () -> Void,
+        completion: @escaping (Bool) -> Void) -> BackgroundWakeRefreshAttempt
+    {
+        if self.resolvedAppModel()?.shouldRescheduleBackgroundWakeRefresh != false {
+            reschedule()
+        }
         self.backgroundWakeAttempt?.expire()
 
         let wakeTask = Task { @MainActor [weak self] in
             guard let self, let appModel = self.resolvedAppModel() else { return false }
             return await appModel.handleBackgroundRefreshWake(trigger: "bg_app_refresh")
         }
-        let attempt = BackgroundWakeRefreshAttempt(wakeTask: wakeTask) { success in
-            task.setTaskCompleted(success: success)
-        }
+        let attempt = BackgroundWakeRefreshAttempt(wakeTask: wakeTask, completion: completion)
         self.backgroundWakeAttempt = attempt
-        task.expirationHandler = {
-            attempt.expire()
-        }
         Task {
             let applied = await wakeTask.value
             attempt.complete(success: applied)
             self.backgroundWakeLogger.info(
                 "Background wake refresh finished applied=\(applied, privacy: .public)")
         }
+        return attempt
     }
 
     private static func isWatchPromptNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
@@ -607,6 +647,7 @@ struct OpenClawApp: App {
         UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
+        OpenClawPullRequestPillFilter.migrateLegacySwitch()
         OpenClawType.installUIKitAppearance()
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()
@@ -628,6 +669,9 @@ struct OpenClawApp: App {
             UserDefaults.standard.set(true, forKey: "onboarding.quickSetupDismissed")
             // A run that turned task progress off must not hide it from the next fixture.
             UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestOpenTarget.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
             appModel.enterScreenshotFixtureMode()
             if let state = Self.talkFixtureState {
                 appModel.talkMode.enterChatFixture(state)

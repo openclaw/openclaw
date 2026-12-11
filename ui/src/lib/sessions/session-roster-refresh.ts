@@ -415,10 +415,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     },
     observeList: (scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) => {
       const entry = managedList(scope);
-      return primaryWindows.observe(entry, listener, pageActive, host.connection, () =>
+      return primaryWindows.observe(entry, listener, pageActive, host.connection, (coverPending) =>
         refreshManagedList(
           entry,
-          entry.snapshot.result ? { append: false, invalidated: true } : { append: false },
+          coverPending || entry.snapshot.result
+            ? { append: false, invalidated: true }
+            : { append: false },
         ),
       );
     },

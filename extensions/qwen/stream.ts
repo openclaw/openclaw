@@ -239,16 +239,18 @@ function createQwenThinkingPayloadPatch(
     } else {
       payloadObj.enable_thinking = enableThinking;
     }
-    if (
-      (isQwen38ModelId(model.id) || isQwen4MaxModelId(model.id)) &&
-      effectiveThinkingFormat === undefined
-    ) {
-      patchQwenEffortPayload(
-        payloadObj,
-        effectiveThinkingLevel,
-        enableThinking,
-        isQwen4MaxModelId(model.id) ? "4" : "3.8",
-      );
+    // A prepared logical contract owns mapping; physical IDs are a standalone fallback.
+    const qwenGeneration = tokenPlanContract
+      ? tokenPlanContract.family === "qwen"
+        ? tokenPlanContract.modelGeneration
+        : undefined
+      : isQwen4MaxModelId(model.id)
+        ? "4"
+        : isQwen38ModelId(model.id)
+          ? "3.8"
+          : undefined;
+    if (qwenGeneration && effectiveThinkingFormat === undefined) {
+      patchQwenEffortPayload(payloadObj, effectiveThinkingLevel, enableThinking, qwenGeneration);
     } else if (tokenPlanContract?.family === "deepseek-v4") {
       // DashScope's OpenAI endpoint uses enable_thinking, while DeepSeek V4
       // also requires replay reasoning_content and high/max effort mapping.

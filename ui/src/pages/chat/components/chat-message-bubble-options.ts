@@ -55,6 +55,7 @@ export type MessageRenderOptions = {
   asyncQuestions?: AsyncQuestionPresentation;
   mediaOwner?: object;
   toolMessageSource?: ChatToolMessageSource;
+  contextGrowth?: ToolRenderOptions["contextGrowth"];
   /** Saved transcript text can render before live resource admission. */
   mediaReadAllowed?: boolean;
   canvasPluginSurfaceUrl?: string | null;
@@ -81,6 +82,7 @@ export type MessageRenderOptions = {
 export type GroupedMessageOptions = MessageRenderOptions & {
   isStreaming: boolean;
   isForwarded?: boolean;
+  forwardedDescription?: { text: string; disclosureId: string };
   /** Search reveals matching transcript text inside disclosures. */
   searchResult?: boolean;
   transcriptVisible?: PresentationValue;

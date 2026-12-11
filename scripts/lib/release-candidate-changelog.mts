@@ -22,6 +22,7 @@ import {
   loadChangelogShippedBaseline,
   loadShippedBaselineEvidencePullRequests,
 } from "./release-changelog-baseline.mts";
+import { frozenStableBaseline, validateStableCarry } from "./release-stable-carry.mts";
 
 type StringFields<K extends string> = Record<K, string>;
 
@@ -236,7 +237,6 @@ function validateCandidateChangelogLints(
   return files.map((file) => file.path);
 }
 
-// Describe commits after the audited record only when assembling final candidate evidence.
 export function inspectCandidateChangelogRange({
   rootDir,
   repository,
@@ -247,8 +247,8 @@ export function inspectCandidateChangelogRange({
   changelogPaths: string[];
 }) {
   const range = `${recordedTarget}..${targetSha}`;
-  const revList = (...args: string[]) =>
-    execFileSync("git", ["rev-list", ...args], { cwd: rootDir, encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  const revList = (...args: string[]) => git("rev-list", ...args).trim();
   const commitCount = recordedTarget === targetSha ? 0 : Number(revList("--count", range));
   // Walk the commits, including merged branches. A tip-to-tip diff hides reverted changes.
   const excludedPaths = ["CHANGELOG.md", ...changelogPaths].map(
@@ -268,30 +268,46 @@ export function inspectCandidateChangelogRange({
   return { candidate: targetSha, commitCount, latestChangeOutsideChangelog, compareUrl, summary };
 }
 
-export function validateCandidateChangelog({
+export function validateCandidateChangelogSource({
   rootDir,
-  repository,
   tag,
   targetSha,
-}: StringFields<"rootDir" | "repository" | "tag" | "targetSha">) {
+}: StringFields<"rootDir" | "tag" | "targetSha">) {
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
+  const record = releaseChangelog.record ?? releaseChangelog.section;
+  const previous = frozenStableBaseline(tag, record);
+  if (previous) {
+    for (const diagnostic of validateStableCarry({ rootDir, tag, targetSha, previous, record })) {
+      console.warn(diagnostic);
+    }
+  }
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
   return {
-    releaseNotesText: releaseChangelog.section,
+    releaseChangelog,
     changelogPaths,
-    releaseNotesCheck: validateCandidateReleaseNotes({
-      changelog: releaseChangelog.section,
-      repository,
-      tag,
-      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
-    }),
     releaseNotesProvenance: validateCandidateChangelogProvenance({
       changelog: releaseChangelog.record ?? releaseChangelog.section,
       version,
       tag,
       targetSha,
       rootDir,
+    }),
+  };
+}
+
+export function validateCandidateChangelog(
+  input: StringFields<"rootDir" | "repository" | "tag" | "targetSha">,
+) {
+  const { releaseChangelog, ...source } = validateCandidateChangelogSource(input);
+  return {
+    ...source,
+    releaseNotesText: releaseChangelog.section,
+    releaseNotesCheck: validateCandidateReleaseNotes({
+      changelog: releaseChangelog.section,
+      repository: input.repository,
+      tag: input.tag,
+      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
     }),
   };
 }

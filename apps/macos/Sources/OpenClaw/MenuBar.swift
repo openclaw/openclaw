@@ -344,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.credentialStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.credentialStartupTask = nil }
+            var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
             do {
                 let root = DeviceIdentityStore.stateDirectoryURL
                 let executionRoot = OpenClawPaths.stateDirURL
@@ -353,7 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             root: executionRoot,
                             configURL: OpenClawPaths.configURL)
                     }
-                    if let replacement = await StaleGatewayServiceReplacement.detect() {
+                    installedService = GatewayLaunchAgentManager.installedServiceCLI()
+                    if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
                         self.credentialLogger
                             .info("Moving the previous build's Gateway to this build before credential preparation")
                         try await replacement.run()
@@ -391,30 +393,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
                     .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure(
-                    schemaMismatch: error as? NewerStateSchemaError,
-                    gatewayUpdate: error as? StaleGatewayServiceReplacement.Failure)
+                self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
     }
 
-    private func showCredentialStartupFailure(
-        schemaMismatch: NewerStateSchemaError?,
-        gatewayUpdate: LocalizedError? = nil)
+    static func credentialStartupAlert(
+        for error: Error,
+        installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
     {
-        let title = gatewayUpdate != nil ? "OpenClaw could not update its Gateway"
-            : schemaMismatch == nil ? "OpenClaw client credentials need recovery"
-            : "OpenClaw app update required"
-        let message = gatewayUpdate?.errorDescription ?? schemaMismatch?.localizedDescription ??
-            ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
+        if let update = error as? StaleGatewayServiceReplacement.Failure {
+            return (String(localized: "OpenClaw could not update its Gateway"), update.message)
+        }
+        if let mismatch = error as? NewerStateSchemaError {
+            return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
+           !installedService.usesAppManagedCLI
+        {
+            return (
+                String(localized: "The macOS app and Gateway are on different versions"),
+                String(localized: "Run openclaw update."))
+        }
+        return (
+            String(localized: "OpenClaw client credentials need recovery"),
+            "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
                 "If you restored a backup, restore its matching client credentials too.")
+    }
+
+    private func showCredentialStartupFailure(
+        _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
+    {
+        let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
         self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if schemaMismatch != nil, let releases = URL(string: "https://github.com/openclaw/openclaw/releases") {
+            if error is NewerStateSchemaError,
+               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
                 alert.addButton(withTitle: "Open Downloads")
                 alert.addButton(withTitle: "Quit")
@@ -567,9 +586,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await credentialStartup?.value
             async let hostedGatewayCleanup: Void = GatewayProcessManager.shared.shutdownAppHostedGateway()
             async let composerDraftSave: Void = WebChatManager.shared.persistComposerDrafts()
+            async let quickChatDraftSave: Void = QuickChatController.shared.model.persistDrafts()
             async let processCleanupResult: Void = Self.cleanUpProcesses()
             async let bridgeCleanupResult: Void = PeekabooBridgeHostCoordinator.shared.shutdown()
-            _ = await (hostedGatewayCleanup, processCleanupResult, bridgeCleanupResult, composerDraftSave)
+            _ = await (
+                hostedGatewayCleanup,
+                processCleanupResult,
+                bridgeCleanupResult,
+                composerDraftSave,
+                quickChatDraftSave)
             self?.finishTerminationCleanup(for: sender)
         }
         self.terminationDeadlineTask = Task { @MainActor [weak self] in

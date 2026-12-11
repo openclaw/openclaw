@@ -95,6 +95,35 @@ export function registerGatewayStartupReadinessTests(params: {
     },
   );
 
+  it("announces readiness once an agent database pending at startup recovers", async () => {
+    const log = { info: vi.fn() };
+    const recovered = createDeferred();
+    let pending = [
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "inspection pending",
+        pending: true,
+      }),
+    ];
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+      getAgentDatabaseAdmissionRefusals: () => pending,
+    });
+    const waitForAgentPreparation = vi.fn(() => recovered.promise);
+    await logGatewayReady({ getReadiness, log, waitForAgentPreparation });
+    expect(log.info).not.toHaveBeenCalled();
+    expect(waitForAgentPreparation).toHaveBeenCalledWith("main");
+    pending = [];
+    recovered.resolve();
+    await vi.waitFor(() => expect(log.info.mock.calls).toEqual([["gateway ready"]]));
+  });
+
   it.each([
     { name: "I/O failure", error: new Error("EIO: session scan failed") },
     { name: "successful empty scan", error: null },

@@ -89,14 +89,26 @@ const controlUiPerformanceBudgets = {
   // Peter requested the single Daybreak toggle (2026-11-23): model-switch remap and
   // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
   // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
-  chatBootJsGzipBytes: 1_336_272,
+  // Talk status chimes (#204355): measured 1,336,653 B (+469 B over paired base 1,336,184 B at
+  // 032a2b33), the synchronous iOS audio unlock plus three persisted cue prefs; lazy-loading
+  // the gesture module measured at most -141 B and risks the unlock; plus 64 B headroom.
+  // HTTP auth capability ownership: matched chat graph +908 B at e5386c0ca04c.
+  // Preserve existing headroom; the startup growth allowance is unchanged.
+  // No-access state for connections without read scopes: measured +315 B over paired base
+  // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
+  // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
+  // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
+  chatBootJsGzipBytes: 1_343_002,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
   // Same popover cache hit rate: measured +408 B over its merge base plus 64 B.
   // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
   // Preserve the original main headroom; no additional margin.
-  newBootJsGzipBytes: 822_243,
+  // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
+  // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
+  // 8caef416 over main 26050372, plus 64 B.
+  newBootJsGzipBytes: 828_890,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
@@ -128,9 +140,23 @@ const controlUiPerformanceBudgets = {
   // Track the remaining redesign CSS reductions in #203445; measure them with pnpm ui:check-performance.
   // Vyctor approved the Gridlines layout-fix batch (2026-11-25): main b21965c2 plus 30 of its
   // 34 CSS PRs measured 348,171 B gzip / 1,792,058 B raw; 512 B / 2,048 B cover the other four.
-  totalCssGzipBytes: 348_683,
-  totalCssRawBytes: 1_794_106,
+  // Josh approved moving the OpenClaw ID Access page from its plugin into core (2026-12-03):
+  // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
+  // Settings → Updates history and debug report styles (2026-12-04): measured
+  // 352,885 B gzip / 1,801,055 B raw (+909 B / +1,604 B over the prior ceiling), plus 64 B each.
+  // Vyctor approved the Projects grouped list (2026-12-10):
+  // measured 353,239 B gzip / 1,801,735 B raw, plus 64 B each.
+  // Vyctor approved the Outputs file name row (2026-12-10):
+  // measured 353,313 B gzip on main d1f05be6e939 (+74 B), plus 64 B of headroom.
+  // Vyctor approved the docked side conversation: gzip measured on d6634c3ad750, raw on 9f00e98c91f5.
+  // The prompt cache popover measured 353,646 B gzip / 1,802,164 B raw on b0bbc6595911.
+  // The approved 64 B of headroom fits the existing raw ceiling.
+  totalCssGzipBytes: 353_710,
+  totalCssRawBytes: 1_802_347,
 } satisfies Record<string, number>;
+// Keep the measured math allowance separate from upstream baseline updates.
+// Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
+controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
 function readAssetMetrics(

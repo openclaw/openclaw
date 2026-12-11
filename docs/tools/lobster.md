@@ -369,7 +369,7 @@ object. Lobster validates the answer before continuing. Invalid JSON or an
 answer that does not match the schema leaves the checkpoint available for
 correction. A resume can return another question or approval request.
 
-This is a chat/tool interaction, not an Inbox card or form. The plugin does not
+This is a chat/tool interaction, not a **Notifications** card or form. The plugin does not
 list pending checkpoints; retain the returned token to resume later. As with
 approval tokens, possession of an input token permits resume by a caller allowed
 to use the tool; tokens are not bound to an OpenClaw user or session.

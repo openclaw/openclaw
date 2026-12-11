@@ -24,6 +24,8 @@ Extended-stable includes Gateway, official npm plugins, and Docker—not native
 apps or ClawHub. It leaves regular stable unchanged; GitHub does not mark it
 Latest. Maintain only the trailing completed month relative to `main`'s version;
 when main advances a month, the previous line and older `.33+` lines retire.
+The newly retired line stays eligible through the 14th (UTC) of main's month so a
+delayed final patch can still validate and publish.
 Retired-line publication requires an explicit maintainer decision recorded as
 `retired_line_publication_reason` in the human-approved `npm-release` receipt,
 bound to the exact tag, source, channel, and parent attempt. Empty/historical
@@ -143,7 +145,8 @@ publication; retain existing `npm`/`clawhub` descriptors unchanged when present.
 Each entry supplies `packageName`, `version`, `sourceSha`, `reason`, and original
 Actions job URL `evidence`. Allowed reasons: `npm-eneedauth` or
 `npm-trusted-publisher-exchange-http-404` (verified token-exchange failure,
-not arbitrary registry 404). Human-approved parent receipts bind source/tooling run.
+not arbitrary registry 404). The protected `npm-release` approval receipt binds
+the source and tooling run.
 
 Verify the complete original roster/artifacts, including deferrals; publish
 all nondeferred packages before core. Readback retains failures and deferred
@@ -287,8 +290,15 @@ checkpoint only for that child, parent attempt, candidate, and package. It still
 verifies the original qualified artifact and checks registry integrity and
 selectors if that version is already public. Otherwise the plugin stays
 unpublished and needs separate, selected-package recovery using the original
-qualified bytes after the npm trusted-publisher binding is repaired. This is
+qualified bytes after the npm trusted-publisher binding is repaired. The
+`report_auth_deferred_plugin_npm` job then fails, so the publish run finishes
+red while the plugin is missing; it gates nothing else. This is
 separate from the explicit beta deferrals above and never applies to extended-stable.
+
+Core starts once every other plugin publish was accepted and at least 90% of
+them read back with exact bytes and selectors. The run summary lists the rest,
+and postpublish verification still requires every published plugin before the
+release completes.
 
 ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
@@ -311,7 +321,9 @@ necessarily the last GitHub prerelease. Stable notes accumulate since the previo
 published regular stable release, captured from npm latest before publication or
 supplied as its previously captured tag. Divergent release branches are supported:
 the shipped tag remains the semantic base, with canonical backport deduplication;
-a main-closeout commit is never a substitute for the shipped boundary. Recovery
+a main-closeout commit is never a substitute for the shipped boundary. A stable
+candidate on a new branch must carry every fix the previous stable shipped, or
+its contribution record names each one it leaves out with a reason. Recovery
 reuses that tag without consulting a moving registry selector. Extended-stable
 uses the previous published release on its own maintenance line. Missing legacy
 records produce diagnostics and retain uncertain contributions; stale legacy

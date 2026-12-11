@@ -86,6 +86,8 @@ export const harness = {
   capturedReplyOptions: undefined as GetReplyOptions | undefined,
   nativeStreaming: true,
   createDraftStream: createDraftStreamStub,
+  /** What core recorded as the run's terminal outcome on the dispatch result. */
+  agentRunOutcome: undefined as "completed" | "failed" | "aborted" | undefined,
 };
 
 const normalDeliveryResult = {
@@ -266,7 +268,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   type DispatchParams = Parameters<typeof actual.dispatchChannelInboundTurn>[0];
   return {
     ...actual,
-    readAgentRunTerminalOutcome: () => undefined,
+    readAgentRunTerminalOutcome: () => harness.agentRunOutcome,
     dispatchChannelInboundTurn: async (params: DispatchParams) => {
       const reply = params.replyOptions as GetReplyOptions | undefined;
       harness.capturedReplyOptions = reply;
@@ -694,6 +696,7 @@ beforeEach(() => {
   harness.capturedReplyOptions = undefined;
   harness.nativeStreaming = true;
   harness.createDraftStream = createDraftStreamStub;
+  harness.agentRunOutcome = undefined;
   appendSlackStreamMock.mockReset().mockResolvedValue(undefined);
   startSlackStreamMock.mockReset().mockResolvedValue(createNativeStreamSession());
   stopSlackStreamMock.mockReset().mockResolvedValue({});
