@@ -1,4 +1,6 @@
 import { createMemo, Show } from "solid-js";
+import { formatTimeMs } from "../../../lib/format.ts";
+import { getLocale, t } from "../../../lib/reactive/i18n.ts";
 import { ChatNoticeDetails, type ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
 
@@ -44,6 +46,12 @@ function FailureNotice(props: ChatNoticeProps) {
     >
       <ChatRunFailureNotice
         feedback={feedback()}
+        metadata={
+          (props.recovery && failure().runId !== props.recovery.failureActionsRunId
+            ? ` · ${t("common.previous")}`
+            : "") +
+          (props.item.timestamp && getLocale() ? ` · ${formatTimeMs(props.item.timestamp)}` : "")
+        }
         summary={failure().summary}
         summaryAsTitle={failure().summaryAsTitle}
         cause={failure().cause}
@@ -61,11 +69,7 @@ function FailureNotice(props: ChatNoticeProps) {
 export function ChatNotice(props: ChatNoticeProps) {
   return (
     <Show when={props.item.runError?.runId} keyed fallback={<ChatNoticeDetails {...props} />}>
-      <FailureNotice
-        item={props.item}
-        recovery={props.recovery}
-        modelCatalog={props.modelCatalog}
-      />
+      <FailureNotice {...props} />
     </Show>
   );
 }

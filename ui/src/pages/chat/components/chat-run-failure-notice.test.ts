@@ -159,10 +159,10 @@ it("keeps ordinary assistant warning text as authored content", () => {
 it("shows a repeat count only for repeated failures", () => {
   const item = { ...failure("Rate-limit recovery stopped"), repeatCount: 3 };
   drawNotice(item);
-  expect(part("repeat")?.textContent).toBe("· 3 times");
+  expect(part("repeat")?.textContent).toContain("· 3 times");
   for (const repeatCount of [1, undefined]) {
     drawNotice({ ...item, repeatCount });
-    expect(part("repeat")).toBeNull();
+    expect(part("repeat")?.textContent).not.toContain("times");
   }
 });
 
