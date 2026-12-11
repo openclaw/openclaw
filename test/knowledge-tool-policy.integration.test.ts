@@ -349,7 +349,16 @@ it.each(["TBD", "unknown", "12:00", "2026-12-10", null])(
       file,
       result: {
         excerpt,
-        items: [{ text: excerpt, kind: "event", subject: "expedition", occurred_at }],
+        items: [
+          {
+            text: excerpt,
+            kind: "event",
+            subject: "expedition",
+            occurred_at,
+            due_at: "2026-12-10T12:00:00Z",
+            valid_from: "2026-12-10T12:00:00Z",
+          },
+        ],
       },
     });
     expect(saved).toMatchObject({ completed: [], saved: 1 });
@@ -368,8 +377,9 @@ it.each(["TBD", "unknown", "12:00", "2026-12-10", null])(
     });
     expect(details.record.body.trim()).toBe(excerpt);
     expect(details.evidence[0]).toMatchObject({ verified: true, excerpt });
-    expect(details.record.metadata.occurred_at).toBeUndefined();
-    expect(details.record.metadata.claim_occurrence).toBeUndefined();
+    for (const field of ["occurred_at", "due_at", "valid_from", "expires_at", "claim_occurrence"]) {
+      expect(details.record.metadata[field]).toBeUndefined();
+    }
     expect(await checkpoints.lookup(key(path))).toBe(
       createHash("sha256")
         .update(excerpt + "\n")
@@ -461,42 +471,6 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   }
 });
 
-it("saves a time-only event on the first call when other optional dates are invented", async () => {
-  const { f, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
-  const excerpt = "The main expedition meets at noon.";
-  await writeFile(join(f.f.root, "MEMORY.md"), excerpt + "\n");
-  const [file] = (await check("workspace")).files;
-  const saved = await run({
-    operation: "save",
-    file,
-    result: {
-      excerpt,
-      items: [
-        {
-          text: excerpt,
-          kind: "event",
-          subject: "expedition",
-          occurred_at: "2026-12-10",
-          due_at: "2026-12-10T12:00:00Z",
-          valid_from: "2026-12-10T12:00:00Z",
-        },
-      ],
-    },
-  });
-  expect(saved.saved).toBe(1);
-  await run(saved.nextCall);
-  const [hit] = await hits("expedition");
-  const detail = await f.ui("record_detail", {
-    id: hit.record.id,
-    metadataView: "full",
-    includeEvidence: true,
-  });
-  for (const k of ["occurred_at", "due_at", "valid_from", "expires_at", "claim_occurrence"]) {
-    expect(detail.record.metadata[k]).toBeUndefined();
-  }
-  expect(detail.evidence[0]).toMatchObject({ verified: true, excerpt });
-});
-
 it("keeps dates in their cited temporal roles", async () => {
   const { f, run, check } = await registerMemoryImport(() => ({ entries: [] }));
   const due = "The Rowan filing is due by 2026-12-15.";
@@ -513,6 +487,7 @@ it("keeps dates in their cited temporal roles", async () => {
       items: [
         {
           text: due,
+          date_clause: due,
           kind: "commitment",
           occurred_at: "2026-12-15",
           due_at: "2026-12-15",
@@ -520,6 +495,7 @@ it("keeps dates in their cited temporal roles", async () => {
         },
         {
           text: window,
+          date_clause: window,
           kind: "fact",
           valid_from: "2026-12-01T00:00:00Z",
           expires_at: "2026-12-10T12:00:00Z",
@@ -669,6 +645,80 @@ it("dates claims in a daily note only from their cited passages", async () => {
     const [hit] = await hits(query);
     const detail = await f.ui("record_detail", { id: hit.record.id, metadataView: "full" });
     expect(detail.record.metadata.occurred_at).toBe(date);
+  }
+});
+
+it("saves paraphrases with their own verified date clauses and recovers an older call", async () => {
+  const orchard = "The Orchard committee met on March 2, 2022.";
+  const flight = "The Aster flight was canceled";
+  const hotel = "the Bracken hotel closed on April 18, 2023.";
+  const excerpt = orchard + " " + flight + " and " + hotel;
+  const { f, run, check, hits, key, checkpoints } = await registerMemoryImport(() => ({
+    entries: [],
+  }));
+  const path = "MEMORY.md";
+  await writeFile(join(f.f.root, path), excerpt);
+  const [file] = (await check("workspace")).files;
+  const summary = {
+    kind: "event",
+    text: "The Orchard committee held its meeting.",
+    occurred_at: "2022-03-02",
+  };
+  const incomplete = await run({
+    operation: "complete",
+    file,
+    result: { excerpt, items: [summary] },
+  });
+  expect(incomplete).toMatchObject({
+    completed: [],
+    nextAction: expect.stringContaining("date_clause"),
+  });
+  expect(await checkpoints.lookup(key(path))).toBeUndefined();
+  expect(await hits("Orchard")).toHaveLength(0);
+  const saved = await run({
+    operation: "save",
+    file,
+    result: {
+      excerpt,
+      items: [
+        { ...summary, date_clause: orchard },
+        {
+          kind: "event",
+          text: "The Aster flight never departed.",
+          occurred_at: "2023-04-18",
+          date_clause: flight,
+        },
+        {
+          kind: "event",
+          text: "Bracken lodging shut its doors.",
+          occurred_at: "2023-04-18",
+          date_clause: hotel,
+        },
+        {
+          kind: "event",
+          text: "The Cedar board assembled.",
+          occurred_at: "2022-03-02",
+          date_clause: "The Cedar board met on March 2, 2022.",
+        },
+      ],
+    },
+  });
+  expect(saved.saved).toBe(4);
+  await expect(run(saved.nextCall)).resolves.toMatchObject({ completed: [path] });
+  for (const [term, date, citation] of [
+    ["Orchard", "2022-03-02", orchard],
+    ["Bracken", "2023-04-18", hotel],
+    ["Aster", undefined, excerpt],
+    ["Cedar", undefined, excerpt],
+  ] as const) {
+    const [hit] = await hits(term);
+    const detail = await f.ui("record_detail", {
+      id: hit.record.id,
+      metadataView: "full",
+      includeEvidence: true,
+    });
+    expect(detail.record.metadata.occurred_at).toBe(date);
+    expect(detail.evidence[0]).toMatchObject({ verified: true, excerpt: citation });
   }
 });
 

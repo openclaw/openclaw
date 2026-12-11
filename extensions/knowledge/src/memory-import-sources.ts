@@ -21,11 +21,7 @@ import {
 } from "./memory-import-progress-contract.js";
 import type { ClaimInput } from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
-import {
-  RememberInput,
-  REMEMBER_CLAIM_MAX_CHARS,
-  REMEMBER_EXCERPT_MAX_BYTES,
-} from "./remember-contract.js";
+import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
 export class MemoryImportInputError extends Error {}
@@ -276,11 +272,13 @@ function* savedMemoryParts(text: string) {
       offset += body.length;
     }
   }
+  const passageChars =
+    RememberInput.properties.items.items.properties.text.maxLength ?? TEXT_PAGE_DEFAULT_CHARS;
   let start = 0,
     firstLine = 1,
     line = 1;
   for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/gu)) {
-    if (match.index > start && match.index + match[0].length - start > REMEMBER_CLAIM_MAX_CHARS) {
+    if (match.index > start && match.index + match[0].length - start > passageChars) {
       yield* passage(start, match.index, firstLine, line - 1);
       start = match.index;
       firstLine = line;

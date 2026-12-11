@@ -4,7 +4,6 @@ import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 /** Largest conversation excerpt one remember call retains; one attachment chunk. */
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
-export const REMEMBER_CLAIM_MAX_CHARS = 500;
 /** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
@@ -12,7 +11,7 @@ export const RememberItem = Type.Object(
   {
     text: Type.String({
       minLength: 1,
-      maxLength: REMEMBER_CLAIM_MAX_CHARS,
+      maxLength: 500,
       description:
         "One claim in plain words; becomes the claim body (titles longer than 200 characters are shortened).",
     }),

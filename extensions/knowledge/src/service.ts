@@ -429,10 +429,7 @@ export function createKnowledgeService(
         const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning = claims?.length
-          ? {
-              items: claims.map((claim) => importClaimDates(claim, suppliedPassage ?? "")),
-              excerpt: suppliedPassage,
-            }
+          ? claims.map((claim) => importClaimDates(claim, suppliedPassage ?? ""))
           : undefined;
         const reviewReason = (
           decision && "noDurableFacts" in decision && decision.noDurableFacts
@@ -526,14 +523,10 @@ export function createKnowledgeService(
               observedFile = await verifyMemoryImportSource(
                 tool,
                 sourceFile,
-                learning?.excerpt ?? (suppliedPassage || undefined),
+                suppliedPassage || undefined,
                 context.signal,
               );
             }
-            const publication =
-              learning?.excerpt !== undefined
-                ? { excerpt: learning.excerpt, items: learning.items }
-                : undefined;
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
@@ -563,25 +556,44 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Use the displayed passage to save its facts or supply a specific reason for finding none.`,
                   );
                 }
+                if (learning?.some((claim) => claim.needsClause)) {
+                  return {
+                    completed: [],
+                    nextAction:
+                      "A paraphrased claim has a date but no source clause linking it to that event. Retry with date_clause copied verbatim from result.excerpt for each such claim, including its date and role. Omit any date that belongs to a different event.",
+                  };
+                }
                 let counts;
-                if (publication) {
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, publication]),
-                  );
-                  const { items } = publication;
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...publication, attribution: path, requestId },
-                  });
-                  if (
-                    saved.items.length !== items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
-                  ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                if (learning && suppliedPassage !== undefined) {
+                  let saved = 0;
+                  let alreadyKnown = 0;
+                  for (const [excerpt, group] of Map.groupBy(
+                    learning,
+                    (claim) => claim.clause ?? suppliedPassage,
+                  )) {
+                    const items = group.map(({ item: { date_clause: _clause, ...item } }) => item);
+                    const publication = { excerpt, items };
+                    const requestId = publicationRequestId(
+                      canonical(["memory-import", sourceKey, sha256, publication]),
                     );
+                    const write = await runtime.client.call("remember", access, {
+                      value: { ...publication, attribution: path, requestId },
+                    });
+                    if (
+                      write.items.length !== items.length ||
+                      (write.receipt && write.receipt.state !== "published")
+                    ) {
+                      throw new Error(
+                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                      );
+                    }
+                    const inserted = write.items.filter(
+                      (item) => item.status === "inserted",
+                    ).length;
+                    saved += inserted;
+                    alreadyKnown += items.length - inserted;
                   }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  counts = { saved, alreadyKnown };
                 }
                 if (!checkpointHash) {
                   return {
@@ -626,6 +638,9 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
+        if ("nextAction" in result) {
+          return result;
+        }
         const contextWindow = tool.toolBindings?.knowledge_memory_import_context_window;
         const budget = resolveToolResultBudget(
           typeof contextWindow === "number" ? contextWindow : undefined,
@@ -652,7 +667,8 @@ export function createKnowledgeService(
             : undefined;
         if (
           input.operation === "save" &&
-          learning?.excerpt !== undefined &&
+          learning &&
+          suppliedPassage !== undefined &&
           observedFile?.sha256 &&
           "saved" in result &&
           savedMemoryImport
@@ -664,7 +680,7 @@ export function createKnowledgeService(
             nextCall: {
               operation: "complete" as const,
               file: { path: observedFile.path },
-              result: { excerpt: learning.excerpt, items: learning.items },
+              result: { excerpt: suppliedPassage, items: learning.map(({ item }) => item) },
             },
           };
           if (budget && toolResultFitsBudget(JSON.stringify(next), budget)) {

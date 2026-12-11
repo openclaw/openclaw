@@ -38,7 +38,7 @@ function prepareMemoryImportInput(input: unknown, savedMemories: boolean) {
     let items: unknown[] | undefined;
     for (const [index, item] of result.items.entries()) {
       if (isRecord(item)) {
-        const prepared = importClaimDates(item);
+        const { item: prepared } = importClaimDates(item);
         if (prepared !== item) {
           items ??= [...result.items];
           items[index] = prepared;

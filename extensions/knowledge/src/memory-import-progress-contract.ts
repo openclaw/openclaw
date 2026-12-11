@@ -12,8 +12,25 @@ const MemoryImportPath = Type.String({ pattern: workspacePathPattern });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String();
-const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
-const items = learning.properties.items;
+const rememberItems = RememberInput.properties.items;
+const claim = Type.Object(
+  {
+    ...rememberItems.items.properties,
+    date_clause: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description:
+          "Exact clause from the excerpt that dates this claim. Include its subject, event, date and any deadline or validity wording.",
+      }),
+    ),
+  },
+  ObjectOptions(rememberItems.items),
+);
+const items = Type.Array(claim, ArrayOptions(rememberItems));
+const learning = Type.Object(
+  { excerpt: RememberInput.properties.excerpt, items },
+  { additionalProperties: false },
+);
 const reviewed = Type.Object(
   { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
   { additionalProperties: false },
@@ -70,7 +87,6 @@ export const MemoryImportProgressInput = Type.Union([
   ),
 ]);
 const unusedImportField = Type.Optional(Type.Null());
-const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
 const monthWords = [
   "January",
@@ -106,14 +122,25 @@ const dateRoles = {
     /\b(?:expires?(?:[ _](?:at|on))?|expiry(?:[ _]date)?|expiration(?:[ _]date)?|valid (?:until|through))[\s:=]*$/iu,
 };
 
-function datedAssertion(text: string, occurrence: string, field: ClaimDateField) {
+function datedAssertion(
+  text: string,
+  occurrence: string,
+  field: ClaimDateField,
+  start = 0,
+  end = text.length,
+) {
   let matched = false;
   let conflict = false;
-  let offset = 0;
+  let offset = start;
   const words: string[] = [];
-  for (const match of text.matchAll(dateExpression)) {
+  const dates = new RegExp(dateExpression);
+  dates.lastIndex = start;
+  for (const match of text.matchAll(dates)) {
+    if (match.index >= end) {
+      break;
+    }
     const g = match.groups;
-    if (!g) {
+    if (!g || match.index + match[0].length > end) {
       continue;
     }
     const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
@@ -155,7 +182,7 @@ function datedAssertion(text: string, occurrence: string, field: ClaimDateField)
     words.push(text.slice(offset, match.index));
     offset = match.index + match[0].length;
   }
-  words.push(text.slice(offset));
+  words.push(text.slice(offset, end));
   const assertion = words
     .join(" ")
     .normalize("NFKC")
@@ -171,7 +198,8 @@ function citedDate(
   excerpt: string,
   statement: string,
   field: ClaimDateField,
-): boolean {
+  clause?: string,
+): boolean | "need-clause" {
   if (!isOccurrencePeriod(value) && !validSourceDate(value)) {
     return false;
   }
@@ -179,7 +207,20 @@ function citedDate(
   if (claimDate.conflict) {
     return false;
   }
-  if (claimDate.matched && excerpt.includes(statement)) {
+  const witnessText =
+    clause ?? (claimDate.matched && excerpt.includes(statement) ? statement : undefined);
+  if (witnessText !== undefined) {
+    let start = excerpt.indexOf(witnessText);
+    if (start < 0 || !witnessText.trim()) {
+      return false;
+    }
+    do {
+      const witness = datedAssertion(excerpt, value, field, start, start + witnessText.length);
+      if (!witness.matched || witness.conflict || !/[\p{L}\p{N}]/u.test(witness.assertion)) {
+        return false;
+      }
+      start = excerpt.indexOf(witnessText, start + witnessText.length);
+    } while (start >= 0);
     return true;
   }
   if (!claimDate.assertion) {
@@ -199,13 +240,18 @@ function citedDate(
       return true;
     }
   }
-  return false;
+  return !excerpt.includes(statement) && datedAssertion(excerpt, value, field).matched
+    ? "need-clause"
+    : false;
 }
 
 export function importClaimDates<
-  T extends Partial<Record<ClaimDateField | "kind" | "text" | "owner", unknown>>,
->(item: T, excerpt?: string): T {
+  T extends Partial<Record<ClaimDateField | "kind" | "text" | "owner" | "date_clause", unknown>>,
+>(item: T, excerpt?: string) {
   let result: T | undefined;
+  let needsClause = false;
+  let usedClause = false;
+  const clause = typeof item.date_clause === "string" ? item.date_clause : undefined;
   for (const field of dateFields) {
     const value = item[field];
     if (value === undefined) {
@@ -214,11 +260,16 @@ export function importClaimDates<
     if (
       typeof value === "string" &&
       Check(claim.properties[field], value) &&
-      (field !== "due_at" || item.kind === "commitment") &&
-      (excerpt === undefined ||
-        (typeof item.text === "string" && citedDate(value, excerpt, item.text, field)))
+      (field !== "due_at" || item.kind === "commitment")
     ) {
-      continue;
+      const support =
+        excerpt === undefined ||
+        (typeof item.text === "string" && citedDate(value, excerpt, item.text, field, clause));
+      if (support === true) {
+        usedClause ||= clause !== undefined;
+        continue;
+      }
+      needsClause ||= support === "need-clause";
     }
     result ??= { ...item };
     delete result[field];
@@ -227,7 +278,7 @@ export function importClaimDates<
     result ??= { ...item };
     delete result.owner;
   }
-  return result ?? item;
+  return { item: result ?? item, needsClause, clause: usedClause ? clause : undefined };
 }
 const occurrenceDateHint =
   "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";
