@@ -124,6 +124,7 @@ export type ReplyAgentTurnContext = {
 
 /** Inputs shared by direct and queued agent-turn execution. */
 export type AgentTurnParams = ReplyAgentTurnContext & {
+  afterAgentRunTerminalOutcome?: (publish: () => void) => void;
   /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
   recoveryMemoryFlushAttempted?: boolean;
   /** Queued delivery has no waiting-status outbox to release children after this turn. */

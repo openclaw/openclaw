@@ -100,15 +100,7 @@ export class SessionFollowupCompletion<
     void this.result.promise.catch(() => {});
   }
 
-  static bind(
-    request: FollowupRequest,
-    assertAdmissionCurrent?: () => void,
-  ): SessionFollowupCompletion;
-  static bind(
-    request: FollowupCompletionRequest,
-    assertAdmissionCurrent?: () => void,
-  ): SessionFollowupCompletion<FollowupCompletionRequest>;
-  static bind<Source extends FollowupCompletionRequest>(
+  static bind<Source extends FollowupRequest | FollowupCompletionRequest>(
     request: Source,
     assertAdmissionCurrent?: () => void,
   ) {
@@ -273,7 +265,9 @@ export class SessionFollowupCompletion<
     }
     if (reply.status === "ok" && reply.yielded && this.cohort) {
       this.execution.yielded = true;
-      this.request.sourceReply?.onYielded(runId);
+      if (this.execution.admittedCohort) {
+        this.request.sourceReply?.onSuccessorYielded(runId);
+      }
       return { kind: "yielded" };
     }
     const result: FollowupReply =

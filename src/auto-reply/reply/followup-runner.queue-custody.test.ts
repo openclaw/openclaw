@@ -38,7 +38,6 @@ import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.te
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
-import { replyCallbackCustody } from "./reply-callback-custody.js";
 import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
@@ -85,14 +84,15 @@ function admitted(queued: FollowupRun, operation: ReplyOperation, runId: string)
   return { kind: "admitted" as const, turn };
 }
 
-it.each([
+const sourceCases = [
   "allowed",
   "admitted denial",
   "later denial",
   "room event",
   "service stop",
-  "retain failure",
-] as const)("settles collected source replies across yield (%s)", async (mode) => {
+] as const;
+
+it.each(sourceCases)("settles collected source replies across yield (%s)", async (mode) => {
   const key = `agent:main:collector-${mode.replaceAll(" ", "-")}`;
   const root = "requester";
   const child = createSubagentRunRecord({
@@ -165,13 +165,6 @@ it.each([
   });
   state.execute.mockImplementationOnce(async ({ turn }: { turn: AdmittedFollowupTurn }) => {
     markReplyOperationExecutionStarted(turn.operation);
-    if (mode === "retain failure") {
-      turn.queued[replyCallbackCustody] = {
-        retain() {
-          throw new Error("Custody closed");
-        },
-      };
-    }
     const source = prepareSourceReplyContinuation(
       { followupRun: turn.queued, storePath, getActiveSessionEntry: () => entry },
       root,
@@ -205,14 +198,6 @@ it.each([
   }
   scheduleFollowupDrain(key, createFollowupRunner({ typingMode: "never", defaultModel: "test" }));
   const completion = () => getFollowupForCohort([child])!;
-  if (mode === "retain failure") {
-    await vi.waitFor(() =>
-      expect(older).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ completion: expect.objectContaining({ kind: "failed" }) }),
-      ),
-    );
-    return;
-  }
   await Promise.all(sources.map((source) => source.controllerInput!.settlement.promise));
   const owner = completion();
   if (mode === "service stop") {

@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { expect, it, vi, type Mock } from "vitest";
+import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   createOperationalRunInstanceRef,
@@ -16,14 +16,17 @@ import {
   createReplyOperation,
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
+import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import type { TemplateContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import { mockAcceptedWaitingStatusRun } from "./agent-runner.runreplyagent.waiting-status.cases.js";
+import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import type { FollowupRun } from "./queue.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -70,6 +73,63 @@ export function registerFollowupDrainCases({
   runEmbeddedAgentMock,
   requireScheduledFollowupRunner,
 }: FollowupDrainFixture): void {
+  it.each(["direct", "queued"] as const)(
+    "reports one physical terminal before a source handoff (%s)",
+    async (mode) => {
+      const events: string[] = [];
+      const lifetime = new AbortController();
+      onTestFinished(() => lifetime.abort());
+      const opts = {
+        abortSignal: lifetime.signal,
+        onAgentRunTerminalOutcome: (outcome) => {
+          events.push(`physical:${outcome}`);
+        },
+        onQueuedFollowupReplyBatch: Object.assign(
+          (batch: QueuedFollowupReplyBatch) => {
+            if (batch.completion.kind !== "progress") {
+              events.push(`logical:${batch.completion.kind}`);
+            }
+          },
+          {
+            ownsCompletion: () => true,
+            onYielded: () => {
+              events.push("yielded");
+            },
+          },
+        ),
+      } satisfies InternalGetReplyOptions;
+      await mockAcceptedWaitingStatusRun(
+        runEmbeddedAgentMock,
+        {
+          meta: { durationMs: 0, yielded: true },
+        },
+        "parent",
+      );
+      const queued = mode === "queued";
+      const { run, followupRun } = createMinimalRun({
+        opts,
+        isActive: queued,
+        isRunActive: () => false,
+        shouldFollowup: queued,
+        resolvedQueueMode: "followup",
+      });
+      Object.assign(followupRun, prepareQueuedOriginDelivery(opts));
+      followupRun.runObservers = { onAgentRunTerminalOutcome: opts.onAgentRunTerminalOutcome };
+      const retain = vi.fn(() => () => {});
+      followupRun[replyCallbackCustody] = { retain };
+      await run();
+      if (queued) {
+        retain.mockImplementation(() => {
+          throw new Error("Source callback custody closed");
+        });
+        await requireScheduledFollowupRunner()(followupRun);
+      }
+      expect(events).toEqual(
+        queued ? ["physical:failed", "logical:failed"] : ["physical:completed", "yielded"],
+      );
+    },
+  );
+
   it("releases a queued turn's completion child when a separate tool handoff remains pending", async () => {
     let requesterSessionKey = "";
     await mockAcceptedWaitingStatusRun(

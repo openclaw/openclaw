@@ -147,6 +147,7 @@ export async function executePreparedReplyAgentRun(
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const onAgentRunTerminalOutcome = context.opts?.onAgentRunTerminalOutcome;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
+  let publishSourceYield: (() => void) | undefined;
   const executionOpts = onAgentRunTerminalOutcome
     ? {
         ...context.opts,
@@ -172,6 +173,9 @@ export async function executePreparedReplyAgentRun(
     return await executePreparedReplyAgentRunWithCompletion(
       { ...context, activitySummaryCompletion },
       executionOpts,
+      (publish) => {
+        publishSourceYield = publish;
+      },
     );
   } catch (error) {
     // A stopped run that unwinds with an error still reads as stopped.
@@ -180,9 +184,13 @@ export async function executePreparedReplyAgentRun(
     }
     throw error;
   } finally {
-    activitySummaryCompletion?.release();
-    if (terminalOutcome) {
-      onAgentRunTerminalOutcome?.(terminalOutcome);
+    try {
+      activitySummaryCompletion?.release();
+      if (terminalOutcome) {
+        onAgentRunTerminalOutcome?.(terminalOutcome);
+      }
+    } finally {
+      publishSourceYield?.();
     }
   }
 }
@@ -190,6 +198,7 @@ export async function executePreparedReplyAgentRun(
 async function executePreparedReplyAgentRunWithCompletion(
   context: ExecutePreparedReplyAgentRunInput,
   executionOpts: ExecutePreparedReplyAgentRunInput["opts"],
+  afterAgentRunTerminalOutcome: (publish: () => void) => void,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const {
     activeSessionStore,
@@ -306,6 +315,7 @@ async function executePreparedReplyAgentRunWithCompletion(
             executeAgentTurn({
               ...context,
               opts: executionOpts,
+              afterAgentRunTerminalOutcome,
               resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
               replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
             }),

@@ -53,20 +53,79 @@ export function prepareSourceReplyContinuation(
       release: () => undefined,
     },
     sourceReply: {
-      onYielded: (id) => {
-        releaseCallbacks ??= followupRun[replyCallbackCustody]?.retain();
-        notifySourceReplyYield(source.deliver, id);
-      },
+      onSuccessorYielded: (id) => notifySourceReplyYield(source.deliver, id),
     },
   });
-  const closeCompletion = () => {
-    try {
-      completion.close();
-    } finally {
-      const release = releaseCallbacks;
-      releaseCallbacks = undefined;
-      release?.();
+  const publishYield = () => {
+    if (!signal.aborted) {
+      notifySourceReplyYield(source.deliver, runId);
     }
+    completion.finishExecution(runId);
+    void runOutsideAdmittedTurnScopes(async () => {
+      try {
+        let reply: FollowupReply | undefined;
+        let payloads: ReplyPayload[] = [];
+        try {
+          reply = await completion.take();
+          if (
+            !signal.aborted &&
+            !suppressReply &&
+            reply?.status === "ok" &&
+            reply.payloads?.length
+          ) {
+            const entry = storePath
+              ? await readSessionEntryReadOnlyInWorker({
+                  storePath,
+                  sessionKey,
+                  agentId: run.agentId,
+                  projection: "list",
+                })
+              : getActiveSessionEntry();
+            const cfg = followupRun.readAdmissionConfig?.() ?? selectLiveRuntimeConfig(run.config);
+            if (
+              resolveSendPolicy({
+                cfg,
+                entry,
+                sessionKey: run.runtimePolicySessionKey ?? sessionKey,
+                channel: channel ?? run.messageProvider,
+                chatType: normalizeChatType(
+                  followupRun.originatingChatType ?? run.chatType ?? entry?.chatType,
+                ),
+              }) === "allow"
+            ) {
+              payloads = selectSourceDeliverablePayloads(reply.payloads, run);
+            }
+          }
+        } catch (error) {
+          reply = { status: "error", error: formatErrorMessage(error) };
+        }
+        if (signal.aborted) {
+          return;
+        }
+        const terminal = reply && buildAgentRunTerminalOutcomeFromWaitResult(reply);
+        const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
+        await source.deliver({
+          kind: "queued-followup",
+          runId: completion.runId,
+          originatingChannel: channel,
+          payloads: classification === "success" ? payloads : [],
+          completion:
+            classification === "success"
+              ? { kind: "completed" }
+              : classification === "cancellation"
+                ? { kind: "aborted" }
+                : { kind: "failed", error: reply?.error ?? "Agent run failed" },
+        });
+      } finally {
+        try {
+          completion.close();
+        } finally {
+          releaseCallbacks?.();
+        }
+      }
+    }).catch((error: unknown) =>
+      defaultRuntime.error?.(`source reply continuation: ${formatErrorMessage(error)}`),
+    );
   };
   completion.markAccepted(runId);
   let transferred = false;
@@ -83,75 +142,15 @@ export function prepareSourceReplyContinuation(
       if (settlement.kind !== "yielded") {
         return;
       }
+      releaseCallbacks = followupRun[replyCallbackCustody]?.retain();
       transferred = true;
       followupRun.queuedFollowupReplyDisposition = { kind: "drop", reason: "completion-retained" };
-      void runOutsideAdmittedTurnScopes(async () => {
-        try {
-          let reply: FollowupReply | undefined;
-          let payloads: ReplyPayload[] = [];
-          try {
-            reply = await completion.take();
-            if (
-              !signal.aborted &&
-              !suppressReply &&
-              reply?.status === "ok" &&
-              reply.payloads?.length
-            ) {
-              const entry = storePath
-                ? await readSessionEntryReadOnlyInWorker({
-                    storePath,
-                    sessionKey,
-                    agentId: run.agentId,
-                    projection: "list",
-                  })
-                : getActiveSessionEntry();
-              const cfg =
-                followupRun.readAdmissionConfig?.() ?? selectLiveRuntimeConfig(run.config);
-              if (
-                resolveSendPolicy({
-                  cfg,
-                  entry,
-                  sessionKey: run.runtimePolicySessionKey ?? sessionKey,
-                  channel: channel ?? run.messageProvider,
-                  chatType: normalizeChatType(
-                    followupRun.originatingChatType ?? run.chatType ?? entry?.chatType,
-                  ),
-                }) === "allow"
-              ) {
-                payloads = selectSourceDeliverablePayloads(reply.payloads, run);
-              }
-            }
-          } catch (error) {
-            reply = { status: "error", error: formatErrorMessage(error) };
-          }
-          if (signal.aborted) {
-            return;
-          }
-          const terminal = reply && buildAgentRunTerminalOutcomeFromWaitResult(reply);
-          const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
-          await source.deliver({
-            kind: "queued-followup",
-            runId: completion.runId,
-            originatingChannel: channel,
-            payloads: classification === "success" ? payloads : [],
-            completion:
-              classification === "success"
-                ? { kind: "completed" }
-                : classification === "cancellation"
-                  ? { kind: "aborted" }
-                  : { kind: "failed", error: reply?.error ?? "Agent run failed" },
-          });
-        } finally {
-          closeCompletion();
-        }
-      }).catch((error: unknown) =>
-        defaultRuntime.error?.(`source reply continuation: ${formatErrorMessage(error)}`),
-      );
     },
-    close() {
-      completion.finishExecution(runId);
-      if (!transferred) {
-        closeCompletion();
+    close(afterTerminal = (publish: () => void) => publish()) {
+      if (transferred) {
+        afterTerminal(publishYield);
+      } else {
+        completion.close();
       }
     },
   };
