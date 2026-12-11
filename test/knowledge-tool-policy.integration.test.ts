@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
+import { validateToolArguments } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
 import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
@@ -44,6 +46,36 @@ const register = createToolResultsFixture();
 const history = "knowledge_history";
 const revision = "knowledge_revision";
 const body = "Authored text in a retained snapshot.";
+
+it("advertises both diary write operations to llama.cpp", async () => {
+  const f = await register();
+  f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
+  const tool = expectDefined(
+    f.registeredTools().find((entry) => entry.name === "knowledge_memory_import_progress"),
+    "Memory import tool",
+  );
+  const parameters = normalizeToolParameterSchema(tool.parameters, {
+    modelProvider: "llama-cpp",
+    modelCompat: { toolSchemaProfile: "llamacpp" },
+  });
+  const file = { path: "DREAMS.md", sha256: "a".repeat(64) };
+  const observation = {
+    about: "labels",
+    observation: "The labels were legible.",
+    excerpt: "The labels were legible.",
+  };
+  for (const args of [
+    { operation: "save", file, result: observation },
+    { operation: "complete", file, result: { noGroundedObservations: "No observations." } },
+  ]) {
+    expect(
+      validateToolArguments(
+        { ...tool, parameters },
+        { type: "toolCall", id: "import", name: tool.name, arguments: args },
+      ),
+    ).toEqual(args);
+  }
+});
 
 // Use a real retained revision. A missing revision or unprovisioned store could
 // otherwise look like a successful denial regardless of the caller's tool cap.

@@ -43,23 +43,23 @@ export const MemoryImportProgressInput = Type.Union([
     },
     { additionalProperties: false },
   ),
-  Type.Intersect([
-    Type.Object(
-      {
-        operation: Type.Union([Type.Literal("save"), Type.Literal("complete")]),
-        file,
-        result: Type.Optional(importOutcome),
-      },
-      { additionalProperties: false },
-    ),
-    Type.Union([
-      Type.Object({ operation: Type.Literal("complete"), file: Type.Object({ sha256: hash }) }),
-      Type.Object({
-        operation: Type.Literal("save"),
-        result: Type.Object({ excerpt: Type.String() }),
-      }),
-    ]),
-  ]),
+  Type.Object(
+    {
+      operation: Type.Union([Type.Literal("save"), Type.Literal("complete")]),
+      file,
+      result: Type.Optional(importOutcome),
+    },
+    {
+      additionalProperties: false,
+      anyOf: [
+        Type.Object({ operation: Type.Literal("complete"), file: Type.Object({ sha256: hash }) }),
+        Type.Object({
+          operation: Type.Literal("save"),
+          result: Type.Object({ excerpt: Type.String() }),
+        }),
+      ],
+    },
+  ),
 ]);
 export function memoryImportResult(
   path: string,

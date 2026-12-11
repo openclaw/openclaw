@@ -379,6 +379,11 @@ export function createKnowledgeService(
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing = input.operation === "check" ? undefined : input;
+        const checkpointHash =
+          finishing?.operation === "complete" ? finishing.file.sha256 : undefined;
+        if (finishing?.operation === "complete" && !checkpointHash) {
+          throw new Error("Complete the file with the SHA-256 returned by the import check.");
+        }
         const decision =
           finishing?.result && memoryImportResult(finishing.file.path, finishing.result);
         const learning = decision && "items" in decision ? decision : undefined;
@@ -469,10 +474,10 @@ export function createKnowledgeService(
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
-                if (finishing.operation === "save") {
+                if (!checkpointHash) {
                   return { completed: [], ...counts };
                 }
-                await progress.register(sourceKey, finishing.file.sha256);
+                await progress.register(sourceKey, checkpointHash);
                 return {
                   completed: [path],
                   ...counts,
