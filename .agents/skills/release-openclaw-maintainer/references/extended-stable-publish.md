@@ -16,7 +16,7 @@ Extended-stable requires a visible **SDK/config backport warning** whenever a
 candidate changes the public plugin SDK or a config/default/schema/migration
 surface. Prefer an adaptation that uses the SDK and configuration already
 shipped on that line. If a contract change remains necessary, record its
-published impact and the maintainer decision in the release ledger.
+published impact and the release agent's decision in the release ledger.
 Read `extended-stable-backports.md`; a clean cherry-pick, green
 release checks, or a regenerated baseline does not by itself explain the
 maintenance risk.
@@ -121,6 +121,7 @@ or candidate backport, never a moving-main fallback.
 10. Verify the non-Latest GitHub Release and its dependency, validation, and
     postpublish evidence. Do not publish macOS, Windows, mobile, website,
     ClawHub, regular npm `latest`, or private dist-tag artifacts from this path.
+11. Open the required [retrospective](retrospective.md) PR.
 
 ## Trusted-main npm recovery
 
