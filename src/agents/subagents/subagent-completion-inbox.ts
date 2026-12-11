@@ -65,6 +65,20 @@ function buildCompletionEvent(
   requesterIsSubagent: boolean,
   directOrigin: ReturnType<typeof resolveAnnounceOrigin>,
 ): AgentInternalEvent {
+  if (payload.pausedAcknowledgment !== undefined) {
+    return {
+      type: "task_completion",
+      source: "subagent",
+      announceType: "subagent task",
+      childSessionKey: payload.childSessionKey,
+      childSessionId: payload.childSessionId ?? "unknown",
+      taskLabel: payload.label,
+      status: "unknown",
+      statusLabel: "paused awaiting a continuation; this is not a completion",
+      result: payload.pausedAcknowledgment,
+      replyInstruction: `The child resumes only through sessions_send to ${payload.childSessionKey}. Do not wait for its completion without sending the needed continuation.`,
+    };
+  }
   const statusLabel = {
     ok: "completed; ready for parent review",
     timeout: payload.error ? `timed out: ${payload.error}` : "timed out",
@@ -193,6 +207,9 @@ export async function deliverSubagentCompletions(
           "A background task finished. Process the completion update now.",
         internalEvents,
         subagentCompletions: payloads.flatMap((payload) => {
+          if (payload.pausedAcknowledgment !== undefined) {
+            return [];
+          }
           const completion = subagentCompletionForOutcome(
             { runId: payload.runId, sessionKey: payload.childSessionKey, label: payload.label },
             payload.status,

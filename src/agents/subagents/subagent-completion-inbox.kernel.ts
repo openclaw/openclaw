@@ -23,6 +23,7 @@ export type SubagentCompletionInboxPayload = {
   spawnMode?: SubagentRunRecord["spawnMode"];
   completionTarget?: "parent";
   requesterOperatorSource?: SubagentRunRecord["requesterOperatorSource"];
+  pausedAcknowledgment?: string;
 };
 
 export function owesSubagentCompletion(entry: SubagentRunRecord | null | undefined): boolean {
@@ -56,6 +57,7 @@ export function subagentCompletionInboxTarget(entry: {
 export function buildSubagentCompletionInboxRow(
   entry: SubagentRunRecord,
   state?: SessionInboxInsert["state"],
+  pausedAcknowledgment?: string,
 ): SessionInboxInsert {
   const requesterAgentId = resolveRecordedRequester(entry) ?? "main";
   const terminalReply = entry.completion?.terminalReply;
@@ -76,12 +78,15 @@ export function buildSubagentCompletionInboxRow(
     spawnMode: entry.spawnMode,
     completionTarget: entry.completionTarget,
     requesterOperatorSource: entry.requesterOperatorSource,
+    ...(pausedAcknowledgment ? { pausedAcknowledgment } : {}),
   };
   return {
     targetAgentId: requesterAgentId,
     targetSessionKey: subagentCompletionInboxTarget(entry),
     kind: "subagent_completion",
-    idempotencyKey: `subagent:${entry.runId}:${entry.delivery?.generation ?? 1}`,
+    idempotencyKey: pausedAcknowledgment
+      ? `subagent:${entry.runId}:pause:${entry.execution.endedAt}`
+      : `subagent:${entry.runId}:${entry.delivery?.generation ?? 1}`,
     payload,
     ...(state ? { state } : {}),
   };
@@ -93,7 +98,22 @@ export function collectSubagentCompletionInboxRows(
 ): SessionInboxInsert[] {
   const owed = (entry: SubagentRunRecord | null | undefined) =>
     owesSubagentCompletion(entry) && entry?.delivery?.status === "pending";
-  return [...postimages].flatMap(([runId, row]) =>
-    row && owed(row) && !owed(previous.get(runId)) ? [buildSubagentCompletionInboxRow(row)] : [],
-  );
+  const pauseNotice = (entry: SubagentRunRecord | null | undefined) =>
+    entry?.pauseReason === "sessions_yield" && entry.execution.status === "terminal"
+      ? entry.requesterSettleWake?.pauseNotice?.acknowledgment
+      : undefined;
+  return [...postimages].flatMap(([runId, row]) => {
+    if (!row) {
+      return [];
+    }
+    const before = previous.get(runId);
+    if (owed(row) && !owed(before)) {
+      return [buildSubagentCompletionInboxRow(row)];
+    }
+    // A child paused for a continuation tells its requester once per pause; this is not a completion.
+    const paused = pauseNotice(row);
+    return paused && row.execution.endedAt !== (pauseNotice(before) && before?.execution.endedAt)
+      ? [buildSubagentCompletionInboxRow(row, undefined, paused)]
+      : [];
+  });
 }
