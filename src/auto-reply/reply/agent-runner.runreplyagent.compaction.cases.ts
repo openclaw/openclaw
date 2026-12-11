@@ -52,8 +52,8 @@ export function registerReplyCompactionCases({
         throw new Error("expected payload");
       }
       expect(payload.text).toContain("Auto-compaction could not recover this turn");
-      expect(payload.text).toContain("fresh session or using a model with a larger context window");
-      expect(payload.text).toContain("/new");
+      expect(payload.text).toContain("Switch to a model with a larger context window");
+      expect(payload.text).not.toMatch(/\/(?:compact|new)/);
     });
 
     it("surfaces overflow fallback when embedded payload text is whitespace-only", async () => {
@@ -75,8 +75,8 @@ export function registerReplyCompactionCases({
         throw new Error("expected payload");
       }
       expect(payload.text).toContain("Auto-compaction could not recover this turn");
-      expect(payload.text).toContain("fresh session or using a model with a larger context window");
-      expect(payload.text).toContain("/new");
+      expect(payload.text).toContain("Switch to a model with a larger context window");
+      expect(payload.text).not.toMatch(/\/(?:compact|new)/);
     });
   });
 }
