@@ -221,16 +221,16 @@ export function handleChatAttachmentPaste(
     recoverDroppedTextPaste(e, text);
     return;
   }
-  const imageFiles = Array.from(e.clipboardData.items ?? [])
-    .filter((item) => item.type.startsWith("image/"))
+  const files = Array.from(e.clipboardData.items ?? [])
+    .filter((item) => item.kind === "file")
     .map((item) => item.getAsFile())
     .filter((file): file is File => file !== null);
-  const text = imageFiles.length === 0 ? e.clipboardData.getData("text/plain") : undefined;
+  const text = files.length === 0 ? e.clipboardData.getData("text/plain") : undefined;
   const pasted = text ? dataImageClipboardFile(text) : null;
   if (pasted) {
-    imageFiles.push(pasted.file);
+    files.push(pasted.file);
   }
-  if (imageFiles.length === 0) {
+  if (files.length === 0) {
     const field = e.target instanceof HTMLTextAreaElement && !e.target.readOnly ? e.target : null;
     const selected = field ? field.selectionEnd - field.selectionStart : 0;
     if (
@@ -267,7 +267,7 @@ export function handleChatAttachmentPaste(
     ]);
     return;
   }
-  appendChatAttachmentFiles(imageFiles, props);
+  appendChatAttachmentFiles(files, props);
 }
 
 type ChatAttachmentDropProps = ChatAttachmentControlsProps & {
