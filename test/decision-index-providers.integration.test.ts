@@ -39,8 +39,8 @@ const cases = [
     provider: "nace",
     model: "drex-latest",
     served: "drex-max-v2",
-    // drex-latest is recommended; the exact version stays selectable as a pin.
-    pinned: ["drex-max-v1.2"],
+    // drex-latest is recommended; exact versions stay selectable as pins.
+    pinned: ["drex-max-v2", "drex-max-v1.2"],
     url: "https://console.nace.ai/v1/decisions",
     format: "openai",
     maxScore: 255,

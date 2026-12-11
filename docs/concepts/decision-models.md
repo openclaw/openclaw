@@ -127,6 +127,7 @@ The current plugins declare these model references:
 | `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
 | `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
 | `nace/drex-latest`                                   | Drex Latest            | Nace credential; Nace's current Drex version           |
+| `nace/drex-max-v2`                                   | Drex Max v2            | Nace credential and model access                       |
 | `nace/drex-max-v1.2`                                 | Drex Max v1.2          | Nace credential and model access                       |
 | `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |

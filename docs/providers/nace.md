@@ -50,7 +50,7 @@ Select the [Decision model](/concepts/decision-models) explicitly:
 Drex version, so when Nace releases a new version you get it without changing
 your config or updating OpenClaw. Answers can change when that happens. Each
 result's `model` field names the version that answered. For stable answers,
-pin an exact version such as `nace/drex-max-v1.2` instead.
+pin an exact version instead: `nace/drex-max-v2` or `nace/drex-max-v1.2`.
 
 ## Supported decisions
 
