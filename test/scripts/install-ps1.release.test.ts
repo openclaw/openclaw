@@ -43,6 +43,42 @@ function runPowerShell(
   return spawnSync(engine, [...POWERSHELL_ARGS, ...args], { ...options, encoding: "utf8" });
 }
 
+const runPowerShellAsync = (args: string[]) => {
+  if (!powershell) {
+    throw new Error("PowerShell is not available");
+  }
+  return new Promise<{ status: number | null; stderr: string; stdout: string }>(
+    (resolve, reject) => {
+      const child = spawn(powershell, [...POWERSHELL_ARGS, ...args], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      child.once("error", reject);
+      child.once("close", (status) => resolve({ status, stderr, stdout }));
+    },
+  );
+};
+async function runFixtureFile(fixture: string) {
+  const tempDir = mkdtempSync(join(tmpdir(), "openclaw-install-ps1-"));
+  const scriptPath = join(tempDir, "install.ps1");
+  try {
+    writeFileSync(scriptPath, fixture);
+    chmodSync(scriptPath, 0o755);
+    return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+  } finally {
+    rmSync(tempDir, { force: true, recursive: true });
+  }
+}
+
 function installerFunctions(names: string[]): string {
   return names
     .map((name) => `function ${name} {\n${extractFunctionBody(source, name)}}`)
@@ -138,42 +174,6 @@ describe("install.ps1 failure handling", () => {
     runPowerShell(["-NonInteractive", "-File", SCRIPT_PATH, ...args], {
       env: { ...process.env, ...env },
     });
-  const runPowerShellAsync = (args: string[]) => {
-    if (!powershell) {
-      throw new Error("PowerShell is not available");
-    }
-    return new Promise<{ status: number | null; stderr: string; stdout: string }>(
-      (resolve, reject) => {
-        const child = spawn(powershell, [...POWERSHELL_ARGS, ...args], {
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        let stdout = "";
-        let stderr = "";
-        child.stdout.setEncoding("utf8");
-        child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          stdout += chunk;
-        });
-        child.stderr.on("data", (chunk: string) => {
-          stderr += chunk;
-        });
-        child.once("error", reject);
-        child.once("close", (status) => resolve({ status, stderr, stdout }));
-      },
-    );
-  };
-  async function runFixtureFile(fixture: string) {
-    const tempDir = mkdtempSync(join(tmpdir(), "openclaw-install-ps1-"));
-    const scriptPath = join(tempDir, "install.ps1");
-    try {
-      writeFileSync(scriptPath, fixture);
-      chmodSync(scriptPath, 0o755);
-      return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath]);
-    } finally {
-      rmSync(tempDir, { force: true, recursive: true });
-    }
-  }
-
   const windowsOnlyFixtures = new Set([
     "pnpm-source-bootstrap-lifecycle",
     "portable-node-tar-fallback",
@@ -260,7 +260,7 @@ try {
         $script:ExpectedTask = $scenario.expectedTask
         $script:SelectedTask = $null
         $script:ProbeError = $scenario.probeError
-        $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
+        $script:StartupEntryPaths = @(if ($scenario.startup) { 'C:\Users\fixture\Startup\gateway.cmd' })
         $script:Enabled = $scenario.enabled
         $script:State = $scenario.state
         $script:Installed = $script:Migrated = $script:Ready = $false
@@ -1913,7 +1913,7 @@ describe("install.ps1 stale Winget repair", () => {
       ]),
     ),
   };
-  runIfPowerShell.each(Object.entries(cases))("%s", (_name, overrides) => {
+  runIfPowerShell.each(Object.entries(cases))("%s", async (_name, overrides) => {
     const fixtureNode = join(createTempDir("openclaw-winget-node-"), "node.ps1");
     writeFileSync(fixtureNode, "$input | Invoke-FixtureNode @args\n");
     const options = { ...defaults, ...overrides };
@@ -2038,7 +2038,7 @@ $healthy = @{ advanced = $global:Advanced; calls = $global:WingetCalls.Count }
 Write-Output ('RESULT:' + (@{ direct = $direct; main = $main; healthy = $healthy } | ConvertTo-Json -Depth 8 -Compress))
 `,
     ].join("\n");
-    const result = runPowerShell(["-NonInteractive", "-Command", fixture]);
+    const result = await runFixtureFile(fixture);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const line = result.stdout.split(/\r?\n/u).find((value) => value.startsWith("RESULT:"));
     expect(line, result.stdout).toBeDefined();
