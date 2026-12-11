@@ -85,6 +85,8 @@ const NativeBrowserRefSchema = z.object({
 });
 const MAX_DISCOVERY_ITEMS = 500;
 const MAX_BROWSER_ELEMENTS = 2_000;
+const BROWSER_ATTACHMENT_GUIDANCE =
+  'This browser window can\'t be attached by computer browser actions. Use browser_prepare with profile "isolated_new" on a window without DevTools enabled to launch a separate browser, or use the browser tool for a DevTools-enabled browser.';
 const PARTIAL_EFFECT = 1 as import("@trycua/cua-driver").ActionEffect;
 const VALUE_READBACK_EVIDENCE = 0 as import("@trycua/cua-driver").ActionEvidenceKind;
 
@@ -212,6 +214,9 @@ export async function callWindowTool(
   const refusalCode =
     (result.isError ? result.errorCode : undefined) ?? structuredRefusalCode(result);
   if (result.isError || refusalCode) {
+    if (name === "get_browser_state" && refusalCode === "browser_consent_required") {
+      throw new Error(`COMPUTER_REFUSED_${refusalCode}: ${BROWSER_ATTACHMENT_GUIDANCE}`);
+    }
     if (
       refusalCode &&
       [
@@ -567,6 +572,12 @@ export function browserToolEnvelope(
   const structured = projectedToolDetails(result, tool);
   const details: Record<string, unknown> = {};
   if (tool === "browser_prepare") {
+    const endpointMethod = asOptionalRecord(structured.endpoint_ownership)?.method;
+    if (endpointMethod === "listening_socket_pid" && !structured.attachment) {
+      throw new Error(
+        `COMPUTER_REFUSED_browser_attachment_unsupported: ${BROWSER_ATTACHMENT_GUIDANCE}`,
+      );
+    }
     for (const [source, destination] of [
       ["prepared", "prepared"],
       ["action", "action"],
@@ -577,9 +588,8 @@ export function browserToolEnvelope(
         details[destination] = structured[source];
       }
     }
-    const endpointOwnership = structured.endpoint_ownership;
-    if (isRecord(endpointOwnership) && typeof endpointOwnership.method === "string") {
-      details.endpointOwnership = { method: endpointOwnership.method };
+    if (typeof endpointMethod === "string") {
+      details.endpointOwnership = { method: endpointMethod };
     }
   } else if (tool === "browser_navigate") {
     if (typeof structured.url === "string") {

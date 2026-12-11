@@ -106,10 +106,15 @@ describe("cua-computer browser actions", () => {
     const checkCall = (name: string, args: Record<string, unknown>) =>
       expect(callTool).toHaveBeenLastCalledWith(name, args, undefined);
     const windowRef = await computer.window();
-    await computer.send("browser_prepare", {
-      windowRef,
-      profile: "isolated_named",
-      profileName: "openclaw-test",
+    await expect(
+      computer.read("browser_prepare", {
+        windowRef,
+        profile: "isolated_named",
+        profileName: "openclaw-test",
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      details: { prepared: true, action: "launched_isolated_browser" },
     });
     checkCall("browser_prepare", {
       pid: 4242,
@@ -248,6 +253,64 @@ describe("cua-computer browser actions", () => {
     const second = await execution(first.session);
     await expect(second.send("get_browser_state", target)).rejects.toThrow(
       "COMPUTER_STALE_OBSERVATION",
+    );
+  });
+
+  it("refuses preparation when the driver only finds an existing DevTools endpoint", async () => {
+    const { session, callTool } = driver();
+    const structuredContent = {
+      ...fixtures.browserPrepare,
+      action: "already_prepared",
+      message: "An owned loopback DevTools endpoint is already available.",
+      prepared_pid: 4242,
+      endpoint_ownership: {
+        method: "listening_socket_pid",
+        owner_pid: 4242,
+        detail: "lsof loopback listener owner plus /json/version",
+      },
+      side_effects: {
+        launched_browser: false,
+        created_profile: false,
+        reused_driver_profile: false,
+      },
+    };
+    const prepared: CuaToolResult = {
+      ...cuaToolResult(structuredContent),
+      structuredJson: undefined,
+      structuredContent,
+    };
+    callTool
+      .mockResolvedValueOnce(cuaToolResult(fixtures.listWindows))
+      .mockResolvedValueOnce(prepared);
+    const computer = await execution(session, "darwin");
+    const windowRef = await computer.window();
+
+    await expect(computer.send("browser_prepare", { windowRef })).rejects.toThrow(
+      /COMPUTER_REFUSED_\w+: This browser window can't be attached by computer browser actions\..*browser_prepare.*isolated_new.*browser tool/,
+    );
+  });
+
+  it("gives supported next steps when the driver requests browser attachment consent", async () => {
+    const { session, callTool } = driver();
+    const nextCall = {
+      tool: "browser_prepare",
+      arguments: { pid: 4242, window_id: 99, strategy: { kind: "existing_profile" } },
+    };
+    callTool.mockResolvedValueOnce(cuaToolResult(fixtures.listWindows)).mockResolvedValueOnce(
+      cuaToolResult(
+        {
+          status: "refused",
+          refusal: { code: "browser_consent_required", detail: { next_call: nextCall } },
+          next_call: nextCall,
+        },
+        { text: 'Call browser_prepare with strategy "existing_profile" (see detail.next_call).' },
+      ),
+    );
+    const computer = await execution(session, "darwin");
+    const windowRef = await computer.window();
+
+    await expect(computer.send("get_browser_state", { windowRef })).rejects.toThrow(
+      /^COMPUTER_REFUSED_browser_consent_required: (?!.*(?:existing_profile|next_call)).*browser_prepare.*isolated_new.*browser tool/,
     );
   });
 
