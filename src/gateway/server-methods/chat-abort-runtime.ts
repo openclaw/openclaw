@@ -43,7 +43,6 @@ function captureRetryStop(params: Omit<ChatSessionAbortParams, "ops">) {
     isExplicitRunStopSource(params.stopSource)
       ? params.context.captureSessionRetryStop?.(
           resolveSessionSubscriptionKey(params.sessionKey, agentId),
-          params.retryArmId,
         )
       : undefined;
   return captured ?? (() => []);

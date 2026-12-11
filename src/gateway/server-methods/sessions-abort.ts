@@ -514,7 +514,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           params: {
             sessionKey: abortSessionKey,
             runId: requestedRunId,
-            retryArmId: p.retryArmId,
             agentId: targetAgentId,
             ...(p.userInitiated ? { userInitiated: true } : {}),
           },

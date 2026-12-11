@@ -57,7 +57,7 @@ export async function requestChatAbort(
         ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
         ...(intent.userInitiated ? { userInitiated: true } : {}),
-        ...(intent.retryArmId ? { retryArmId: intent.retryArmId } : {}),
+        ...(sessionAbort && intent.retryArmId ? { retryArmId: intent.retryArmId } : {}),
         ...(intent.runId !== null
           ? {
               runId: intent.runId,

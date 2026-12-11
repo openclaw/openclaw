@@ -20,7 +20,6 @@ export type ChatSessionAbortParams = {
   agentId?: string;
   sessionId?: string;
   runId?: string;
-  retryArmId?: string;
   retryStop?: () => Array<{ connId: string; retryArmId: string }>;
   /** Supplied only by narrow admission, from its original materialized target. */
   requiredSessionId?: string;

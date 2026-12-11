@@ -12,8 +12,9 @@ import {
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
+import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
@@ -21,6 +22,8 @@ import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+
+registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.

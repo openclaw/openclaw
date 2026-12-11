@@ -104,10 +104,11 @@ describe("handleAbortChat", () => {
     });
     expect(hasDirectSessionRun(host)).toBe(false);
     expect(hasAbortableSessionRun(host)).toBe(true);
-    await handleAbortChat(host, { preserveDraft: false });
+    await handleAbortChat(host, { preserveDraft: false, retryArmId: "arm-a" });
     expect(request).toHaveBeenCalledWith("sessions.abort", {
       userInitiated: true,
       key: "agent:main",
+      retryArmId: "arm-a",
     });
     expect(host.chatMessage).toBe("");
     expect(host.chatMentions).toEqual([]);
@@ -122,7 +123,7 @@ describe("handleAbortChat", () => {
       chatRunId: "run-embedded-finished",
       refreshCurrentChat,
     });
-    await handleAbortChat(host, { preserveDraft: true });
+    await handleAbortChat(host, { preserveDraft: true, retryArmId: "old-arm" });
     expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
       userInitiated: true,
       sessionKey: "agent:main",

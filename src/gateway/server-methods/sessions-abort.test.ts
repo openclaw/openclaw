@@ -36,6 +36,7 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
 import { createActiveRun, createChatAbortContext } from "./chat.abort.test-helpers.js";
+import type { GatewayRequestContext } from "./types.js";
 
 setupGatewaySessionsHandlerTestHarness();
 
@@ -247,9 +248,12 @@ test("sessions.abort does not provision a configured agent store when no run exi
   expect(fs.existsSync(agentSqlitePath(agentId))).toBe(false);
 });
 
-test("publishes retry cancellation before Stop acknowledgement settles", async ({ signal }) => {
-  const key = "agent:main:retry-cancellation";
-  const entry = { sessionId: "retry-cancellation-session", updatedAt: 1 };
+async function retryCancellationFixture(
+  name: string,
+  broadcastToConnIds: GatewayRequestContext["broadcastToConnIds"],
+) {
+  const key = `agent:main:${name}`;
+  const entry = { sessionId: `${name}-session`, updatedAt: 1 };
   const { getRuntimeConfig, captureRuntimeConfigAsyncReader } = await configureStore();
   await captureRuntimeConfigAsyncReader()();
   await replaceSessionEntry({ agentId: "main", sessionKey: key }, entry);
@@ -259,8 +263,7 @@ test("publishes retry cancellation before Stop acknowledgement settles", async (
     store: { [key]: entry },
   });
   const subscribers = createSessionMessageSubscriberRegistry();
-  subscribers.subscribe("observer", key, { subscriptionId: "wait", retryArmId: "arm" });
-  const broadcastToConnIds = vi.fn();
+  subscribers.subscribe("observer", key, { subscriptionId: "arm", retryArmId: "arm" });
   const context = bindSessionRowProjection(
     createChatAbortContext({
       getRuntimeConfig,
@@ -270,6 +273,15 @@ test("publishes retry cancellation before Stop acknowledgement settles", async (
       broadcastToConnIds,
     }),
     () => projection,
+  );
+  return { key, projection, subscribers, context };
+}
+
+test("publishes retry cancellation before Stop acknowledgement settles", async ({ signal }) => {
+  const broadcastToConnIds = vi.fn();
+  const { key, projection, subscribers, context } = await retryCancellationFixture(
+    "retry-cancellation",
+    broadcastToConnIds,
   );
   const entered = createDeferred();
   const release = createDeferred();
@@ -316,31 +328,13 @@ test("publishes retry cancellation before Stop acknowledgement settles", async (
 test.each(["event-preparation", "serialization"] as const)(
   "keeps Stop effective when retry cancellation delivery fails: %s",
   async (failure) => {
-    const key = "agent:main:retry-delivery-failure";
-    const entry = { sessionId: "retry-delivery-failure-session", updatedAt: 1 };
-    const { getRuntimeConfig, captureRuntimeConfigAsyncReader } = await configureStore();
-    await captureRuntimeConfigAsyncReader()();
-    await replaceSessionEntry({ agentId: "main", sessionKey: key }, entry);
-    const projection = createSessionRowProjectionFixture({
-      cfg: getRuntimeConfig(),
-      agentId: "main",
-      store: { [key]: entry },
-    });
-    const subscribers = createSessionMessageSubscriberRegistry();
-    subscribers.subscribe("observer", key, { subscriptionId: "arm", retryArmId: "arm" });
     const observer = createBroadcastPeer("observer", true);
     const unrelated = createBroadcastPeer("unrelated", true);
     const clients = new GatewayClientRegistry([observer.client, unrelated.client]);
     const { broadcastToConnIds } = createGatewayBroadcaster({ clients });
-    const context = bindSessionRowProjection(
-      createChatAbortContext({
-        getRuntimeConfig,
-        getSessionEventSubscriberConnIds: () => new Set(["observer"]),
-        getSessionMessageSubscriberConnIds: subscribers.get,
-        captureSessionRetryStop: subscribers.captureRetryStop,
-        broadcastToConnIds,
-      }),
-      () => projection,
+    const { key, projection, subscribers, context } = await retryCancellationFixture(
+      "retry-delivery-failure",
+      broadcastToConnIds,
     );
     const prepare =
       failure === "event-preparation"
