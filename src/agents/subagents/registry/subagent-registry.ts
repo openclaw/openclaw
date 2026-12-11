@@ -1,3 +1,4 @@
+import { finishGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import {
@@ -159,9 +160,12 @@ const subagentLifecycleController = new SubagentLifecycleController({
     (await loadSubagentAnnounceModule()).runSubagentAnnounceFlow(params),
   maybeWakeRequesterAfterAllChildrenSettled: async (args) => {
     await drainSubagentCompletionInboxForChild(args.settledEntry);
+    const cohort = [args.settledEntry];
     await args.completeBatch(
-      [args.settledEntry],
+      cohort,
       args.settledEntry.requesterSettleWake?.rearmGeneration,
+      undefined,
+      () => finishGoalContinuationSettlement(cohort, true),
     );
     return false;
   },

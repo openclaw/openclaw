@@ -162,7 +162,12 @@ export const finalizeSubagentCleanup = async (
       }
       draft.wakeOnDescendantSettle = undefined;
     };
-    await finishCleanup(skipRequesterDelivery, undefined, finalizeDelivery);
+    // An armed yield batch still settles now; the inbox owns its completion delivery.
+    await finishCleanup(
+      skipRequesterDelivery && entry.requesterSettleWake?.requesterYieldBatch !== true,
+      undefined,
+      finalizeDelivery,
+    );
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {

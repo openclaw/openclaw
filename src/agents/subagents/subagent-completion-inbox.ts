@@ -1,3 +1,7 @@
+import {
+  finishGoalContinuationSettlement,
+  withGoalContinuationSettlement,
+} from "../../auto-reply/reply/goal-continuation-return.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../../gateway/operator-run-recovery.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -188,6 +192,13 @@ export async function deliverSubagentCompletions(
     (entry) => entry.pauseReason === "sessions_yield",
     requester.agentId,
   );
+  const yieldWakes = payloads.map(
+    (payload) => subagentRuns.get(payload.runId)?.requesterSettleWake,
+  );
+  // A yield hands the conversation back, so the woken turn's final reply is visible again.
+  const yieldedFinalDeliverable = yieldWakes.some((wake) => wake?.yieldedFinalDeliverable === true);
+  const settleSource =
+    yieldedRequester !== undefined || yieldWakes.some((wake) => wake?.requesterYieldBatch);
   const settle = async (delivery: Awaited<ReturnType<typeof deliverSubagentAnnouncement>>) => {
     const wasAccepted = accepted !== undefined;
     await accepted;
@@ -205,7 +216,8 @@ export async function deliverSubagentCompletions(
         triggerMessage:
           formatAgentInternalEventsForPrompt(internalEvents) ||
           "A background task finished. Process the completion update now.",
-        internalEvents,
+        // A yielded requester replays its settle input, so the findings persist with the message.
+        ...(settleSource ? {} : { internalEvents }),
         subagentCompletions: payloads.flatMap((payload) => {
           if (payload.pausedAcknowledgment !== undefined) {
             return [];
@@ -221,7 +233,7 @@ export async function deliverSubagentCompletions(
         directOrigin,
         sourceSessionKey: first.childSessionKey,
         sourceAgentId: first.childAgentId,
-        ...(yieldedRequester
+        ...(settleSource
           ? {
               sourceTool: "subagent_settle" as const,
               settleWakeSourceSessionKeys: payloads.map((payload) => payload.childSessionKey),
@@ -229,14 +241,32 @@ export async function deliverSubagentCompletions(
           : { sourceTool: "subagent_announce" as const }),
         requesterIsSubagent,
         expectsCompletionMessage: true,
-        ...(isPrivate ? { completionTarget: "parent" as const } : {}),
+        ...(isPrivate && !yieldedFinalDeliverable ? { completionTarget: "parent" as const } : {}),
         directIdempotencyKey: idempotencyKey,
         controllerInput,
         onAccepted: markAppended,
         onExecutionStarted: markAppended,
       });
+    const goalCohort = payloads.flatMap((payload) => {
+      const entry = subagentRuns.get(payload.runId);
+      return entry ? [entry] : [];
+    });
+    // A Goal that yielded on these children resumes once their results land.
+    const deliverWithGoal = async () => {
+      const delivery = await withGoalContinuationSettlement(
+        goalCohort,
+        idempotencyKey,
+        () => true,
+        deliver,
+      );
+      // An armed yield batch resumes its Goal after the batch commit, in the settle path.
+      if (goalCohort.length > 0 && goalCohort.every((entry) => !entry.requesterSettleWake)) {
+        await finishGoalContinuationSettlement(goalCohort, delivery.delivered === true);
+      }
+      return delivery;
+    };
     if (getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority) {
-      return await settle(await deliver());
+      return await settle(await deliverWithGoal());
     }
     const child = subagentRuns.get(first.runId);
     const resolveGatewayContext =
@@ -250,7 +280,7 @@ export async function deliverSubagentCompletions(
     const source = first.requesterOperatorSource;
     if (!source) {
       return await settle(
-        await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, deliver),
+        await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, deliverWithGoal),
       );
     }
     // Queued work is admitted when it starts: the wake runs as the spawning requester again.
@@ -267,7 +297,7 @@ export async function deliverSubagentCompletions(
           operatorRoleActor: { kind: "system" },
           scopes: admitted.authority.scopes,
         },
-        deliver,
+        deliverWithGoal,
       ),
     ).finally(admitted.release);
     return await settle(delivery);
