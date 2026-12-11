@@ -11,6 +11,7 @@ import {
 } from "../../agents/tools/gateway-caller-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
@@ -43,8 +44,10 @@ export async function resolveSessionEnvironmentCaller(
   requested: { sessionKey?: string; agentId?: string } = {},
 ): Promise<{
   identity: WorkerEnvironmentSessionIdentity;
+  chat: ChatRef;
+  databaseIdentity: string;
   loadEntry: () => Promise<InternalSessionEntry>;
-  assertIncarnation: () => void;
+  assertSessionCurrent: () => void;
   assertCurrent: () => void;
   signal?: AbortSignal;
   release: () => void;
@@ -100,9 +103,15 @@ export async function resolveSessionEnvironmentCaller(
   });
   try {
     const target = read.readCurrent(context.getRuntimeConfig()).target;
-    if (!target || target.entry.incognito === true) {
+    if (!target?.readSource || target.entry.incognito === true) {
       throw new Error("A persistent conversation is required for an attached environment");
     }
+    const readSource = target.readSource;
+    const chat = chatRef({
+      agentId: selected.agentId,
+      storePath: readSource.path,
+      sessionKey: target.storeKey,
+    });
     const identity = {
       sessionId: target.entry.sessionId,
       sessionKey: target.canonicalKey,
@@ -117,22 +126,12 @@ export async function resolveSessionEnvironmentCaller(
       ...(ambient?.approvalSignals ?? []),
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
-    const readCurrentIdentity = () => {
-      const facts = read.readCurrent(context.getRuntimeConfig());
-      if (
-        facts.target?.entry.sessionId !== identity.sessionId ||
-        facts.target.entry.lifecycleRevision !== identity.sessionLifecycleRevision
-      ) {
-        throw new Error("Conversation identity changed before the environment operation");
-      }
-      return facts;
-    };
     const assertCurrent = () => {
       signal?.throwIfAborted();
       options.sessionMutationCommitGuard?.();
       options.sessionMutationAuthorization?.assertCurrent();
       if (client.invalidated || options.hasCurrentClientAuthority?.() === false) {
-        throw new Error("Conversation environment requester is no longer active");
+        throw new Error("Conversation environment access expired. Reconnect and retry.");
       }
       tool?.assertCurrent?.();
       if (
@@ -143,7 +142,7 @@ export async function resolveSessionEnvironmentCaller(
         throw new Error("Conversation environment tool belongs to a different or retired Gateway");
       }
       const cfg = context.getRuntimeConfig();
-      const facts = readCurrentIdentity();
+      const facts = read.readCurrent(cfg);
       if (!owner) {
         const sharing = prepareProjectedSessionSharing({
           cfg,
@@ -160,26 +159,32 @@ export async function resolveSessionEnvironmentCaller(
     assertCurrent();
     return {
       identity,
+      chat,
+      databaseIdentity: readSource.databaseIdentity,
       async loadEntry() {
-        const { entry, storePath, capturedReadSource } = await loadGatewaySessionEntryReadOnlyAsync(
-          sessionKey,
-          { agentId: identity.agentId },
-          context.getRuntimeConfig(),
-        );
+        const { entry, canonicalKey, legacyKey, capturedReadSource } =
+          await loadGatewaySessionEntryReadOnlyAsync(
+            sessionKey,
+            { agentId: chat.agentId },
+            context.getRuntimeConfig(),
+          );
         assertCurrent();
         if (
           !entry ||
-          entry.sessionId !== identity.sessionId ||
-          entry.lifecycleRevision !== identity.sessionLifecycleRevision ||
-          storePath !== target.storePath ||
-          capturedReadSource?.databaseIdentity !== target.readSource?.databaseIdentity ||
-          capturedReadSource?.databaseBirthtime !== target.readSource?.databaseBirthtime
+          (legacyKey ?? canonicalKey) !== chat.sessionKey ||
+          capturedReadSource?.databaseIdentity !== readSource.databaseIdentity ||
+          capturedReadSource.databaseBirthtime !== readSource.databaseBirthtime ||
+          capturedReadSource.path !== chat.storePath
         ) {
-          throw new Error("Conversation identity changed before loading the sandbox browser");
+          throw new Error(
+            "Cannot read the sandbox browser's conversation. Reopen Desktop to retry.",
+          );
         }
         return entry;
       },
-      assertIncarnation: readCurrentIdentity,
+      assertSessionCurrent: () => {
+        read.readCurrent(context.getRuntimeConfig());
+      },
       assertCurrent,
       signal,
       release: read.release,

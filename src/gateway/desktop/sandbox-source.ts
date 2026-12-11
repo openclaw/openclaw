@@ -18,6 +18,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import { localWorkspaceProjectionPath } from "../worker-environments/local-workspace-checkout.js";
 import { resolveLocalWorkspaceOwner } from "../worker-environments/local-workspace-projection.js";
@@ -141,9 +142,10 @@ export async function observeSandboxDesktop(params: {
   control: boolean;
   requester: DesktopObserveRequester;
   session: {
-    identity: WorkerEnvironmentSessionIdentity;
+    chat: ChatRef;
+    databaseIdentity: string;
     assertCurrent: () => void;
-    assertIncarnation: () => void;
+    assertSessionCurrent: () => void;
     release: () => void;
   };
 }): Promise<DesktopObserveResult> {
@@ -166,7 +168,7 @@ export async function observeSandboxDesktop(params: {
       return false;
     }
     try {
-      session.assertIncarnation();
+      session.assertSessionCurrent();
       return true;
     } catch {
       return false;
@@ -174,9 +176,8 @@ export async function observeSandboxDesktop(params: {
   };
   const unsubscribe = onSessionIdentityMutation((change) => {
     if (
-      change.agentId === session.identity.agentId &&
-      change.previous.sessionId === session.identity.sessionId &&
-      !isCurrent()
+      change.databaseIdentity === session.databaseIdentity &&
+      change.previous.sessionKeys.includes(session.chat.sessionKey)
     ) {
       controller.abort();
     }

@@ -2,6 +2,7 @@ import { once } from "node:events";
 import http from "node:http";
 import { expect, it, vi } from "vitest";
 import { WebSocketServer } from "../../../packages/gateway-client/src/websocket.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import {
   closeServer,
@@ -20,7 +21,9 @@ const UPDATE = Buffer.from([3, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
 
 it("authenticates single-use observations on the current noVNC port and closes control after reset", async () => {
   const received: Buffer[][] = [];
-  const backends = [http.createServer(), http.createServer()];
+  const backendA = http.createServer();
+  const backendB = http.createServer();
+  const backends = [backendA, backendB];
   const websockify = new WebSocketServer({
     noServer: true,
     path: "/websockify",
@@ -57,7 +60,10 @@ it("authenticates single-use observations on the current noVNC port and closes c
       phase++;
     });
   });
-  const [noVncPort, restartedPort] = await Promise.all(backends.map(listenLoopback));
+  const [noVncPort, restartedPort] = await Promise.all([
+    listenLoopback(backendA),
+    listenLoopback(backendB),
+  ]);
   cleanup.push(async () => {
     for (const peer of websockify.clients) {
       peer.terminate();
@@ -71,17 +77,21 @@ it("authenticates single-use observations on the current noVNC port and closes c
   cleanup.push(() => registry.stopAll());
   const url = await startObserveGateway(cleanup, registry);
   const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-  const identity = {
+  const chat = chatRef({
     agentId: "main",
     sessionKey: "agent:main:sandbox-observer",
-    sessionId: "observer-session",
-    sessionLifecycleRevision: "before-reset",
-  };
-  let lifecycleRevision = identity.sessionLifecycleRevision;
-  const assertIncarnation = () => {
-    if (lifecycleRevision !== identity.sessionLifecycleRevision) {
-      throw new Error("Conversation was reset");
-    }
+    storePath: "/sandbox-observer-test/sessions.sqlite",
+  });
+  const databaseIdentity = "test-store";
+  const reset = (store: string) => {
+    const target = { sessionId: "observer-session", sessionKeys: [chat.sessionKey] };
+    emitSessionIdentityMutation({
+      kind: "reset",
+      databaseIdentity: store,
+      agentId: chat.agentId,
+      previous: target,
+      current: target,
+    });
   };
   const options = {
     target: {
@@ -92,7 +102,13 @@ it("authenticates single-use observations on the current noVNC port and closes c
     },
     registry,
     requester: { connId: "sandbox-operator", isCurrent: () => true },
-    session: { identity, assertCurrent: assertIncarnation, assertIncarnation, release: () => {} },
+    session: {
+      chat,
+      databaseIdentity,
+      assertCurrent: () => {},
+      assertSessionCurrent: () => {},
+      release: () => {},
+    },
   };
   const expired = await observeSandboxDesktop({ ...options, control: false });
   clock.mockReturnValue(61_001);
@@ -110,6 +126,9 @@ it("authenticates single-use observations on the current noVNC port and closes c
     const viewer = await connectRfbObserver(cleanup, url + observed.wsPath);
     expect(connectedBackend).toBe(control ? 1 : 0);
     expect(await viewer.nextFrame()).toEqual(Buffer.alloc(4));
+    if (control) {
+      reset("unrelated-store");
+    }
     viewer.ws.send(Buffer.concat([KEY, UPDATE]));
     const expected = Buffer.concat([
       Buffer.from([control ? 0 : 1]),
@@ -120,15 +139,7 @@ it("authenticates single-use observations on the current noVNC port and closes c
     await expectUnauthorizedUpgrade(url + observed.wsPath, cleanup);
     const closed = once(viewer.ws, "close");
     if (control) {
-      lifecycleRevision = "after-reset";
-      const target = { sessionId: identity.sessionId, sessionKeys: [identity.sessionKey] };
-      emitSessionIdentityMutation({
-        kind: "reset",
-        databaseIdentity: "test-store",
-        agentId: identity.agentId,
-        previous: target,
-        current: target,
-      });
+      reset(databaseIdentity);
       expect((await closed)[0]).toBe(4006);
     } else {
       viewer.ws.close();

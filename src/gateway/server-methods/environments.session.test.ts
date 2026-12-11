@@ -19,6 +19,7 @@ import {
 } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
 import {
   ensureSessionEntrySync,
+  replaceSessionEntrySync,
   resetSessionEntryLifecycle,
 } from "../../config/sessions/session-accessor.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -287,7 +288,7 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(await status(client, () => current)).toMatchObject([
       false,
       undefined,
-      { message: "Conversation environment requester is no longer active" },
+      { message: "Conversation environment access expired. Reconnect and retry." },
     ]);
     execute.mockImplementation(inspectDocker);
     const [observed, result] = await invokeEnvironment(
