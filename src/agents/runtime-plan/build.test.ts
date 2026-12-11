@@ -462,16 +462,23 @@ describe("AgentRuntimePlan", () => {
           },
         });
       expect(build().transport.resolveExtraParams().accessPrograms).toEqual({ cyber: "standard" });
-      // A model that cannot run at Standard defaults to its one advertised program.
       expect(build(undefined, ["daybreak_red"]).transport.extraParams.accessPrograms).toEqual({
-        cyber: "daybreak_red",
+        cyber: "standard",
       });
       expect(
         build(undefined, ["standard", "daybreak_blue"]).transport.extraParams.accessPrograms,
       ).toEqual({ cyber: "standard" });
       expect(
         build({ cyber: "standard" }, ["daybreak_red"]).transport.extraParams.accessPrograms,
-      ).toEqual({ cyber: "daybreak_red" });
+      ).toEqual({ cyber: "standard" });
+      expect(
+        build({ cyber: "daybreak_blue" }, ["standard", "daybreak_red"]).transport.extraParams
+          .accessPrograms,
+      ).toEqual({ cyber: "standard" });
+      expect(
+        build({ cyber: "daybreak_red" }, ["standard", "daybreak_blue"]).transport.extraParams
+          .accessPrograms,
+      ).toEqual({ cyber: "daybreak_blue" });
       const configured = build({ cyber: "daybreak_blue" });
       expect(configured.transport.resolveExtraParams().accessPrograms).toEqual({
         cyber: "daybreak_blue",

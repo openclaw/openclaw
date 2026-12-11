@@ -133,6 +133,7 @@ export function createCodexSteeringQueue(params: {
     buildInput: () => CodexUserInput[];
     message: AgentMessage;
   }>;
+  onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
   beforeSubmit?: (items: readonly CodexSteeringCommitItem[]) => Promise<void>;
 }) {
   type PendingSteerMessage = CodexSteeringQueueOptions & {
@@ -513,6 +514,7 @@ export function createCodexSteeringQueue(params: {
       removeDispatchedBatch(clientUserMessageId);
       clearTimeout(confirmationTimers.get(clientUserMessageId));
       confirmationTimers.delete(clientUserMessageId);
+      params.onConsumed?.(batch);
       for (const item of batch) {
         resolveItem(item);
       }
