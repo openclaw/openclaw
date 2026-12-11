@@ -30,7 +30,6 @@ import {
   QuestionAnswerUnconfirmedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -74,7 +73,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
-import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
 const loadDispatchAcpManagerRuntime = createLazyPromise(
@@ -453,13 +452,14 @@ export async function tryDispatchAcpReplyCore(
       auditTerminalOutcome = "blocked";
       throw dispatchPolicyError;
     }
-    const { ctx, cfg: config } = params;
     if (
       (params.toolsAllow !== undefined &&
         !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*")) ||
-      toolPolicyRestrictsTools(
-        resolveInboundConversationToolPolicy({ ctx, config, sessionKey: params.sessionKey }),
-      )
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
     ) {
       auditTerminalOutcome = "blocked";
       throw new AcpRuntimeError(
