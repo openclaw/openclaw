@@ -13,7 +13,7 @@ import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import type { DiaryPosition } from "./memory-import-sources.js";
+import type { DiaryPosition } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,

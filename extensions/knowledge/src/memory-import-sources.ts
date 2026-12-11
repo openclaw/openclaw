@@ -5,7 +5,12 @@ import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Check } from "typebox/value";
-import { MEMORY_IMPORT_CHECK_LIMIT, MemoryImportPath } from "./memory-import-progress-contract.js";
+import {
+  diaryMarker,
+  type DiaryPosition,
+  MEMORY_IMPORT_CHECK_LIMIT,
+  MemoryImportPath,
+} from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
 export function hasMemorySourceSelection(
@@ -89,14 +94,6 @@ export async function selectedMemoryFilePage(
   return { paths: page, nextCursor: paths.length > page.length ? page.at(-1) : undefined };
 }
 
-export type DiaryPosition = {
-  anchor: string;
-  start: number;
-  end: number;
-  sha256: string;
-  unique: "diary" | "entry" | false;
-};
-
 const ambiguousPassage =
   "This passage occurs more than once in the diary. Include surrounding text that identifies the entry.";
 
@@ -106,20 +103,6 @@ export class DiaryQuoteMismatch extends Error {
       "The excerpt does not occur in DREAMS.md within one entry. Read it again. Quote a shorter complete clause that preserves the subject, negation and uncertainty, or copy the punctuation exactly (JSON \\u2019 represents a curly apostrophe). If you cannot verify the observation, leave the diary pending.",
     );
   }
-}
-
-export function diaryMarker(line: string, anchor = ""): string | undefined {
-  const text = line.trimEnd();
-  if (text === "---" || /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(text)) {
-    return "";
-  }
-  if (
-    (!anchor.startsWith("*") && /^#{1,6}[ \t]+\S/.test(text)) ||
-    /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:,? [^*]+)?\*$/.test(text)
-  ) {
-    return text;
-  }
-  return undefined;
 }
 
 async function* diaryLineParts(chunks: AsyncIterable<Buffer>, hash: ReturnType<typeof createHash>) {

@@ -21,9 +21,8 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { memoryImportWrite } from "./memory-import-progress-contract.js";
+import { type DiaryPosition, memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
-  type DiaryPosition,
   DiaryQuoteMismatch,
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,

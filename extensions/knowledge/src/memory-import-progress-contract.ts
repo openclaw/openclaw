@@ -1,6 +1,28 @@
 import { Type, type Static } from "typebox";
 import { RememberInput, RememberItem } from "./remember-contract.js";
 
+export type DiaryPosition = {
+  anchor: string;
+  start: number;
+  end: number;
+  sha256: string;
+  unique: "diary" | "entry" | false;
+};
+
+export function diaryMarker(line: string, anchor = ""): string | undefined {
+  const text = line.trimEnd();
+  if (text === "---" || /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(text)) {
+    return "";
+  }
+  if (
+    (!anchor.startsWith("*") && /^#{1,6}[ \t]+\S/.test(text)) ||
+    /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:,? [^*]+)?\*$/.test(text)
+  ) {
+    return text;
+  }
+  return undefined;
+}
+
 const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
 });

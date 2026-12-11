@@ -8,7 +8,7 @@ import {
 } from "./claim-occurrence.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
-import { diaryMarker, type DiaryPosition } from "./memory-import-sources.js";
+import { diaryMarker, type DiaryPosition } from "./memory-import-progress-contract.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -61,9 +61,12 @@ function matchesClaim(
 
 export type DiaryObservation = { item: RememberItem; entry: DiaryPosition };
 
+const diarySentences = new Intl.Segmenter("und", { granularity: "sentence" });
+
 function matchesLegacyDiaryCitation(
   inspector: EvidenceInspector,
   citation: Evidence,
+  assertion: string,
   observation: DiaryObservation | undefined,
   pending: () => never,
 ) {
@@ -75,11 +78,14 @@ function matchesLegacyDiaryCitation(
     .join("\n")
     .trim()
     .split(/\n[ \t]*\n+/);
-  const words = prose.length === 1 ? prose[0] : undefined;
+  const paragraph = prose.length === 1 ? prose[0] : undefined;
+  const verbatim = Boolean(assertion && paragraph?.includes(assertion));
+  const words = verbatim ? assertion : paragraph;
   const within = range.excerpt.indexOf(passage);
   const offset = words ? passage.indexOf(words) : -1;
   if (
     !words ||
+    (!verbatim && diarySentences.segment(words).containing(0)?.segment.trim() !== words) ||
     range.excerptTruncated ||
     within < 0 ||
     offset < 0 ||
@@ -94,11 +100,11 @@ function matchesLegacyDiaryCitation(
   const { item, entry } = observation;
   const quote = item.text.trim().replaceAll("\r\n", "\n");
   const quotedAt = words.indexOf(quote);
-  if (quotedAt >= 0 && words.includes(quote, quotedAt + 1)) {
-    return pending();
+  if (quotedAt < 0) {
+    return quote.includes(words) ? pending() : false;
   }
-  if (quotedAt < 0 && !quote.includes(words)) {
-    return false;
+  if ((!verbatim && words !== quote) || words.includes(quote, quotedAt + 1)) {
+    return pending();
   }
   let prefix = range.excerpt.slice(0, within + offset);
   if (citation.start_line && citation.start_line > 1) {
@@ -120,7 +126,7 @@ function matchesLegacyDiaryCitation(
     const end = start + quote.length;
     const citedStart = prefix.length,
       citedEnd = citedStart + words.length;
-    return (citedStart <= start && end <= citedEnd) || (start <= citedStart && citedEnd <= end);
+    return citedStart <= start && end <= citedEnd;
   }
   let anchor = "";
   for (const line of prefix.split("\n")) {
@@ -198,12 +204,12 @@ export function planDiaryObservations(
       retained.attribution === source.attribution &&
       /^artifacts\/([a-f0-9-]{36})\/excerpt\.txt$/.exec(retained.path)?.[1];
     const saved = request && source.journalEntry(request, record.id);
+    const body = (header ? original.raw.slice(header[0].length) : record.body).trim();
     if (saved) {
       if (!observation) {
         return false;
       }
       const { entry } = observation;
-      const body = (header ? original.raw.slice(header[0].length) : record.body).trim();
       const quote = observation.item.text.trim();
       if (
         !sameSubject ||
@@ -225,7 +231,15 @@ export function planDiaryObservations(
       narrowed && narrowed.path === retained.path && narrowed.sha256 === retained.sha256
         ? narrowed
         : retained;
-    return matchesLegacyDiaryCitation(inspector, citation, observation, pending) && sameSubject;
+    return (
+      matchesLegacyDiaryCitation(
+        inspector,
+        citation,
+        body.replaceAll("\r\n", "\n"),
+        observation,
+        pending,
+      ) && sameSubject
+    );
   });
   if (matches.length > 1) {
     throw new Error(

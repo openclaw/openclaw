@@ -221,6 +221,44 @@ it.each([false, true])(
   },
 );
 
+it.each([true, false])(
+  "preserves distinct observations in one legacy paragraph (verbatim: %s)",
+  async (verbatim) => {
+    const t = await registered();
+    const first = "The gate stuck during rehearsal.";
+    const second = "The gate opened smoothly during testing.";
+    const diary = `${first} ${second}`;
+    await t.write("knowledge_create_claim", {
+      expectedOntologyFingerprint: (await t.ui("ontology", {})).fingerprint,
+      title: "Gate rehearsal",
+      body: verbatim ? first : "There was trouble opening the gate at rehearsal.",
+      claim_kind: "fact",
+      assertion_origin: "agent_inference",
+      evidence: [await t.attach(diary, "Dream diary", "DREAMS.md")],
+    });
+    const { progress, diaryPath, tool } = selectDiary(t);
+    writeFileSync(diaryPath, diary);
+    const sha256 = createHash("sha256").update(diary).digest("hex");
+    const save = { operation: "record_observation", about: "gate" };
+    if (verbatim) {
+      expect((await progress({ ...save, observation: first })).alreadyKnown).toBe(1);
+      expect(await progress({ ...save, observation: second, sha256 })).toMatchObject({
+        saved: 1,
+        completed: ["DREAMS.md"],
+      });
+      expect((await tool("knowledge_grep", { query: "gate", kind: "claim" })).hits).toHaveLength(2);
+    } else {
+      await expect(progress({ ...save, observation: second, sha256 })).rejects.toThrow(
+        /retained diary citation/,
+      );
+      await expect(
+        progress({ operation: "no_grounded_observations", reason: "Nothing else.", sha256 }),
+      ).rejects.toThrow(/retained diary citation/);
+      expect((await progress({ operation: "check" })).completed).toEqual([]);
+    }
+  },
+);
+
 it("lists a selected diary while an unrelated note publication awaits recovery", async () => {
   const { f, progress, diaryPath } = selectDiary(await registered());
   writeFileSync(diaryPath, "No entries.");
