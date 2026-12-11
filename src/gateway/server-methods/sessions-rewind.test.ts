@@ -596,10 +596,11 @@ describe("session message-cut methods", () => {
   it.each([
     ["sessions.fork", editorWarningClient()],
     ["sessions.rewind", editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" })],
+    ["sessions.fork", editorWarningClient({ id: "openclaw-android", mode: "ui" })],
   ] as const)(
     "%s restores a historical PDF and ten inline images after upload limits change",
     async (method, client) => {
-      const bytes = Buffer.alloc(6 * 1024 * 1024, 65);
+      const bytes = Buffer.alloc(9 * 1024 * 1024, 65);
       await appendEditorMessage([{ name: "notes.pdf", bytes }], 10);
       const respond = await invoke(method, "editor-entry", {
         client,

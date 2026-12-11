@@ -34,10 +34,10 @@ export async function resolveEditorMediaAttachments(
   const maxFrameBytes = appleClient ? APPLE_FRAME_MAX_BYTES : MAX_PAYLOAD_BYTES;
   const maxMediaBytes = appleClient ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
   const maxDocumentBytes =
-    client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
-      ? ANDROID_EDITOR_FILE_MAX_BYTES
-      : acceptsWarnings && isControlUiClient(client)
-        ? maxFrameBytes
+    acceptsWarnings && isControlUiClient(client)
+      ? maxFrameBytes
+      : client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
+        ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
   let remainingWireBytes = maxFrameBytes - envelopeBytes;
   const attachments: EditorAttachment[] = [];
