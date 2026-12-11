@@ -26,9 +26,6 @@ export function resolveLocalPairingFallback(
   // Local fallback is only safe for implicit loopback gateway URLs.
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
   const details = readConnectPairingRequiredMessage(message);
-  // Socket-connect failures have no close code and the credentials preflight
-  // never opens a socket: neither dispatched a request. Unknown outcomes and
-  // protocol/auth failures cannot replay locally.
   const unreachable =
     isGatewayTransportError(error) &&
     error.kind === "closed" &&
