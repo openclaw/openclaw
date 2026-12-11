@@ -90,10 +90,15 @@ const cases = [
   "fenced-sibling",
   "reset-placed",
   "reset-unknown-keep",
+  "reset-opaque-active",
+  "reset-opaque-message",
+  "reset-opaque-timestamp",
   "reset-identity-gap",
   "reset-side-thinking",
   "fenced-forward-side",
   "fenced-prefix-forward",
+  "fenced-reset-leaf-forward",
+  "compaction-order",
   "anchor",
   "no-boundary",
 ] as const;
@@ -223,8 +228,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 });
               }
               if (turn === 30 && kind === "reset-side-thinking") {
-                // A side thinking change names a parent written after it, so the active path
-                // visits the later-written change first and raw order disagrees with path order.
                 append({
                   type: "thinking_level_change",
                   id: "side-thinking",
@@ -236,18 +239,18 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
                 parentId = "side-thinking";
               }
-              if (turn === 77 && kind === "fenced-prefix-forward") {
-                // Before the kept line, a side entry names a parent written only after admission:
-                // the canonical fenced tree stops there and never reaches the older thinking change.
+              if (
+                turn === 77 &&
+                (kind === "fenced-prefix-forward" || kind === "fenced-reset-leaf-forward")
+              ) {
                 append({
                   type: "message",
                   id: "side-p",
-                  parentId: "forward-p",
+                  parentId: kind === "fenced-reset-leaf-forward" ? "leaf-p" : "forward-p",
                   appendMode: "side",
                   timestamp,
                   message: { role: "assistant", content: "Side note", timestamp: 77 },
                 });
-                // An off-path row moves the append parent, so the kept line really hangs off side-p.
                 message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
                 parentId = "side-p";
               }
@@ -269,7 +272,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               }
             }
             if (kind === "fenced-forward-side") {
-              // A side entry names a parent written only after admission; the reset hangs off it.
               append({
                 type: "message",
                 id: "side-s",
@@ -281,7 +283,70 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               message("ordinary", { role: "user", content: "Ordinary", timestamp: 98 });
               parentId = "side-s";
             }
-            if (kind !== "no-boundary") {
+            if (kind === "compaction-order") {
+              append({
+                type: "compaction",
+                id: "c1",
+                parentId: "c2",
+                appendMode: "side",
+                timestamp,
+                summary: "Side summary",
+                firstKeptEntryId: "user-70",
+                tokensBefore: 10000,
+              });
+              add("c2", {
+                type: "compaction",
+                summary: "Later summary",
+                firstKeptEntryId: "user-78",
+                tokensBefore: 10000,
+              });
+              parentId = "c1";
+              message("after-c1", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "After summary",
+                timestamp: 99,
+              });
+            } else if (kind.startsWith("reset-opaque-")) {
+              message("kept", { role: "user", content: "Kept", timestamp: 98 });
+              append(
+                kind === "reset-opaque-timestamp"
+                  ? {
+                      type: "message",
+                      id: "opaque-o",
+                      parentId: "kept",
+                      timestamp: 98,
+                      message: { role: "user", content: "Opaque", timestamp: 98 },
+                    }
+                  : kind === "reset-opaque-message"
+                    ? {
+                        type: "message",
+                        id: "opaque-o",
+                        parentId: "kept",
+                        timestamp,
+                        message: { role: "mystery", content: "Opaque", timestamp: 98 },
+                      }
+                    : { type: "opaque-synthetic", id: "opaque-o", parentId: "kept", timestamp },
+              );
+              append({
+                type: "message",
+                id: "side-s",
+                parentId: "opaque-o",
+                appendMode: "side",
+                timestamp,
+                message: {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: "Side reply",
+                  timestamp: 98,
+                },
+              });
+              message("sibling", { role: "user", content: "Sibling", timestamp: 98 });
+              parentId = "side-s";
+              add("boundary", { type: "reset", reason: "new", firstKeptEntryId: "opaque-o" });
+            } else if (kind !== "no-boundary") {
               add("boundary", {
                 type: [
                   "reset",
@@ -294,6 +359,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   "reset-side-thinking",
                   "fenced-forward-side",
                   "fenced-prefix-forward",
+                  "fenced-reset-leaf-forward",
                 ].includes(kind)
                   ? "reset"
                   : "compaction",
@@ -316,7 +382,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             }
             if (kind === "fenced-sibling") {
-              // The admitted user attaches beside the newest reply, which stays the fenced leaf.
               const before = parentId;
               message("leaf", { role: "assistant", content: "Newest reply", timestamp: 99 });
               parentId = before;
@@ -326,7 +391,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
             if (kind === "fenced-forward-side") {
-              // Written after the admitted user, yet an ancestor of the kept window.
               append({
                 type: "message",
                 id: "forward-f",
@@ -346,12 +410,24 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 message: { role: "assistant", content: "Forward parent", timestamp: 101 },
               });
             }
-            if (kind === "fence" || kind === "fenced-reset") {
-              // The running turn appends after its admitted entry; fenced reads exclude it.
+            if (kind === "fenced-reset-leaf-forward") {
+              append({
+                type: "leaf",
+                id: "leaf-p",
+                parentId: "result-77",
+                targetId: "latest",
+                appendParentId: "missing-append",
+                timestamp,
+              });
+            }
+            if (
+              kind === "fence" ||
+              kind === "fenced-reset" ||
+              kind === "fenced-reset-leaf-forward"
+            ) {
               message("reply", { role: "assistant", content: "Working", timestamp: 101 });
             }
             if (branched) {
-              // A branch after admission moves the current path off the admitted entry.
               append({
                 type: "message",
                 id: "branched",
@@ -365,7 +441,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       ]);
     await seed();
     if (kind === "reset-identity-gap") {
-      // An older row without an identity, behind which the inherited thinking change sits.
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
           db.prepare(
@@ -374,6 +449,20 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         },
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
       );
+    }
+    if (kind.startsWith("reset-opaque-")) {
+      const active = runOpenClawAgentWriteTransaction(
+        ({ db }) =>
+          db
+            .prepare(
+              `SELECT a.active_position AS position FROM transcript_event_identities i
+               JOIN session_transcript_active_events a ON a.session_id = i.session_id AND a.event_seq = i.seq
+               WHERE i.session_id = ? AND i.event_id = 'opaque-o'`,
+            )
+            .get(kind) as { position: number } | undefined,
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(active?.position).toBeTypeOf("number");
     }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
@@ -398,7 +487,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "fenced-branch") {
       branched = true;
       await seed();
-      // The branch, not a moved admitted row, must be what the fenced read rejects.
       const latest = runOpenClawAgentWriteTransaction(
         ({ db }) =>
           db
@@ -445,7 +533,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "fenced-branch",
         "fenced-forward-side",
         "fenced-prefix-forward",
+        "fenced-reset-leaf-forward",
+        "compaction-order",
         "reset-identity-gap",
+        "reset-opaque-active",
+        "reset-opaque-message",
+        "reset-opaque-timestamp",
       ].includes(kind)
     ) {
       expect(actual[0]!.navigationRows).toBeGreaterThan(200);
@@ -472,7 +565,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "reset-side-thinking",
       ].includes(kind)
     ) {
-      // The cold read follows the window after the boundary, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
@@ -582,7 +674,6 @@ it("reads a reset window without yielded rows growing with older history", () =>
             for (let index = 0; index < oldTurns; index++) {
               turn(`old-${index}`, index);
             }
-            // A daily reset keeps the previous turn's user/assistant lines.
             add("reset", {
               type: "reset",
               reason: "daily",
@@ -617,7 +708,5 @@ it("reads a reset window without yielded rows growing with older history", () =>
       );
       work.push(actual.map((result) => result.rows));
     }
-    // Ten times the older history must not add a single yielded row to either read; the
-    // index-only coverage query yields one row, so its index work is measured separately.
     expect(work[1]).toEqual(work[0]);
   }));
