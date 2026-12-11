@@ -212,7 +212,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       : chatHistoryOlderSelector(state) !== null;
     const canAbortRun =
       Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state));
-    const localRetry = !canAbortRun && retryTimer?.runId ? retryTimer : undefined;
     const sessionActionCallbacks = createChatPaneSessionActionCallbacks({
       getSnapshot: () => this.context.gateway.snapshot,
       state,
@@ -415,9 +414,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDiscardSessionPlacementStartup: placementStartup?.initialTurn
         ? this.discardSessionPlacementStartup
         : undefined,
-      canAbort: Boolean(localRetry) || (!sessionParticipationBlocked && canAbortRun),
+      canAbort: !sessionParticipationBlocked && canAbortRun,
+      onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
-      runStatus: localRetry ? null : state.chatRunStatus,
+      runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:
         placement?.state === "provisioning" ? placement.startStatus : undefined,
@@ -644,7 +644,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissRealtimeTalkInputNotice: () =>
         state.realtimeTalk.update({ realtimeTalkInputNotice: null }),
       ...sessionActionCallbacks,
-      onAbort: localRetry?.cancel ?? sessionActionCallbacks.onAbort,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       queuePaused: isChatQueuePaused(state),
@@ -652,7 +651,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        sessionParticipationBlocked || providerPaused
+        !runActive || sessionParticipationBlocked || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
