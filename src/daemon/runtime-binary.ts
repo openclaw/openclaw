@@ -1,6 +1,12 @@
+import {
+  NUSHELL_INLINE_COMMAND_FLAGS,
+  POSIX_INLINE_COMMAND_FLAGS,
+  resolveInlineCommandMatch,
+} from "../infra/shell-inline-command.js";
+
 const NODE_VERSIONED_PATTERN = /^node(?:-\d+|\d+)(?:\.\d+)*(?:\.exe)?$/;
 
-function normalizeRuntimeBasename(execPath: string): string {
+function executableBasename(execPath: string): string {
   const trimmed = execPath.trim().replace(/^["']|["']$/g, "");
   const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   const basename = lastSlash === -1 ? trimmed : trimmed.slice(lastSlash + 1);
@@ -8,12 +14,12 @@ function normalizeRuntimeBasename(execPath: string): string {
 }
 
 export function isNodeRuntime(execPath: string): boolean {
-  const base = normalizeRuntimeBasename(execPath);
+  const base = executableBasename(execPath);
   return /^node(?:js)?(?:\.exe)?$/.test(base) || NODE_VERSIONED_PATTERN.test(base);
 }
 
 export function isBunRuntime(execPath: string): boolean {
-  const base = normalizeRuntimeBasename(execPath);
+  const base = executableBasename(execPath);
   return base === "bun" || base === "bun.exe";
 }
 
@@ -58,6 +64,40 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
+/** Basenames whose `-c`/`-lc` operands are inline source rather than script paths. */
+function isInlineCapableShell(execPath: string): "posix" | "nushell" | null {
+  const base = executableBasename(execPath);
+  if (base === "nu" || base === "nu.exe") {
+    return "nushell";
+  }
+  // bash/sh/zsh/dash/ksh/mksh/yash/fish all accept inline command strings.
+  // Keep the set explicit so unrelated binaries never gain a source exemption.
+  if (/^(?:bash|sh|zsh|dash|ksh|mksh|yash|fish)(?:\.exe)?$/.test(base)) {
+    return "posix";
+  }
+  return null;
+}
+
+/**
+ * Locate a shell's inline-command source operand. Returns the argv index of the
+ * script text, or null when argv is not an inline shell invocation. Only the
+ * exact source token is exempted; script-file and positional path operands
+ * stay subject to workspace confinement.
+ *
+ * Design intent: shell option grammar is owned by src/infra/shell-inline-command.ts.
+ * We reuse that parser so a startup option such as `bash -norc /outside/script.sh`
+ * is never mistaken for a combined `-c` flag and exempted from path confinement.
+ * Keeping a second local regex here was the source of that regression.
+ */
+function resolveShellInlineSourceIndex(args: readonly string[]): number | null {
+  if (!isInlineCapableShell(args[0] ?? "")) {
+    return null;
+  }
+  const nu = executableBasename(args[0] ?? "") === "nu" || executableBasename(args[0] ?? "") === "nu.exe";
+  const flags = nu ? NUSHELL_INLINE_COMMAND_FLAGS : POSIX_INLINE_COMMAND_FLAGS;
+  return resolveInlineCommandMatch(args, flags, { allowCombinedC: true }).valueTokenIndex;
+}
+
 /** One runtime walk locates the script, eval source, and possible artifact operands. */
 export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
@@ -73,6 +113,12 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   let unresolved: { kind: "unclassified"; reason: string } | undefined;
   const sourceIndices: number[] = [];
   if (!isNodeRuntime(executable) && !bun && !tsx) {
+    // Inline shell source is argv text, not a path. Exempt only the exact source
+    // token so `assertWorkspaceArgv` still confines script files and path args.
+    const shellSourceIndex = resolveShellInlineSourceIndex(args);
+    if (shellSourceIndex !== null) {
+      sourceIndices.push(shellSourceIndex);
+    }
     return { position: { kind: "not-runtime" }, operands, sourceIndices };
   }
   for (let index = 1; index < args.length; index++) {
