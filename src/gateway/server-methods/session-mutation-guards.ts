@@ -6,8 +6,12 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isGatewayWorkerApprovalMethod } from "../../infra/approval-gateway-runtime-methods.js";
+import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import type { SessionOperatorScope } from "../../shared/session-method-scopes-base.js";
-import { readGatewayDeviceRevocationGuard } from "../device-revocation.js";
+import {
+  readGatewayDeviceRevocationGuard,
+  readGatewayDeviceSourceAuthority,
+} from "../device-revocation.js";
 import type { ExpectedProfileBinding } from "../expected-profile.js";
 import { isInternalApprovalCommitGuard } from "../internal-approval-authority.js";
 import type {
@@ -65,10 +69,27 @@ export function readGatewayRequestMutationAuthority(
       assertSource();
     },
   );
+  const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+  const capturedAt = performance.now();
+  const assertAdmittedInputCurrent =
+    sessionMutationCommitGuard ??
+    (sourceCurrent
+      ? () => {
+          assertNotAborted();
+          if (!sourceCurrent()) {
+            throw createOperatorAuthorityInactiveError(
+              "source-invalidated",
+              "source-current",
+              capturedAt,
+            );
+          }
+        }
+      : undefined);
   const lifetime = {
     assertPreparationCurrent: assertNotAborted,
     assertCurrent: assertLifetimeCurrent,
     assertLifetimeCurrent,
+    ...(assertAdmittedInputCurrent ? { assertAdmittedInputCurrent } : {}),
   };
   // Device-attested requests without an SDK commit callback are host-owned workers.
   const authority: GatewayRequestMutationAuthority =
@@ -79,9 +100,6 @@ export function readGatewayRequestMutationAuthority(
       : {
           ...lifetime,
           family: "native-compatibility",
-          ...(sessionMutationCommitGuard
-            ? { assertAdmittedInputCurrent: sessionMutationCommitGuard }
-            : {}),
         };
   bindRequestMutationAuthority(options, authority);
   return authority;
