@@ -60,12 +60,13 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
   const initialPublished = createDeferred();
   const releaseInitialModels = createDeferred();
   const publishModels = startupModels.publishConfiguredModelRuntimeSnapshots;
-  using _ = vi
+  using startupPublicationSpy = vi
     .spyOn(startupModels, "publishConfiguredModelRuntimeSnapshots")
     .mockImplementationOnce(async (...args) => {
       await releaseInitialModels.promise;
       await publishModels(...args);
     });
+  void startupPublicationSpy;
   signal.addEventListener("abort", () => releaseInitialModels.resolve(), { once: true });
   await using state = await createModelsTestState("models-connect-publication", {
     env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS },

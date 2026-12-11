@@ -265,7 +265,8 @@ export function createGatewayMetadataObserver(
           target: targetKey(target),
           scope: scopeKey,
           revision: publication.revision,
-          catalog: catalog === publication.catalog ? structuredClone(catalog) : receipt!.catalog,
+          catalog:
+            "unchanged" in publication && receipt ? receipt.catalog : structuredClone(catalog),
         };
       }
       return { ...event, payload: { target: publication.target, scope, catalog } };

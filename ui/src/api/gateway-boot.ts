@@ -44,7 +44,7 @@ export class EarlyGateway {
         return currentOptions().knownModelCatalogRevision;
       },
       get modelCatalog() {
-        capturedByOwner = !!this.owner;
+        capturedByOwner = currentOptions() !== options;
         return currentOptions().modelCatalog;
       },
       get includeSessionMessageBodies() {
