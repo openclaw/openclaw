@@ -289,7 +289,12 @@ describe("post-activation failure settlement without inference", () => {
       const service = resolveGatewayService();
       vi.mocked(resolveGatewayService).mockReturnValue({ ...service, start });
       mocks.listenerHealthy = owner === "terminal";
-      const finished = finishUpdate(params, { candidateRuntime: true, adoptedFinalization: true });
+      const startAttempted = vi.fn();
+      const finished = finishUpdate(params, {
+        candidateRuntime: true,
+        adoptedFinalization: true,
+        onGatewayStartAttempted: startAttempted,
+      });
       if (owner === "handoff") {
         await expect(finished).rejects.toBeInstanceOf(UpdateCommandFailure);
         expect(mocks.restart).toHaveBeenCalledOnce();
@@ -314,6 +319,7 @@ describe("post-activation failure settlement without inference", () => {
         expect.objectContaining({ step: "service-start", status: "completed" }),
       );
       expect(findUpdateGatewayStop([row])).toEqual({ runId: run.runId, started: true });
+      expect(startAttempted).toHaveBeenCalledOnce();
       expect(mocks.restart).not.toHaveBeenCalled();
     },
   );

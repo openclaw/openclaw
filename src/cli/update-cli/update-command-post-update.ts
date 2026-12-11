@@ -567,6 +567,7 @@ async function finishSettledUpdate(
       ) {
         try {
           await withUpdateStateReleasedAcrossRestart(params.opts.run, async () => {
+            onGatewayStartAttempted();
             await resolveGatewayService().start({
               env: restartContext.gatewayServiceEnv,
               stdout: createNullWriter(),
