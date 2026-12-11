@@ -289,7 +289,9 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
 }
 
-function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
+function collectCurrentInboundContext(
+  items: readonly FollowupRun[],
+): FollowupRun["currentInboundContext"] {
   const contexts = items.flatMap((item, index) =>
     item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
   );
@@ -343,12 +345,12 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
 
 export function consumeCollectedGroupHistory(
   context: CurrentInboundPromptContext | undefined,
-  sources: InternalFollowupRun[],
+  sources: readonly InternalFollowupRun[],
 ): CurrentInboundPromptContext | undefined {
   if (!context) {
     return context;
   }
-  const project = (items: InternalFollowupRun[]): CurrentInboundPromptContext =>
+  const project = (items: readonly InternalFollowupRun[]): CurrentInboundPromptContext =>
     projectActiveGoalContext(
       collectCurrentInboundContext(items),
       context.injectedGoalContexts?.[0],
