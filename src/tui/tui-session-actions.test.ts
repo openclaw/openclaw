@@ -624,6 +624,101 @@ describe("tui session actions", () => {
     expectCalls(2, updateAutocompleteProvider, updateFooter, requestRender);
   });
 
+  it.each([
+    ["an ACP child", "agent:main:acp:child", {}, [undefined, undefined, undefined]],
+    [
+      "an ACP child with a runtime model",
+      "agent:main:acp:child",
+      { model: "acp-antigravity/gemini-4-neon" },
+      [undefined, "acp-antigravity/gemini-4-neon", undefined],
+    ],
+    [
+      "a session on an ordinary key",
+      "agent:main:bound",
+      { model: "acp-bound-model" },
+      ["openai", "acp-bound-model", 128_000],
+    ],
+    [
+      "a native session with a pinned runtime",
+      "agent:main:main",
+      { agentRuntime: { id: "codex", source: "session-key" } },
+      ["openai", "gpt-5.4", 128_000],
+    ],
+  ] as const)("fills %s's missing model fields only from its own facts", async (...args) => {
+    const [, key, fields, expected] = args;
+    const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    const describeSession = vi
+      .fn()
+      .mockResolvedValue(description({ key, sessionId: "described", ...fields }, defaults));
+    const { state, refreshSessionInfo } = createHarness({
+      backend: { describeSession },
+      state: { currentSessionKey: key, sessionInfo: { ...defaults } },
+    });
+
+    await refreshSessionInfo();
+
+    expect(describeSession).toHaveBeenCalledWith({ sessionKey: key });
+    expect([
+      state.sessionInfo.modelProvider,
+      state.sessionInfo.model,
+      state.sessionInfo.contextTokens,
+    ]).toEqual(expected);
+  });
+
+  it("takes an ACP child's patched model fields only from the patch reply", async () => {
+    const key = "agent:main:acp:child";
+    const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    const describeSession = vi
+      .fn()
+      .mockResolvedValue(description({ key, sessionId: "acp" }, defaults));
+    const { state, refreshSessionInfo, applySessionInfoFromPatch } = createHarness({
+      backend: { describeSession },
+      state: { currentSessionKey: key },
+    });
+    await refreshSessionInfo();
+    const modelFields = () => [
+      state.sessionInfo.modelProvider,
+      state.sessionInfo.model,
+      state.sessionInfo.contextTokens,
+    ];
+    expect(modelFields()).toEqual([undefined, undefined, undefined]);
+
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", verboseLevel: "full", updatedAt: 1 },
+      resolved: { model: "acp-antigravity/gemini-4-neon" },
+    });
+    expect(modelFields()).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined]);
+
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", traceLevel: "raw", updatedAt: 2 },
+    });
+    expect(modelFields()).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined]);
+  });
+
+  it("keeps a pinned native session's context window after a metadata-only patch", () => {
+    const known = {
+      modelProvider: "openai",
+      model: "gpt-5.4",
+      contextTokens: 128_000,
+      agentRuntime: { id: "codex", source: "session-key" },
+    } as const;
+    const { state, applySessionInfoFromPatch } = createHarness({
+      state: { currentSessionKey: mainSession.key, sessionInfo: { ...known } },
+    });
+
+    applySessionInfoFromPatch({
+      ok: true,
+      key: mainSession.key,
+      entry: { sessionId: "session-main", verboseLevel: "full", updatedAt: 1 },
+    });
+
+    expect(state.sessionInfo).toMatchObject({ ...known, verboseLevel: "full" });
+  });
+
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {
     const oldModel = { model: "old-model", modelProvider: "ollama", updatedAt: 100 };
     const describeSession = vi

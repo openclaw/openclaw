@@ -620,6 +620,61 @@ describe("gateway session utils", () => {
     }
   });
 
+  test("ACP children report their ACP model instead of inheriting the parent's", () => {
+    const parentKey = "agent:main:main";
+    const store = {
+      [parentKey]: makeSession("parent", {
+        providerOverride: "openai",
+        modelOverride: "gpt-6.2-sol",
+      }),
+    };
+    const acp = {
+      backend: "acpx",
+      agent: "antigravity",
+      runtimeSessionName: "child",
+      mode: "oneshot",
+      state: "idle",
+      lastActivityAt: 1,
+    } as const;
+    const row = (key: string, preparedAcpMeta: SessionEntry["acp"] | null) =>
+      buildGatewaySessionRow({
+        cfg: createModelDefaultsConfig({ primary: "openai/gpt-5.5" }),
+        key,
+        store,
+        entry: makeSession("child", { parentSessionKey: parentKey }),
+        preparedAcpMeta,
+      });
+    const acpKey = "agent:main:acp:child";
+    const fields = ({
+      modelProvider,
+      model,
+      contextTokens,
+      modelOverrideSource,
+    }: ReturnType<typeof buildGatewaySessionRow>) => [
+      modelProvider,
+      model,
+      contextTokens,
+      modelOverrideSource,
+    ];
+
+    expect(
+      fields(row(acpKey, { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } })),
+    ).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined, null]);
+    expect(fields(row(acpKey, acp))).toEqual([undefined, undefined, undefined, null]);
+    expect(fields(row(acpKey, null))).toEqual([undefined, undefined, undefined, null]);
+    expect(
+      row("agent:main:bound", { ...acp, runtimeOptions: { model: "acp-bound-model" } }),
+    ).toMatchObject({
+      modelProvider: "openai",
+      model: "gpt-6.2-sol",
+      modelOverrideSource: "inherited",
+    });
+    expect(row("agent:main:subagent:child", null)).toMatchObject({
+      model: "gpt-6.2-sol",
+      modelOverrideSource: "inherited",
+    });
+  });
+
   test("strips retired thinking provenance from Gateway patch results", () => {
     const entry = {
       ...makeSession("private-fallback"),

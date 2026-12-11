@@ -382,6 +382,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
 
   return {
     restrictsModels: policy !== undefined,
+    discloses: (provider: unknown, model: unknown) => !hidden(provider, model),
     session: projectSession,
     message: projectMessage,
     deltaMessage(this: void, value: unknown): unknown {

@@ -8,6 +8,7 @@ import type { ModelManifestNormalizationContext } from "../agents/model-ref-shar
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  resolveDirectStoredModelOverride,
   resolveStoredModelOverrideCore,
   type StoredModelOverride,
 } from "../sessions/stored-model-overrides.js";
@@ -26,6 +27,7 @@ export function resolveSessionSelectedModelRef(
     allowPluginNormalization?: boolean;
     /** Null records a worker-prepared absence; undefined retains final-authority reads. */
     preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
+    acpOwned?: boolean;
   } & ModelManifestNormalizationContext,
 ):
   | (NonNullable<ReturnType<typeof resolveSessionConfiguredDefault>> & {
@@ -50,6 +52,21 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
     configuredDefaultModelByAgent: params.rowContext?.configuredDefaultModelByAgent,
   });
+  if (params.acpOwned) {
+    const direct = resolveDirectStoredModelOverride({
+      sessionEntry: params.source.entry,
+      defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+      allowPluginNormalization: params.allowPluginNormalization,
+      manifestPlugins: params.manifestPlugins,
+    });
+    return direct
+      ? {
+          provider: direct.provider ?? configuredDefault?.provider ?? DEFAULT_PROVIDER,
+          model: direct.model,
+          storedOverrideSource: direct.source,
+        }
+      : undefined;
+  }
   const storedOverride = resolveStoredModelOverrideCore({
     // A prepared miss is authoritative; the presentation store can contain another owner's alias.
     loadSessionEntry: params.source.readSourceEntry,

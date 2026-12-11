@@ -780,6 +780,7 @@ export function prepareProjectedSessionPresentation(
     },
     sharing,
     target,
+    disclosesModel: models?.discloses,
     canReadLinkedEntry: entryFilter ? canReadLinkedEntry : undefined,
     present(
       captured: records.MaterializedRow,

@@ -498,6 +498,7 @@ export function prepareProjectedSessionList(params: {
     involvingActorId: opts.involvingMe ? identity : undefined,
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
+    disclosesModel: presentation.disclosesModel,
     viewerProfileId: identity,
     projectActiveRun: projectRun
       ? (key) => presentation.active(prepared.getTarget(key)!)!

@@ -109,6 +109,18 @@ it("reuses row redactions before copying while evaluating current model visibili
   expect(variants).toEqual([first]);
 });
 
+it("discloses a provider-less runtime model to search only where the row shows it", () => {
+  const allowAll = prepareOperatorModelPolicyPresentation({
+    cfg: {},
+    policy: { models: [], allows: () => true },
+  })!;
+  expect(allowAll.discloses("fixture", "allowed")).toBe(true);
+  for (const model of ["acp-only-target", "fixture/allowed"]) {
+    expect(allowAll.discloses(undefined, model)).toBe(false);
+    expect(allowAll.session({ model })).toEqual({});
+  }
+});
+
 it.each([true, false])(
   "filters explicit Access grants on every runtime choice (model ceiling=%s)",
   (restricted) => {

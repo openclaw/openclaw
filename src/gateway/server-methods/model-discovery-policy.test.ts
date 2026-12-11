@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta-write.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -442,6 +443,43 @@ describe("operator model discovery at registered reads", () => {
       const visibleModels = [expect.objectContaining({ id: "primary" })];
       expect(response(await pending).models).toEqual(visibleModels);
       expect(response(await f.request("chat.metadata", scope)).models).toEqual(visibleModels);
+    });
+  });
+
+  it("finds ACP sessions by their runtime model only for readers who can see it", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const f = createFixture();
+      await state.writeConfig(f.cfg);
+      setRuntimeConfigSnapshot(f.cfg);
+      const scope = { cfg: f.cfg, agentId: "main", sessionKey: "agent:main:acp:runtime-model" };
+      await upsertSessionEntryCore(scope, { sessionId: "acp-runtime-model", updatedAt: 1 });
+      await upsertAcpSessionMeta({
+        ...scope,
+        mutate: () => ({
+          backend: "acpx",
+          agent: "antigravity",
+          runtimeSessionName: "runtime-model",
+          mode: "oneshot",
+          state: "idle",
+          lastActivityAt: 1,
+          runtimeOptions: { model: "acp-only-target" },
+        }),
+      });
+      f.context.readPreparedGatewayModelCatalog = async () => ({ entries: catalog });
+      await initializeSessionReadContext(f.context);
+      const search = async (text = "acp-only-target") =>
+        response(await f.request("sessions.list", { agentId: "main", search: text })).sessions;
+
+      expect(onlyRecord(await search("runtime-model"))).toMatchObject({ key: scope.sessionKey });
+      expect(await search()).toEqual([]);
+      setUserProfileRole(f.person.id, "staff");
+      invalidateOperatorRolePolicy(f.person.id);
+      f.client.connect.scopes = ["operator.admin", "operator.read", "operator.write"];
+      expect(onlyRecord(await search())).toMatchObject({
+        key: scope.sessionKey,
+        model: "acp-only-target",
+      });
+      expect(await search("example/primary")).toEqual([]);
     });
   });
 
