@@ -142,6 +142,7 @@ internal class ProviderAuthController(
           buildJsonObject {
             put("provider", provider)
             put("apiKey", apiKey)
+            put("includeProfileOrderNotice", true)
             put("agentId", agentId)
           },
         )

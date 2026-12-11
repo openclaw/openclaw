@@ -616,22 +616,27 @@ describe("ModelProvidersPage agent scope", () => {
         };
       }
       if (method === "models.probe") {
-        return { provider: "openai", status: "unknown", results: [] };
+        return {
+          provider: "openai",
+          status: "unknown",
+          error: "No check targets are available for this provider.",
+          results: [],
+        };
       }
       return originalRequest(method);
     });
     await saveKey(page, "replacement");
-    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
 
     expect(page.view.props.keyEditorProvider).toBeNull();
     expect(page.view.props.messages.openai).toMatchObject({
-      kind: "success",
-      text: "API key saved.",
+      kind: "warning",
+      text: expect.stringContaining("No check targets are available"),
       warning: notice,
     });
     const row = await expandProvider(page, "openai");
     expect(row.textContent).toContain(notice);
-    expect(row.textContent).not.toContain("Access check failed");
+    expect(row.textContent).toContain("No check targets are available");
     const alert = row
       .querySelector("a.learn-more-link[href$='#rotation-order']")
       ?.closest(".callout");
@@ -822,6 +827,7 @@ describe("ModelProvidersPage agent scope", () => {
         provider: "anthropic",
         agentId: "main",
         apiKey: "shared-provider-key",
+        includeProfileOrderNotice: true,
       }),
     );
     settingsAgentSelection.state.selectedId = "writer";

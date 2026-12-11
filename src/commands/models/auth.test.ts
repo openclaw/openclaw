@@ -609,18 +609,18 @@ it.each([
   },
 );
 
-it("retains the imported profile and allows its models after direct refresh fails", async () => {
+it("retains the imported profile and allows its models when refresh and the order check fail", async () => {
   const profileId = "openai:imported";
   currentConfig = {
     agents: {
       defaults: { model: "other/current", modelPolicy: { allow: ["other/current"] } },
     },
   };
-  mocks.tryImportProviderCredential.mockResolvedValueOnce({
-    profileId,
-    provider: "openai",
-    mode: "oauth",
-    configUpdated: false,
+  mocks.tryImportProviderCredential.mockImplementationOnce(async () => {
+    mocks.loadAuthProfileStoreWithoutExternalProfiles.mockImplementationOnce(() => {
+      throw new Error("Order unavailable");
+    });
+    return { profileId, provider: "openai", mode: "oauth", configUpdated: false };
   });
   const result = await loginFlow({
     refreshAfterLogin: async () => {

@@ -2,7 +2,7 @@ import { cancel } from "@clack/prompts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { removeProviderAuthProfilesWithLock } from "../../agents/auth-profiles.js";
-import { describeSavedAuthProfileOrderExclusions } from "../../agents/auth-profiles/order-notice.js";
+import { describeAuthProfileOrderExclusions } from "../../agents/auth-profiles/order-notice.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
@@ -339,11 +339,12 @@ async function runProviderAuthMethod(
           : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(`openclaw models set ${defaultModel}`)} to apply)`,
       );
     }
-    const orderNotice = await describeSavedAuthProfileOrderExclusions(
-      loginConfig,
-      login.agentDir,
-      persistedProfiles.map(({ profileId }) => profileId),
-    );
+    const orderNotice = await describeAuthProfileOrderExclusions({
+      cfg: loginConfig,
+      agentDir: login.agentDir,
+      profiles: persistedProfiles,
+      store,
+    });
     const notes = [...(login.result.notes ?? []), orderNotice].filter(Boolean);
     if (notes.length) {
       await login.prompter.note(notes.join("\n"), "Provider notes");
@@ -492,9 +493,12 @@ async function pasteManualAuthCredential(
       modelAccess = allowProviderModelsInConfig(next, agentId, provider);
       return next;
     });
-    profileOrderNotice = await describeSavedAuthProfileOrderExclusions(savedConfig, agentDir, [
-      tokenProfileId,
-    ]);
+    profileOrderNotice = await describeAuthProfileOrderExclusions({
+      cfg: savedConfig,
+      agentDir,
+      provider,
+      profiles: [{ profileId: tokenProfileId }],
+    });
   } else {
     ({ profileId, warning, profileOrderNotice, modelAccess } = await saveModelProviderApiKey({
       config,
@@ -752,11 +756,11 @@ async function runModelsAuthLoginFlow(
     opts.runtime.log(
       `Auth profile: ${imported.profileId} (${imported.provider}/${imported.mode}, imported)`,
     );
-    const orderNotice = await describeSavedAuthProfileOrderExclusions(
-      context.config,
-      context.agentDir,
-      [imported.profileId],
-    );
+    const orderNotice = await describeAuthProfileOrderExclusions({
+      cfg: context.config,
+      agentDir: context.agentDir,
+      profiles: [imported],
+    });
     if (orderNotice) {
       await prompter.note(orderNotice, "Profile order");
     }

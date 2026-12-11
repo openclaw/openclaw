@@ -82,7 +82,6 @@ export function createModelProviderConfigActions(deps: {
     action: "edit" | "add";
     profileId: string;
     activate: boolean;
-    excludedByOrder: boolean;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
     // With no usable model yet, activation runs the same check and makes the key the default.
@@ -132,9 +131,6 @@ export function createModelProviderConfigActions(deps: {
       };
     }
     if (!params.ownsProbe()) {
-      return null;
-    }
-    if (params.excludedByOrder && result.status === "unknown") {
       return null;
     }
     setProbeResult(params.provider, result);
@@ -209,7 +205,6 @@ export function createModelProviderConfigActions(deps: {
                   action,
                   profileId: receipt.profileId,
                   activate,
-                  excludedByOrder: Boolean(receipt.profileOrderNotice),
                   ownsProbe: () => isCurrent() && isLatestProbe(),
                 });
               } finally {

@@ -13,7 +13,7 @@ import {
   listCandidateAuthProfileStores,
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
-import { describeSavedAuthProfileOrderExclusions } from "../../agents/auth-profiles/order-notice.js";
+import { describeAuthProfileOrderExclusions } from "../../agents/auth-profiles/order-notice.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
@@ -183,12 +183,12 @@ export async function saveModelProviderApiKey(params: {
     !keyExists || reactivatesKey
       ? await captureBillingRoutesBeforeAuthStoreWrite(config)
       : undefined;
+  const profile = { profileId, credential: { type: "api_key" as const, provider, key } };
   let changedEligibility = false;
   await withCurrentCredentials(async () => {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
-      profileId,
-      credential: { type: "api_key", provider, key },
+      ...profile,
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
@@ -268,11 +268,13 @@ export async function saveModelProviderApiKey(params: {
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them."
       : undefined;
-  const profileOrderNotice = await describeSavedAuthProfileOrderExclusions(
-    savedConfig,
-    params.agentDir,
-    [profileId],
-  );
+  const profileOrderNotice = await describeAuthProfileOrderExclusions({
+    cfg: savedConfig,
+    agentDir: params.agentDir,
+    provider,
+    profiles: [profile],
+    store,
+  });
   return {
     profileId,
     ...(warning ? { warning } : {}),

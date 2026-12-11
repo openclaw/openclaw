@@ -101,6 +101,7 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
       profiles: {
         "fixture:account": { provider: "fixture", mode: "token" },
         "fixture:manual": { provider: "fixture", mode: "api_key" },
+        "fixture:spare": { provider: "fixture", mode: "api_key" },
       },
     },
     agents: {
@@ -140,10 +141,18 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
           expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
         ],
       });
-      const spare = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+      const backup = {
         provider: "fixture",
         apiKey: "synthetic-spare-key",
         profileId: "fixture:spare",
+      };
+      expect(await client.request("models.authSetApiKey", backup)).toEqual({
+        provider: "fixture",
+        profileId: "fixture:spare",
+      });
+      const spare = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+        ...backup,
+        includeProfileOrderNotice: true,
       });
       expect(validateModelsAuthSetApiKeyResult(spare)).toBe(true);
       expect(spare).toEqual({

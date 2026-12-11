@@ -8,7 +8,7 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
-- `models.authSetApiKey` can return `profileOrderNotice` with guidance for including the saved profile in automatic selection. Clients display it alongside the successful save. `warning` continues to report problems applying settings.
+- `models.authSetApiKey` returns optional `profileOrderNotice` to clients that request `includeProfileOrderNotice: true`, with guidance for including the saved profile in automatic selection. Clients display it alongside the successful save. `warning` continues to report problems applying settings.
 
 - `models.authSetApiKey` results may carry optional `billingRouteWarnings`: one line per configured model that storing the key moved to another billing route, such as from a subscription to a metered API key. Moves from the save's own config change, such as binding a provider connection to the key, are logged by the config write as before. `warning` keeps meaning the provider settings may not be applied yet. Additive; protocol stays v4.
 

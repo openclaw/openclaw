@@ -204,24 +204,13 @@ async function prepareProviderPluginAuthMethod(
     config: params.config,
     result,
   });
-  const notes = [...(result.notes ?? [])];
-  if (store.order || nextConfig.auth?.order) {
-    const prepared = Object.fromEntries(
-      result.profiles.map(({ profileId, credential }) => [profileId, credential]),
-    );
-    const notice = describeAuthProfileOrderExclusions(
-      nextConfig,
-      {
-        ...store,
-        profiles: { ...store.profiles, ...prepared },
-      },
-      agentDir,
-      Object.keys(prepared),
-    );
-    if (notice) {
-      notes.push(notice);
-    }
-  }
+  const notice = await describeAuthProfileOrderExclusions({
+    cfg: nextConfig,
+    agentDir,
+    profiles: result.profiles,
+    store,
+  });
+  const notes = [...(result.notes ?? []), notice].filter(Boolean);
   if (notes.length) {
     await params.prompter.note(notes.join("\n"), "Provider notes");
   }

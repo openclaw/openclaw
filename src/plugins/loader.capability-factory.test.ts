@@ -330,7 +330,7 @@ describe("capability factory registration", () => {
     `;
     await withFactoryPlugin(
       register,
-      (options, root) => {
+      async (options, root) => {
         const resolveRuntime = vi.spyOn(sdkAlias, "resolvePluginRuntimeModulePathWithDiagnostics");
         resolveRuntime.mockImplementation(() => {
           throw new Error("cold external auth must use native factory composition");
@@ -351,22 +351,22 @@ describe("capability factory registration", () => {
         expect(loadAuthProfileStoreWithoutExternalProfiles(agentDir).profiles).toEqual({});
         const provider = "factory-provider";
         const profileId = provider + ":manual";
+        const route = "factory-provider-region";
         expect(
-          describeAuthProfileOrderExclusions(
-            options.config ?? {},
-            {
-              version: 1,
-              profiles: { [profileId]: { type: "api_key", provider, key: "fixture-key" } },
-              order: { [provider]: [provider + ":external"] },
-            },
+          await describeAuthProfileOrderExclusions({
+            cfg: options.config ?? {},
             agentDir,
-            [profileId],
-          ),
-        ).toContain(profileId + " is outside");
+            store: { version: 1, profiles: {}, order: { [route]: [provider + ":external"] } },
+            profiles: [
+              { profileId, credential: { type: "api_key", provider, key: "fixture-key" } },
+            ],
+          }),
+        ).toContain(profileId + " is outside your " + route + " profile order");
         expect(resolveRuntime).not.toHaveBeenCalled();
       },
       {
         providers: ["factory-provider"],
+        providerAuthAliases: { "factory-provider-region": "factory-provider" },
         contracts: { externalAuthProviders: ["factory-provider"] },
       },
     );

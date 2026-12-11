@@ -23,6 +23,7 @@ export const ModelsAuthSetApiKeyParamsSchema = Type.Object(
   {
     provider: Type.String({ pattern: "\\S" }),
     apiKey: Type.String({ pattern: "\\S" }),
+    includeProfileOrderNotice: Type.Optional(Type.Boolean()),
     profileId: Type.Optional(Type.String({ pattern: "\\S" })),
     agentId: Type.Optional(Type.String()),
   },

@@ -408,6 +408,7 @@ final class ChatModelSignInModel {
             let data = try await request("models.authSetApiKey", [
                 "provider": AnyCodable(provider), "agentId": AnyCodable(context.agentID),
                 "apiKey": AnyCodable(key),
+                "includeProfileOrderNotice": AnyCodable(true),
             ])
             let receipt = try JSONDecoder().decode(Receipt.self, from: data)
             do { try await self.readStatus() } catch { self.outcome = .loadFailed }

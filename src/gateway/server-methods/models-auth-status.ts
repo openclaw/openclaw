@@ -323,7 +323,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         profileId,
         ...(warning ? { warning } : {}),
         ...(billingRouteWarnings?.length ? { billingRouteWarnings } : {}),
-        ...(profileOrderNotice ? { profileOrderNotice } : {}),
+        ...(params.includeProfileOrderNotice === true && profileOrderNotice
+          ? { profileOrderNotice }
+          : {}),
       };
       respond(true, result, undefined);
     });

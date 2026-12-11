@@ -372,10 +372,7 @@ export async function runModelProviderApiKeyMutation(
   owner: ModelProviderConfigMutationOwner & {
     canMutate: () => boolean;
     refreshProviders: () => Promise<string | null>;
-    checkSavedKey: (receipt: {
-      profileId?: string;
-      profileOrderNotice?: string;
-    }) => Promise<ModelProviderRowMessage | null>;
+    checkSavedKey: (receipt: { profileId?: string }) => Promise<ModelProviderRowMessage | null>;
   },
   params: {
     client: GatewayBrowserClient;
@@ -400,7 +397,11 @@ export async function runModelProviderApiKeyMutation(
           billingRouteWarnings?: string[];
           profileOrderNotice?: string;
           profileId?: string;
-        }>("models.authSetApiKey", { ...target, apiKey: params.apiKey });
+        }>("models.authSetApiKey", {
+          ...target,
+          apiKey: params.apiKey,
+          includeProfileOrderNotice: true,
+        });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },
