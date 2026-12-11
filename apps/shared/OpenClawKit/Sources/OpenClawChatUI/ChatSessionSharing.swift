@@ -69,7 +69,7 @@ extension OpenClawChatViewModel {
     @discardableResult
     public func removeSessionMember(_ profileID: String) async -> Bool {
         guard self.canRemoveSessionMember(profileID),
-              await self.sendSharingChange("session.members.remove", profileID, nil)
+              await self.sendSharingChange("session.members.remove", profileID, nil, reportsErrorToChat: false)
         else { return false }
         self.sessionPresence.members?.members.removeAll { $0.identityId == profileID }
         return true
@@ -78,7 +78,8 @@ extension OpenClawChatViewModel {
     private func sendSharingChange(
         _ method: String,
         _ profileID: String,
-        _ access: OpenClawChatSessionAccess?) async -> Bool
+        _ access: OpenClawChatSessionAccess?,
+        reportsErrorToChat: Bool = true) async -> Bool
     {
         guard self.canManageSessionSharing, access != .owner else { return false }
         let session = self.currentSessionSnapshot()
@@ -96,7 +97,9 @@ extension OpenClawChatViewModel {
             let result = try await route.lease.request(request, as: Done.self)
             return self.isCurrentSession(session) && result.ok
         } catch {
-            self.errorText = String(localized: "Couldn’t change who has access. Try again.")
+            if reportsErrorToChat {
+                self.errorText = String(localized: "Couldn’t change who has access. Try again.")
+            }
             return false
         }
     }

@@ -108,6 +108,7 @@ final class ChatSessionSharingTests: XCTestCase {
             let removed = await model.removeSessionMember("obviyus")
             await self.fulfillment(of: [sent], timeout: 1)
             XCTAssertEqual(removed, accepted)
+            XCTAssertNil(model.errorText)
             XCTAssertEqual(model.sessionShareCandidates(matching: "obviyus").isEmpty, !accepted)
         }
     }
