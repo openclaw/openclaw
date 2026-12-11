@@ -49,15 +49,6 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     title: "Inventory study",
     body: "Shift records.",
   });
-  const legacy = await write("knowledge_create_claim", {
-    ...claim,
-    body: old,
-    claim_kind: "fact",
-    assertion_origin: "user_belief",
-    attribution: "Diary entry, June 10",
-    entities: [subject.id],
-    evidence: [{ ...(await attach(original, "Dream diary", file.path)), quote: original.trim() }],
-  });
   const related = await write("knowledge_create_claim", {
     ...claim,
     body: fresh,
@@ -66,17 +57,47 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     attribution: "Meeting notes",
     evidence: [await attach("The group discussed labels.", "Meeting notes")],
   });
+  const access = accessFor(toolContext(f.api), true);
+  const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "after-accept") {
+      throw new Error("interrupted evidence publication");
+    }
+  });
+  const legacyId = randomUUID();
+  await expect(
+    interrupted.createClaim(
+      {
+        requestId: legacyId,
+        ...claim,
+        body: old,
+        claim_kind: "fact",
+        assertion_origin: "user_belief",
+        attribution: "Diary entry, June 10",
+        entities: [subject.id],
+        evidence: [
+          { ...(await attach(original, "Dream diary", file.path)), quote: original.trim() },
+        ],
+      },
+      access,
+      "agent",
+    ),
+  ).rejects.toThrow("interrupted evidence publication");
   writeFileSync(path.join(f.stateRoot, file.path), original + fresh);
   context.workspaceDir = f.stateRoot;
   context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
   Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
-  const save = (text: string, kind = "fact", excerpt = text) =>
+  const save = (text: string, kind = "fact", excerpt = text, occurredAt?: string) =>
     tool("knowledge_memory_import_progress", {
       operation: "save",
       file,
-      result: { excerpt, items: [{ text, kind }] },
+      result: {
+        excerpt,
+        items: [{ text, kind, ...(occurredAt ? { occurred_at: occurredAt } : {}) }],
+      },
     });
-  expect.soft((await save(old)).alreadyKnown).toBe(1);
+  await expect.soft(save(old)).rejects.toThrow(new RegExp(`${legacyId}.*knowledge_resume`));
+  const legacy = await tool("knowledge_resume", { requestId: legacyId });
+  expect((await save(old)).alreadyKnown).toBe(1);
   await write("knowledge_withdraw", { ...fence(legacy), reason: "Retire this observation." });
   expect.soft((await save(old, "preference", `${old}\n${fresh}`)).alreadyKnown).toBe(1);
   const input = {
@@ -85,13 +106,7 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     excerpt: fresh,
     items: [{ text: fresh, kind: "fact" as const }],
   };
-  const access = accessFor(toolContext(f.api), true);
   const options = { assertion: { kind: "belief", origin: "agent_inference" } } as const;
-  const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
-    if (stage === "after-accept") {
-      throw new Error("interrupted evidence publication");
-    }
-  });
   await expect(interrupted.remember(input, access, "agent", options)).rejects.toThrow(
     "interrupted evidence publication",
   );
@@ -111,6 +126,12 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   expect(
     record.evidence.map((citation: { excerpt: string }) => citation.excerpt).toSorted(),
   ).toEqual([fresh, "The group discussed labels."].toSorted());
+  const text = "Release risk felt low.";
+  const entries = [`First rehearsal. ${text}`, `Second rehearsal. ${text}`];
+  writeFileSync(path.join(f.stateRoot, file.path), entries.join("\n"));
+  for (const excerpt of entries) {
+    expect((await save(text, "belief", excerpt, "2026-12")).saved).toBe(1);
+  }
 });
 
 it("reports the resolved scope before a store is provisioned", async () => {

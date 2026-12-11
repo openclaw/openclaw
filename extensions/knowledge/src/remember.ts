@@ -68,9 +68,21 @@ export function claimsCitingImport(
         if (citation.attribution !== input.attribution && !legacy) {
           return false;
         }
+        const passage = inspector.inspect(citation, quote.length);
+        const occurrence = readClaimOccurrence(record.metadata);
+        if (
+          occurrence?.originalPeriod ||
+          isOccurrencePeriod(recordOccurrence(record.metadata, occurrence))
+        ) {
+          return (
+            citation === occurrenceEvidence(record.metadata, occurrence?.citation) &&
+            !passage.excerptTruncated &&
+            Boolean(passage.excerpt.trim()) &&
+            quote.includes(passage.excerpt)
+          );
+        }
         const observation = record.body.trim();
         const anchor = observation && quote.includes(observation) ? observation : quote;
-        const passage = inspector.inspect(citation, quote.length);
         const retained = citation.quote ?? passage.excerpt;
         if (citation.quote || !passage.excerptTruncated) {
           return (

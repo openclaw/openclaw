@@ -108,9 +108,14 @@ export class MemoryScribeWork {
       }
       const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
       const diary = path === "DREAMS.md";
+      const noteDate = /^memory\/(\d{4}-\d{2}-\d{2})\b/.exec(path)?.[1];
       const item = diary
         ? { kind: "belief", text: "<observation in the diary's own words>" }
-        : { kind: "fact", text: "<fact from that passage>" };
+        : {
+            kind: "fact",
+            text: "<fact from that passage>",
+            ...(noteDate ? { occurred_at: noteDate } : {}),
+          };
       const complete = {
         operation: "complete",
         file: { path, sha256: file.sha256 },
@@ -118,7 +123,10 @@ export class MemoryScribeWork {
       };
       const outcome = diary ? "grounded observations" : "durable facts";
       const empty = diary ? "noGroundedObservations" : "noDurableFacts";
-      return `${read} Save the ${outcome} in this file, preserving their stated degree of certainty. Use knowledge_memory_import_progress with operation "save" for earlier batches and ${JSON.stringify(complete)} for the final batch only. Include items already known. Only if there are no ${outcome}, explain why in result.${empty}.`;
+      const dating = noteDate
+        ? " Use the note’s date for each item unless the text gives another date."
+        : "";
+      return `${read}${dating} Save the ${outcome} in this file, preserving their stated degree of certainty. Use knowledge_memory_import_progress with operation "save" for earlier batches and ${JSON.stringify(complete)} for the final batch only. Include items already known. Only if there are no ${outcome}, explain why in result.${empty}.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

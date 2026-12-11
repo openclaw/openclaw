@@ -367,12 +367,16 @@ export class StorageIngestion extends StorageLifecycle {
         db,
         getNodeSqliteKysely<StorageTables>(db)
           .selectFrom("mutations")
-          .select("request")
+          .select(["request", "intent"])
           .where("scope", "=", scopeKey(access.scope))
-          .where("state", "!=", "published")
-          .where("intent", "like", `${prefix}%`),
+          .where("state", "!=", "published"),
       ),
     );
+    if (pending && !pending.intent.startsWith(prefix)) {
+      throw new Error(
+        `Knowledge publication pending or conflicted. Inspect request ${pending.request} with knowledge_mutation. To finish an accepted write, use knowledge_resume with its request ID, then retry the import.`,
+      );
+    }
     if (pending && this.resume(access, pending.request).state !== "published") {
       throw new Error(
         `Knowledge could not finish this source's accepted write. Check request ${pending.request}.`,
