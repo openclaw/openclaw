@@ -69,6 +69,7 @@ struct ChatGuestSuggestionTests {
 
     enum SwitchedReceipt: CaseIterable {
         case acceptedInMemory, acceptedInStore, returnedBeforeReceipt, refused, retyped
+        case recallThenSwitch, recallWithoutSwitch, editThenRecall
     }
 
     @Test(arguments: SwitchedReceipt.allCases)
@@ -87,16 +88,21 @@ struct ChatGuestSuggestionTests {
             routeID: UUID(), methods: ["session.suggestions.add"], userID: "riley", isCurrent: { true },
             send: { _ in
                 let loading = await MainActor.run {
-                    if receipt == .retyped {
+                    if receipt == .retyped || receipt == .editThenRecall {
                         model.input = "New edit"
                         model.input = submittedText
+                    }
+                    if [.recallThenSwitch, .recallWithoutSwitch, .editThenRecall].contains(receipt) {
+                        model.recordSuccessfulInput("Previous input", sessionKey: model.visibleComposerKey)
+                        #expect(model.recallPreviousInput(caretOnFirstLine: true))
+                        if receipt != .recallThenSwitch { return nil as Task<Void, Never>? }
                     }
                     model.switchSession(to: otherKey)
                     return model.composerDraftSync.load
                 }
                 await loading?.value
                 await MainActor.run {
-                    model.input = submittedText
+                    if model.sessionKey == otherKey { model.input = submittedText }
                     if receipt == .returnedBeforeReceipt { model.switchSession(to: row.key) }
                 }
                 if receipt == .refused { throw CancellationError() }
@@ -105,7 +111,10 @@ struct ChatGuestSuggestionTests {
         model.input = submittedText
         let submission = try #require(model.send())
         await submission.value
-        if receipt == .returnedBeforeReceipt {
+        if receipt == .recallWithoutSwitch || receipt == .editThenRecall {
+            #expect(model.input == "Previous input")
+            #expect(model.recallNextInput())
+        } else if receipt == .returnedBeforeReceipt {
             #expect(model.sessionKey == row.key)
             #expect(model.input.isEmpty)
         } else {
@@ -115,7 +124,8 @@ struct ChatGuestSuggestionTests {
             model.switchSession(to: row.key)
         }
         await model.composerDraftSync.load?.value
-        let expected = receipt == .refused || receipt == .retyped ? submittedText : ""
+        let expected = [.refused, .retyped, .editThenRecall].contains(receipt) ? submittedText : ""
+        await model.persistComposerDraft()
         #expect(model.input == expected)
         if let store { #expect(await store.loadComposerDraft(key: row.key)?.text == expected) }
     }

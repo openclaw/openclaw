@@ -188,18 +188,25 @@ extension OpenClawChatViewModel {
             return
         }
         if stored, self.composerDraftSync.loadingKey == key { await self.composerDraftSync.load?.value }
-        guard !self.isTransportDetached else { return }
-        if self.visibleComposerKey == key, self.composerRevisionsBySession[key] == revision,
-           self.input.utf8.elementsEqual(text.utf8)
-        {
-            self.input = ""
+        guard !self.isTransportDetached, (self.inputHistoriesBySession[key]?.lastEditRevision ?? 0) <= revision
+        else { return }
+        let draftRevision = self.composerRevisionsBySession[key, default: revision]
+        if self.visibleComposerKey == key {
+            if self.inputHistoriesBySession[key]?.isRecalling == true {
+                guard self.inputHistoriesBySession[key]?.retireStashedDraft(matching: text) == true else { return }
+                self.composerRevisionsBySession[key, default: 0] &+= 1
+            } else if self.input.utf8.elementsEqual(text.utf8) {
+                self.input = ""
+            } else {
+                return
+            }
             if self.composerDraftKey == key {
                 self.flushComposerDraftText()
                 return
             }
         }
-        if self.savedDraftRevisionsBySession[key] == revision || self.composerDraftSync
-            .unsavedDraftRevisions[key] == revision,
+        if self.savedDraftRevisionsBySession[key] == draftRevision || self.composerDraftSync
+            .unsavedDraftRevisions[key] == draftRevision,
             self.draftsBySession[key]?.utf8.elementsEqual(text.utf8) == true
         {
             self.draftsBySession[key] = nil
@@ -208,7 +215,7 @@ extension OpenClawChatViewModel {
         }
         if stored, let store = self.composerDraftStore {
             self.chainComposerDraftWrite {
-                await store.retireSubmittedDraftText(text, key: key, revision: revision)
+                await store.retireSubmittedDraftText(text, key: key, revision: draftRevision)
             }
         }
     }
