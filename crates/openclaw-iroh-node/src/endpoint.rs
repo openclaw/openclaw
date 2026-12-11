@@ -57,6 +57,7 @@ pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
         .map(|a| a.to_vec())
         .collect();
     let mut b = IrohEndpoint::builder(presets::Minimal)
+        .min_relay_protocol_version(iroh::RelayProtocolVersion::V3)
         .secret_key(SecretKey::from_bytes(&key))
         .alpns(alpns)
         .relay_mode(relay);
