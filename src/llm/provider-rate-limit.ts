@@ -530,10 +530,7 @@ function observeProviderRateLimit(
   if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
     return;
   }
-  // A provider that manages its own availability answers for itself once it recovers.
-  if (resolveProviderManagesOwnAvailability(provider)) {
-    return;
-  }
+  const floor = sharedTpm || !resolveProviderManagesOwnAvailability(provider) ? delay : 60_000;
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const gate: Gate = existing ?? {
@@ -555,7 +552,7 @@ function observeProviderRateLimit(
   if (sharedScope || orgKey) {
     gate.probe = "shared";
   }
-  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
+  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, floor));
   // Successful traffic must not perpetuate recovery pacing indefinitely.
   gate.expiresAt = gate.retryAt + 60_000;
   // A longer floor can remove waiters whose configured delay cap it exceeds.

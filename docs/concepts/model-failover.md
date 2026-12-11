@@ -56,6 +56,11 @@ available, otherwise the host's locale and timezone. Short or unknown waits
 retain the brief retry notice. These in-memory gates do not survive a Gateway
 restart; saved auth-profile cooldowns retain their existing persistence.
 
+For a provider whose plugin declares `managesOwnAvailability`, such as ClawRouter,
+OpenRouter, or Kilo Gateway, this timed hold lasts at most one minute, after which
+the next request asks the provider again. Organization TPM limits keep the
+provider's full retry floor.
+
 During recovery, interactive turns take priority over subagents and background
 work such as reviews and titles. Queued requests resume one at a time with
 100–250 ms of jitter between admissions. The status reads **Waiting for rate

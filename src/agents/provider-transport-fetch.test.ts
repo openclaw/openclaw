@@ -40,8 +40,6 @@ const streaming: RequestInit = {
   headers: { "content-type": "application/json" },
   body: '{"stream":true}',
 };
-// OpenRouter manages its own availability, so the shared resend floor never applies to it.
-const sharedFloorModel = { ...model, provider: "openai" };
 const localModel = { ...model, provider: "local", baseUrl: "http://127.0.0.1:18000/v1" };
 const privateOrigin = "http://10.0.0.5:1234";
 const nat64Origin = "http://[64:ff9b:1::8.8.8.8]:1234";
@@ -109,7 +107,7 @@ async function parseSse(response: Response) {
 }
 
 function observeResendFloor(apiKey: string, retryAfterMs: number) {
-  createProviderRateLimitRequest(sharedFloorModel, { apiKey }).observe?.(
+  createProviderRateLimitRequest(model, { apiKey }).observe?.(
     makeAgentAssistantMessage({
       content: [],
       stopReason: "error",
@@ -137,7 +135,7 @@ describe("buildGuardedModelFetch", () => {
       const apiKey = "fixture-" + limit;
       observeResendFloor(apiKey, 55_000);
       const onRateLimitWait = vi.fn(() => () => {});
-      const send = buildGuardedModelFetch(sharedFloorModel, fetchTimeout);
+      const send = buildGuardedModelFetch(model, fetchTimeout);
       const response = await withModelTransportContext(
         { requestId: limit, maxRetryDelayMs, timeoutMs, onRateLimitWait },
         () =>
@@ -163,11 +161,7 @@ describe("buildGuardedModelFetch", () => {
           return stopped;
         },
       },
-      () =>
-        request(
-          { signal: controller.signal, headers: { authorization: "Bearer " + apiKey } },
-          sharedFloorModel,
-        ),
+      () => request({ signal: controller.signal, headers: { authorization: "Bearer " + apiKey } }),
     );
     await expect(pending).rejects.toThrow("resend cancelled");
     expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
