@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
+import {
+  personalSessionPinKeys,
+  UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
+} from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
@@ -14,6 +18,7 @@ import {
   afterUserPreferenceOperationSettled,
   beginUserPreferenceMutation,
   captureUserPreferenceRead,
+  readPublishedSidebarOrder,
   waitForUserPreferenceReadPermits,
 } from "./user-preferences-publication.js";
 import {
@@ -29,6 +34,19 @@ import type {
 import { prepareUserPreferenceUpdate } from "./user-preferences.validation.js";
 import { fenceUserProfileMutationAuthority } from "./user-profile-events.js";
 
+async function readPreferenceValues(
+  context: ReturnType<typeof captureOpenClawStateReadWorkerContext>,
+  profileIds: readonly string[],
+  key: string,
+) {
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "userPreferences.values", profileIds, key },
+    { context, current: true },
+  );
+  return reply?.values ?? new Map<string, unknown>();
+}
+
 /** Read one preference for a canonical profile batch without opening SQLite on the caller. */
 export async function getUserPreferenceValues(
   profileIds: readonly string[],
@@ -41,12 +59,25 @@ export async function getUserPreferenceValues(
   const ids = [...new Set(profileIds)];
   const context = captureOpenClawStateReadWorkerContext(options);
   const isCurrent = await captureUserPreferenceRead(context.admission);
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    { type: "userPreferences.values", profileIds: ids, key },
-    { context, current: true },
-  );
-  return { values: reply?.values ?? new Map(), isCurrent };
+  return { values: await readPreferenceValues(context, ids, key), isCurrent };
+}
+
+/** An already-authorized profile lookup; cold reads select one profile and one preference key. */
+export function readProfileSidebarOrder(
+  profileId: string,
+  aliases: ReadonlySet<string>,
+  options: OpenClawStateDatabaseOptions = {},
+) {
+  const context = captureOpenClawStateReadWorkerContext(options);
+  return readPublishedSidebarOrder(context.admission, profileId, aliases, async () => {
+    const values = await readPreferenceValues(
+      context,
+      [profileId],
+      UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
+    );
+    const raw = values.get(profileId);
+    return [...personalSessionPinKeys(Array.isArray(raw) ? raw : [])];
+  });
 }
 
 export async function getCanonicalUserPreferences(
@@ -83,7 +114,10 @@ export async function setCanonicalUserPreferences(
     return prepared;
   }
   const context = captureOpenClawStateWorkerContext(options);
-  const finishMutation = beginUserPreferenceMutation(context.admission);
+  const finishMutation = beginUserPreferenceMutation(context.admission, {
+    profileId,
+    keys: Object.keys(entries),
+  });
   let retained: RetainedWorkerTransactionAdmission | undefined;
   let publicationSettled: Promise<void> | undefined;
   try {

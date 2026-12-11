@@ -7,11 +7,21 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { parseRegistryNpmSpec, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { resolveUserPath } from "../utils.js";
+import { hashStableJson } from "./installed-plugin-index-hash.js";
 
 /** Plugin install record update with the target plugin id attached. */
 export type PluginInstallUpdate = PluginInstallRecord & { pluginId: string };
 
 export { buildNpmResolutionFields as buildNpmResolutionInstallFields } from "../infra/npm-registry-spec.js";
+
+export const artifactKey = (record: PluginInstallRecord | undefined) =>
+  record &&
+  hashStableJson({
+    ...record,
+    resolvedAt: undefined,
+    installedAt: undefined,
+    acceptedSurfaceAt: undefined,
+  });
 
 type NpmInstallPathRecord = Pick<PluginInstallRecord, "source" | "installPath">;
 

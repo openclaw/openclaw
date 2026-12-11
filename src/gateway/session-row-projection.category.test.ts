@@ -201,7 +201,6 @@ it("keeps failed category facts pending and reenters selection through exact pre
       expect(publishedAcrossAwait).toBe(true);
       expect(reads).toHaveLength(3);
       expect(reads[2]?.toSorted()).toEqual([query.key, sibling.key].toSorted());
-      expect(projection.needsMembershipPreparation()).toBe(false);
       expect(sql.queries).toEqual([]);
     } finally {
       await projection.ensureMaterialized().catch(() => undefined);

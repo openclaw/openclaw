@@ -6,11 +6,15 @@ import {
   type TalkCatalogParams,
   validateTalkCatalogParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { resolveAgentDir } from "../../../agents/agent-scope-config.js";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope.js";
 import { getRuntimeAuthProfileStoreCredentialsRevision } from "../../../agents/auth-profiles/runtime-snapshots.js";
+import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profiles/store-runtime.js";
+import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { isUnresolvedSecretInputError } from "../../../config/types.secrets.js";
 import { resolveProviderRawConfig } from "../../../plugin-sdk/provider-selection-runtime.js";
 import { getCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { getPluginRegistryVersion } from "../../../plugins/runtime-state.js";
@@ -31,7 +35,11 @@ import { getActiveSecretsRuntimeSnapshotRevisionState } from "../../../secrets/r
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js";
 import { resolveTalkSessionAgentId } from "../../../talk/agent-target.js";
-import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
+import {
+  readInternalRealtimeVoiceProviderApi,
+  resolveRealtimeVoiceProviderBrain,
+  type InternalRealtimeVoiceProviderCapabilities,
+} from "../../../talk/provider-internal.js";
 import {
   canonicalizeRealtimeVoiceProviderId,
   listRealtimeVoiceProviders,
@@ -227,6 +235,14 @@ async function buildTalkCatalog(
   };
   // Reject ambiguous ownership before provider discovery loads unrelated plugins.
   const realtimeAgentId = resolveTalkSessionAgentId(config, params.sessionKey);
+  // A sign-in the provider refuses for voice gets named, so clients can point to its API key.
+  // Read alongside provider discovery so it never lengthens the catalog build.
+  const pendingAuthStore = loadAuthProfileStoreForRuntimeAsync(
+    resolveAgentDir(config, realtimeAgentId),
+    { readOnly: true, allowKeychainPrompt: false },
+  );
+  // Observed here too: a failed discovery task can end the build before it is awaited.
+  pendingAuthStore.catch(() => undefined);
   const talkResolved = resolveActiveTalkProviderConfig(config.talk);
   const activeSpeechProvider = canonicalizeSpeechProviderId(talkResolved?.provider, config);
   const requestedProvider = normalizeOptionalString(params.provider);
@@ -318,7 +334,7 @@ async function buildTalkCatalog(
     measure("realtimeProviders", () =>
       settleTalkCatalogTasks(
         listRealtimeVoiceProviders(config, realtimeProviderIds).map(async (provider) => {
-          const available = isSecretOwnerAvailable("capability", "talk:realtime");
+          let available = isSecretOwnerAvailable("capability", "talk:realtime");
           const selected =
             available && provider.id === activeRealtimeProvider
               ? realtimeSelection.resolved
@@ -337,15 +353,26 @@ async function buildTalkCatalog(
           const rawConfigWithModel = model ? { ...rawConfig, model } : rawConfig;
           const defaultRawConfig = { ...rawConfig };
           delete defaultRawConfig.model;
-          const resolveConfig = async (rawInput: typeof defaultRawConfig) =>
-            available
-              ? ((await (provider.resolveConfigAsync?.({
-                  ...realtimeResolveContext,
-                  rawConfig: rawInput,
-                }) ??
-                  provider.resolveConfig?.({ ...realtimeResolveContext, rawConfig: rawInput }))) ??
-                rawInput)
-              : rawInput;
+          const resolveConfig = async (rawInput: typeof defaultRawConfig) => {
+            if (!available) {
+              return rawInput;
+            }
+            const context = { ...realtimeResolveContext, rawConfig: rawInput };
+            try {
+              return (
+                (await (provider.resolveConfigAsync?.(context) ??
+                  provider.resolveConfig?.(context))) ?? rawInput
+              );
+            } catch (error) {
+              if (selected || !isUnresolvedSecretInputError(error)) {
+                throw error;
+              }
+              // Unlike request-wide provider failure isolation, Talk expects unresolved refs
+              // on inactive surfaces: the secrets runtime deliberately skips those refs.
+              available = false;
+              return rawInput;
+            }
+          };
           // Selection already prepared this request's effective config and capabilities.
           // Only an explicit model needs a separate discovery-default resolution.
           const defaultProviderConfig =
@@ -368,6 +395,9 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 })
               : provider.capabilities;
+          const supportsBrowserSession = Boolean(
+            capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
+          );
           const entry: Record<string, unknown> = {
             id: provider.id,
             label: provider.label,
@@ -382,14 +412,26 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 }).catch(onReadinessError))),
             modes: ["realtime"],
-            brains:
-              capabilities?.supportsToolCalls === false && capabilities.handlesAgentConsult !== true
-                ? ["none"]
-                : ["agent-consult"],
-            supportsBrowserSession: Boolean(
-              capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
-            ),
+            brains: [
+              resolveRealtimeVoiceProviderBrain(
+                capabilities,
+                supportsBrowserSession ? realtimeSurface : "gateway-relay",
+              ),
+            ],
+            supportsBrowserSession,
           };
+          if (entry.configured && realtimeSurface === "browser-session") {
+            const authRoute = await readInternalRealtimeVoiceProviderApi(provider)
+              ?.resolveBrowserSessionAuthRoute?.({
+                cfg: config,
+                providerConfig,
+                agentId: realtimeAgentId,
+              })
+              .catch(() => undefined);
+            if (authRoute) {
+              entry.authRoute = authRoute;
+            }
+          }
           const defaultModel =
             normalizeOptionalString(defaultProviderConfig.model) ?? provider.defaultModel;
           if (defaultModel) {
@@ -440,19 +482,29 @@ async function buildTalkCatalog(
       ),
     ),
   ]);
+  const authStore = await pendingAuthStore;
+  const markApiKeyRequired = <T extends Record<string, unknown>>(entries: T[]): T[] =>
+    entries.map((entry) =>
+      entry.configured === false && signInNeedsApiKeyForVoice(authStore, String(entry.id))
+        ? { ...entry, apiKeyRequired: true }
+        : entry,
+    );
   return {
     modes: ["realtime", "stt-tts", "transcription"],
     transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
     brains: ["agent-consult", "direct-tools", "none"],
     speech: {
       ...(activeSpeechProvider ? { activeProvider: activeSpeechProvider } : {}),
-      providers: speechProviders,
+      providers: markApiKeyRequired(speechProviders),
     },
-    transcription,
+    transcription: {
+      ...transcription,
+      providers: markApiKeyRequired(transcription.providers),
+    },
     realtime: {
       ready: realtimeSelection.ready,
       ...(activeRealtimeProvider ? { activeProvider: activeRealtimeProvider } : {}),
-      providers: realtimeProviders,
+      providers: markApiKeyRequired(realtimeProviders),
     },
   };
 }

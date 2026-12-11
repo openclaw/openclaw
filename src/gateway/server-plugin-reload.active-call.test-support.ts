@@ -97,6 +97,7 @@ export async function verifyLateActiveCallDrainObservation(
     assert(deadlineAtMs);
     await vi.advanceTimersByTimeAsync(deadlineAtMs - Date.now());
     expect(await reloading).toMatchObject({
+      retryAfterDrain: true,
       details: { phase: "drain", committed: false, pluginIds: [first.id, sibling.id] },
       cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
     });
@@ -289,15 +290,7 @@ export async function verifyActiveCallDrainLease(
     );
     expect(reloading.settled).toBe(false);
     expect(originalCall.settled).toBe(false);
-    expect(readiness()).toMatchObject({
-      ready: false,
-      failing: ["plugin-reload"],
-      pluginReload: {
-        phase: "reloading",
-        deadlineAtMs,
-        reason: expect.stringContaining("plugin first"),
-      },
-    });
+    expect(readiness()).toMatchObject({ ready: true, failing: [] });
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     expect(disposed).toEqual([]);

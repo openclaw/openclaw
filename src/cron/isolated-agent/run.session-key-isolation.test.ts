@@ -15,11 +15,11 @@ function runJob(job: Record<string, unknown> = {}, overrides: Record<string, unk
   return runAgent(makeJobParams(job, overrides));
 }
 
-function makeJobParams(job: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
+function makeJobParams(job: Record<string, unknown>, overrides: Record<string, unknown>) {
   return makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) });
 }
 
-function makeSession(entry: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) {
+function makeSession(entry: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return h.makeCronSession({ ...overrides, sessionEntry: h.makeCronSessionEntry(entry) });
 }
 
@@ -48,9 +48,10 @@ describe("runCronIsolatedAgentTurn isolated session identity", () => {
     const firstSession = makeSession({ sessionId: "run-a" });
     h.resolveCronSessionMock.mockReturnValueOnce(firstSession);
     h.mockRunCronFallbackPassthrough();
+    const admittedDuringCleanup: boolean[] = [];
     h.removeCronRunContinuationSessionIfIdleMock.mockImplementation(async (sessionKey) => {
       expect(sessionKey).toMatch(/:run:run-[ab]$/u);
-      expect(isSessionControllerWorkActive("/tmp/store.json", [sessionKey])).toBe(false);
+      admittedDuringCleanup.push(isSessionControllerWorkActive("/tmp/store.json", [sessionKey]));
     });
     const params = makeJobParams(
       { payload: { kind: "agentTurn", message: "test", lightContext: true } },
@@ -90,6 +91,7 @@ describe("runCronIsolatedAgentTurn isolated session identity", () => {
       onWarn: expect.any(Function),
     });
     expect(h.removeCronRunContinuationSessionIfIdleMock).toHaveBeenCalledTimes(2);
+    expect(admittedDuringCleanup).toEqual([false, false]);
     const executionOrder = h.runEmbeddedAgentMock.mock.invocationCallOrder[0];
     assert(executionOrder !== undefined, "Expected embedded cron execution order");
     for (const sessionKey of [baseKey, first.sessionKey]) {

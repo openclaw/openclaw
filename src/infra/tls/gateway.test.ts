@@ -10,19 +10,24 @@ import {
   TEST_TLS_CERT_PEM as CERT_PEM,
   TEST_TLS_KEY_PEM as KEY_PEM,
 } from "../../../test/helpers/tls-fixture.js";
+import {
+  PROXY_FIXTURE_KEY,
+  PROXY_FIXTURE_SERVER_CERTIFICATE,
+} from "../../test-helpers/proxy-tls-fixture.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { CONFIG_DIR } from "../../utils.js";
 
 type PublishParams = Parameters<typeof Durability.publishFileExclusive>[0];
 type ExecArgs = [string, string[], { logOutput: boolean; timeoutMs: number }];
 
-const { publication, exec } = vi.hoisted(() => ({
+const { publication, exec, resolveOpenSsl } = vi.hoisted(() => ({
   publication: {
     beforePublish: vi.fn<(params: PublishParams) => void | Promise<void>>(),
     afterPublish: vi.fn<(params: PublishParams) => void | Promise<void>>(),
     exclusiveCopy: false,
   },
   exec: vi.fn<(...args: ExecArgs) => Promise<void>>(),
+  resolveOpenSsl: vi.fn<() => string | null>(() => "/usr/bin/openssl"),
 }));
 
 vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
@@ -47,7 +52,7 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
 
 vi.mock("../resolve-system-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../resolve-system-bin.js")>()),
-  resolveSystemBin: () => "/usr/bin/openssl",
+  resolveSystemBin: resolveOpenSsl,
 }));
 
 import {
@@ -112,6 +117,7 @@ afterEach(async () => {
   publication.afterPublish.mockReset();
   publication.exclusiveCopy = false;
   exec.mockReset();
+  resolveOpenSsl.mockReset().mockReturnValue("/usr/bin/openssl");
   vi.restoreAllMocks();
   await tempDirs.cleanup();
 });
@@ -123,6 +129,31 @@ it("disables tls when config is absent or disabled", async () => {
   const disabled = { enabled: false };
   await expect(loadTls(undefined)).resolves.toEqual(disabled);
   await expect(loadTls({ enabled: false })).resolves.toEqual(disabled);
+});
+
+it("generates a self-signed RSA-3072 certificate signed with SHA-384", async (context) => {
+  const { resolveSystemBin } = await vi.importActual<typeof import("../resolve-system-bin.js")>(
+    "../resolve-system-bin.js",
+  );
+  const openssl = resolveSystemBin("openssl");
+  // Generation itself requires an OS-managed OpenSSL installation.
+  if (!openssl) {
+    context.skip();
+    return;
+  }
+  const { runExec } =
+    await vi.importActual<typeof import("../../process/exec.js")>("../../process/exec.js");
+  resolveOpenSsl.mockReturnValueOnce(openssl);
+  exec.mockImplementationOnce(async (...args) => {
+    await runExec(...args);
+  });
+  const config = await createConfig();
+  const runtime = await loadTls(config);
+  expect(runtime.enabled, runtime.error).toBe(true);
+  const cert = new X509Certificate(await fs.readFile(config.certPath));
+  expect(cert.publicKey.asymmetricKeyDetails?.modulusLength).toBe(3072);
+  expect(cert.signatureAlgorithmOid).toBe("1.2.840.113549.1.1.12");
+  expect(cert.verify(cert.publicKey)).toBe(true);
 });
 
 it("loads and inspects a chain with a large CA bundle and configured symlinks", async () => {
@@ -152,6 +183,47 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(handles.length).toBeGreaterThan(0);
   expect(handles.every((handle) => handle.fd === -1)).toBe(true);
   expect(exec).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["renewed-issuer", true],
+  ["client-only-issuer", false],
+] as const)("respects the dates and server purpose of %s", async (fixture, permitsServerAuth) => {
+  const issuer = await fs.readFile(new URL(`./fixtures/${fixture}.pem`, import.meta.url), "utf8");
+  const { validFromDate, validToDate } = new X509Certificate(issuer);
+  const config = await createConfig(
+    `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${issuer}`,
+    PROXY_FIXTURE_KEY,
+  );
+  await expect(loadTls(config)).resolves.toMatchObject({
+    enabled: true,
+    validFrom: validFromDate,
+    validTo: validToDate,
+    permitsServerAuth,
+  });
+});
+
+it("rejects a server chain whose issuer matches but whose signature does not", async () => {
+  const der = new X509Certificate(CERT_PEM).raw;
+  const last = der.length - 1;
+  der.writeUInt8(der.readUInt8(last) ^ 1, last);
+  const config = await createConfig(`${new X509Certificate(der).toString()}\n${CERT_PEM}`);
+  expect((await loadTls(config)).enabled).toBe(false);
+});
+
+it("preserves a valid CA certificate with a leading UTF-8 BOM", async () => {
+  const config = await createConfig(CERT_PEM);
+  const caPath = path.join(path.dirname(config.certPath), "ca.pem");
+  const ca = `\uFEFF${CERT_PEM}`;
+  await fs.writeFile(caPath, ca);
+  expect((await loadTls({ ...config, caPath })).tlsOptions?.ca).toBe(ca);
+});
+
+it("rejects a truncated intermediate after a complete CA certificate", async () => {
+  const config = await createConfig(CERT_PEM);
+  const caPath = path.join(path.dirname(config.certPath), "ca.pem");
+  await fs.writeFile(caPath, `${CERT_PEM}\n${CERT_PEM.slice(0, 80)}`);
+  expect((await loadTls({ ...config, caPath })).enabled).toBe(false);
 });
 
 it.each([

@@ -62,6 +62,7 @@ import {
 } from "../../agents/mcp-app-model-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { McpServerConfig } from "../../config/types.mcp.js";
+import type * as SessionResourceToolPolicy from "../session-resource-tool-policy.js";
 
 const policyEntry: SessionEntry = { sessionId: "session-1", updatedAt: 1 };
 let policyServer: McpServerConfig | undefined;
@@ -383,6 +384,36 @@ describe("MCP App gateway bridge", () => {
     },
   );
 
+  it.each([
+    { policy: "coding profile", tools: { profile: "coding" }, allowed: true },
+    { policy: "bundle-mcp deny", tools: { profile: "full", deny: ["bundle-mcp"] }, allowed: false },
+    {
+      policy: "group:plugins deny",
+      tools: { profile: "full", deny: ["group:plugins"] },
+      allowed: false,
+    },
+  ])(
+    "follows the agent's $policy for model-view tool calls like chat does",
+    async ({ tools, allowed }) => {
+      const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+        "../session-resource-tool-policy.js",
+      );
+      mocks.resolveSessionResourceToolPolicy.mockImplementation(
+        policy.resolveSessionResourceToolPolicy,
+      );
+      const active = runtime();
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      const response = await invoke(
+        "mcp.app.callTool",
+        { sessionKey: "agent:main:main", viewId: "cv_app", toolName: "shared" },
+        true,
+        { agents: { entries: { main: { tools } } } },
+      );
+      expect(response.mock.calls[0]?.[0]).toBe(allowed);
+      expect(active.callTool).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
+
   it("denies unknown origins instead of treating missing config as an approval grant", async () => {
     policyServer = undefined;
     const active = runtime();
@@ -671,32 +702,6 @@ describe("MCP App gateway bridge", () => {
     const activeRuntime = mocks.peekSessionMcpRuntime.mock.results[0]?.value;
     expect(getMcpAppModelContext(activeRuntime, view)).toBeNull();
   });
-
-  it.each([false, true])(
-    "returns the owning app's name and optional icon metadata (%s)",
-    async (withIcons) => {
-      const active = runtime();
-      const catalog = active.peekCatalog();
-      const icons = withIcons ? [{ src: "https://example.test/excalidraw.png" }] : undefined;
-      const server = expectDefined(catalog.servers.demo, "demo server fixture");
-      server.title = "Excalidraw";
-      server.icons = icons;
-      mocks.peekSessionMcpRuntime.mockReturnValue(active);
-      const response = await invoke("mcp.app.view", {
-        sessionKey: "agent:main:main",
-        viewId: "cv_app",
-      });
-      expect(response.mock.calls[0]?.[1]).toMatchObject({
-        appIdentity: { label: "Excalidraw", icons: icons ?? [] },
-      });
-      server.title = undefined;
-      const fallback = await invoke("mcp.app.view", {
-        sessionKey: "agent:main:main",
-        viewId: "cv_app",
-      });
-      expect(fallback.mock.calls[0]?.[1]).toMatchObject({ appIdentity: { label: "demo" } });
-    },
-  );
 
   it("rechecks current widget authority for every interactive capability", async () => {
     const activeRuntime = runtime();

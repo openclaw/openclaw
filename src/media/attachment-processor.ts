@@ -12,6 +12,8 @@ const pool = new WorkerTaskPool<AttachmentInput, PreparedAttachment>({
   sharedCompute: true,
 });
 
+export class AttachmentTooLargeError extends Error {}
+
 export async function prepareMediaAttachment(
   input: AttachmentInput,
   maxBytes: number,
@@ -23,7 +25,9 @@ export async function prepareMediaAttachment(
     Math.floor((input.base64.length * 3) / 4) -
     (input.base64.endsWith("==") ? 2 : input.base64.endsWith("=") ? 1 : 0);
   if (size > maxBytes) {
-    throw new Error(`attachment ${input.label}: exceeds size limit (${size} > ${maxBytes} bytes)`);
+    throw new AttachmentTooLargeError(
+      `attachment ${input.label}: exceeds size limit (${size} > ${maxBytes} bytes)`,
+    );
   }
   const result =
     input.base64.length < 256 * 1024

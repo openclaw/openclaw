@@ -3,6 +3,18 @@ name: Docker Release
 on:
   workflow_call:
     inputs:
+      release_publish_run_id:
+        description: Original publication parent owning the fast-track admission receipt
+        required: false
+        type: string
+      release_publish_run_attempt:
+        description: Exact admission attempt, not the current Docker retry attempt
+        required: false
+        type: string
+      fast_track_request:
+        description: Fast-track exception request JSON; approval uses the npm-release environment
+        required: false
+        type: string
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -91,6 +103,9 @@ permissions:
   contents: read
 
 env:
+  RELEASE_PUBLISH_RUN_ID: ${{ inputs.release_publish_run_id }}
+  RELEASE_PUBLISH_RUN_ATTEMPT: ${{ inputs.release_publish_run_attempt }}
+  FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
@@ -246,13 +261,6 @@ jobs:
             Dockerfile
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Fetch focused release history
-        if: ${{ inputs.focused_release_evidence_run_id != '' }}
-        run: |
-          set -euo pipefail
-          # Historical focused evidence reconstructs candidate trees and ancestry.
-          git -C release-source fetch --no-tags --filter=blob:none --unshallow origin \
-            "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
       - name: Checkout trusted Docker tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

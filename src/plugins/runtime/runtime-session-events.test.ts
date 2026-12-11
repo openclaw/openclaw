@@ -71,6 +71,7 @@ describe("plugin session-event boundary", () => {
       scheduledAutomation: { assertCurrent: vi.fn() },
       onAdopted: vi.fn(),
       occurrences: [{ id: "forged" }],
+      sourceTurnId: "plugin-event:forged",
       deliver: false,
     };
     const receipt = { id: "host-receipt" };

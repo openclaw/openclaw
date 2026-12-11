@@ -14,6 +14,7 @@ import {
   isStandaloneToolMessageForDisplay,
   normalizeRoleForGrouping,
 } from "../../../lib/chat/message-normalizer.ts";
+import { transcriptSkillReferences } from "../../../lib/chat/skill-references.ts";
 import { extractToolCardsCached, isToolCardError } from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
@@ -278,7 +279,10 @@ export function messageMarkdownRenderOptions(
   role: string,
   preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
   markdown: string | null,
-  opts: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon" | "isStreaming">,
+  opts: Pick<
+    GroupedMessageOptions,
+    "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
+  >,
 ): MarkdownRenderOptions {
   return {
     assistantTranscriptRoleHeaders: role === "assistant",
@@ -287,6 +291,10 @@ export function messageMarkdownRenderOptions(
       role === "assistant" ? "interactive" : role === "user" ? "wrap" : "static",
     fileLinks: true,
     humanMentions: markdown === preparation.displayMarkdown ? preparation.humanMentions : undefined,
+    skillReferences: transcriptSkillReferences(
+      markdown,
+      role === "user" ? opts.skillCommands : undefined,
+    ),
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",
