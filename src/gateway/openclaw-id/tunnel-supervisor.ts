@@ -71,6 +71,8 @@ export type TunnelSupervisorStatus =
       relayOnline: boolean;
       /** The relay's reason when it refused this claw's endpoint; null otherwise. */
       relayDenied: string | null;
+      /** Actionable connection diagnostic, without raw relay error details. */
+      relayError?: string | null;
       connections: number;
       restarts: number;
     }
@@ -224,6 +226,7 @@ export function createTunnelSupervisor(params: {
           relayUrl: message.relayUrl,
           relayOnline: false,
           relayDenied: null,
+          relayError: null,
           connections: 0,
           restarts,
         });
@@ -250,6 +253,7 @@ export function createTunnelSupervisor(params: {
           relayUrl: message.relayUrl ?? status.relayUrl,
           relayOnline: message.relayOnline,
           relayDenied: message.relayDenied ?? null,
+          relayError: message.relayError ?? null,
           connections: message.connections,
         });
       }

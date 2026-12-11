@@ -48,7 +48,12 @@ const authority = (opts: IdCliOpts, params: Record<string, unknown>) =>
   callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
 
 type KeysStatus = {
-  status?: { state?: string; key?: string; reason?: string };
+  status?: {
+    state?: string;
+    key?: string;
+    reason?: string;
+    tunnel?: { relayOnline?: boolean; relayError?: string | null };
+  };
   link?: {
     linked?: boolean;
     hostname?: string;
@@ -91,6 +96,9 @@ async function readPeopleLink(
 
 /** One line for the remote-access state, with the fix for refused keys. */
 export function describeKeysState(status: KeysStatus["status"]): string {
+  if (status?.state === "on" && status.tunnel?.relayOnline === false && status.tunnel.relayError) {
+    return `Remote access: relay offline. ${sanitizeTerminalText(status.tunnel.relayError)}`;
+  }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;
   }

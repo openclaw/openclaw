@@ -133,6 +133,8 @@ export interface HomeRelayStatus {
   connected: boolean
   /** Most recent connection error, for display only. */
   lastError?: string
+  /** True when the relay reports no compatible protocol version. */
+  protocolIncompatible: boolean
   /**
    * Set when the relay refused this endpoint's admission; retrying will not help
    * until the relay's access policy changes.

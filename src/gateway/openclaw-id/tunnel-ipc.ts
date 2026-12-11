@@ -84,6 +84,7 @@ type TunnelStateMessage = {
   relayUrl?: string;
   connections: number;
   relayDenied?: string | null;
+  relayError?: string | null;
 };
 
 /** Child -> Gateway. */
@@ -129,6 +130,7 @@ export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMess
             ...(typeof message.relayUrl === "string" ? { relayUrl: message.relayUrl } : {}),
             connections: message.connections,
             relayDenied: typeof message.relayDenied === "string" ? message.relayDenied : null,
+            relayError: typeof message.relayError === "string" ? message.relayError : null,
           }
         : undefined;
     default:

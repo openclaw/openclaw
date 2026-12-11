@@ -122,25 +122,31 @@ async function serve(
     forwardedProto: start.forwardedProto,
     log,
     onConnectionsChanged: (connections) =>
-      send({ type: "state", relayOnline, connections, relayDenied, relayUrl }),
+      send({ type: "state", relayOnline, connections, relayDenied, relayError, relayUrl }),
   });
   let relayUrl = start.relayUrl;
   let relayOnline = false;
   let relayDenied: string | null = null;
+  let relayError: string | null = null;
   const report = () =>
     send({
       type: "state",
       relayOnline,
       connections: server.connectionCount(),
       relayDenied,
+      relayError,
       relayUrl,
     });
-  followHomeRelay(endpoint, ({ online, denied, url }) => {
+  followHomeRelay(endpoint, ({ online, denied, error, url }) => {
     if (denied !== null && relayDenied === null) {
       log(`relay refused this endpoint: ${denied}`);
     } else if (online && !relayOnline) {
       log("relay online");
     }
+    if (error && error !== relayError) {
+      log(error);
+    }
+    relayError = error ?? null;
     relayUrl = url ?? relayUrl;
     relayOnline = online;
     relayDenied = denied;
@@ -176,10 +182,15 @@ async function serve(
 // The watcher ends when the endpoint closes.
 function followHomeRelay(endpoint: IrohEndpoint, onChange: (state: RelayState) => void): void {
   void endpoint.watchHomeRelay().then(async (watcher) => {
-    let state: RelayState = { online: false, denied: null };
+    let state: RelayState = { online: false, denied: null, error: null };
     for (let list = await watcher.next(); list; list = await watcher.next()) {
       const next = nextRelayState(state, list);
-      if (next.online !== state.online || next.denied !== state.denied || next.url !== state.url) {
+      if (
+        next.online !== state.online ||
+        next.denied !== state.denied ||
+        next.error !== state.error ||
+        next.url !== state.url
+      ) {
         state = next;
         onChange(state);
       }

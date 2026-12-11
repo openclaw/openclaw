@@ -36,6 +36,7 @@ export type IrohHomeRelayStatus = {
   url: string;
   connected: boolean;
   lastError?: string | null;
+  protocolIncompatible?: boolean;
   /** Set when the relay refused this endpoint's admission. */
   authDeniedReason?: string | null;
 };
