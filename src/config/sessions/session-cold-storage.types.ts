@@ -36,6 +36,7 @@ export type SessionColdBatchOptions = SessionColdSource & {
   maxTranscripts: number;
   maxBytes: number;
   assertCurrent?: () => void;
+  onCommitted?: (committed: SessionColdMaintenanceResult) => void;
 };
 
 export type SessionColdBatchResult = SessionColdMaintenanceResult & {

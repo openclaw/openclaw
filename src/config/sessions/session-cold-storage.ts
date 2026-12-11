@@ -192,6 +192,11 @@ async function archiveSessionColdBatch(
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
+        // Report each acknowledgement as it commits; a later failure must not hide it.
+        options.onCommitted?.({
+          archivedTranscripts: committed.archivedTranscripts,
+          externalizedTranscripts: committed.externalizedTranscripts,
+        });
       }
       for (const sessionId of new Set([...included, ...batch.cleanupSessionIds])) {
         let afterSeq: number | undefined = -1;
@@ -489,10 +494,13 @@ export async function runSessionColdStorageMaintenance(params: {
       maxTranscripts: remainingTranscripts,
       maxBytes: remainingBytes,
       assertCurrent,
+      onCommitted: (committed) => {
+        result.archivedTranscripts += committed.archivedTranscripts;
+        result.externalizedTranscripts += committed.externalizedTranscripts;
+        params.onProgress?.({ ...result });
+      },
     });
     assertCurrent();
-    result.archivedTranscripts += batch.archivedTranscripts;
-    result.externalizedTranscripts += batch.externalizedTranscripts;
     remainingTranscripts -= batch.attemptedTranscripts;
     remainingBytes -= batch.envelopeBytes;
     params.onProgress?.({ ...result });
