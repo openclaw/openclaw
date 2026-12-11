@@ -13,6 +13,7 @@ import { readRegisteredAgentDatabases } from "../../state/openclaw-agent-db-regi
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import { readDetachedSessionColdFileNames } from "./session-cold-storage-detached-manifest.js";
 import {
   readRetainedSessionColdFiles,
   SESSION_PURGE_COLD_FILES_SCOPE,
@@ -140,8 +141,9 @@ export function drainSessionColdPurgeInTransaction(
         executeSqliteQuerySync(database.db, custody.set({ updated_at: deferredAt }));
         continue;
       }
-      if (fs.readdirSync(directory).some((entry) => entry.endsWith(".json"))) {
-        return;
+      if (readDetachedSessionColdFileNames(directory).has(name)) {
+        executeSqliteQuerySync(database.db, custody.set({ updated_at: deferredAt }));
+        continue;
       }
       try {
         fs.unlinkSync(archivePath);
