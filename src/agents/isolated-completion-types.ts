@@ -43,5 +43,6 @@ export type RunIsolatedCompletionParams = {
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   /** Internal answer budget; reasoning reserves still obey model and explicit stream limits. */
   answerTokenBudget?: number;
+  streamParamsMode?: AgentHarnessIsolatedCompletionParamsV2["streamParamsMode"];
   streamParams?: AgentHarnessIsolatedCompletionParamsV2["streamParams"];
 };

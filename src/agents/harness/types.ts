@@ -254,6 +254,7 @@ export type AgentHarnessIsolatedCompletionParamsV2 = Omit<
   "model" | "auth" | "sourceAuthFingerprint"
 > & {
   authorization: AgentHarnessIsolatedCompletionAuthorization;
+  streamParamsMode?: "preferred" | "required";
   /** Advisory final-output schema; harnesses without native support may ignore it. */
   outputSchema?: import("../../shared/json-schema.types.js").JsonSchemaObject;
 };

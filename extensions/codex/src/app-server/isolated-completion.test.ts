@@ -164,6 +164,8 @@ describe("runCodexIsolatedCompletion", () => {
   });
   it("preserves a host API key, exact model and endpoint on native dispatch", async () => {
     const params = createParams();
+    params.streamParamsMode = "preferred";
+    params.streamParams = { maxTokens: 300 };
     params.authorization = {
       owner: "host",
       model: {
@@ -188,7 +190,7 @@ describe("runCodexIsolatedCompletion", () => {
       modelProvider: "openai",
       preparedAuth: { kind: "api-key", apiKey: "synthetic-selected-key" },
       threadConfig: { openai_base_url: "https://api.openai.com/v1" },
-      requireInferenceRoute: true,
+      inferenceRoute: "required",
       requireNoExternalCapabilities: true,
       isolation: "private-stdio",
     });
@@ -218,7 +220,7 @@ describe("runCodexIsolatedCompletion", () => {
     await expect(run(params)).resolves.toMatchObject({ assistant: { api: "openai-responses" } });
     expectCall(mocks.runBoundedTurn, {
       preparedAuth,
-      requireInferenceRoute: true,
+      inferenceRoute: "required",
       threadConfig: { openai_base_url: "https://api.openai.com/v1" },
     });
   });

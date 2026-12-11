@@ -447,6 +447,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
+      streamParamsMode: "preferred",
     });
     const [firstPrompt, secondPrompt] = [first, second].map((request) =>
       JSON.parse(request!.prompt),

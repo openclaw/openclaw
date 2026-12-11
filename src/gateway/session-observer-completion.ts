@@ -188,6 +188,7 @@ export function createSessionObserverCompletion(params: {
             timeoutMs: SESSION_OBSERVER_MODEL_TIMEOUT_MS,
             abortSignal: controller.signal,
             answerTokenBudget: 300,
+            streamParamsMode: "preferred",
             streamParams: { temperature: 0.2 },
             classifyResult: ({ result: candidateResult }) => {
               parsed = normalizeSessionObserverModelOutput(candidateResult.text);
