@@ -26,7 +26,7 @@ const manifestFiles = z.strictObject({
     .array(
       z.strictObject({
         sessionId: z.string().min(1),
-        coldPublishedAt: z.number(),
+        coldArchivedAt: z.number(),
         chunks: z.array(coldFile).min(1),
       }),
     )

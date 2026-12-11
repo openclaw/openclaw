@@ -18,7 +18,7 @@ import {
   currentId,
   historicalId as sessionId,
   maintenanceConfig,
-  setColdPublicationTime,
+  setColdArchiveTime,
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -177,7 +177,7 @@ it("restores detached session artifacts only with a full-state backup", async ()
     }),
   );
 
-  setColdPublicationTime(fixture.options, 1);
+  setColdArchiveTime(fixture.options, 1);
   replaceSessionEntrySync(fixture.scope, { sessionId: currentId, updatedAt: 1, archivedAt: 1 });
   await runSessionColdStorageMaintenance({
     config: {

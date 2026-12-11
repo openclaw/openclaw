@@ -559,13 +559,9 @@ describe("cold transcript storage workers", () => {
     expect(rows(fixture, "SELECT * FROM session_transcript_cold_archives")).toEqual(embedded);
     expect(fixture.snapshot()).toEqual(before);
     await fs.unlink(archivePath);
-    const publicationStartedAt = Date.now();
     await expectCounts(maintain(fixture), 0, 1);
     expect(fixture.snapshot()).toEqual(before);
-    const published = readSessionColdTranscript(fixture.database(), historicalId);
-    expect(published).toEqual({ ...descriptor, archived_at: expect.any(Number) });
-    expect(published?.archived_at).toBeGreaterThanOrEqual(publicationStartedAt);
-    expect(published?.archived_at).toBeLessThanOrEqual(Date.now());
+    expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(descriptor);
     expect(
       fixture.database().prepare("SELECT archive_blob FROM session_transcript_cold_archives").get(),
     ).toEqual({ archive_blob: null });

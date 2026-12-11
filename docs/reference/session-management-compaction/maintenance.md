@@ -309,7 +309,9 @@ it to a positive integer to remove old archived chats from the online session
 catalog in both `warn` and `enforce` mode, while keeping their compressed
 transcripts on disk. Only chats with every owned transcript window already
 file-backed qualify. The clock starts at the newest of the archive timestamp,
-last activity, and cold file publication across all owned windows. Active,
+last session or window activity, and original cold-archive creation across all
+owned windows. Moving an embedded archive to a file does not restart the age
+threshold. Active,
 pinned, or referenced sessions stay online. Storage status reports a SQL-only
 eligibility preview for a bounded batch. It does not verify on-disk files,
 count every candidate, or guarantee detachment.

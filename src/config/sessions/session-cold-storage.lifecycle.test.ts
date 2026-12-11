@@ -82,7 +82,7 @@ import {
   restoreSessionColdTranscript,
   runSessionColdStorageMaintenance,
 } from "./session-cold-storage.js";
-import { maintenanceConfig, setColdPublicationTime } from "./session-cold-storage.test-support.js";
+import { maintenanceConfig, setColdArchiveTime } from "./session-cold-storage.test-support.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
@@ -140,7 +140,7 @@ beforeAll(async () => {
     }
   }
   expect(fixture.descriptor.storage).toBe("file");
-  setColdPublicationTime({ agentId: "main", path: seedStorePath }, 1);
+  setColdArchiveTime({ agentId: "main", path: seedStorePath }, 1);
   await closeOpenClawAgentDatabaseByPathAsync(seedStorePath, "main");
   const snapshotPath = path.join(root, "seed.sqlite");
   await createVerifiedSqliteSnapshot({
@@ -549,7 +549,7 @@ describe("cold current transcript lifecycle", () => {
       windows: [
         {
           sessionId: scope.sessionId,
-          coldPublishedAt: 1,
+          coldArchivedAt: 1,
           chunks: [
             {
               sha256: descriptor.archive_sha256,
@@ -589,12 +589,12 @@ describe("cold current transcript lifecycle", () => {
     expect(await fs.readFile(manifestPath)).toEqual(manifestBytes);
   });
 
-  it.each(["recent activity", "recent cold publication"] as const)(
+  it.each(["recent activity", "recent cold archiving"] as const)(
     "keeps an old archived chat with %s",
     async (cause) => {
       const { scope, entry } = await createColdCurrentSession();
-      if (cause === "recent cold publication") {
-        setColdPublicationTime({ agentId: scope.agentId, path: scope.storePath }, Date.now());
+      if (cause === "recent cold archiving") {
+        setColdArchiveTime({ agentId: scope.agentId, path: scope.storePath }, Date.now());
       }
       await replaceSessionEntry(scope, {
         ...entry,

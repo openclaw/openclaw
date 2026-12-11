@@ -126,7 +126,7 @@ export function maintenanceConfig(storePath: string, enabled = true, afterDays =
   };
 }
 
-export function setColdPublicationTime(options: OpenClawAgentDatabaseOptions, archivedAt: number) {
+export function setColdArchiveTime(options: OpenClawAgentDatabaseOptions, archivedAt: number) {
   runOpenClawAgentWriteTransaction(({ db }) => {
     executeSqliteQuerySync(
       db,

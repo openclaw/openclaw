@@ -62,7 +62,7 @@ export function detachArchivedSessionInTransaction(
       }
       files.push({ sha256: archive.archive_sha256, firstSeq, lastSeq: archive.last_seq });
     }
-    return { sessionId: archive.session_id, coldPublishedAt: archive.archived_at, chunks: files };
+    return { sessionId: archive.session_id, coldArchivedAt: archive.archived_at, chunks: files };
   });
   const bytes = Buffer.from(
     JSON.stringify({
