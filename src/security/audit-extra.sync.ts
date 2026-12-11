@@ -12,6 +12,7 @@ import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
+import { normalizeHooksBasePath } from "../config/hooks-base-path.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
@@ -345,6 +346,21 @@ export function collectSyncedFolderFindings(params: {
   return findings;
 }
 
+export function collectHooksRootPathFinding(
+  hooks: OpenClawConfig["hooks"],
+): SecurityAuditFinding | undefined {
+  if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== "/") {
+    return undefined;
+  }
+  return {
+    checkId: "hooks.path_root",
+    severity: "critical",
+    title: "Hooks base path resolves to '/'",
+    detail: "A root hooks base path would shadow other HTTP endpoints.",
+    remediation: "Use a dedicated path like '/hooks'.",
+  };
+}
+
 export function collectHooksHardeningFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -399,15 +415,9 @@ export function collectHooksHardeningFindings(
     });
   }
 
-  const rawPath = normalizeOptionalString(cfg.hooks?.path) ?? "";
-  if (rawPath === "/") {
-    findings.push({
-      checkId: "hooks.path_root",
-      severity: "critical",
-      title: "Hooks base path is '/'",
-      detail: "hooks.path='/' would shadow other HTTP endpoints and is unsafe.",
-      remediation: "Use a dedicated path like '/hooks'.",
-    });
+  const rootPathFinding = collectHooksRootPathFinding(cfg.hooks);
+  if (rootPathFinding) {
+    findings.push(rootPathFinding);
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;

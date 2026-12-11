@@ -5,7 +5,7 @@ import {
 import type { Command } from "commander";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, readConfigFileSnapshot } from "../config/config.js";
-import { defaultRuntime } from "../runtime.js";
+import { defaultRuntime, ExitError } from "../runtime.js";
 import { runSecurityAuditCore } from "../security/audit.js";
 import { fixSecurityFootguns } from "../security/fix.js";
 import { shortenHomeInString, shortenHomePath } from "../utils.js";
@@ -13,6 +13,7 @@ import { formatCliCommand } from "./command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "./command-secret-gateway.js";
 import { getSecurityAuditCommandSecretTargetIds } from "./command-secret-targets.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
+import { ensureConfigReady } from "./program/config-guard.js";
 
 type SecurityAuditOptions = {
   json?: boolean;
@@ -92,6 +93,35 @@ export function registerSecurityCli(program: Command) {
       >[0]["auditGatewayAuthOverride"] = authMode
         ? { mode: authMode, ...(token ? { token } : {}), ...(password ? { password } : {}) }
         : undefined;
+      await ensureConfigReady({
+        runtime: defaultRuntime,
+        commandPath: ["security", "audit"],
+        suppressDoctorStdout: opts.json,
+        beforeStatePreparation: async (snapshot) => {
+          if (!snapshot || snapshot.valid) {
+            return true;
+          }
+          const { collectHooksRootPathFinding } = await import("../security/audit-extra.sync.js");
+          const finding = collectHooksRootPathFinding(snapshot.sourceConfig.hooks);
+          if (!finding) {
+            return true;
+          }
+          defaultRuntime.error(
+            "Security audit incomplete: fix the invalid config and rerun the audit.",
+          );
+          if (opts.json) {
+            defaultRuntime.writeJson({
+              ts: Date.now(),
+              summary: { critical: 1, warn: 0, info: 0 },
+              findings: [finding],
+              secretDiagnostics: [],
+            });
+          } else {
+            defaultRuntime.log([finding.checkId, finding.title, finding.remediation].join("\n"));
+          }
+          throw new ExitError(78);
+        },
+      });
       const fixResult = opts.fix ? await fixSecurityFootguns() : null;
 
       const sourceConfig = fixResult?.configWritten

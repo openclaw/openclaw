@@ -36,6 +36,7 @@ with the intended configured agent:
 }
 ```
 
+When hooks are enabled, `hooks.path` must use a dedicated subpath instead of resolving to `/`.
 Use a token dedicated to hooks, not the Gateway auth token or password. Run these
 commands on the Gateway host with its profile/config. Validate the configuration,
 restart the installed service to load it, and watch the logs:

@@ -463,6 +463,19 @@ function auditSecretReuse(
 }
 
 describe("security audit hooks ingress findings", () => {
+  it.each(["/", "//", "///", "  //  "])("flags a root-equivalent hooks path %j", (path) => {
+    const findings = collectHooksHardeningFindings({ hooks: { ...baseHooks, path } }, {});
+    expect(getFinding(findings, "hooks.path_root")).toMatchObject({ severity: "critical" });
+  });
+
+  it("does not flag a dedicated hooks path with a trailing slash", () => {
+    const findings = collectHooksHardeningFindings(
+      { hooks: { ...baseHooks, path: "/hooks/" } },
+      {},
+    );
+    expect(getFinding(findings, "hooks.path_root")).toBeUndefined();
+  });
+
   it("evaluates hooks ingress auth and routing findings", () => {
     const requestSessionKeyHooks = { ...baseHooks, allowRequestSessionKey: true };
     function checkHooks(

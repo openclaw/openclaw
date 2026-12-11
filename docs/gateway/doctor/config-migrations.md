@@ -75,6 +75,14 @@ In `models.mode: "replace"`, only explicit providers count as catalog providers;
 model refs routed through an enabled CLI backend also remain available. Doctor
 preserves those runtime pins and fallbacks in default and per-agent scopes.
 
+## Inbound webhook base paths
+
+Enabled inbound hooks must use a dedicated subpath. Doctor backs up the config
+and removes a root-equivalent `hooks.path`, restoring the default `/hooks` without
+changing the token or other hook settings. Update external senders to use
+`/hooks`, or set a different dedicated path. Valid paths and disabled hooks are
+left unchanged.
+
 ## Plugin prompt-modification permission
 
 The plugin hook policy key `plugins.entries.<id>.hooks.allowPromptInjection`
