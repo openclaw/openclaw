@@ -1,9 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { posix, resolve } from "node:path";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
-import type { SourceReadPage } from "./sessions/tools/read.js";
 
 export const MEMORY_READ_RECEIPT_BYTES = 12;
+
+export type SourceReadPage = {
+  path: string;
+  version: string;
+  sha256?: string;
+  offset: number;
+  cursor: number;
+  next?: { offset: number; cursor?: number };
+};
 
 type ImportFile = { path: string; sha256?: string };
 type Completion = { readReceipt?: string };

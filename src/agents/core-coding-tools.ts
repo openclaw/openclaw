@@ -38,6 +38,7 @@ import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
+import type { SourceReadPage } from "./knowledge-memory-scribe.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -52,7 +53,6 @@ import {
   createReadTool,
   createSkillRootReadTool,
   wrapReadSourceCapture,
-  type SourceReadPage,
 } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";

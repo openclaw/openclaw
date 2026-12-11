@@ -21,7 +21,7 @@ import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { getToolParamsRecord } from "../../agent-tools.params.js";
-import { MEMORY_READ_RECEIPT_BYTES } from "../../knowledge-memory-scribe.js";
+import { MEMORY_READ_RECEIPT_BYTES, type SourceReadPage } from "../../knowledge-memory-scribe.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -814,12 +814,7 @@ export function createReadTool(
   return wrapToolDefinition(createReadToolDefinition(cwd, options));
 }
 
-type Source = { path: string; version: string; sha256?: string };
-export type SourceReadPage = Source & {
-  offset: number;
-  cursor: number;
-  next?: { offset: number; cursor?: number };
-};
+type Source = Pick<SourceReadPage, "path" | "version" | "sha256">;
 
 const readSourceCapture = new AsyncContext<
   (readPath: string, version: string, sha256?: string) => void
