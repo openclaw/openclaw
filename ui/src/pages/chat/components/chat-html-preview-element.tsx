@@ -171,14 +171,8 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
     );
 
     const ErrorNotice = (notice: { message: string; hint?: boolean }) => (
-      <div class="chat-html-preview__error" role="alert">
+      <div class="chat-html-preview__error" role="alert" style={{ "flex-wrap": "wrap" }}>
         {notice.message}
-        <Show when={notice.hint}>
-          <details>
-            <summary>{t("board.widget.moreInfo")}</summary>
-            <p>{t("board.widget.sandboxUnreachableHint")}</p>
-          </details>
-        </Show>
         <button
           class="btn btn--sm"
           type="button"
@@ -189,6 +183,12 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         >
           {t("common.retry")}
         </button>
+        <Show when={notice.hint}>
+          <details style={{ "flex-basis": "100%" }}>
+            <summary>{t("board.widget.moreInfo")}</summary>
+            <p>{t("board.widget.sandboxUnreachableHint")}</p>
+          </details>
+        </Show>
       </div>
     );
 
