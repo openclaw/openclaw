@@ -669,7 +669,11 @@ it.each([
               mergeMethod: "merge",
             },
           ] as const) {
-            publicationAction = args.action;
+            const action = args.action;
+            if (action !== "inspect" && action !== "merge") {
+              throw new Error("Unexpected scheduled publication action");
+            }
+            publicationAction = action;
             try {
               const result = await publish.execute(`scheduled-${args.action}`, args);
               results.push(result);
