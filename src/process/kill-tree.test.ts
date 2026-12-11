@@ -375,7 +375,7 @@ describe("killProcessTree", () => {
     const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
 
     expect(termination?.exited()).toBe(false);
-    nodes[foreignPid].starttime = "103";
+    nodes[foreignPid] = { pgid: foreignPid, starttime: "103" };
     expect(termination?.exited()).toBe(true);
   });
 
