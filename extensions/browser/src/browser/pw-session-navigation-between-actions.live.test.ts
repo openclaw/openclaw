@@ -94,7 +94,7 @@ describe.skipIf(!isLiveTestEnabled())(
       const startUrl = page.url();
       deniedRequests = 0;
       try {
-        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "a", ...strictPolicy });
+        await pressKeyViaPlaywright({ cdpPolicy: {}, cdpUrl, targetId, key: "a", ...strictPolicy });
         await sleep(delayMs * 3);
         expect({ deniedRequests, url: page.url() }).toEqual({ deniedRequests: 0, url: startUrl });
       } finally {
@@ -107,7 +107,13 @@ describe.skipIf(!isLiveTestEnabled())(
       const startUrl = page.url();
       deniedRequests = 0;
       try {
-        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "a", ...grantedPolicy });
+        await pressKeyViaPlaywright({
+          cdpPolicy: {},
+          cdpUrl,
+          targetId,
+          key: "a",
+          ...grantedPolicy,
+        });
         await sleep(delayMs * 3);
         expect({ deniedRequests, url: page.url() }).toEqual({ deniedRequests: 0, url: startUrl });
       } finally {
@@ -119,7 +125,13 @@ describe.skipIf(!isLiveTestEnabled())(
       // A dev page opened under the exception reloads and follows its own links later.
       const { page, targetId } = await open(deniedOrigin, "/?arrived=1");
       try {
-        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "a", ...grantedPolicy });
+        await pressKeyViaPlaywright({
+          cdpPolicy: {},
+          cdpUrl,
+          targetId,
+          key: "a",
+          ...grantedPolicy,
+        });
         await page.waitForURL(`${deniedOrigin}/?arrived=1`, { timeout: 5_000 });
       } finally {
         await page.close();
@@ -131,7 +143,13 @@ describe.skipIf(!isLiveTestEnabled())(
       deniedRequests = 0;
       const session = await context.newCDPSession(page);
       try {
-        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "Shift", ...strictPolicy });
+        await pressKeyViaPlaywright({
+          cdpPolicy: {},
+          cdpUrl,
+          targetId,
+          key: "Shift",
+          ...strictPolicy,
+        });
         // Browser-initiated, as the address bar is: no page request and no referrer.
         await session.send("Page.navigate", { url: deniedUrl });
         await expect
@@ -142,7 +160,13 @@ describe.skipIf(!isLiveTestEnabled())(
         await sleep(delayMs);
         expect(deniedRequests).toBe(0);
         // The blocked page is not a denied document: the tab stays usable.
-        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "Shift", ...strictPolicy });
+        await pressKeyViaPlaywright({
+          cdpPolicy: {},
+          cdpUrl,
+          targetId,
+          key: "Shift",
+          ...strictPolicy,
+        });
       } finally {
         await page.close();
       }
@@ -151,7 +175,7 @@ describe.skipIf(!isLiveTestEnabled())(
     it("lets the page load an allowed document between actions", async () => {
       const { page, targetId } = await openSource("/?arrived=1");
       try {
-        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "a", ...strictPolicy });
+        await pressKeyViaPlaywright({ cdpPolicy: {}, cdpUrl, targetId, key: "a", ...strictPolicy });
         await page.waitForURL(`${sourceUrl}/?arrived=1`, { timeout: 5_000 });
       } finally {
         await page.close();

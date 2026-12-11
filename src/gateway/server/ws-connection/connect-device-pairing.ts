@@ -35,7 +35,8 @@ import { approveOpenClawIdNodePairing } from "../../openclaw-id/node-pairing.js"
 import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";
-import { preparePublicationReaderAdmission } from "../../publication-reader.js";
+import { preparePublicationTransportAdmission } from "../../publication-reader.js";
+import { TICK_INTERVAL_MS } from "../../server-constants.js";
 import { formatForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import {
@@ -52,10 +53,13 @@ import {
 import { createGatewayConnectDeviceTokenPreparation } from "./connect-device-tokens.js";
 import { authorizeExistingGatewayDevice } from "./connect-existing-device.js";
 import { startGatewayNodePairingSshApproval } from "./connect-node-pairing-ssh.js";
+import { prepareOpenClawIdMemberConnect } from "./connect-openclaw-id-member-grant.js";
 import {
   resolveLocalPairingApproval,
   resolvePairingApprovalPlan,
+  resolveTrustedProxyDeviceGrantScopes,
 } from "./connect-pairing-approval-plan.js";
+import { rejectPublicationTransportAdmission } from "./connect-publication-transport.js";
 import type {
   AuthenticatedGatewayConnect,
   DeviceAuthorizedGatewayConnect,
@@ -66,14 +70,14 @@ export async function authorizeGatewayConnectDevice(
   context: GatewayConnectPhaseContext,
   state: AuthenticatedGatewayConnect,
 ): Promise<DeviceAuthorizedGatewayConnect | undefined> {
-  // Reserved service-reader admission precedes delegation and human-owner fallback.
-  let publicationReader;
+  // Reserved service-transport admission precedes delegation and human-owner fallback.
+  let publicationTransport;
   try {
-    publicationReader = await preparePublicationReaderAdmission({
+    publicationTransport = await preparePublicationTransportAdmission({
       role: state.role,
       authMethod: state.authMethod,
       scopes: state.scopes,
-      requestedScopes: state.publicationReadScopes ?? context.connectParams.scopes ?? [],
+      requestedScopes: state.publicationTransportScopes ?? context.connectParams.scopes ?? [],
       deviceId: state.device?.id,
       publicKey: state.devicePublicKey,
       token: context.connectParams.auth?.deviceToken ?? context.connectParams.auth?.token,
@@ -84,17 +88,14 @@ export async function authorizeGatewayConnectDevice(
         state.remoteIngressPrincipal,
       ),
     });
-  } catch {
-    const message = "publication reader requires an exact singleton paired device token";
-    context.markHandshakeFailure("publication-reader-denied");
-    context.sendHandshakeErrorResponse(ErrorCodes.FORBIDDEN, message);
-    context.handler.close(1008, message);
+  } catch (error) {
+    rejectPublicationTransportAdmission(context, error);
     return undefined;
   }
-  if (publicationReader) {
+  if (publicationTransport) {
     return {
       ...state,
-      publicationReader,
+      publicationTransport,
       handoffBootstrapProfile: null,
       deviceToken: null,
       bootstrapDeviceTokens: [],
@@ -141,6 +142,18 @@ export async function authorizeGatewayConnectDevice(
   } = state;
   const isConnectAuthorizationCurrent = () =>
     resolveGatewayConnectPolicyFailure(context, state) === undefined;
+  const memberRoleScopes = await prepareOpenClawIdMemberConnect(
+    context,
+    state,
+    isConnectAuthorizationCurrent,
+  );
+  if (memberRoleScopes === undefined) {
+    return undefined;
+  }
+  if (memberRoleScopes) {
+    scopes = memberRoleScopes;
+    connectParams.scopes = scopes;
+  }
   const failPairingHandshake = (params: {
     message: string;
     details?:
@@ -245,6 +258,25 @@ export async function authorizeGatewayConnectDevice(
         connectionScopeCap: (capped: string[]) =>
           applyConnectionScopeCap({ role, scopes: capped, upgradeReq: context.handler.upgradeReq }),
       };
+      if (
+        reason === "scope-upgrade" &&
+        configSnapshot.gateway?.auth?.trustedProxy?.narrowToDeviceGrant === true
+      ) {
+        // Last await before the decision: the live row, not the pre-connect snapshot.
+        const grantScopes = resolveTrustedProxyDeviceGrantScopes({
+          state,
+          hasBrowserOriginHeader,
+          pairedDevice: await getPairedDevice(device.id),
+          devicePublicKey,
+          scopes,
+        });
+        const capped = grantScopes ? pairingPlanParams.connectionScopeCap(grantScopes) : [];
+        if (capped.length > 0) {
+          scopes = capped;
+          connectParams.scopes = scopes;
+          return true;
+        }
+      }
       const plan = await resolvePairingApprovalPlan(pairingPlanParams);
       // Same-key reconnects reuse paired grants without pairing or false upgrade audits.
       if (
@@ -549,7 +581,7 @@ export async function authorizeGatewayConnectDevice(
                 pauseReconnect: false,
               }
             : {}),
-          ...(resolution ? { waitForResolution: true } : {}),
+          ...(resolution ? { waitForResolution: true, tickIntervalMs: TICK_INTERVAL_MS } : {}),
           deviceId: device.id,
           // Approval grants the merged pending request, which can carry an earlier role.
           requestedRole:
@@ -567,7 +599,13 @@ export async function authorizeGatewayConnectDevice(
             buildPairingConnectErrorMessage(reason),
             { details },
           );
+          // Pending sockets cannot issue health RPCs or receive admitted-client broadcasts.
+          const tick = setInterval(() => {
+            context.handler.send({ type: "event", event: "tick", payload: { ts: Date.now() } });
+          }, TICK_INTERVAL_MS);
+          tick.unref();
           void resolution.then((decision) => {
+            clearInterval(tick);
             if (!decision || context.handler.isClosed()) {
               return;
             }
@@ -689,7 +727,6 @@ export async function authorizeGatewayConnectDevice(
     context,
     { ...state, scopes, handoffBootstrapProfile },
     hasServerApprovedDeviceTokenBaseline,
-    isConnectAuthorizationCurrent,
   );
   const tokens =
     role === "operator"

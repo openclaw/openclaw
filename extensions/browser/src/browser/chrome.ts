@@ -88,8 +88,14 @@ import {
   CDP_READY_AFTER_LAUNCH_MIN_TIMEOUT_MS,
   CDP_READY_AFTER_LAUNCH_POLL_MS,
 } from "./server-context.constants.js";
+import { withExactHostnamePolicy } from "./ssrf-policy-helpers.js";
 
 const log = createSubsystemLogger("browser").child("chrome");
+// The managed Chrome's own CDP port: the same named local grant as its profile's control policy.
+const MANAGED_CHROME_CDP_POLICY = withExactHostnamePolicy(
+  { allowPrivateNetwork: true },
+  "127.0.0.1",
+);
 const CHROME_GRACEFUL_CLOSE_COMMAND_TIMEOUT_MS = 500;
 
 function resolveOwnedManagedChromeIdentity(params: {
@@ -608,11 +614,12 @@ async function launchOpenClawChromeLocked(
   const needsBootstrap =
     !headlessMode.headless && (profileIsNew || !(await canAccess(preferencesPath)));
   // Never change the encryption key source for an established profile: doing
-  // so would make its existing cookies unreadable. New headless profiles opt in.
+  // so would make its existing cookies unreadable. New profiles opt in, headed
+  // or headless: a login-keychain prompt on a locked Mac would hang Chrome.
   const useMockKeychain =
     process.platform === "darwin" &&
     ((await prepareProfileFilesystem({ type: "mock-keychain", userDataDir })).mockKeychain ||
-      (profileIsNew && headlessMode.headless));
+      profileIsNew);
 
   // Headless profiles are seeded directly; headed profiles retain Chrome's first-run bootstrap.
   const spawnOnce = async (onStderr?: (chunk: Buffer | string) => void) => {
@@ -634,8 +641,8 @@ async function launchOpenClawChromeLocked(
     ];
     if (platform === "darwin" && useMockKeychain) {
       // This is an isolated OpenClaw-owned profile, not the user's Chrome profile.
-      // Keep its basic password store non-interactive so headless Chrome can
-      // encrypt and persist cookies without login-keychain prompts.
+      // Keep its basic password store non-interactive so Chrome can encrypt and
+      // persist cookies without login-keychain prompts.
       args.push("--use-mock-keychain");
     }
     if (spawnHeadlessMode.headless) {
@@ -1089,7 +1096,6 @@ export async function isChromeCdpOwnedByPid(
 async function requestGracefulChromeClose(
   running: Pick<RunningChrome, "pid" | "cdpPort">,
   timeoutMs: number,
-  ssrfPolicy?: SsrFPolicy,
   ownsCurrentProcess?: () => boolean,
 ): Promise<boolean> {
   const commandTimeoutMs = Math.max(
@@ -1101,7 +1107,7 @@ async function requestGracefulChromeClose(
     const endpoint = await getChromeWebSocketEndpoint(
       `http://127.0.0.1:${running.cdpPort}`,
       Math.min(commandTimeoutMs, CHROME_STOP_PROBE_TIMEOUT_MS),
-      ssrfPolicy,
+      MANAGED_CHROME_CDP_POLICY,
     );
     if (!endpoint) {
       return false;
@@ -1225,7 +1231,6 @@ async function stopOwnedOpenClawChromeLocked(
   const gracefulCloseRequested = await requestGracefulChromeClose(
     { pid, cdpPort: profile.cdpPort },
     timeoutMs,
-    resolved.ssrfPolicy,
     () => {
       const current = readOwnedManagedChromeIdentity({ pid, exe, profile, userDataDir });
       return current !== null && sameManagedChromeIdentity(identity, current);
@@ -1281,4 +1286,3 @@ export async function stopOpenClawChrome(
     );
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

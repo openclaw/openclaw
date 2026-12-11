@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -23,7 +24,7 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey } from "./orphan-paths.js";
+import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
 import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
@@ -39,36 +40,55 @@ export function isRetiredCheckoutDeletionPending(directory: string): boolean {
 }
 
 /** One serialized deletion owner for retired checkouts and orphan recovery. */
-export function deleteRetiredCheckout(directory: string): Promise<void> {
+export async function deleteRetiredCheckout(
+  directory: string,
+  onMarkerRemoved?: () => void,
+): Promise<void> {
   const retired = path.resolve(directory);
   deletingCheckouts.add(retired);
-  const deletion = checkoutDeletion
-    .then(async () => {
-      await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
-      const argv = [
-        process.execPath,
-        ...resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
-        ),
-        retired,
-      ];
-      const deleted = await runOutsideCommandProcessScope(() =>
-        withChildProcessOperation("worktree.cleanup", () =>
-          runCommandWithTimeout(
-            process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv],
-            // Pacing and pressure waits need a separate background budget;
-            // this retired tree owns no live checkout or removal lease.
-            { timeoutMs: 30 * 60_000, killProcessTree: true },
+  try {
+    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
+    onMarkerRemoved?.();
+    const argv = [
+      process.execPath,
+      ...resolveRuntimeWorkerArgv(
+        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+      ),
+      retired,
+    ];
+    let complete = false;
+    let firstPass = true;
+    while (!complete) {
+      const pass = checkoutDeletion.then(async () => {
+        const args = firstPass ? argv : [...argv, "resume"];
+        firstPass = false;
+        const deleted = await runOutsideCommandProcessScope(() =>
+          withChildProcessOperation("worktree.cleanup", () =>
+            runCommandWithTimeout(
+              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
+              { timeoutMs: 30 * 60_000, killProcessTree: true },
+            ),
           ),
-        ),
+        );
+        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+          throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
+        }
+        if (deleted.code === 75) {
+          // Keep the whole deletion queue quiet for a commit interval, then let
+          // queued siblings run before continuing this tree's remaining files.
+          await pause(30_000);
+        }
+        return deleted.code === 0;
+      });
+      checkoutDeletion = pass.then(
+        () => {},
+        () => {},
       );
-      if (deleted.termination !== "exit" || deleted.code !== 0) {
-        throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
-      }
-    })
-    .finally(() => deletingCheckouts.delete(retired));
-  checkoutDeletion = deletion.catch(() => {});
-  return deletion;
+      complete = await pass;
+    }
+  } finally {
+    deletingCheckouts.delete(retired);
+  }
 }
 
 function missingPathOrThrow(error: unknown): undefined {
@@ -174,7 +194,7 @@ export async function removeManagedCheckout(
           return await remove();
         }
         const link = await fs.readFile(path.join(record.path, ".git"));
-        const retired = path.join(path.dirname(record.path), `.openclaw-removing-${randomUUID()}`);
+        const retired = path.join(path.dirname(record.path), retiredCheckoutName(record.id));
         let renamed = false;
         let stub = false;
         try {
@@ -199,9 +219,12 @@ export async function removeManagedCheckout(
         }
         // Serialize deletion to avoid a sweep starting many simultaneous filesystem walks.
         // The original .git marker protects rollback from concurrent orphan cleanup.
-        void deleteRetiredCheckout(retired).catch((error: unknown) =>
-          log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`),
-        );
+        await new Promise<void>((resolve) => {
+          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
+            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
+            resolve();
+          });
+        });
       }),
     queueSignal,
   );

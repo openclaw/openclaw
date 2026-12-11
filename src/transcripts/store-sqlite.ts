@@ -10,7 +10,6 @@ import {
 } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
-import type { TranscriptsSummary } from "./summary.js";
 import type {
   TranscriptSessionDescriptor,
   TranscriptSourceLocator,
@@ -24,9 +23,6 @@ type MeetingTranscriptsDatabase = Pick<
 
 export type MeetingTranscriptSessionRow = Selectable<
   OpenClawStateKyselyDatabase["meeting_transcript_sessions"]
->;
-type MeetingTranscriptSummaryRow = Selectable<
-  OpenClawStateKyselyDatabase["meeting_transcript_summaries"]
 >;
 type MeetingTranscriptUtteranceRow = Selectable<
   OpenClawStateKyselyDatabase["meeting_transcript_utterances"]
@@ -288,8 +284,4 @@ export function utteranceFromRow(row: MeetingTranscriptUtteranceRow): Transcript
     ...(row.final === null ? {} : { final: row.final === 1 }),
     ...(metadata ? { metadata } : {}),
   };
-}
-
-export function summaryFromRow(row: MeetingTranscriptSummaryRow): TranscriptsSummary | undefined {
-  return row.summary_json ? (JSON.parse(row.summary_json) as TranscriptsSummary) : undefined;
 }

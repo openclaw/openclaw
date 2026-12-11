@@ -71,13 +71,13 @@ Cost is USD per million tokens.
 The bundled `together` plugin also registers video generation through the
 shared `video_generate` tool.
 
-| Property             | Value                                                                                  |
-| -------------------- | -------------------------------------------------------------------------------------- |
-| Default video model  | `Wan-AI/wan2.7-t2v`                                                                    |
-| Other models         | `Wan-AI/wan2.7-i2v`, `minimax/hailuo-02`                                               |
-| Modes                | text-to-video; image-to-video only with `Wan-AI/wan2.7-i2v` (single first-frame image) |
-| Duration             | Wan 2.7: 2-10 seconds in OpenClaw; Hailuo duration support is model-specific           |
-| Supported parameters | `size` (see below); `aspectRatio`/`resolution` are not read                            |
+| Property             | Value                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| Default video model  | `Wan-AI/wan2.7-t2v`                                                                        |
+| Other models         | `Wan-AI/wan2.7-i2v`, `minimax/hailuo-02` (examples; any Together video id is sent)         |
+| Modes                | text-to-video; image-to-video with one first-frame image (for example `Wan-AI/wan2.7-i2v`) |
+| Duration             | Wan 2.7: 2-10 seconds in OpenClaw; Hailuo duration support is model-specific               |
+| Supported parameters | `size` (see below); `aspectRatio`/`resolution` are not read                                |
 
 For Wan 2.7, OpenClaw translates `size` into Together's `resolution` and `ratio`
 fields. Supported sizes follow [Together's Wan 2.7 guide](https://docs.together.ai/docs/wan2.7-quickstart):

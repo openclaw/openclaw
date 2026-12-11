@@ -1,3 +1,4 @@
+import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type {
   FastMode,
   GatewaySessionRow,
@@ -73,7 +74,7 @@ export type ChatFastModeTarget = Pick<
 >;
 
 // Preserve existing controls only when the selected request's applicability is unknown.
-const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "minimax", "minimax-portal", "openai", "xai"]);
+const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "openai", "xai"]);
 
 export function isChatFastModeProviderSupported(provider: string | null | undefined): boolean {
   return FAST_MODE_PROVIDER_IDS.has(normalizeChatModelProviderId(provider ?? ""));
@@ -338,6 +339,9 @@ export function resolveChatModelSelectState(
   return {
     currentOverride,
     defaultModel,
+    brandedLabel: displayLookup.get(
+      normalizeAgentModelRefForConfig(currentOverride || defaultModel),
+    )?.brandedLabel,
     defaultLabel: defaultModel ? `Default (${defaultLabel})` : t("chat.modelControls.defaultModel"),
     modelOverrideSource: resolveModelOverrideSource(state),
     options,
@@ -481,14 +485,13 @@ export function resolveChatFastModeSelectState(input: {
   const isOpenAI = effectiveProvider === "openai";
   const savedMode = activeRow?.effectiveFastMode ?? activeRow?.fastMode;
   const selectedValue = normalizeChatModelAvailabilityKey(
-    normalizeChatModelOverrideValue(
-      input.currentModelOverride ||
-        buildQualifiedChatModelValue(
-          activeRow?.model ?? input.sessionsResult?.defaults?.model ?? "",
+    input.currentModelOverride
+      ? normalizeChatModelOverrideValue(input.currentModelOverride, input.catalog)
+      : resolvePreferredServerChatModelValue(
+          activeRow?.model ?? input.sessionsResult?.defaults?.model,
           effectiveProvider,
+          input.catalog,
         ),
-      input.catalog,
-    ),
   );
   const selectedEntries = input.catalog
     .filter((entry) => catalogModelAvailabilityKey(entry) === selectedValue)

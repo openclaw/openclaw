@@ -1,11 +1,10 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import { afterEach, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
-import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
   releaseSessionControllerClaim,
@@ -16,7 +15,8 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { bindSessionControllerEntryTarget } from "../../../sessions/session-controller.state.js";
 import { resetSessionControllerStateForTest } from "../../../sessions/session-lifecycle-admission.test-support.js";
-import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
@@ -24,10 +24,7 @@ import {
   hasSubagentControllerInput as hasInput,
   retireSubagentControllerInputs as retireInputs,
 } from "./subagent-controller-inputs.js";
-import { createLifecycleControllerFixture } from "./subagent-registry-lifecycle-controller.test-support.js";
-import { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { createSubagentSweeperHarness } from "./subagent-registry-sweeper.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const storePath = "/private/tmp/subagent-controller-inputs/main/sessions.json";
@@ -154,134 +151,38 @@ it.each(["default", "custom", "memory"] as const)(
   },
 );
 
-it(
-  "runs ordinary parent input after an ownerless live completion reservation expires",
-  {
-    timeout: 5_000,
-  },
-  async ({ signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      setRuntimeConfigSnapshot({});
-      const sessionKey = "agent:main:main";
-      const logicalStore = path.join(state.sessionsDir(), "sessions.json");
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey, storePath: logicalStore },
-        { sessionId: "requester-session", updatedAt: 1, status: "done" },
-      );
-      const now = Date.now();
-      const entry = child({
-        requesterSessionKey: sessionKey,
-        requesterStorePath: state.statePath("agents", "main", "agent", "openclaw-agent.sqlite"),
-        completionTarget: "parent",
-        execution: {
-          status: "terminal",
-          startedAt: now - 2_000,
-          endedAt: now - 1_000,
-          lifecycleGeneration: getAgentEventLifecycleGeneration(),
-        },
-        delivery: { status: "pending", windowStartedAt: now - 1_000, deadlineAt: now - 1 },
-        cleanupHandled: false,
-      });
-      subagentRuns.set(entry.runId, entry);
-      const input = expectDefined(await reserveCompletion(entry), "live completion reservation");
-      inputs.push(input);
-      const entered = createDeferred();
-      const controller = new AbortController();
-      const turn = withSessionTurn(
-        {
-          sessionKey,
-          sessionId: "requester-session",
-          storePath: logicalStore,
-          agentId: "main",
-          abortSignal: controller.signal,
-        },
-        async () => entered.resolve(),
-      );
-      void turn.catch(() => {});
-      try {
-        const harness = createSubagentSweeperHarness(entry, subagentRuns);
-        harness.discardTerminalDelivery.mockImplementation(
-          SubagentLifecycleController.discardTerminalDelivery,
-        );
-        await harness.sweeper.sweepOnce();
-        expect(subagentRuns.get(entry.runId)?.delivery?.status).toBe("discarded");
-        expect(input.abortSignal.aborted).toBe(true);
-        expect(harness.callGateway).not.toHaveBeenCalled();
-        expect(harness.emitSubagentEndedHookForRun).not.toHaveBeenCalled();
-        await withinTest(entered.promise, signal);
-        await turn;
-      } finally {
-        controller.abort();
-        retireSessionControllerInput(input);
-        await turn.catch(() => {});
-      }
+it("lets a restart resume claim the requester ahead of a competing child completion", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:main";
+    const requesterStore = path.join(state.sessionsDir(), "sessions.json");
+    const recovered = createDeferredCore();
+    const context = createGatewayContext();
+    const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+    context.agentDatabaseStartup = owner;
+    owner.registerInputRecovery("main", {
+      sessions: new Map([[sessionKey, recovered.promise]]),
+      completion: recovered.promise,
     });
-  },
-);
-
-it.for(["queued", "delete"] as const)(
-  "preserves the expired live delivery's %s owner",
-  async (owner) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      const now = Date.now();
-      const entry = child({
-        cleanup: owner === "delete" ? "delete" : "keep",
-        childSessionIdentity: { sessionId: "child-session", lifecycleRevision: "child-revision" },
-        execution: {
-          status: "terminal",
-          endedAt: now - 1_000,
-          outcome: { status: "ok" },
-          lifecycleGeneration: getAgentEventLifecycleGeneration(),
-        },
-        delivery: {
-          status: owner === "queued" ? "in_progress" : "pending",
-          queueId: owner === "queued" ? "requester-completion" : undefined,
-          deadlineAt: now - 1,
-        },
-      });
-      const harness = createSubagentSweeperHarness(entry, subagentRuns);
-      if (owner === "delete") {
-        // The second sweep reloads compacted payloads from the durable writer.
-        vi.mocked(stateWorker.runOpenClawStateWorkerOperation).mockRestore();
-        const lifecycle = createLifecycleControllerFixture(
-          { entry, runs: subagentRuns, realWorker: true },
-          {
-            callGateway: harness.callGateway,
-            cleanupBrowserSessionsForLifecycleEnd: vi.fn(),
-            ownersByEntry: new Map(),
-          },
-        );
-        harness.completeCleanupBookkeeping.mockImplementation(lifecycle.completeCleanupBookkeeping);
-      }
-      harness.discardTerminalDelivery.mockImplementation(
-        SubagentLifecycleController.discardTerminalDelivery,
-      );
-      await harness.sweeper.sweepOnce();
-      if (owner === "queued") {
-        expect(subagentRuns.get(entry.runId)?.delivery).toMatchObject({
-          status: "in_progress",
-          queueId: "requester-completion",
-        });
-        expect(harness.discardTerminalDelivery).not.toHaveBeenCalled();
-      } else {
-        expect(subagentRuns.has(entry.runId)).toBe(true);
-        await harness.sweeper.sweepOnce();
-        expect(harness.callGateway).toHaveBeenCalledWith(
-          expect.objectContaining({
-            method: "sessions.delete",
-            params: expect.objectContaining({
-              key: entry.childSessionKey,
-              expectedSessionId: "child-session",
-              expectedLifecycleRevision: "child-revision",
-            }),
-          }),
-        );
-        expect(subagentRuns.has(entry.runId)).toBe(false);
-      }
+    const entry = child({ requesterSessionKey: sessionKey, requesterStorePath: requesterStore });
+    bindGatewayContextResolver(entry, () => context);
+    const completion = reserveCompletion(entry, undefined, {
+      requester: {
+        cfg: {},
+        agentId: "main",
+        canonicalKey: sessionKey,
+        storePath: requesterStore,
+        entry: { sessionId: `requester-session:${sessionKey}`, updatedAt: 1 },
+      },
     });
-  },
-);
+    const resume = reserve("restart", { sessionKey, storePath: requesterStore });
+    try {
+      expect(tryClaimSessionControllerTask(resume)).toBeDefined();
+    } finally {
+      recovered.resolve();
+      inputs.push(expectDefined(await completion, "Child completion reservation"));
+    }
+  });
+});
 
 const batchIds = ["child-a", "child-b", "child-c"];
 it.each<[string, string, Partial<SubagentRunRecord> | undefined]>([

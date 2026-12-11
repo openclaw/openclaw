@@ -61,7 +61,7 @@ suite.define(() => {
         .waitFor();
       await failure.getByText("Show details", { exact: true }).click();
       await failure
-        .getByText("Couldn’t load the screenshot (404). Try again.", { exact: true })
+        .getByText("The screenshot request failed (HTTP 404).", { exact: true })
         .waitFor();
       expect(mediaRequest).toEqual({
         authorization: "Bearer e2e-device-token",

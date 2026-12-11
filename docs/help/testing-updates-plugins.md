@@ -113,7 +113,8 @@ and launch options, activation cooldown, all three public opt-outs, and retentio
 of the working node when a candidate is malformed. A same-state Gateway/node
 case confirms that the Gateway process, configuration, and global installation
 stay unchanged while the node activates its private runtime. A separate cell
-runs the published `openclaw@2026.9.4` updater against the candidate.
+runs the published `openclaw@2026.9.4` updater against the candidate; set
+`OPENCLAW_NODE_UPDATE_PUBLISHED_DRIVER` to use another published version.
 
 A legacy-plugin case returns from its command while a child keeps running,
 then proves that a missing idle-work callback blocks activation both during
@@ -127,6 +128,26 @@ and per-process logs there and stops its child processes on completion or failur
 Collect the proof before stopping the remote lease. This scenario proves Linux
 behavior; it does not establish Windows or macOS activation coverage. See
 [Node auto-updates](/cli/node#automatic-updates) for the operator contract.
+
+## Saved system-event account upgrade proof
+
+On a disposable Linux test host, install the old release into a fresh npm prefix.
+The test **updates that prefix in place**. Supply the absolute path to the candidate
+tarball built from this checkout and reserve loopback ports 19780, 19880, and 19980:
+
+```bash
+work=$(mktemp -d)
+version=2026.10.34
+npm install --global --prefix "$work/prefix" "openclaw@$version"
+pnpm test:e2e:system-event-account "$work/prefix" "$work/proof" \
+  "$candidate" "$(git rev-parse HEAD)" "$version" literal 19780
+```
+
+The released CLI saves and runs a reminder. After the update, the test checks the
+installed commit, saved settings, run history, and which account reached the loopback
+model. Use a fresh prefix and proof directory for each run. The other account cases
+are `stored`, `env-ref`, and `no-model`. Like the node auto-update proof, this is an
+explicit E2E command, not part of the default test suite.
 
 ## Docker lanes
 
@@ -411,8 +432,8 @@ updater-owned restart. Both modes require a clean `doctor --lint --json` report.
 
 Schema snapshots record both published `userVersion` and applied `contentVersion`
 in `schema-before.json` and `schema-after.json`. The lane compares applied content
-with the candidate package's schema constants. Since #141109, shared-state
-publication can lag completed migrations by the legacy updater's five-minute
+with the candidate package's schema constants. Shared-state publication
+can lag completed migrations by the legacy updater's five-minute
 terminal grace period; requiring the published number immediately would reject a
 healthy upgrade. Agent schemas still use their published version. The observer
 opens databases read-only and never triggers migrations or publication. See

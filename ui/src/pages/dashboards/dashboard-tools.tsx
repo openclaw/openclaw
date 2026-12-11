@@ -63,6 +63,7 @@ export function DashboardSearch(props: { query: string; onQueryChange: (query: s
           placeholder={t("dashboardsPage.searchPlaceholder")}
           query={props.query}
           focus={open()}
+          inputProps={{ onFocus: () => setOpen(true) }}
           onQueryChange={props.onQueryChange}
           onClose={close}
         />
@@ -269,7 +270,9 @@ export function DashboardAuthorChip(props: {
               <>
                 <span class="dashboards-chip__prefix">{t("dashboardsPage.authorIs")}</span>
                 <SessionOwnerChip owner={picked()[0]!.avatar} size="row" />
-                <span>{authorDisplayName(picked()[0]!, props.selfId)}</span>
+                <span class="dashboards-chip__name">
+                  {authorDisplayName(picked()[0]!, props.selfId)}
+                </span>
               </>
             }
           >

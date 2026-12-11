@@ -88,7 +88,7 @@ export function registerOnboardAuthOptions(command: Command): Command {
     .option("--token-expires-in <duration>", "Optional token expiry duration (e.g. 365d, 12h)")
     .option(
       "--secret-input-mode <mode>",
-      "Credential persistence mode: plaintext|ref (default: plaintext)",
+      "Credential input mode: plaintext (direct entry) or ref (external reference); supported channel credentials entered directly are saved in the secret store (default: plaintext)",
     )
     .option("--cloudflare-ai-gateway-account-id <id>", "Cloudflare Account ID")
     .option("--cloudflare-ai-gateway-gateway-id <id>", "Cloudflare AI Gateway ID");
@@ -113,8 +113,8 @@ export function registerOnboardAuthOptions(command: Command): Command {
       "--custom-compatibility <mode>",
       "Custom provider API compatibility: openai|openai-responses|anthropic (default: openai)",
     )
-    .option("--custom-image-input", "Mark the custom provider model as image-capable")
-    .option("--custom-text-input", "Mark the custom provider model as text-only");
+    .option("--custom-image-input", "Mark the custom or oMLX model as image-capable")
+    .option("--custom-text-input", "Mark the custom or oMLX model as text-only");
 }
 
 export function registerOnboardGatewayOptions(command: Command): Command {

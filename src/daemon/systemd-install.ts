@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
@@ -48,6 +49,7 @@ import {
   isSystemdUserScopeUnavailable,
   readSystemctlDetail,
   reloadSystemdUserManager,
+  systemdInspectionError,
 } from "./systemd-exec.js";
 import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
 import {
@@ -210,7 +212,7 @@ async function writeSystemdUnit(
     warn,
     beforeRecovery,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
-  load?: (beforeAction?: (action: string) => void) => Promise<void>,
+  load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
   await withGatewayServiceInstallationRecovery(
     async () => {
@@ -336,7 +338,10 @@ async function writeSystemdUnit(
         }
         for (const [rawKey, value] of Object.entries(environment ?? {})) {
           // Clearing NODE_OPTIONS must also remove stale env-file flags that override inline values.
-          if (typeof value !== "string" || (!value.trim() && rawKey !== "NODE_OPTIONS")) {
+          if (
+            typeof value !== "string" ||
+            (!value.trim() && rawKey !== "NODE_OPTIONS" && rawKey !== "MALLOC_ARENA_MAX")
+          ) {
             continue;
           }
           const key = normalizeServiceEnvKey(rawKey);
@@ -420,7 +425,8 @@ async function writeSystemdUnit(
             return (
               !(hasEnvironmentFileSource(source) && isUnresolvedShellReference(value)) &&
               !generated &&
-              value.trim() !== stateDirDotEnvVars.get(key)?.trim()
+              // glibc reads this at exec time, and inline defaults let operator drop-ins win.
+              (key === "MALLOC_ARENA_MAX" || value.trim() !== stateDirDotEnvVars.get(key)?.trim())
             );
           }),
         );
@@ -451,9 +457,12 @@ async function writeSystemdUnit(
       }
       if (load) {
         if (recovery) {
-          await withGatewayServiceInstallationRecovery(() => load(recovery.beforeAction), restore);
+          await withGatewayServiceInstallationRecovery(
+            () => load(existingUnit !== null, recovery.beforeAction),
+            restore,
+          );
         } else {
-          await load();
+          await load(existingUnit !== null);
         }
       }
       return { unitPath, backedUp: existingUnit !== null };
@@ -546,6 +555,8 @@ export async function stageSystemdService({
   ...args
 }: GatewayServiceInstallArgs): Promise<{ unitPath: string }> {
   const { unitPath, backedUp } = await writeSystemdUnit(args);
+  // Reloading the manager changes the next start's ExecStart without stopping a running unit.
+  await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
   reportSystemdServicePublication(stdout, "Staged systemd service", unitPath, backedUp);
   return { unitPath };
 }
@@ -553,7 +564,7 @@ export async function stageSystemdService({
 export async function installSystemdService(
   args: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const load = async (beforeAction?: (action: string) => void) => {
+  const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
     // A system unit may appear after publication. Refuse before the user manager
@@ -584,12 +595,15 @@ export async function installSystemdService(
       }
       throw new Error(`systemctl ${action} failed: ${detail || "unknown error"}`.trim());
     };
-    for (const action of ["daemon-reload", "enable", "restart"] as const) {
-      if (action === "enable" && preserveAutoStart) {
-        continue;
-      }
-      await runActivation(action);
+    await runActivation("daemon-reload");
+    if (!preserveAutoStart) {
+      await runActivation("enable");
     }
+    if (replacing) {
+      // Replacing a broken ExecStart does not clear the old unit's start-limit counter.
+      await execSystemctlUser(env, ["reset-failed", unitName]);
+    }
+    await runActivation("restart");
   };
   const { unitPath, backedUp } = await writeSystemdUnit(args, load);
   if (
@@ -615,9 +629,27 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const unitName = `${resolveSystemdServiceName(env)}.service`;
+  const fragment = await execSystemctlUser(
+    env,
+    ["show", "--property=FragmentPath", "--value", unitName],
+    5000,
+  );
+  if (
+    fragment.code !== 0 &&
+    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
+  ) {
+    throw systemdInspectionError(
+      fragment,
+      "The systemd service file could not be inspected.",
+      "user",
+    );
+  }
+  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  // Templates, aliases, and masks can report a shared target rather than the selected unit.
+  const unitPath =
+    path.posix.basename(fragmentPath) === unitName ? fragmentPath : resolveSystemdUnitPath(env);
   await disableSystemdUserUnitForRemoval(env, unitName);
 
-  const unitPath = resolveSystemdUnitPath(env);
   let removed = false;
   try {
     await fs.unlink(unitPath);

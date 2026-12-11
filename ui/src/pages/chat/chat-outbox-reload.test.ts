@@ -145,6 +145,11 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   review.mockResolvedValueOnce(true);
   await open();
   expect(owner.hasVolatile(host, item.id)).toBe(true);
+  expect(showToast).toHaveBeenLastCalledWith({
+    severity: "error",
+    message:
+      "This message changed or is being edited. It hasn’t been discarded. Review it again before refreshing.",
+  });
   cancelQueuedMessageEdit(host);
   const switched = createDeferred<boolean>();
   review.mockReturnValueOnce(switched.promise);

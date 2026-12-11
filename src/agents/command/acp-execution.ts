@@ -152,7 +152,7 @@ export async function runAcpAgentCommand(params: {
       agentId: params.sessionAgentId,
       runId: params.runId,
       delivery: {
-        deliver: async (_kind, payload) => {
+        onBlockReply: async (payload) => {
           if (!isElicitationActive()) {
             throw new Error("ACP input request is no longer active.");
           }
@@ -162,7 +162,6 @@ export async function runAcpAgentCommand(params: {
               event: { type: "status", text: payload.text, tag: "elicitation" },
             });
           }
-          return true;
         },
       },
       isActive: isElicitationActive,
@@ -188,7 +187,7 @@ export async function runAcpAgentCommand(params: {
         assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
         params.opts.abortSignal?.throwIfAborted();
         if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
-          throw new Error("ACP run authority is no longer active");
+          throw new Error("This agent run is no longer active. Start a new turn to retry.");
         }
       },
       onLifecycle: (event) => {

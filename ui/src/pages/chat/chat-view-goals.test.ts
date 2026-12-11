@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { ChatGoalAction, ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
+import type { ChatGoalActionHandler, ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
@@ -14,13 +14,13 @@ import {
 } from "./components/chat-transcript.test-support.ts";
 
 let container: HTMLElement;
-let onGoalAction = vi.fn<(goalId: string, action: ChatGoalAction) => void>();
+let onGoalAction = vi.fn<ChatGoalActionHandler>();
 beforeEach(() => {
   installTranscriptDomMocks();
   // Import latency must not advance the elapsed-time display under test.
   vi.spyOn(Date, "now").mockReturnValue(Date.now());
   container = createComposerContainer();
-  onGoalAction = vi.fn<(goalId: string, action: ChatGoalAction) => void>();
+  onGoalAction = vi.fn<ChatGoalActionHandler>();
 });
 
 afterEach(() => {

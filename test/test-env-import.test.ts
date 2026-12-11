@@ -8,7 +8,7 @@ it("keeps JSON5 unloaded during hermetic test setup", () => {
       import { createRequire } from "node:module";
       const require = createRequire(import.meta.url);
       const { installTestEnv } = await import(${JSON.stringify(moduleUrl)});
-      const testEnv = installTestEnv({ mode: "hermetic" });
+      const testEnv = await installTestEnv({ mode: "hermetic" });
       try {
         process.stdout.write(String(require.cache[require.resolve("json5")] === undefined));
       } finally {
