@@ -58,20 +58,24 @@ Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change
 
 Since v2026.5.7, `openclaw channels list` no longer prints provider usage; it points users to `openclaw status` or `openclaw models list` instead.
 
-`/usage cost` shows the available **Today** and **Last 30d** totals while usage is
-updating. In chats that support follow-up replies and in the TUI, the command
-checks again after five seconds and, if needed, ten seconds after that check.
-It sends one update in the same conversation if the figures or their status change.
-Updated totals can still carry an incomplete-data warning when archive details are
-missing. In the embedded TUI, keep the original session open to see the update.
-If usage is still being counted, you can run the command again later.
+`/usage cost` shows the available **Today** and **Last 30d** totals. In the TUI
+and in channels that support follow-up replies, including Telegram and Slack,
+it checks again after five seconds if more records need counting. If needed, it
+checks once more ten seconds later. It sends one update if the figures or their
+status change. The update covers the same period as the first report, even across
+midnight. Missing archive details can still leave it marked incomplete. In the
+embedded TUI, keep the original session open to see the update.
+
+In the Control UI chat composer, `/usage cost` returns one card. In any of these
+clients, run the command again to include later activity in a new report.
+
 The **Session** total waits up to ten seconds for pending
 refreshes, then shows the last known total marked **stale** while refresh continues.
 Without a cached total, it shows **Session n/a**. The CLI
 `openclaw gateway usage-cost` also reports the recorded cache state before its
 totals.
 
-The Control UI checks incomplete provider usage again after 5, 10, and 20 seconds.
+The Control UI **Usage** page checks incomplete provider usage again after 5, 10, and 20 seconds.
 Session usage refreshes as its background projection publishes progress. Until a
 cold cache has any usage data, the page shows a loading placeholder instead of
 zero totals. Session rows without a usage summary show **—**, not zero; measured
