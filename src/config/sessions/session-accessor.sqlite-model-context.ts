@@ -432,10 +432,20 @@ function withTranscriptContextSnapshot<T>(
               through?.rawSeq ?? Infinity,
             ),
             readRows,
-            // Historical/fenced, full-fidelity and PostgreSQL reads keep canonical navigation.
+            // At the raw watermark the projection can certify the anchor's active leaf.
             readCompacted:
-              limits && !through && !fence && !isMainThread && !isPostgresSqlConnection(database.db)
-                ? () => readCompactedModelContextNavigation(database, resolved, readRows)
+              limits &&
+              !fence &&
+              (!through || through.rawSeq === version.rawSeq) &&
+              !isMainThread &&
+              !isPostgresSqlConnection(database.db)
+                ? () =>
+                    readCompactedModelContextNavigation(
+                      database,
+                      resolved,
+                      readRows,
+                      through?.entryId,
+                    )
                 : undefined,
           });
           if (!anchorFound) {

@@ -86,11 +86,15 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  throughEntryId?: string,
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      // Opaque imported ancestry needs the full tree's retained-anchor normalization.
-      if (projection.hasUnindexedPrefix) {
+      // Opaque ancestry or a different leaf needs the full tree's branch selection.
+      if (
+        projection.hasUnindexedPrefix ||
+        (throughEntryId !== undefined && projection.state.leafEventId !== throughEntryId)
+      ) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
