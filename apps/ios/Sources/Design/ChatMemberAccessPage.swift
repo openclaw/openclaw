@@ -5,17 +5,10 @@ struct ChatMemberAccessPage: View {
     let viewModel: OpenClawChatViewModel
     let person: OpenClawChatSessionPerson
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var pending: OpenClawChatSessionAccess?
     @State private var confirmingRemoval = false
     @State private var removing = false
     @State private var removalFailed = false
-
-    private var removalColor: Color {
-        self.colorScheme == .dark
-            ? OpenClawBrand.danger.mix(with: .white, by: 0.65)
-            : OpenClawBrand.danger.mix(with: .black, by: 0.2)
-    }
 
     var body: some View {
         let profileID = self.person.profileID ?? self.person.id
@@ -49,42 +42,30 @@ struct ChatMemberAccessPage: View {
                 Section {
                     Button(role: .destructive) { self.confirmingRemoval = true } label: {
                         HStack {
-                            Text("Remove access").font(OpenClawType.body).foregroundStyle(self.removalColor)
+                            Text("Remove access").font(OpenClawType.body).foregroundStyle(OpenClawBrand.danger)
                             Spacer()
                             if self.removing { ProgressView() }
                         }
                         .contentShape(Rectangle())
                     }
-                    .popover(isPresented: self.$confirmingRemoval) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(verbatim: String(
-                                format: String(localized: "Remove %@ from this chat?"),
-                                self.person.name))
-                                .font(OpenClawType.headline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                            Button(role: .destructive) {
-                                self.confirmingRemoval = false
-                                self.removing = true
-                                Task {
-                                    let removed = await self.viewModel.removeSessionMember(profileID)
-                                    self.removing = false
-                                    if removed { self.dismiss() } else { self.removalFailed = true }
-                                }
-                            } label: {
-                                Text("Remove access").font(OpenClawType.body).foregroundStyle(self.removalColor)
-                                    .frame(maxWidth: .infinity)
+                    .confirmationDialog(
+                        Text(verbatim: String(
+                            format: String(localized: "Remove %@ from this chat?"),
+                            self.person.name)),
+                        isPresented: self.$confirmingRemoval,
+                        titleVisibility: .visible)
+                    {
+                        Button(role: .destructive) {
+                            self.removing = true
+                            Task {
+                                let removed = await self.viewModel.removeSessionMember(profileID)
+                                self.removing = false
+                                if removed { self.dismiss() } else { self.removalFailed = true }
                             }
-                            Button(role: .cancel) { self.confirmingRemoval = false } label: {
-                                Text("Cancel").font(OpenClawType.body).frame(maxWidth: .infinity)
-                            }
+                        } label: {
+                            Text("Remove access").font(OpenClawType.body)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .padding(16)
-                        .frame(idealWidth: 260, maxWidth: 320)
-                        .presentationBackground(OpenClawBrand.surfaceRaised)
-                        .presentationCompactAdaptation(.popover)
+                        Button(role: .cancel) {} label: { Text("Cancel").font(OpenClawType.body) }
                     }
                 }
             }
