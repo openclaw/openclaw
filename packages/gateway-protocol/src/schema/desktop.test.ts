@@ -55,6 +55,7 @@ describe("desktop protocol schemas", () => {
       { source: host, credentials },
       { source: environment },
       { source: { kind: "sandbox", sessionKey: "agent:main:sandbox" } },
+      { source: { kind: "sandbox", sessionKey: "global", agentId: "research" } },
       { source: node },
       { source: node, credentials },
       { source: node, credentials: { password: "secret" } },

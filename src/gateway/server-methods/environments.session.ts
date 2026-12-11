@@ -11,6 +11,7 @@ import {
 } from "../../agents/tools/gateway-caller-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import {
@@ -18,6 +19,7 @@ import {
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
+import { loadGatewaySessionEntryReadOnlyAsync } from "../session-utils-store.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import type { WorkerEnvironmentSessionIdentity } from "../worker-environments/session-attachment.js";
 import { captureSessionEnvironmentToolPolicy } from "./environments.session-tool-policy.js";
@@ -25,14 +27,24 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { dispatchUiCommandToRequester } from "./ui-command.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
+export function canObserveSandboxBrowser(client: GatewayRequestHandlerOptions["client"]): boolean {
+  return (
+    client !== null &&
+    !client.internal?.syntheticClient &&
+    !client.internal?.agentToolCaller &&
+    !client.internal?.agentRuntimeIdentity &&
+    hasGatewayAdminScope(client)
+  );
+}
+
 /** Binds machine effects to the authenticated conversation and its current incarnation. */
 export async function resolveSessionEnvironmentCaller(
   options: GatewayRequestHandlerOptions,
   requested: { sessionKey?: string; agentId?: string } = {},
 ): Promise<{
   identity: WorkerEnvironmentSessionIdentity;
-  entry: InternalSessionEntry;
-  assertIdentity: () => void;
+  loadEntry: () => Promise<InternalSessionEntry>;
+  assertIncarnation: () => void;
   assertCurrent: () => void;
   signal?: AbortSignal;
   release: () => void;
@@ -106,7 +118,6 @@ export async function resolveSessionEnvironmentCaller(
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     const readCurrentIdentity = () => {
-      signal?.throwIfAborted();
       const facts = read.readCurrent(context.getRuntimeConfig());
       if (
         facts.target?.entry.sessionId !== identity.sessionId ||
@@ -149,8 +160,26 @@ export async function resolveSessionEnvironmentCaller(
     assertCurrent();
     return {
       identity,
-      entry: target.entry,
-      assertIdentity: readCurrentIdentity,
+      async loadEntry() {
+        const { entry, storePath, capturedReadSource } = await loadGatewaySessionEntryReadOnlyAsync(
+          sessionKey,
+          { agentId: identity.agentId },
+          context.getRuntimeConfig(),
+        );
+        assertCurrent();
+        if (
+          !entry ||
+          entry.sessionId !== identity.sessionId ||
+          entry.lifecycleRevision !== identity.sessionLifecycleRevision ||
+          storePath !== target.storePath ||
+          capturedReadSource?.databaseIdentity !== target.readSource?.databaseIdentity ||
+          capturedReadSource?.databaseBirthtime !== target.readSource?.databaseBirthtime
+        ) {
+          throw new Error("Conversation identity changed before loading the sandbox browser");
+        }
+        return entry;
+      },
+      assertIncarnation: readCurrentIdentity,
       assertCurrent,
       signal,
       release: read.release,
@@ -245,35 +274,37 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
         if (params.environmentId && result?.attachment.environmentId !== params.environmentId) {
           throw new Error("Conversation environment target changed");
         }
+        const environment = result && summarizeWorkerEnvironment(result.environment);
         let sandboxBrowser;
-        if (params.includeSandboxBrowser && (!result || result.attachment.closedAtMs !== null)) {
+        if (
+          params.includeSandboxBrowser &&
+          canObserveSandboxBrowser(options.client) &&
+          (!result || result.attachment.closedAtMs !== null || !environment?.desktop)
+        ) {
           const { resolveSandboxDesktopTarget, sandboxDesktopEnvironment } =
             await import("../desktop/sandbox-source.js");
+          const entry = await caller.loadEntry();
           const target = await resolveSandboxDesktopTarget({
             config: context.getRuntimeConfig(),
             ...caller.identity,
-            entry: caller.entry,
+            entry,
             placementService: context.workerSessionPlacementService,
-            assertCurrent: caller.assertIdentity,
+            assertCurrent: caller.assertCurrent,
           });
           if (target) {
             sandboxBrowser = {
               sessionId: caller.identity.sessionId,
-              environment: sandboxDesktopEnvironment(caller.identity.sessionKey),
+              environment: sandboxDesktopEnvironment(caller.identity),
             };
           }
         }
-        if (params.includeSandboxBrowser) {
-          caller.assertIdentity();
-        } else {
-          caller.assertCurrent();
-        }
+        caller.assertCurrent();
         respond(true, {
           ...(result
             ? {
                 attachment: result.attachment,
                 closed: result.attachment.closedAtMs !== null,
-                environment: summarizeWorkerEnvironment(result.environment),
+                environment,
               }
             : { attachment: null }),
           ...(sandboxBrowser ? { sandboxBrowser } : {}),

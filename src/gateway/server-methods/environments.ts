@@ -54,6 +54,7 @@ import {
 } from "./environments.profiles.js";
 import { environmentsSessionExecHandlers } from "./environments.session-exec.js";
 import {
+  canObserveSandboxBrowser,
   environmentsSessionHandlers,
   resolveSessionEnvironmentCaller,
 } from "./environments.session.js";
@@ -695,13 +696,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       if (!isSandboxDesktopRequest(params)) {
         return respondDesktopObserve({ request: params, respond, context, requester });
       }
-      if (
-        !client ||
-        client.internal?.syntheticClient ||
-        client.internal?.agentToolCaller ||
-        client.internal?.agentRuntimeIdentity ||
-        !requester
-      ) {
+      if (!requester || !canObserveSandboxBrowser(client)) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -711,17 +706,19 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       }
       await respondUnavailableOnThrow(respond, async () => {
         const caller = await resolveSessionEnvironmentCaller(options, params.source);
+        let observing = false;
         try {
           const { resolveSandboxDesktopTarget, observeSandboxDesktop } =
             await import("../desktop/sandbox-source.js");
+          const entry = await caller.loadEntry();
           const target = await resolveSandboxDesktopTarget({
             config: context.getRuntimeConfig(),
             ...caller.identity,
-            entry: caller.entry,
+            entry,
             placementService: context.workerSessionPlacementService,
-            assertCurrent: caller.assertIdentity,
+            assertCurrent: caller.assertCurrent,
           });
-          caller.assertIdentity();
+          caller.assertCurrent();
           if (!target || !context.desktopSessionRegistry) {
             throw new Error(
               "No running headed sandbox browser is available for this session. Start it with the browser tool, then reopen Desktop.",
@@ -732,11 +729,15 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             registry: context.desktopSessionRegistry,
             control: params.control ?? false,
             requester,
+            session: caller,
           });
-          caller.assertIdentity();
+          caller.assertCurrent();
+          observing = true;
           respond(true, observed);
         } finally {
-          caller.release();
+          if (!observing) {
+            caller.release();
+          }
         }
       });
     },

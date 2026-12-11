@@ -14,14 +14,15 @@ type RfbStreamAttachment = { kind: "stream"; streamId: string };
 export type DesktopRfbAttachment =
   | RfbAttachment
   | RfbStreamAttachment
-  | { kind: "websocket"; host: "127.0.0.1"; port: number };
+  | { kind: "websocket"; host: "127.0.0.1" | "::1"; port: number };
 
 export function connectRfbAttachment(
   attachment: Exclude<DesktopRfbAttachment, RfbStreamAttachment>,
 ) {
   if (attachment.kind === "websocket") {
+    const host = attachment.host === "::1" ? "[::1]" : attachment.host;
     return createWebSocketStream(
-      new WebSocket(`ws://${attachment.host}:${attachment.port}/websockify`, {
+      new WebSocket(`ws://${host}:${attachment.port}/websockify`, {
         handshakeTimeout: 10_000,
         maxPayload: 16 * 1024 * 1024,
       }),

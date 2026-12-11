@@ -36,7 +36,7 @@ import {
 } from "../worktrees/preparation-timing.js";
 import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
-import { resolveSandboxDependencyStore } from "./config-contract.js";
+import { resolveManagedWorktreeSandboxConfig } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
@@ -126,15 +126,10 @@ async function prepareSandboxWorkspaceSelection(
     : undefined;
   try {
     const cfg = localWorkspace
-      ? {
-          ...resolved.cfg,
-          scope: "session" as const,
-          docker: resolveSandboxDependencyStore(resolved.cfg.docker),
-          workspaceAccess:
-            resolveSandboxConfigForAgent(params.config, runtime.agentId).workspaceAccess === "ro"
-              ? ("ro" as const)
-              : ("rw" as const),
-        }
+      ? resolveManagedWorktreeSandboxConfig(
+          resolved.cfg,
+          resolveSandboxConfigForAgent(params.config, runtime.agentId).workspaceAccess,
+        )
       : resolved.cfg;
 
     if (

@@ -51,6 +51,21 @@ export function resolveChatPaneDesktopTarget(
     : "gateway";
 }
 
+export function sandboxDesktopSource(
+  id: string,
+): Extract<DesktopSource, { kind: "sandbox" }> | undefined {
+  if (!id.startsWith("sandbox:")) {
+    return undefined;
+  }
+  const target = id.slice("sandbox:".length);
+  const separator = target.startsWith("agent:") ? -1 : target.indexOf("/");
+  const sessionKey = normalizeOptionalString(target.slice(separator + 1));
+  const agentId = separator < 0 ? undefined : normalizeOptionalString(target.slice(0, separator));
+  return sessionKey && (separator < 0 || agentId)
+    ? { kind: "sandbox", sessionKey, ...(agentId ? { agentId } : {}) }
+    : undefined;
+}
+
 async function requestDesktopEnvironments(
   client: Pick<GatewayBrowserClient, "request">,
   sessionTarget: string | null | undefined,
@@ -61,10 +76,15 @@ async function requestDesktopEnvironments(
   }
   if (sessionTarget !== undefined) {
     if (sessionTarget.startsWith("sandbox:")) {
+      const sandbox = sandboxDesktopSource(sessionTarget);
+      if (!sandbox) {
+        return [];
+      }
       const status = await client.request<{
         sandboxBrowser?: { environment: EnvironmentSummary };
       }>("environments.session.status", {
-        sessionKey: sessionTarget.slice("sandbox:".length),
+        sessionKey: sandbox.sessionKey,
+        ...(sandbox.agentId ? { agentId: sandbox.agentId } : {}),
         includeSandboxBrowser: true,
       });
       return status.sandboxBrowser ? [status.sandboxBrowser.environment] : [];
@@ -178,8 +198,9 @@ export function desktopSourceForEnvironment(
   if (environment.id === "gateway") {
     return { kind: "host" };
   }
-  if (environment.id.startsWith("sandbox:")) {
-    return { kind: "sandbox", sessionKey: environment.id.slice("sandbox:".length) };
+  const sandbox = sandboxDesktopSource(environment.id);
+  if (sandbox) {
+    return sandbox;
   }
   if (environment.id.startsWith("node:") && environment.id.length > "node:".length) {
     return { kind: "node", nodeId: environment.id.slice("node:".length) };

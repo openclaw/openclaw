@@ -5,11 +5,17 @@ import { WorkerDesktopAppIdSchema } from "./environments.js";
 import { NonEmptyString } from "./primitives.js";
 
 // Desktop sources are additive; node and future source kinds append new union arms.
+const SandboxDesktopSourceSchema = closedObject({
+  kind: Type.Literal("sandbox"),
+  sessionKey: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+});
+
 export const DesktopSourceSchema = Type.Union([
   closedObject({ kind: Type.Literal("host") }),
   closedObject({ kind: Type.Literal("environment"), environmentId: NonEmptyString }),
   closedObject({ kind: Type.Literal("node"), nodeId: NonEmptyString }),
-  closedObject({ kind: Type.Literal("sandbox"), sessionKey: NonEmptyString }),
+  SandboxDesktopSourceSchema,
 ]);
 
 const DesktopObserveCredentialsSchema = closedObject({
@@ -34,7 +40,7 @@ export const DesktopObserveParamsSchema = Type.Union([
     credentials: Type.Optional(DesktopObserveCredentialsSchema),
   }),
   closedObject({
-    source: closedObject({ kind: Type.Literal("sandbox"), sessionKey: NonEmptyString }),
+    source: SandboxDesktopSourceSchema,
     control: Type.Optional(Type.Boolean()),
   }),
 ]);

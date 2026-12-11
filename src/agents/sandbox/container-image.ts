@@ -4,6 +4,8 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 
 const DOCKER_DAEMON_UNAVAILABLE_MARKERS = [
   "cannot connect to the docker daemon",
+  "failed to connect to the docker api",
+  "permission denied while trying to connect to the docker api",
   "dial unix",
   "docker daemon is not running",
   "connection refused",

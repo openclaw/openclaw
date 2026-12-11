@@ -341,17 +341,20 @@ export class DesktopSessionOwner {
           agentId: selected.agentId,
           includeSandboxBrowser: true,
         });
-        if (status.attachment === null || status.closed) {
-          return status.sandboxBrowser
-            ? status.sandboxBrowser.sessionId === selected.sessionId
-              ? status.sandboxBrowser.environment
-              : null
-            : "gateway";
+        if (status.attachment !== null) {
+          if (status.attachment.sessionId !== selected.sessionId) {
+            return null;
+          }
+          if (!status.closed && status.environment.desktop) {
+            return status.environment;
+          }
         }
-        if (status.attachment.sessionId !== selected.sessionId) {
-          return null;
+        if (status.sandboxBrowser) {
+          return status.sandboxBrowser.sessionId === selected.sessionId
+            ? status.sandboxBrowser.environment
+            : null;
         }
-        return status.environment;
+        return "gateway";
       },
       // Carry this owner across both target resolution and the selected status request.
       isCurrent,

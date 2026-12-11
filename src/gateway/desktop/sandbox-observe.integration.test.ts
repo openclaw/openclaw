@@ -2,6 +2,7 @@ import { once } from "node:events";
 import http from "node:http";
 import { expect, it, vi } from "vitest";
 import { WebSocketServer } from "../../../packages/gateway-client/src/websocket.js";
+import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import {
   closeServer,
   expectUnauthorizedUpgrade,
@@ -17,10 +18,19 @@ setupDesktopDiagnostics(cleanup, "sandbox-observer-relay-", true);
 const KEY = Buffer.from([4, 1, 0, 0, 0, 0, 0, 65]);
 const UPDATE = Buffer.from([3, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
 
-it("opens fresh single-use observations over websockify after expiry, with server-side auth and explicit control", async () => {
+it("authenticates single-use observations on the current noVNC port and closes control after reset", async () => {
   const received: Buffer[][] = [];
-  const backend = http.createServer();
-  const websockify = new WebSocketServer({ server: backend, path: "/websockify" });
+  const backends = [http.createServer(), http.createServer()];
+  const websockify = new WebSocketServer({ noServer: true, path: "/websockify" });
+  let connectedBackend: number | undefined;
+  for (const [index, backend] of backends.entries()) {
+    backend.on("upgrade", (req, socket, head) =>
+      websockify.handleUpgrade(req, socket, head, (peer) => {
+        connectedBackend = index;
+        websockify.emit("connection", peer);
+      }),
+    );
+  }
   websockify.on("connection", (peer) => {
     const input: Buffer[] = [];
     received.push(input);
@@ -43,7 +53,7 @@ it("opens fresh single-use observations over websockify after expiry, with serve
       phase++;
     });
   });
-  const noVncPort = await listenLoopback(backend);
+  const [noVncPort, restartedPort] = await Promise.all(backends.map(listenLoopback));
   cleanup.push(async () => {
     for (const peer of websockify.clients) {
       peer.terminate();
@@ -51,27 +61,50 @@ it("opens fresh single-use observations over websockify after expiry, with serve
     await new Promise<void>((resolve) => {
       websockify.close(() => resolve());
     });
-    await closeServer(backend);
+    await Promise.all(backends.map(closeServer));
   });
   const registry = createDesktopSessionRegistry();
   cleanup.push(() => registry.stopAll());
   const url = await startObserveGateway(cleanup, registry);
   const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const identity = {
+    agentId: "main",
+    sessionKey: "agent:main:sandbox-observer",
+    sessionId: "observer-session",
+    sessionLifecycleRevision: "before-reset",
+  };
+  let lifecycleRevision = identity.sessionLifecycleRevision;
+  const assertIncarnation = () => {
+    if (lifecycleRevision !== identity.sessionLifecycleRevision) {
+      throw new Error("Conversation was reset");
+    }
+  };
   const options = {
-    target: { containerId: "a".repeat(64), noVncPort, password: "password" },
+    target: {
+      containerId: "a".repeat(64),
+      noVncHost: "127.0.0.1" as const,
+      noVncPort,
+      password: "password",
+    },
     registry,
     requester: { connId: "sandbox-operator", isCurrent: () => true },
+    session: { identity, assertCurrent: assertIncarnation, assertIncarnation, release: () => {} },
   };
   const expired = await observeSandboxDesktop({ ...options, control: false });
   clock.mockReturnValue(61_001);
   await expectUnauthorizedUpgrade(url + expired.wsPath, cleanup);
   for (const control of [false, true]) {
-    const observed = await observeSandboxDesktop({ ...options, control });
+    const observed = await observeSandboxDesktop({
+      ...options,
+      target: { ...options.target, noVncPort: control ? restartedPort : noVncPort },
+      control,
+    });
     expect(observed.expiresAtMs).toBe(121_001);
     expect(observed).not.toHaveProperty("vncPassword");
     expect(observed).not.toHaveProperty("credentials");
     await expectUnauthorizedUpgrade(url + "/desktop/observe?token=not-a-ticket", cleanup);
     const viewer = await connectRfbObserver(cleanup, url + observed.wsPath);
+    expect(connectedBackend).toBe(control ? 1 : 0);
     expect(await viewer.nextFrame()).toEqual(Buffer.alloc(4));
     viewer.ws.send(Buffer.concat([KEY, UPDATE]));
     const expected = Buffer.concat([
@@ -82,7 +115,20 @@ it("opens fresh single-use observations over websockify after expiry, with serve
     await expect.poll(() => Buffer.concat(received.at(-1) ?? [])).toEqual(expected);
     await expectUnauthorizedUpgrade(url + observed.wsPath, cleanup);
     const closed = once(viewer.ws, "close");
-    viewer.ws.close();
-    await closed;
+    if (control) {
+      lifecycleRevision = "after-reset";
+      const target = { sessionId: identity.sessionId, sessionKeys: [identity.sessionKey] };
+      emitSessionIdentityMutation({
+        kind: "reset",
+        databaseIdentity: "test-store",
+        agentId: identity.agentId,
+        previous: target,
+        current: target,
+      });
+      expect((await closed)[0]).toBe(4006);
+    } else {
+      viewer.ws.close();
+      await closed;
+    }
   }
 });

@@ -35,7 +35,7 @@ import {
   createDesktopPictureInPicture,
   type DesktopPictureInPicture,
 } from "./desktop-picture-in-picture.ts";
-import { desktopSourceForEnvironment } from "./desktop-source.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-source.ts";
 import sessionPanelRailStyles from "../../styles/session-panel-rail.css?inline";
 import desktopStyles from "./desktop-panel.css?inline";
 
@@ -360,7 +360,9 @@ function DesktopPresentation(props: {
     openDesktopFocus(
       target.basePath,
       target.source,
-      target.workspaceControls ? false : target.control,
+      target.control &&
+        !target.workspaceControls &&
+        !(target.source && sandboxDesktopSource(target.source)),
     );
   };
   // Stable options identity; getters consume current owner facts without remounting the viewer.
