@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { writeHeapSnapshot } from "node:v8";
 import { Worker } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeRuntimeProfileCapability } from "../infra/runtime-capabilities.js";
 import { findTrackedWorker } from "../infra/worker-cpu.js";
 import { reserveDiagnosticProfileFile } from "./diagnostic-profile-file.js";
@@ -15,6 +17,8 @@ import { createSubsystemLogger } from "./subsystem.js";
 
 const MAX_HEAP_BYTES = 6 * 1024 ** 3;
 const COOLDOWN_MS = 60_000;
+// The worker handles the request only after any native snapshot work on its thread.
+const WORKER_CLEANUP_TIMEOUT_MS = 60_000;
 const log = createSubsystemLogger("gateway").child("diagnostics/heap-snapshot");
 let nextCaptureAt = 0;
 
@@ -134,6 +138,64 @@ function settleUnlessStopped<T>(
   });
 }
 
+/** Node leaves V8 object-move tracking on in the captured isolate; only that isolate can turn it off. */
+async function releaseWorkerObjectTracking(
+  inspector: typeof import("node:inspector/promises"),
+  threadId: number,
+) {
+  const session = new inspector.Session();
+  session.connect();
+  const timeout = new AbortController();
+  const expired = delay(WORKER_CLEANUP_TIMEOUT_MS, undefined, { signal: timeout.signal }).then(
+    () => {
+      throw new ProfileFailure("cleanup-failed");
+    },
+  );
+  try {
+    let attachedSession: string | undefined;
+    const released = new Promise<void>((resolve, reject) => {
+      session.on("NodeWorker.attachedToWorker", ({ params }) => {
+        // The inspector's worker id is its own counter; only the title carries the thread id.
+        if (params.workerInfo.title.match(/^\[worker (\d+)\]/)?.[1] !== String(threadId)) {
+          return;
+        }
+        attachedSession = params.sessionId;
+        session
+          .post("NodeWorker.sendMessageToWorker", {
+            sessionId: params.sessionId,
+            message: JSON.stringify({ id: 1, method: "HeapProfiler.disable" }),
+          })
+          .catch(reject);
+      });
+      session.on("NodeWorker.receivedMessageFromWorker", ({ params }) => {
+        const reply: unknown = JSON.parse(params.message);
+        if (isRecord(reply) && reply.id === 1) {
+          if (reply.error === undefined) {
+            resolve();
+          } else {
+            reject(new ProfileFailure("cleanup-failed"));
+          }
+        }
+      });
+      // An exited worker takes its tracking state with it.
+      session.on("NodeWorker.detachedFromWorker", ({ params }) => {
+        if (params.sessionId === attachedSession) {
+          resolve();
+        }
+      });
+    });
+    await session.post("NodeWorker.enable", { waitForDebuggerOnStart: false });
+    await Promise.race([released, expired]);
+  } catch (error) {
+    throw error instanceof ProfileFailure ? error : new ProfileFailure("cleanup-failed");
+  } finally {
+    timeout.abort();
+    void expired.catch(() => {});
+    await session.post("NodeWorker.disable").catch(() => {});
+    session.disconnect();
+  }
+}
+
 async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: number }) {
   const { threadId } = options;
   let ownedPath: string | undefined;
@@ -149,11 +211,12 @@ async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: n
   const outcome = await captureDiagnosticProfile({
     ...options,
     durationMs: 0,
-    create: () => {
+    create: (inspector) => {
       const exited = new AbortController();
       const stopped = AbortSignal.any([options.signal, exited.signal]);
       const onExit = () => exited.abort(new Error(`worker ${threadId} exited during capture`));
       let worker: Worker | undefined;
+      let snapshotRequested = false;
       let file: Awaited<ReturnType<typeof reserveDiagnosticProfileFile>> | undefined;
       return {
         setup: async () => {
@@ -183,10 +246,11 @@ async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: n
         },
         start: async () => {
           log.warn(
-            "Writing worker heap snapshot: the worker pauses until capture finishes; the main thread keeps running",
+            "Writing worker heap snapshot: the worker pauses until capture finishes, and the Gateway main thread can stall while the snapshot streams",
             { threadId, script, heapUsedBefore, reason: options.reason },
           );
           const startedAt = performance.now();
+          snapshotRequested = true;
           try {
             const snapshot = await settleUnlessStopped(worker!.getHeapSnapshot(), stopped, (late) =>
               late.destroy(),
@@ -205,6 +269,10 @@ async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: n
         close: async () => {
           worker?.off("exit", onExit);
           await file?.handle.close().catch(() => {});
+          // Bun's JavaScriptCore snapshots keep no V8 tracking state.
+          if (snapshotRequested && !exited.signal.aborted && !process.versions.bun) {
+            await releaseWorkerObjectTracking(inspector, threadId);
+          }
         },
       };
     },

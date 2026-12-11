@@ -284,26 +284,16 @@ describe("diagnostics.heapSnapshot", () => {
     );
   });
 
-  it("writes one direct worker's snapshot while the main thread keeps running", async () => {
+  it("writes one direct worker's snapshot privately and with the shared cooldown", async () => {
     const { worker } = await startWorker(
       "const { parentPort } = require('node:worker_threads');" +
         "globalThis.marker = ['worker', 'retention', 'marker'].join('-');" +
         "setInterval(() => {}, 1000);" +
         "parentPort.postMessage('ready');",
     );
-    let ticks = 0;
-    let ticking = true;
-    const tick = () => {
-      if (ticking) {
-        ticks++;
-        setImmediate(tick);
-      }
-    };
-    setImmediate(tick);
     const respond = await request({
       params: { threadId: worker.threadId, reason: "worker retention" },
     });
-    ticking = false;
     const result = respond.mock.calls[0]?.[1];
     expect(respond).toHaveBeenCalledWith(
       true,
@@ -323,7 +313,6 @@ describe("diagnostics.heapSnapshot", () => {
       expect.stringContaining("worker heap snapshot"),
       expect.objectContaining({ threadId: worker.threadId, reason: "worker retention" }),
     );
-    expect(ticks).toBeGreaterThan(0);
     expect(result.heapUsedBefore).toBeGreaterThan(0);
     expect(path.dirname(result.path)).toBe(path.join(stateDir, "diagnostics"));
     const metadata = await fs.stat(result.path);
@@ -393,6 +382,70 @@ describe("diagnostics.heapSnapshot", () => {
       expect.objectContaining({ code: "INVALID_REQUEST" }),
     );
   });
+
+  it.for([
+    { name: "after a completed capture", cancelled: false },
+    { name: "after a cancelled capture", cancelled: true },
+  ])(
+    "releases V8 object tracking in the captured worker $name",
+    { timeout: 30_000 },
+    async ({ cancelled }, { signal }) => {
+      const ownerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.snapshot);
+      const workerSource = `
+import { parentPort } from 'node:worker_threads';
+import { Session } from 'node:inspector/promises';
+globalThis.marker = { label: 'worker-retention-marker' };
+const session = new Session();
+session.connect();
+let objectId;
+parentPort.on('message', async () => {
+  const { heapSnapshotObjectId } = await session.post('HeapProfiler.getHeapObjectId', { objectId });
+  parentPort.postMessage(heapSnapshotObjectId);
+});
+setInterval(() => {}, 1000);
+session.post('Runtime.evaluate', { expression: 'globalThis.marker' }).then((evaluated) => {
+  objectId = evaluated.result.objectId;
+  parentPort.postMessage('ready');
+});
+`;
+      const source = `
+import assert from 'node:assert/strict';
+import { readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { captureDiagnosticHeapSnapshot } from ${JSON.stringify(ownerUrl.href)};
+assert.equal(process.versions.bun, undefined, 'V8 tracking regression requires real Node');
+const cancelled = ${JSON.stringify(cancelled)};
+const diagnostics = path.join(process.env.OPENCLAW_STATE_DIR, 'diagnostics');
+const worker = new Worker(${JSON.stringify(workerSource)}, { eval: true });
+const reply = () => new Promise((resolve) => worker.once('message', resolve));
+try {
+  assert.equal(await reply(), 'ready');
+  const check = async () => { const next = reply(); worker.postMessage('check'); return next; };
+  assert.equal(await check(), '0');
+  // Cancel as soon as the stream wrote bytes: the capture then stops before returning a result.
+  const written = () => { try { return readdirSync(diagnostics).some((name) => statSync(path.join(diagnostics, name)).size > 0); } catch { return false; } };
+  const outcome = await captureDiagnosticHeapSnapshot({
+    threadId: worker.threadId,
+    signal: new AbortController().signal,
+    hasAuthority: () => !(cancelled && written()),
+  });
+  assert.equal(outcome.status, cancelled ? 'unavailable' : 'complete', JSON.stringify(outcome));
+  if (cancelled) {
+    assert.equal(outcome.reason, 'cancelled');
+    assert.deepEqual(readdirSync(diagnostics), []);
+  }
+  assert.equal(await check(), '0', 'worker snapshot left V8 object-move tracking active');
+  console.log(JSON.stringify({ node: process.version, cancelled, status: outcome.status }));
+} finally {
+  await worker.terminate();
+}
+`;
+      const result = await runSnapshotScript(source, ownerUrl, signal, resolveTestNodeExecPath());
+      expect(result.error).toBeUndefined();
+      expect(result.status, [result.stderr, result.stdout].join("\n")).toBe(0);
+    },
+  );
 
   it.for([
     { name: "current runtime without a listener", tracking: false },
