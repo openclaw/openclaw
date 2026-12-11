@@ -4,6 +4,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { openChatDetailsPeople } from "./chat-details.test-support.ts";
 import {
   controlUiSessionUrl,
@@ -87,13 +88,31 @@ async function openSession(page: Page) {
   return gateway;
 }
 
-async function capture(page: Page, surface: Locator, name: string, target = surface) {
+async function capture(page: Page, surface: Locator, target: Locator, name: string) {
   const frame = await takeControlUiScreenshotFrame(page, surface, [target], {
-    elements: [target],
+    elements: [surface, target],
     scrollTo: target,
     animations: "disabled",
   });
+  const rect = frame.elements[1]!.bounds;
+  const viewport = page.viewportSize()!;
+  const annotated = await rasterizeProofAnnotations(suite.browser, {
+    viewport,
+    scale: await page.evaluate(() => window.devicePixelRatio),
+    image: frame.png,
+    annotations: [
+      {
+        kind: "outline",
+        rect,
+        text: "Carol Participant's row",
+        color: "#c2410c",
+        labelAt:
+          rect.x > 320 ? { x: rect.x - 300, y: rect.y } : { x: 16, y: Math.max(16, rect.y - 90) },
+      },
+    ],
+  });
   await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.elements[0]!.png);
+  await writeFile(path.join(suite.artifactDir, `${name}-annotated.png`), annotated);
 }
 
 suite.define(() => {
@@ -104,7 +123,12 @@ suite.define(() => {
         const gateway = await openSession(page);
         const people = await openChatDetailsPeople(page);
         await people.getByText(carol.label).first().waitFor();
-        await capture(page, people, "people-desktop");
+        await capture(
+          page,
+          people,
+          people.locator(".chat-details-people__person").filter({ hasText: carol.label }),
+          "people-desktop",
+        );
         const grants = people.locator(".chat-session-tool-grants");
         await grants.waitFor();
         expect(await grants.locator(".chat-session-tool-grants__grant").allTextContents()).toEqual([
@@ -151,7 +175,7 @@ suite.define(() => {
           .locator(".chat-sharing-mobile__person")
           .filter({ hasText: carol.label });
         await person.waitFor();
-        await capture(page, sharing, "sharing-mobile", sharing.locator("section").last());
+        await capture(page, sharing, person, "sharing-mobile");
         await person
           .getByRole("button", { name: "Revoke browser for Carol Participant" })
           .waitFor();
