@@ -90,11 +90,13 @@ export function replayResponsesReasoningUpdates(
     request.model === "gpt-6.3-astra" &&
     previous.input &&
     request.input &&
+    isRecord(request.reasoning) &&
     jsonValuesEqual(request.reasoning, persistentReasoning)
   ) {
     const index = previous.input.findIndex(
       (item) =>
         item.type === "configuration_update" &&
+        isRecord(item.reasoning) &&
         jsonValuesEqual(item.reasoning, persistentReasoning),
     );
     const update = previous.input[index];
