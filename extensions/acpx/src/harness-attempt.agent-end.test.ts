@@ -167,16 +167,12 @@ function makeRuntime(): CompleteAcpRuntime {
   } as unknown as CompleteAcpRuntime;
 }
 
-async function runAttempt(
-  input: AgentHarnessAttemptParamsV2,
-  runtime = makeRuntime(),
-  agent = "fixture",
-) {
+async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
-      agent,
+      agent: "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
       command: ["fixture"],
@@ -1199,9 +1195,13 @@ it.each([
   },
 );
 
-describe("runAcpHarnessAttempt Antigravity context budget", () => {
+describe("runAcpHarnessAttempt context budget", () => {
   const earlier: AgentMessage = { role: "user", content: "Earlier", timestamp: 1 };
-  const continuing = (used: number, lastRequestId = "previous-user:acp:done") => {
+  const continuing = (
+    used: number,
+    lastRequestId = "previous-user:acp:done",
+    availableCommands = [{ name: "compact" }],
+  ) => {
     const answer = {
       role: "assistant",
       idempotencyKey: `${lastRequestId.split(":acp-compact:")[0]}:acp:assistant`,
@@ -1219,7 +1219,7 @@ describe("runAcpHarnessAttempt Antigravity context budget", () => {
       getStatus: vi.fn(async () => ({
         models: { currentModelId: "test-model" },
         lastRequestId,
-        availableCommands: [{ name: "compact" }],
+        availableCommands,
       })),
     });
   };
@@ -1229,43 +1229,42 @@ describe("runAcpHarnessAttempt Antigravity context budget", () => {
   it.each([
     ["at 85% of a large budget", 1_000_000, 860_000, "hello"],
     ["when the new prompt carries it over", 100_000, 70_000, "x".repeat(60_000)],
-  ])(
-    "sends Antigravity's own /compact before the prompt %s",
-    async (_case, budget, used, prompt) => {
-      streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
-      const result = await runAttempt(
-        makeInput({ contextTokenBudget: budget, prompt, timeoutMs: 5_001 }),
-        continuing(used),
-        "antigravity",
-      );
-      expect(result.terminal).toEqual({ kind: "ok" });
-      expect(sentTexts()[0]).toBe("/compact");
-      expect(sentTexts()[1]).toContain(prompt);
-    },
-  );
+  ])("sends the agent's own /compact before the prompt %s", async (_case, budget, used, prompt) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(
+      makeInput({ contextTokenBudget: budget, prompt, timeoutMs: 5_001 }),
+      continuing(used),
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(sentTexts()[0]).toBe("/compact");
+    expect(sentTexts()[1]).toContain(prompt);
+  });
 
   it.each([
-    ["under the budget", 70_000, "antigravity", "previous-user:acp:done"],
-    ["right after a compaction", 90_000, "antigravity", "previous-user:acp-compact:x"],
-    ["for another agent", 90_000, "fixture", "previous-user:acp:done"],
-  ])("does not compact %s and records the reported size", async (_case, used, agent, lastId) => {
+    ["under the budget", 70_000, "previous-user:acp:done", [{ name: "compact" }]],
+    ["right after a compaction", 90_000, "previous-user:acp-compact:x", [{ name: "compact" }]],
+    ["for an agent without a compact command", 90_000, "previous-user:acp:done", []],
+  ])("does not compact %s and records the reported size", async (_case, used, lastId, commands) => {
     streamMock.consume.mockImplementation(
       async (params: { onEvent?: (event: Record<string, unknown>) => void }) => {
         params.onEvent?.({ type: "status", tag: "usage_update", text: "", used: 120_000 });
         return { sawOutput: false, terminalStatus: "completed" };
       },
     );
-    await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(used, lastId), agent);
+    await runAttempt(
+      makeInput({ contextTokenBudget: 100_000 }),
+      continuing(used, lastId, commands),
+    );
     expect(sentTexts()).toHaveLength(1);
     expect(sentTexts()[0]).not.toBe("/compact");
     const [written] = transcriptMock.appendStrict.mock.calls.at(-1) as [
       { message: { usage: { contextUsage?: unknown } } },
     ];
-    expect(written.message.usage.contextUsage).toEqual(
-      agent === "antigravity"
-        ? { state: "available", promptTokens: 120_000, totalTokens: 120_000 }
-        : undefined,
-    );
+    expect(written.message.usage.contextUsage).toEqual({
+      state: "available",
+      promptTokens: 120_000,
+      totalTokens: 120_000,
+    });
   });
 
   it("owns liveness through a long silent compaction before the prompt", async () => {
@@ -1296,11 +1295,7 @@ describe("runAcpHarnessAttempt Antigravity context budget", () => {
           return { sawOutput: false, terminalStatus: "completed" };
         },
       );
-    const result = await runAttempt(
-      makeInput({ contextTokenBudget: 100_000 }),
-      continuing(90_000),
-      "antigravity",
-    );
+    const result = await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(90_000));
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(owned).toEqual([
       ["compacting", true, true],
@@ -1314,11 +1309,7 @@ describe("runAcpHarnessAttempt Antigravity context budget", () => {
     streamMock.consume
       .mockRejectedValueOnce(new Error("compact exploded"))
       .mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
-    const result = await runAttempt(
-      makeInput({ contextTokenBudget: 100_000 }),
-      continuing(90_000),
-      "antigravity",
-    );
+    const result = await runAttempt(makeInput({ contextTokenBudget: 100_000 }), continuing(90_000));
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(sentTexts()).toHaveLength(2);
   });

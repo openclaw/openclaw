@@ -172,7 +172,6 @@ export async function runAcpHarnessAttempt(params: {
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
-  const budgeted = params.agent === "antigravity";
   let contextUsed = 0;
   let compacting = false;
   const activeRun = {
@@ -497,7 +496,7 @@ export async function runAcpHarnessAttempt(params: {
         ? previousAssistant.message.usage?.contextUsage
         : undefined;
     if (
-      budgeted &&
+      status.availableCommands?.some((command) => command.name === "compact") &&
       lastRequestId === status.lastRequestId &&
       input.contextTokenBudget &&
       measured?.state === "available" &&
@@ -802,7 +801,7 @@ export async function runAcpHarnessAttempt(params: {
         cacheWrite: usage?.cachedWriteTokens ?? 0,
         totalTokens: usage?.totalTokens ?? 0,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        ...(budgeted && contextUsed > 0
+        ...(contextUsed > 0
           ? {
               contextUsage: {
                 state: "available" as const,
