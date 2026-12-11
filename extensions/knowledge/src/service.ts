@@ -473,8 +473,19 @@ export function createKnowledgeService(
                   return { completed: [], ...counts };
                 }
                 if (reviewed && "noGroundedObservations" in reviewed) {
-                  if (await runtime.client.call("reviewEmptyDiary", access, path)) {
+                  const empty = await runtime.client.call("reviewEmptyDiary", access, {
+                    path,
+                    sha256: checkpointHash,
+                  });
+                  if (empty.resumed) {
                     runtime.client.invalidate();
+                  }
+                  if (empty.recorded) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        "DREAMS.md already has a saved observation for this hash. Complete it with its final record_observation call.",
+                    };
                   }
                 }
                 await progress.register(sourceKey, checkpointHash);
@@ -517,13 +528,18 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
-            checkpointHash ? finishing?.file : undefined,
+            finishing && result.completed.some((path) => path === finishing.file.path)
+              ? finishing.file
+              : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
             input.operation === "record_observation" && !checkpointHash ? input : undefined,
           );
           if (typeof nextAction === "string") {
-            return { ...result, nextAction };
+            return {
+              ...result,
+              nextAction: result.nextAction ? `${result.nextAction}\n${nextAction}` : nextAction,
+            };
           }
         }
         return result;

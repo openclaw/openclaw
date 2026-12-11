@@ -20,7 +20,7 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
+    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed"; finish?: string }
   >();
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
@@ -85,8 +85,11 @@ export class MemoryScribeWork {
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
         if (
-          (previous?.state === "processed" || previous?.state === "reviewed") &&
-          previous.sha256 === sha256
+          previous &&
+          previous.sha256 === sha256 &&
+          (previous.state === "processed" ||
+            previous.state === "reviewed" ||
+            (previous.finish && !completed.has(path)))
         ) {
           continue;
         }
@@ -96,8 +99,7 @@ export class MemoryScribeWork {
     if (savedDiaryObservation) {
       const diary = this.files.get("DREAMS.md");
       if (diary?.state === "unverified" && diary.sha256) {
-        const finish = JSON.stringify({ ...savedDiaryObservation, sha256: diary.sha256 });
-        return `This observation is saved. Finish DREAMS.md before reading another file. If another grounded observation remains, record it. If this was the last one, complete the diary by calling knowledge_memory_import_progress with these arguments.\n${finish}`;
+        diary.finish = JSON.stringify({ ...savedDiaryObservation, sha256: diary.sha256 });
       }
     }
     return this.nextAction();
@@ -106,6 +108,10 @@ export class MemoryScribeWork {
   private nextAction(): string | undefined {
     if (!this.sources) {
       return undefined;
+    }
+    const diary = this.files.get("DREAMS.md");
+    if (diary?.state === "unverified" && diary.finish) {
+      return `This observation is saved. Finish DREAMS.md before reading another file. If another grounded observation remains, record it. If this was the last one, complete the diary by calling knowledge_memory_import_progress with these arguments.\n${diary.finish}`;
     }
     for (const [path, file] of this.files) {
       if (file.state !== "unverified") {

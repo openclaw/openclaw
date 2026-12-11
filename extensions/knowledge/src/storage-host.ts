@@ -86,8 +86,8 @@ export const operations = {
     a: Access,
     window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
   ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
-  reviewEmptyDiary: (s: Storage, a: Access, sourcePath: string) =>
-    s.reviewEmptyDiary(a, sourcePath),
+  reviewEmptyDiary: (s: Storage, a: Access, file: { path: string; sha256: string }) =>
+    s.reviewEmptyDiary(a, file),
   remember: (
     s: Storage,
     a: Access,

@@ -570,11 +570,34 @@ export class StorageIngestion extends StorageLifecycle {
     });
   }
 
-  async reviewEmptyDiary(access: VaultAccess, file: string) {
+  async reviewEmptyDiary(access: VaultAccess, file: { path: string; sha256: string }) {
     await this.initialize(access);
-    const recovered = this.resumeDiaryPublication(access, file);
-    await this.planDiaryImport(access, file, recovered.prefix);
-    return recovered.resumed;
+    const { prefix, resumed } = this.resumeDiaryPublication(access, file.path);
+    const recorded = this.store.withDatabase((db) =>
+      executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StorageTables>(db)
+          .selectFrom("mutations")
+          .select("request")
+          .where("scope", "=", scopeKey(access.scope))
+          .where("state", "=", "published")
+          .where("intent", "like", `${prefix}%`)
+          .where(
+            (eb) =>
+              eb.fn<string | null>("json_extract", [
+                eb.ref("plan"),
+                eb.val("$.rememberPlan[0].diaryOccurrence.sha256"),
+              ]),
+            "=",
+            file.sha256,
+          )
+          .limit(1),
+      ),
+    );
+    if (!recorded) {
+      await this.planDiaryImport(access, file.path, prefix);
+    }
+    return { resumed, recorded: Boolean(recorded) };
   }
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve

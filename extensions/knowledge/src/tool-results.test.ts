@@ -94,6 +94,16 @@ it("rechecks only legacy diary checkpoints and verifies hashless observations be
   ).toHaveLength(0);
   context.sandboxed = false;
   expect((await progress(save)).saved).toBe(1);
+  const empty = await progress({
+    operation: "no_grounded_observations",
+    sha256: diary.sha256,
+    reason: "No further items.",
+  });
+  expect(empty).toMatchObject({
+    completed: [],
+    nextAction: expect.stringContaining("already has a saved observation"),
+  });
+  expect((await check()).completed).toEqual([note.path]);
   expect((await progress({ ...save, sha256: diary.sha256 })).alreadyKnown).toBe(1);
   expect((await check()).completed).toEqual([diary.path, note.path]);
 });
