@@ -17,8 +17,6 @@ import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
-// Process-local, not lifecycle-local. Even an in-process restart recomputes
-// the authorized projection before accepting a receipt.
 const revisionKey = randomBytes(32);
 
 export async function publishConnectModelCatalog(
@@ -99,7 +97,6 @@ export async function publishConnectModelCatalog(
       if (!frame.ok) {
         return handler.send(frame);
       }
-      // The authenticated dispatcher owns both the projection and delivery authorization.
       // SAFETY: A successful models.list dispatch returns the catalog projection.
       const catalog = frame.payload as ModelsListResult;
       const { connect, recoveryScope } = client;
@@ -108,8 +105,6 @@ export async function publishConnectModelCatalog(
         knownRevision !== undefined && recoveryScope && (connect.device?.id || identity)
           ? createHmac("sha256", revisionKey)
               .update(
-                // Cooldown expiry is an absolute deadline, not a clock sample.
-                // Hash readiness and discovery state too: the UI consumes both.
                 stableStringify([
                   recoveryScope,
                   connect.device?.id,

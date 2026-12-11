@@ -35,7 +35,6 @@ it("makes conditional publication a consequence of the current authorized wire r
     unavailableUntil?: number;
   } = {}) => {
     const client: GatewayWsClient = {
-      // This boundary uses the dispatcher to own transport and authorization.
       socket: {
         readyState: 1,
         bufferedAmount: 0,
@@ -120,8 +119,6 @@ it("makes conditional publication a consequence of the current authorized wire r
     payload: { target, scope: target, revision: known, unchanged: true },
   });
   const legacy = await run({ legacy: true });
-  // Compare to the old full frame, budgeting the added challenge and masked
-  // connect fields plus header growth. This is not a compressed wire benchmark.
   const negotiationBytes =
     Buffer.byteLength(JSON.stringify("model-catalog-revision")) +
     Buffer.byteLength(JSON.stringify({ knownModelCatalogRevision: known })) +
