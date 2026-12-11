@@ -44,6 +44,7 @@ export class MemoryScribeWork {
     completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
+    savedDiaryObservation?: Readonly<Record<string, unknown>>,
   ): Promise<string | undefined> => {
     if (completedFile) {
       const checked = this.files.get(completedFile.path);
@@ -90,6 +91,13 @@ export class MemoryScribeWork {
           continue;
         }
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
+      }
+    }
+    if (savedDiaryObservation) {
+      const diary = this.files.get("DREAMS.md");
+      if (diary?.state === "unverified" && diary.sha256) {
+        const finish = JSON.stringify({ ...savedDiaryObservation, sha256: diary.sha256 });
+        return `This observation is saved. Finish DREAMS.md before reading another file. If another grounded observation remains, record it. If this was the last one, complete the diary by calling knowledge_memory_import_progress with these arguments.\n${finish}`;
       }
     }
     return this.nextAction();

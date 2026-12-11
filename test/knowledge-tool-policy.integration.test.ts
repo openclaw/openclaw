@@ -22,6 +22,7 @@ import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-run
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
+import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -64,8 +65,14 @@ it("advertises both diary write operations to llama.cpp", async () => {
     observation: "The labels were legible.",
     excerpt: "The labels were legible.",
   };
+  const work = new MemoryScribeWork(["dreams"]);
+  await work.observe({ files: [file], completed: [] });
+  const saved = { operation: "record_observation", ...observation };
+  const next = await work.observe({ completed: [] }, undefined, undefined, undefined, saved);
+  const finish = JSON.parse(expectDefined(next, "pending diary continuation").split("\n").at(-1)!);
+  expect(finish).toEqual({ ...saved, sha256: file.sha256 });
   for (const args of [
-    { operation: "record_observation", sha256: file.sha256, ...observation },
+    finish,
     { operation: "no_grounded_observations", sha256: file.sha256, reason: "No observations." },
   ]) {
     expect(

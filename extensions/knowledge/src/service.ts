@@ -520,6 +520,7 @@ export function createKnowledgeService(
             checkpointHash ? finishing?.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
+            input.operation === "record_observation" && !checkpointHash ? input : undefined,
           );
           if (typeof nextAction === "string") {
             return { ...result, nextAction };

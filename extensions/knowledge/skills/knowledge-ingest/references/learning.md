@@ -127,7 +127,9 @@ Use the selected files in the agent’s workspace. Leave the originals intact.
    `{"operation":"record_observation","about":"<exact subject>","observation":"<exact observation>"}`.
    Include a verbatim `excerpt` when more context is needed to locate the subject
    or distinguish repeated words. Add the checked `sha256` only on the final
-   observation, including when there is just one. If the entire diary contains
+   observation, including when there is just one. If the last observation was
+   already saved, use the returned completion call. Continue to the next file
+   when `completed` lists `DREAMS.md`. If the entire diary contains
    only reflections or diary-status notes, finish with
    `{"operation":"no_grounded_observations","sha256":"<checked hash>","reason":"<why no observation qualified>"}`.
    If a retained citation is ambiguous, leave the diary pending and report why.
