@@ -121,6 +121,9 @@ Knowledge does not use embeddings. Retrieval is keyword (SQLite FTS5) plus exact
 identity lookup and structured date queries. Selecting Knowledge does not migrate,
 change, or delete `memory-core` data. Switching back leaves the vault intact.
 
+Onboarding skips the embedding-provider question when Knowledge owns search.
+Opening Memory in `openclaw configure` still offers embedding setup.
+
 ## Enable Knowledge
 
 Select Knowledge for the memory slot:

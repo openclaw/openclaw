@@ -4,6 +4,7 @@ import type { SecretInput } from "../config/types.secrets.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import type { EmbeddingProvider } from "../plugins/embedding-provider-runtime-types.js";
 import type { EmbeddingProviderAdapter } from "../plugins/embedding-provider-types.js";
+import { normalizeSlotValue } from "../plugins/slots.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import {
   WizardCancelledError,
@@ -33,8 +34,27 @@ async function closeProvider(provider: EmbeddingProvider): Promise<void> {
 export async function runMemorySetupFlow(
   config: OpenClawConfig,
   prompter: WizardPrompter,
-  opts: { agentDir?: string; secretInputMode?: SecretInputMode } = {},
+  opts: {
+    agentDir?: string;
+    secretInputMode?: SecretInputMode;
+    explicitlyRequested?: boolean;
+  } = {},
 ): Promise<OpenClawConfig> {
+  if (
+    !opts.explicitlyRequested &&
+    normalizeSlotValue(config.plugins?.slots?.memory) === "knowledge"
+  ) {
+    const { resolveEffectivePluginActivationState } = await import("../plugins/config-state.js");
+    if (
+      resolveEffectivePluginActivationState({
+        id: "knowledge",
+        origin: "bundled",
+        rootConfig: config,
+      }).enabled
+    ) {
+      return config;
+    }
+  }
   await prompter.note(
     "Embeddings add semantic memory search. Choose a cloud provider or a running local Ollama/LM Studio server. This check sends only synthetic text, does not index memory or download models, and may load an already-downloaded model. Stored OAuth access depends on the account and model. Skipping keeps your current settings.",
     "Memory search",
