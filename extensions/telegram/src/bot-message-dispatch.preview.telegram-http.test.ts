@@ -150,6 +150,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         rejections.push(reason);
         return { error_code: 400, description: `Bad Request: ${reason}` };
       }
+      return undefined;
     };
 
     await runTurn(
