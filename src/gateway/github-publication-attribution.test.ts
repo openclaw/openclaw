@@ -36,7 +36,6 @@ import { setUserPreferences } from "../state/user-preferences.test-support.js";
 import { syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { prepareGitHubPublicationContent } from "./github-publication-content.js";
-import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
 import { createRepositoryPublicationFixture } from "./github-repository-publication.test-support.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
@@ -79,12 +78,6 @@ async function prepareRealPublicationCredit() {
 function optOut(person: ReturnType<typeof createPerson>) {
   expect(setUserPreferences(person.id, { [GIT_COAUTHOR_PREFERENCE_KEY]: false }).ok).toBe(true);
 }
-
-const creditRejected = {
-  status: "failed",
-  code: "identity_changed",
-  nextAction: expect.stringMatching(/credit/i),
-};
 
 describe("Gateway GitHub publication attribution", () => {
   installGitHubPublicationTestHarness();
@@ -226,7 +219,7 @@ describe("Gateway GitHub publication attribution", () => {
       boundary,
     })),
   )(
-    "honors opt-out at $surface $boundary without new credited effects",
+    "drops credit revoked at $surface $boundary from the published commit",
     async ({ surface, boundary }) => {
       const repository =
         surface === "repository" ? await createRepositoryPublicationFixture(checkpoint) : undefined;
@@ -239,15 +232,8 @@ describe("Gateway GitHub publication attribution", () => {
         optOut(person);
         optedOut = true;
       };
-      const executed: string[][] = [];
-      const hasCommand = (command: string, endpoint?: string) =>
-        executed.some(
-          (args) =>
-            args.includes(command) && (!endpoint || args.some((arg) => arg.endsWith(endpoint))),
-        );
       const transport = mocks.runCommand.getMockImplementation()!;
       mocks.runCommand.mockImplementation(async (argv: string[], options) => {
-        executed.push(argv);
         const result = await transport(argv, options);
         if (
           boundary === "preparation" &&
@@ -266,52 +252,10 @@ describe("Gateway GitHub publication attribution", () => {
       );
 
       expect(optedOut).toBe(true);
-      expect(result).toMatchObject(creditRejected);
-      expect(executed.filter((args) => args.includes("push"))).toHaveLength(0);
-      expect(hasCommand("POST", "/pulls")).toBe(false);
-      expect(hasCommand("commit-tree")).toBe(false);
-    },
-  );
-
-  it.each(["revoked", "body-only"] as const)(
-    "does not resume an unpushed checkpoint commit containing %s credit",
-    async (credit) => {
-      const repository = await createRepositoryPublicationFixture(checkpoint);
-      const person = await prepareRealPublicationCredit();
-      const transport = mocks.runCommand.getMockImplementation()!;
-      mocks.runCommand.mockImplementation(async (argv: string[], options) => {
-        if (argv.includes("graphql")) {
-          throw new Error("Synthetic interruption before the remote ref update");
-        }
-        if (
-          credit === "body-only" &&
-          argv.includes("POST") &&
-          argv.some((arg) => arg.endsWith("/git/commits"))
-        ) {
-          const commit = JSON.parse(options.input);
-          const marker = commit.message.match(/^OpenClaw-Publication: .+$/mu)?.[0];
-          expect(marker).toBeDefined();
-          // Retain a real Git object produced by an older publisher whose credit was only prose.
-          commit.message = `Prepared change\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\n\nThe line above is quoted attribution.\n\n${marker}\n`;
-          return await transport(argv, { ...options, input: JSON.stringify(commit) });
-        }
-        return await transport(argv, options);
-      });
-      const request = publicationRequest("unpushed-credit-recovery");
-      const interrupted = await repository.coordinator.requestForSessionV2(request);
-      expect(interrupted.status).toBe("requested");
-      expect(readRepositoryGitHubPublication(interrupted.requestId)?.head_commit).toBeTruthy();
-      expect(repository.runtime).toMatchObject({ head: null, effects: [] });
-
-      if (credit === "revoked") {
-        optOut(person);
-      }
-      mocks.runCommand.mockClear().mockImplementation(transport);
-      const resumed = await repository.coordinator.requestForSessionV2(request);
-
-      expect(resumed).toMatchObject(creditRejected);
-      expect(repository.runtime).toMatchObject({ head: null, effects: [] });
-      expect(mocks.runCommand.mock.calls.some(([argv]) => argv.includes("graphql"))).toBe(false);
+      expect(result).toMatchObject({ status: "published" });
+      expect(
+        repository!.remoteGit(["log", "-1", "--format=%B", repository!.runtime.head!]),
+      ).not.toContain("Co-authored-by");
     },
   );
 

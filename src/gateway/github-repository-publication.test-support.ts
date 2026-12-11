@@ -8,6 +8,7 @@ import { expect, vi, type Mock } from "vitest";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
+import { GitHubPublicationRecoveryPendingError } from "./github-publication-failure.js";
 import {
   SESSION_ID,
   SESSION_KEY,
@@ -17,8 +18,12 @@ import {
   persistPublicationTestSession,
   root,
 } from "./github-publication.test-support.js";
+import { REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS } from "./github-repository-publication-snapshot.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { stageSessionRepositoryCheckpoint } from "./worker-environments/session-repository-checkpoints.js";
 import type { SessionRepositoryCheckpointPayload } from "./worker-environments/session-repository-checkpoints.js";
+import { captureWorkspaceManifest } from "./worker-environments/workspace-manifest-worker.js";
+import { serializeWorkerWorkspaceManifest } from "./worker-environments/workspace-manifest.js";
 
 const mocks = githubPublicationTestMocks();
 export const repositoryPublicationTestUrl = "https://github.com/owner/repository/pull/1";
@@ -55,6 +60,8 @@ export async function createRepositoryPublicationFixture(
   baseFiles: Record<string, string> = {},
   initialCheckpoint = true,
   sourceHistory?: RepositoryPublicationSourceHistory,
+  /** Stage checkpoints the way a worker hands them off, from a real cloud checkout. */
+  workerHandoff = false,
 ) {
   // The fixture's own object store builds history and checkpoints; the remote receives only the
   // base branch, so every published object must come from the publication itself.
@@ -125,13 +132,50 @@ export async function createRepositoryPublicationFixture(
     requestedRef: sourceRef,
     assertCurrent: () => {},
   });
+  const cloud = await fs.mkdtemp(path.join(root, "fixture-cloud-"));
+  const baseManifest = workerHandoff
+    ? await (async () => {
+        gitIn(root)(["clone", "-q", remote, cloud]);
+        gitIn(cloud)(["checkout", "-q", "--detach", baseCommit]);
+        return await captureWorkspaceManifest({ root: cloud, baseCommit });
+      })()
+    : undefined;
   workspace = await store.bindBase({
     workspaceId: workspace.workspaceId,
     expectedRevision: workspace.revision,
     baseCommit,
-    baseManifestHash: "sha256:" + "1".repeat(64),
+    baseManifestHash: baseManifest?.manifestRef ?? "sha256:" + "1".repeat(64),
     assertCurrent: () => {},
   });
+  /** Edits the cloud checkout and stages it with the worker's own snapshot program. */
+  const stageWorkerCheckpoint = async (files: Record<string, string>) => {
+    for (const [file, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(cloud, file)), { recursive: true });
+      await fs.writeFile(path.join(cloud, file), content);
+    }
+    const publication = await fs.mkdtemp(path.join(root, "fixture-handoff-"));
+    const digest = execFileSync(
+      process.execPath,
+      ["-e", REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS, cloud, baseCommit, publication],
+      { env, encoding: "utf8" },
+    ).trim();
+    const current = await captureWorkspaceManifest({ root: cloud, baseCommit });
+    const latest = (await store.get(workspace.workspaceId))!;
+    const staged = await stageSessionRepositoryCheckpoint({
+      workspaceId: workspace.workspaceId,
+      expectedRevision: latest.revision,
+      stagingRoot: cloud,
+      baseManifestRaw: serializeWorkerWorkspaceManifest(baseManifest!.manifest),
+      currentManifestRaw: serializeWorkerWorkspaceManifest(current.manifest),
+      baseManifestRef: baseManifest!.manifestRef,
+      currentManifestRef: current.manifestRef,
+      publicationStagingRoot: publication,
+      publicationDigest: digest,
+      assertCurrent: () => {},
+    });
+    workspace = await staged.publish();
+    return staged.checkpointRef;
+  };
   const original = mocks.loadSession.getMockImplementation()!;
   mocks.loadSession.mockImplementation((key: string) => {
     const loaded = original(key);
@@ -183,7 +227,7 @@ export async function createRepositoryPublicationFixture(
     }
     return { ref, sha, workspaceTree };
   };
-  const first = await capture("accepted first\n", "first", {}, initialCheckpoint);
+  const first = await capture("accepted first\n", "first", {}, initialCheckpoint && !workerHandoff);
   checkpoint.mockReset();
   checkpoint.mockImplementation(
     async (
@@ -235,8 +279,9 @@ export async function createRepositoryPublicationFixture(
           }
           runtime.afterPush();
           if (runtime.interruptPush) {
+            // The Gateway stops after the push lands; the receipt stays pending for restart.
             runtime.interruptPush = false;
-            throw new Error("Synthetic lost push response");
+            throw new GitHubPublicationRecoveryPendingError("Synthetic Gateway stop after push");
           }
         }
         return result;
@@ -312,6 +357,7 @@ export async function createRepositoryPublicationFixture(
     remote,
     git,
     remoteGit,
+    stageWorkerCheckpoint,
     baseCommit,
     baseTree,
     runtime,

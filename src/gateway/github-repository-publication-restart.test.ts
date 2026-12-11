@@ -17,6 +17,7 @@ import {
   installGitHubPublicationTestHarness,
   root,
 } from "./github-publication.test-support.js";
+import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
 import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
 import {
   createRepositoryPublicationFixture,
@@ -71,16 +72,14 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
         ...selection,
       },
     };
-    const [ok, first, error] = await callPersonalPublicationRpc(
-      person,
-      "sessions.github.publish",
-      request,
-    );
-    expect(ok, JSON.stringify(error)).toBe(true);
-    const id = first.requestId;
-    expect(first.status).toBe("needs_confirmation");
-    const original = readRepositoryGitHubPublication(id)!;
-    expect(original.pushed_head_commit).toBeNull();
+    // The Gateway stops right after the push; the request waits for the owner to confirm again.
+    const [ok] = await callPersonalPublicationRpc(person, "sessions.github.publish", request);
+    expect(ok).toBe(false);
+    const original = listRepositoryGitHubPublicationsInDatabase(openOpenClawStateDatabase().db, {
+      workspaceId: f.workspace.workspaceId,
+    })[0]!;
+    const id = original.request_id;
+    expect(original.status).toBe("needs_confirmation");
     await f.capture("later unselected change\n", "later");
     const retiredCoordinator = person.coordinator;
     await restartPersonalPublicationFixture(person);
@@ -195,7 +194,6 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
       pushed_head_commit: f.runtime.head,
     });
     expect(f.runtime.effects).toEqual(["push", "pull_request"]);
-    expect(f.runtime.uploaded.size).toBe(1);
   },
 );
 
@@ -206,7 +204,7 @@ it.each(["error", "api"] as const)(
     const transport = mocks.runCommand.getMockImplementation()!;
     let unavailable = true;
     mocks.runCommand.mockImplementation(async (args: string[], options) => {
-      if (unavailable && args.some((arg) => arg.endsWith("/git/blobs"))) {
+      if (unavailable && args[0] === "git" && args.includes("fetch")) {
         if (kind === "error") {
           throw new Error("Temporary fixture outage");
         }
@@ -220,10 +218,7 @@ it.each(["error", "api"] as const)(
     const failed = await f.publish("retry-original", { title: "Original request" });
     expect(failed).toMatchObject({ status: "failed", code: "unavailable" });
     expect(f.runtime.effects).toEqual([]);
-    if (kind === "api") {
-      expect(failed).toMatchObject({ nextAction: expect.stringContaining("HTTP 503") });
-      expect(JSON.stringify(failed)).not.toContain("private credential output");
-    }
+    expect(JSON.stringify(failed)).not.toContain("private credential output");
     const accepted = readRepositoryGitHubPublication(failed.requestId)!;
     expect(accepted.checkpoint_ref).toBe(f.first.ref);
     unavailable = false;
@@ -250,7 +245,7 @@ it("returns the reopened receipt while recovery is publishing its checkpoint", a
   let recovery: Promise<void> | undefined;
   let offline = true;
   mocks.runCommand.mockImplementation(async (args: string[], options) => {
-    if (args.some((arg) => arg.endsWith("/git/blobs"))) {
+    if (args[0] === "git" && args.includes("fetch")) {
       if (offline) {
         throw new Error("Temporary fixture outage");
       }

@@ -56,6 +56,7 @@ import {
   prepareReceiptOwner,
   type RepositoryDiskPublicationSource,
 } from "./github-repository-publication-workspace.js";
+import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 
 /**
  * Rebuild an accepted repository checkpoint in a temporary blob-less clone: the base history and
@@ -348,7 +349,12 @@ export function createRepositoryGitHubPublicationExecution(params: {
         params.disk && { ...params.disk, captureRequestIds: context.captureRequestIds },
       );
     } catch (error) {
-      if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
+      // A stop or a temporarily unreadable access policy leaves the request for the next sweep.
+      if (
+        isAbortError(error) ||
+        error instanceof GitHubPublicationRecoveryPendingError ||
+        error instanceof GatewayOperatorAccessUnavailableError
+      ) {
         if (execution?.ownsExecution()) {
           await execution.interrupt();
         }
