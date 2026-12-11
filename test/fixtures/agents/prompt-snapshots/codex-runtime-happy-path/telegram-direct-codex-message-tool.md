@@ -158,7 +158,7 @@
     },
     "openclaw_source_delivery": {
       "kind": "application",
-      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
+      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
     },
     "openclaw_temporal_context": {
       "kind": "application",
@@ -231,8 +231,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 973,
-    "roughTokens": 244
+    "chars": 997,
+    "roughTokens": 250
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -247,8 +247,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 104247,
-    "roughTokens": 26062
+    "chars": 104272,
+    "roughTokens": 26068
   },
   "openClawBaseInstructions": {
     "chars": 6280,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11813,
-    "roughTokens": 2954
+    "chars": 11837,
+    "roughTokens": 2960
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116062,
-    "roughTokens": 29016
+    "chars": 116111,
+    "roughTokens": 29028
   },
   "userInputText": {
     "chars": 879,
@@ -432,7 +432,7 @@ No per-turn collaboration text is supplied. Ordinary managed sessions suppress n
 
 ```text
 <openclaw_source_delivery>Current source-delivery policy for this turn (replaces earlier source-delivery guidance):
-This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.
+This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.
 
 `send`: `target` + `message`; target required this turn.
 

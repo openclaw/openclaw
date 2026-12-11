@@ -402,9 +402,11 @@ export async function handleControlUiPluginAssetRequest(
     respondNotFound(res);
     return true;
   }
+  const auth = params.getResolvedAuth?.() ?? params.auth;
   const cookieAuth = await prepareControlUiPluginCookieRequest(req, {
     requestPath: pathname,
-    authGeneration: resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies),
+    auth,
+    authGeneration: resolveSharedGatewaySessionGeneration(auth, params.trustedProxies),
     res,
   });
   if (res.writableEnded || res.destroyed) {
