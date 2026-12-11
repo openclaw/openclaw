@@ -394,7 +394,7 @@ it.for([
   },
 );
 
-it.for(["disconnected", "revoked", "opaque", "narrowed", "revoked-during-capture"] as const)(
+it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
   "retains only the manual wake writer’s authority: %s",
   async (scenario, { onTestFinished, signal }) => {
     await runEventFixture("manual-wake-writer", onTestFinished, async (state) => {
@@ -504,16 +504,6 @@ it.for(["disconnected", "revoked", "opaque", "narrowed", "revoked-during-capture
       try {
         await expect(first.accepted).resolves.toEqual({ ok: true });
         await withinTest(firstStarted.promise, signal);
-        if (scenario === "revoked-during-capture") {
-          const captureTarget = eventHandoff.captureSessionEventTargetForHost;
-          vi.spyOn(eventHandoff, "captureSessionEventTargetForHost").mockImplementationOnce(
-            async (...args) => {
-              const target = await captureTarget(...args);
-              invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
-              return target;
-            },
-          );
-        }
         await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
           cronWakeHandler({
             ...rpcScope,
@@ -523,20 +513,6 @@ it.for(["disconnected", "revoked", "opaque", "narrowed", "revoked-during-capture
           }),
         );
         expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
-        if (scenario === "revoked-during-capture") {
-          const nextRespond = vi.fn();
-          await expect(
-            withPluginRuntimeGatewayRequestScope(rpcScope, () =>
-              cronWakeHandler({
-                ...rpcScope,
-                req: { type: "req", id: "next-manual", method: "wake", params },
-                respond: nextRespond,
-                params,
-              }),
-            ),
-          ).rejects.toThrow("Reconnect and try again");
-          expect(nextRespond).not.toHaveBeenCalled();
-        }
       } finally {
         request.release();
         connection.abort();

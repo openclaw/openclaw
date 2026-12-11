@@ -220,7 +220,12 @@ export async function captureManualWakeRequester({
   GatewayOperatorRunAdmissionInput,
   "client" | "context" | "agentId" | "hasCurrentClientAuthority"
 > & { signal?: AbortSignal }) {
-  const assertCurrent = () => signal?.throwIfAborted();
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    if (hasCurrentClientAuthority?.() === false) {
+      throw new OperatorRefusalError("requester-access-ended", { action: "run this system event" });
+    }
+  };
   const release = retainGatewayDeviceRevocation(hasCurrentClientAuthority);
   try {
     const requester = await captureGatewayOperatorContinuation({
