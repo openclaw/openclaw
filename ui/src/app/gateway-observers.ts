@@ -206,7 +206,6 @@ export function createGatewayMetadataObserver(
       if (!currentRead) {
         return undefined;
       }
-      read = undefined;
       const reject = () => {
         held = offered = undefined;
         const snapshot = currentRead.cache.snapshot;
@@ -217,16 +216,16 @@ export function createGatewayMetadataObserver(
       };
       // SAFETY: The negotiated authenticated snapshot carries ModelsSnapshotEvent.
       const publication = event.payload as ModelsSnapshotEvent;
+      if (!target || !publication?.target || targetKey(target) !== targetKey(publication.target)) {
+        return undefined;
+      }
+      read = undefined;
       if (
-        !target ||
-        !publication?.target ||
         !publication.scope ||
         typeof publication.scope !== "object" ||
         (publication.scope.sessionKey !== undefined &&
           typeof publication.scope.sessionKey !== "string") ||
-        (publication.scope.agentId !== undefined &&
-          typeof publication.scope.agentId !== "string") ||
-        targetKey(target) !== targetKey(publication.target)
+        (publication.scope.agentId !== undefined && typeof publication.scope.agentId !== "string")
       ) {
         return reject();
       }
