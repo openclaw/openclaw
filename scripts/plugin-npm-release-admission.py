@@ -37,8 +37,6 @@ def require_current_main_tooling(message):
 def is_waiver_only_tooling(candidate_sha, workflow_sha):
     if not is_reachable(candidate_sha, workflow_sha):
         return False
-    # Source and tooling are separate shallow checkouts. Compare the exact trees
-    # in one repository; ancestry above comes from the immutable GitHub comparison.
     fetch(workspace, workflow_sha, blobless=True)
     changes = git_output(
         workspace, "diff", "--name-status", "--no-renames", "-z", candidate_sha, workflow_sha, "--",
@@ -150,7 +148,6 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
         fail(f"Extended-stable plugin source must equal the exact {extended_branch} branch tip.")
     if os.environ["TRUSTED_PUBLISHER_PREFLIGHT"] == "true":
         raise SystemExit(0)
-    # Nonpublishing preflight also accepts the exact candidate plus waiver data.
     workflow_ref = os.environ["WORKFLOW_REF"]
     if workflow_ref in (f"refs/heads/{extended_branch}", "refs/heads/main"):
         raise SystemExit(0)
