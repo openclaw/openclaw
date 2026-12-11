@@ -107,10 +107,21 @@ export class MemoryScribeWork {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      const checkedFile = { path, sha256: file.sha256 };
       if (path === "DREAMS.md") {
-        return `${read} Complete ${fileArg} with knowledge_memory_import_progress. Give each diary entry’s grounded quotes in result.entries, or give a reason in result.noGroundedObservations for an empty diary review. Follow the Learn from Memory guide.`;
+        const completion = { operation: "complete", file: checkedFile };
+        return [
+          read,
+          "To finish, call knowledge_memory_import_progress. For grounded observations, give each numbered entry and its exact quotes.",
+          JSON.stringify({
+            ...completion,
+            result: { entries: [{ entry: 1, observations: [{ quote: "<exact observation>" }] }] },
+          }),
+          "For a diary with no grounded observations, give the reason.",
+          JSON.stringify({ ...completion, result: { noGroundedObservations: "<reason>" } }),
+        ].join("\n");
       }
+      const fileArg = JSON.stringify(checkedFile);
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;

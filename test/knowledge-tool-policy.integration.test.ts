@@ -22,6 +22,7 @@ import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-run
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
+import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -59,11 +60,17 @@ it("advertises both diary review outcomes to llama.cpp", async () => {
     modelCompat: { toolSchemaProfile: "llamacpp" },
   });
   const file = { path: "DREAMS.md", sha256: "a".repeat(64) };
-  for (const result of [
-    { entries: [{ entry: 1, observations: [{ quote: "The labels were legible." }] }] },
-    { noGroundedObservations: "No observations." },
-  ]) {
-    const args = { operation: "complete", file, result };
+  const next = await new MemoryScribeWork(["dreams"]).observe({ files: [file], completed: [] });
+  const requests = expectDefined(next, "diary completion instructions")
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line));
+  expect(requests.map((request) => Object.keys(request.result))).toEqual([
+    ["entries"],
+    ["noGroundedObservations"],
+  ]);
+  for (const args of requests) {
+    expect(args).toMatchObject({ operation: "complete", file });
     expect(
       validateToolArguments(
         { ...tool, parameters },

@@ -38,11 +38,19 @@ const diaryReview = Type.Object(
 export type DiaryReview = Static<typeof diaryReview>;
 const emptyDiary = Type.Object(
   { noGroundedObservations: reviewed.properties.noDurableFacts },
-  { additionalProperties: false },
+  {
+    additionalProperties: false,
+    description:
+      "An empty review completes the diary. Use operation complete and the checked file.",
+  },
 );
 const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
-  { additionalProperties: false },
+  {
+    additionalProperties: false,
+    description:
+      "Pass one checked source as file for every save or complete. Completion requires its checked SHA-256.",
+  },
 );
 export const MemoryImportProgressInput = Type.Union([
   Type.Object(
@@ -56,7 +64,7 @@ export const MemoryImportProgressInput = Type.Union([
   Type.Object(
     {
       operation: Type.Literal("complete"),
-      file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
+      file: Type.Required(file),
       result: Type.Optional(Type.Union([learning, reviewed, diaryReview, emptyDiary])),
     },
     { additionalProperties: false },
@@ -64,10 +72,7 @@ export const MemoryImportProgressInput = Type.Union([
   Type.Object(
     {
       operation: Type.Literal("save"),
-      file: Type.Object(
-        { path: MemoryImportPath, sha256: Type.Optional(hash) },
-        { additionalProperties: false },
-      ),
+      file,
       result: Type.Union([learning, diaryReview]),
     },
     { additionalProperties: false },

@@ -139,7 +139,7 @@ completed path with the same hash is already covered. Leave all originals intact
 4. For `DREAMS.md`, skip reflections, wishes, and imagined possibilities. Keep
    what the writer observed about a specific subject, including any uncertainty.
    Use the same progress tool and file. Give one review per entry in order,
-   for example `result: {"entries":[{"entry":1,"observations":[{"quote":"The west gate jammed."}]}]}`.
+   for example `result: {"entries":[{"entry":1,"observations":[{"quote":"<exact observation>"}]}]}`.
    Copy each quote exactly. Include an exact surrounding `excerpt` if the quote
    repeats within its entry. An empty list means that entry has nothing further
    to save. If the whole diary has no grounded observations, complete it with
