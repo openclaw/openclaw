@@ -90,6 +90,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
+  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.workspace);
@@ -389,7 +392,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
+  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
+    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
@@ -434,7 +439,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: params.toolBindings,
+    toolBindings: memoryScribe
+      ? {
+          ...params.toolBindings,
+          knowledge_memory_import_progress: memoryScribe.observe,
+          knowledge_memory_import_report: memoryScribe.formatReport,
+        }
+      : params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -495,6 +506,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     // the accepted candidate boundary to that owner.
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
+    afterRepetition,
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
     currentInboundContext: params.currentInboundContext,
@@ -698,6 +710,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : {
           ...attemptBase,
           thinkLevel: runtime.thinking.level,
+          ...(runtime.pluginHarnessOwnsTransport &&
+          params.thinkLevel !== undefined &&
+          params.thinkingExplicit !== false
+            ? { requestedThinkLevel: params.thinkLevel }
+            : {}),
           ...(nativeSessionRuntime
             ? {
                 expectedSessionRuntimeOwnership: {

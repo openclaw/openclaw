@@ -297,27 +297,33 @@ describe("checkpoint compaction", () => {
   it("carries a quoted message's exact text through repeated compactions", async () => {
     // Pasted text with lines that look like a quote header and the omission line.
     const text = [
-      "Print this sample:",
+      "  \tPrint this\u2028sample\u2029exactly:",
       "[m:42 User] example",
       "(3 more messages not quoted.)",
       "",
       "  indented",
-      "Keep production untouched.",
-    ].join("\n");
+      "Keep production untouched.  \t",
+      "",
+      "",
+    ].join("\r\n");
     const cited = checkpointText({ Constraints: "- keep production untouched [m:1]" });
     const first = await run({
       warm: async () => reply(checkpointText({})),
-      messages: [{ ref: 1, origin: "User", text }],
+      messages: [
+        { ref: 1, origin: "User", text },
+        { ref: 2, origin: "User", text: "Keep the amber notebook." },
+        { ref: 3, origin: "User", text: "Use four pages." },
+      ],
     });
     const second = await run({
       warm: async () => reply(cited),
       previousSummary: first.summary,
-      messages: [{ ref: 2, origin: "User", text: "Ship it." }],
+      messages: [{ ref: 4, origin: "User", text: "Ship it." }],
     });
     const third = await run({
       warm: async () => reply(cited),
       previousSummary: second.summary,
-      messages: [{ ref: 3, origin: "User", text: "Done?" }],
+      messages: [{ ref: 5, origin: "User", text: "Done?" }],
     });
 
     const quote = text
@@ -326,6 +332,9 @@ describe("checkpoint compaction", () => {
       .join("\n");
     expect(second.summary).toContain(`[m:1]\n${quote}\n`);
     expect(third.summary).toContain(`[m:1]\n${quote}\n`);
+    expect(third.summary).toContain(
+      "[m:5 User] Done?\n\n[m:4 User] Ship it.\n\n[m:3 User] Use four pages.\n\n[m:2 User] Keep the amber notebook.",
+    );
   });
 
   it("keeps earlier citations when a reopened bounded view restarts branch positions", async () => {
@@ -454,6 +463,24 @@ describe("checkpoint compaction", () => {
     expect(cold).toHaveBeenCalledTimes(2);
     expect(cold.mock.calls[1]?.[0]).toBe(cold.mock.calls[0]?.[0]);
     expect(result.summary).toContain("## Goal\nRename the flag.");
+  });
+
+  it("gives up after the warm attempt when there is no cold variant", async () => {
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(reply("still no sections"));
+    const failure = runCheckpointCompaction({
+      preparation,
+      source: { messages: region },
+      toolNames: new Set(),
+      warm,
+      signal: new AbortController().signal,
+    });
+
+    // One regenerate on the structural failure, then nothing: no cold request exists to try.
+    await expect(failure).rejects.toThrow(CheckpointSummaryError);
+    expect(warm).toHaveBeenCalledTimes(2);
   });
 
   it("commits nothing when both cold attempts fail", async () => {
@@ -625,8 +652,15 @@ describe("checkpoint compaction", () => {
 describe("checkpoint inputs", () => {
   it("indexes external, unmarked and inter-session users but not cron or internal input", () => {
     const messages = [
-      ["telegram ask", undefined],
-      ["web ask", { kind: "external_user" }],
+      ["  \ttelegram ask\n\n", undefined],
+      [
+        [
+          { type: "text", text: "  web ask " },
+          { type: "text", text: "\n" },
+          { type: "text", text: " more\n\n" },
+        ],
+        { kind: "external_user" },
+      ],
       ["child result", { kind: "inter_session" }],
       ["cron tick", { kind: "internal_system", sourceTool: "cron" }],
       ["handoff", { kind: "internal_system" }],
@@ -643,8 +677,8 @@ describe("checkpoint inputs", () => {
     );
 
     expect(collected).toEqual([
-      { ref: 2, origin: "User", text: "telegram ask", entryId: "e0" },
-      { ref: 3, origin: "User", text: "web ask", entryId: "e1" },
+      { ref: 2, origin: "User", text: "  \ttelegram ask\n\n", entryId: "e0" },
+      { ref: 3, origin: "User", text: "  web ask \n\n\n more\n\n", entryId: "e1" },
       { ref: 4, origin: "Inter-session input", text: "child result", entryId: "e2" },
     ]);
   });

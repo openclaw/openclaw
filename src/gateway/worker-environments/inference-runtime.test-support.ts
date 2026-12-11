@@ -57,7 +57,7 @@ export const MODEL = "gpt-5.4";
 const ALIAS = "fast";
 const BASE_URL = "https://chatgpt.com/backend-api";
 
-export const PROFILE = ["gateway", "profile"].join("-");
+const PROFILE = ["gateway", "profile"].join("-");
 export const AUTH_MARKER = ["gateway", "profile", "value"].join("-");
 export const SESSION_ID = "session-runtime-test";
 export const SESSION_KEY = "agent:runtime-agent:main";
@@ -293,7 +293,7 @@ export function setup(
   const releaseRuntime = vi.fn(async () => {});
   const readPromptCacheContext = vi
     .spyOn(workerTurnOwners, "readWorkerTurnPromptCacheContext")
-    .mockReturnValue({ boundaryCount: 0 });
+    .mockReturnValue({});
   const acquireRuntimeLease = vi.fn<Deps["acquireRuntimeLease"]>(async (runtimeParams) => {
     scope.agentDir = runtimeParams.agentDir;
     const leased = { ...preparedModelRuntime, agentDir: runtimeParams.agentDir };

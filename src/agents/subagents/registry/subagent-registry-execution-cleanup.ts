@@ -11,10 +11,12 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
 } from "../../bash-process-control.js";
+import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -156,6 +158,9 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
 
 /** A hidden subagent chat whose task ended: its scope keys and when it ended; undefined while it can still take a turn. */
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
+  if (isDashboardSessionKey(childSessionKey)) {
+    return undefined;
+  }
   const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
   if (
     runs.length === 0 ||
@@ -164,7 +169,6 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        // A visible spawned session is a chat: reset, delete and archive end it.
         run.spawnMode === "session",
     )
   ) {
@@ -218,6 +222,11 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       log.warn("failed to stop an ended subagent's processes", { childSessionKey, error });
     });
   }
+}
+
+export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
+  const ended = endedSubagentTask(childSessionKey, childAgentId);
+  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
 }
 
 /** Capture controller topology once for a synchronous cancellation selection. */

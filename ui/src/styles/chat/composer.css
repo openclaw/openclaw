@@ -118,6 +118,10 @@
   white-space: normal;
 }
 
+.agent-chat__composer-status-dismiss {
+  margin-inline-start: auto;
+}
+
 .agent-chat__composer-status-icon {
   display: grid;
   flex: 0 0 var(--chat-composer-footer-icon-size, 16px);
@@ -244,6 +248,12 @@
   min-height: 0;
   height: 100%;
   max-height: 100%;
+}
+
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
 }
 
 .agent-chat__capability-menu-scroll {
@@ -2904,6 +2914,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   overflow: hidden;
 }
 
+.chat-controls__reasoning-track:dir(rtl) {
+  transform: scaleX(-1);
+}
+
 .chat-controls__reasoning-fill {
   position: absolute;
   inset: 0;
@@ -3047,12 +3061,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 /* Access keeps its existing section boundary; Effort and Speed form one group. */
-.chat-controls__model-preferences {
-  flex: 0 0 auto;
-  min-width: 0;
-  border-top: 1px solid var(--border);
-}
-
 .chat-controls__effort-menu > .chat-controls__reasoning-panel:not(:first-child) {
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }

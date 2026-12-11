@@ -36,6 +36,7 @@ import {
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { settleEmbeddedAttemptStream } from "./attempt-stream-settle.js";
 import { buildPromptImageFailureNotice } from "./images.js";
+import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
 
 const FAILED_PROMPT_MEDIA_NOTE_TYPE = "openclaw.system-note";
 const FAILED_PROMPT_MEDIA_NOTE_SOURCE = "prompt-image-hydration";
@@ -53,7 +54,7 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionManager,
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
-    transport: { effectivePromptCacheRetention },
+    transport: { effectivePromptCacheRetention, effectiveExtraParams },
   } = sessionRuntime;
   const { nestedToolActivityState } = toolBase;
   const promptState: EmbeddedAttemptPromptState = {
@@ -207,6 +208,7 @@ export async function runEmbeddedAttemptSettledPhase(
           cache: {
             getObservation: preparedStreamRuntime.cache.getObservation,
             retention: effectivePromptCacheRetention,
+            promptCacheTtl: effectiveExtraParams.promptCacheTtl,
           },
         });
       } catch (error) {
@@ -236,11 +238,24 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionIdUsed = settledStream.sessionIdUsed;
     sessionRuntimeState.promptCache = settledStream.promptCache;
 
+    const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
+      attempt,
+      terminal: state.terminal,
+      currentAttemptAssistant: settledStream.currentAttemptAssistant,
+      currentAttemptCompletedAssistant: settledStream.currentAttemptCompletedAssistant,
+      messagesSnapshot,
+      subscription,
+      yieldDetected: input.lifecycle.readYieldState().yieldDetected,
+      hasClientToolCalls: sessionRuntime.agentSession.clientToolCallSlots.some(
+        (slot) => slot.completed && Boolean(slot.params),
+      ),
+    });
     markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
       yieldAborted: promptState.yieldAborted,
       transcriptLeafId,
       promptStartedAt,
+      ...(deferCompletionHooksForSupersededRuntime ? { deferCompletionHooks: true } : {}),
       ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
     });
 

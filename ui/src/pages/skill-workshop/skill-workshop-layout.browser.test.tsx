@@ -33,6 +33,39 @@ function workshopRequest(content: string, files = ["SKILL.md"]) {
   });
 }
 
+it("keeps the learning state off the hub tabs row in native embeds at phone width", async () => {
+  const { page } = await import("vitest/browser");
+  await page.viewport(390, 844);
+  // Native app embeds are the only hosts that keep the hub tabs on this page.
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  const mounted = mountSolid(() => <SkillWorkshopPage />, {
+    wrapper: createSolidApplicationContextProvider(
+      createContext(workshopRequest("# Review procedure"), {
+        runtimeConfig: createRuntimeConfigStub({ sourceConfig: {} }),
+      }),
+    ).wrapper,
+  });
+  try {
+    const find = (selector: string) => mounted.container.querySelector<HTMLElement>(selector)!;
+    await waitForSolid(() => {
+      expect(find(".sw-learning__state")).not.toBeNull();
+      expect(find(".hub-page-header__tabs")).not.toBeNull();
+    });
+    const state = find(".sw-learning__state").getBoundingClientRect();
+    const tabs = find(".hub-page-header__tabs").getBoundingClientRect();
+    const intersects =
+      state.left < tabs.right &&
+      tabs.left < state.right &&
+      state.top < tabs.bottom &&
+      tabs.top < state.bottom;
+    expect(intersects).toBe(false);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  } finally {
+    mounted.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([
   { width: 390, height: 844, nativeChrome: false },
   { width: 844, height: 390, nativeChrome: true },

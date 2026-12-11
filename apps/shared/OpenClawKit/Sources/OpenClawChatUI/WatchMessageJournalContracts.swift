@@ -41,6 +41,16 @@ public enum OpenClawWatchMessageReceiptDestination: String, Codable, Sendable {
 }
 
 public struct OpenClawWatchMessageEntry: Identifiable, Equatable, Sendable {
+    let kind: String?
+
+    static func legacyRecoveryKind(_ gatewayID: String?) -> String {
+        "legacyRecovery:" + (gatewayID.map(OpenClawClientDatabases.gatewayIdentityHash) ?? "")
+    }
+
+    public func needsRecovery(beforeForgetting gatewayID: String) -> Bool {
+        self.kind == Self.legacyRecoveryKind(nil) || self.kind == Self.legacyRecoveryKind(gatewayID)
+    }
+
     public let commandId: String
     /// SQLite and the wire protocol distinguish canonically equivalent UTF-8 identifiers.
     public var id: Data {
@@ -59,7 +69,7 @@ public struct OpenClawWatchMessageEntry: Identifiable, Equatable, Sendable {
     public let receipt: OpenClawWatchChatDeliveryReceipt?
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id &&
+        lhs.id == rhs.id && lhs.kind == rhs.kind &&
             lhs.owner == rhs.owner &&
             lhs.command == rhs.command &&
             lhs.displayText == rhs.displayText &&

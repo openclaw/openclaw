@@ -267,9 +267,9 @@ export async function runEmbeddedFallbackCandidate(
           }
           return params.presentation.presentPartialReply(payload, "embedded");
         },
-        onAssistantMessageStart: async () => {
+        onAssistantMessageStart: async (assistantMessageIndex) => {
           await params.presentation.presentWithTyping(turn.typingSignals.signalMessageStart(), () =>
-            turn.opts?.onAssistantMessageStart?.(),
+            turn.opts?.onAssistantMessageStart?.(assistantMessageIndex),
           );
         },
         // Block streaming already delivers this text as a durable block.

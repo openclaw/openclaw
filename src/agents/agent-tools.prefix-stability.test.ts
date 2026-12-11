@@ -616,7 +616,6 @@ it("sends one tool surface and one system prompt to every source and client of a
       toolPolicy: "session-policy",
       entries,
       tools: built,
-      admitNewTools: true,
       sessionId,
     });
     await persistSessionSystemPrompt(lease.state, append);

@@ -14,6 +14,7 @@ import type {
 import type { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import type { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import type { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
+import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   applyPromptToolsAllow: vi.fn(),
@@ -228,6 +229,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
     },
     diagnostics: { diagnosticTrace: {}, runTrace: {} },
     prepared: {
+      bootstrap: createEmptyPromptBootstrap(),
       bundleTools: {},
       sessionRuntime: {
         agentSession: {
@@ -267,7 +269,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         state: sessionRuntimeState,
         toolResultPromptProjectionState: {},
         trajectoryRecorder: null,
-        transcriptPolicy: { appendOnlyRuntimeContext: true },
+        transcriptPolicy: {},
         transport: {
           effectiveAgentTransport: "sse",
           effectiveExtraParams: {},
@@ -283,6 +285,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         current: {
           activeToolNames: ["read"],
           callableToolNames: ["read"],
+          getPluginToolRoutes: () => new Map(),
           effectiveTools: [{ name: "read" }],
           uncompactedEffectiveTools: [{ name: "read" }],
           tools: [{ name: "read" }],

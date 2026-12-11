@@ -12,6 +12,8 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { createComputerTool } from "../agents/tools/computer-tool.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import {
@@ -115,18 +117,26 @@ describe("resolveMcpLoopbackScopedTools", () => {
     expect(new Set(uncapped?.excludeToolNames)).toContain("read");
   });
 
+  it("never lists a tool the grant excludes, even a granted host-owned one", async () => {
+    await resolvePolicy(
+      scopeParams({ toolsAllow: ["*"], excludedToolNames: ["sessions_yield", "exec"] }),
+    );
+    const excluded = new Set(resolveGatewayScopedTools.mock.calls.at(-1)?.[0]?.excludeToolNames);
+    expect(excluded).toContain("sessions_yield");
+    expect(excluded).toContain("exec");
+    expect(excluded).not.toContain("read");
+  });
+
   it.each([
-    { mode: "exact", allow: ["write"], expected: ["write"] },
-    { mode: "policy", allow: ["write"], expected: ["write", "apply_patch"] },
+    { mode: "exact", allow: [" Write ", "bash"], expected: ["write"] },
+    { mode: "policy", allow: ["write", "bash"], expected: ["write", "apply_patch", "exec"] },
     { mode: "policy", allow: [] as string[], expected: [] },
   ])(
     "resolves $mode names without confusing grants and policy: $allow",
     async ({ mode, allow, expected }) => {
       const exact = mode === "exact";
       resolveGatewayScopedTools.mockReturnValue(
-        scopedToolFixture(
-          exact ? ["write", "apply_patch"] : ["read", "write", "apply_patch", "message"],
-        ),
+        scopedToolFixture(["read", "write", "apply_patch", "exec", "message"]),
       );
       const resolve = exact ? resolveExact : resolvePolicy;
       const scoped = await resolve(
@@ -262,9 +272,10 @@ describe("McpLoopbackToolCache", () => {
   it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
     const cfg = {};
     const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
+    resolveGatewayScopedTools.mockReturnValue(scopedToolFixture(["memory_search", "exec"]));
     const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
     const restricted = await cache.resolve({
-      ...scopeParams({ cfg, toolsAllow: ["memory_search"] }),
+      ...scopeParams({ cfg, toolsAllow: ["memory_search", "bash"] }),
       admittedRunContext,
     });
 
@@ -287,7 +298,7 @@ describe("McpLoopbackToolCache", () => {
     const captured: ReadonlySet<string>[] = [];
     resolveGatewayScopedTools.mockImplementation(() => ({
       ...scopedToolFixture(["automations", "web_fetch"]),
-      captureFinalCronCreatorTools: (names: ReadonlySet<string>) => captured.push(names),
+      captureFinalToolAllowlists: (names: ReadonlySet<string>) => captured.push(names),
     }));
     const resolved = await cache.resolve({
       ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
@@ -297,6 +308,37 @@ describe("McpLoopbackToolCache", () => {
     expect(toolNames(resolved)).toEqual(["automations", "web_fetch"]);
     expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
   });
+
+  it.each([resolveExact, resolvePolicy])(
+    "executes and passes on only the granted operation",
+    async (resolve) => {
+      const history = bindToolPolicyNames(
+        {
+          name: "knowledge_history",
+          execute: async () => ({
+            details: {
+              list: isToolOperationAdmitted("list"),
+              read: isToolOperationAdmitted("read_revision"),
+            },
+          }),
+        },
+        ["list", "read_revision"],
+      );
+      const capture = vi.fn();
+      resolveGatewayScopedTools.mockReturnValue({
+        tools: [history],
+        captureFinalToolAllowlists: capture,
+      });
+      const { tools } = await resolve({
+        ...scopeParams({ toolsAllow: ["list"] }),
+        admittedRunContext: createTestAdmittedRunContext("partial-grant"),
+      });
+      expect(await tools[0]!.execute("list", {})).toMatchObject({
+        details: { list: true, read: false },
+      });
+      expect(capture).toHaveBeenCalledWith(new Set(["list"]));
+    },
+  );
 
   it("refuses a partly callable tool the grant omits", async () => {
     const scopedRead = vi.fn(async () => ({ content: [], details: { read: true } }));

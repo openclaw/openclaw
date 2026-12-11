@@ -231,7 +231,7 @@ export function maintainSessionTranscriptIndexStatus(
               kysely
                 .selectFrom(
                   selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull(), {
-                    leadingGap: true,
+                    checkPositions: true,
                   }).as("status"),
                 )
                 .select("needs_reconcile")

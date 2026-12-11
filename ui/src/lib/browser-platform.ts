@@ -7,22 +7,6 @@ export function isIosBrowserPlatform(): boolean {
   );
 }
 
-/** Whether the composer should keep room for iPadOS's floating keyboard accessory. */
-export function needsIpadKeyboardAccessoryClearance(): boolean {
-  const nav = globalThis.navigator;
-  if (/iPad/u.test(nav.userAgent)) {
-    return true;
-  }
-  if (!isIosBrowserPlatform() || /iPhone|iPod/u.test(nav.userAgent)) {
-    return false;
-  }
-  // Desktop-site mode can hide an iPhone's UA. Require both phone-sized screen
-  // metrics and phone pixel density before dropping clearance. The viewport
-  // alone also gets narrow on iPad, and changes as the keyboard opens.
-  const shortSide = Math.min(screen.width, screen.height);
-  return !(shortSide > 0 && shortSide <= 480 && devicePixelRatio >= 3);
-}
-
 export function isAndroidBrowserPlatform(): boolean {
   return /Android/u.test(globalThis.navigator.userAgent);
 }

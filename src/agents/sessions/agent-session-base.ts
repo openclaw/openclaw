@@ -4,10 +4,7 @@ import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import {
-  getSteeringRuntimeContext,
-  shouldRetainSteeringRuntimeContext,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { getSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type {
   Agent,
   AgentEvent,
@@ -16,6 +13,8 @@ import type {
   AgentTool,
   ThinkingLevel,
 } from "../runtime/index.js";
+import { boundToolOperations } from "../tool-operation-identity.js";
+import { restrictToolOperations } from "../tool-operation-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { persistAgentSessionMessage } from "./agent-session-transcript.js";
 import type {
@@ -385,9 +384,7 @@ export abstract class AgentSessionBase {
           this.extensionModifiedToolResultIds.delete(event.message.toolCallId);
         try {
           const retainedSteeringContext =
-            event.message.role === "user" && shouldRetainSteeringRuntimeContext(this)
-              ? getSteeringRuntimeContext(event.message)
-              : undefined;
+            event.message.role === "user" ? getSteeringRuntimeContext(event.message) : undefined;
           if (retainedSteeringContext) {
             // Prefix-bound thinking replays this carrier before its owning user.
             // Persist that append-only prefix before the user can acquire a signed reply.
@@ -597,20 +594,32 @@ export abstract class AgentSessionBase {
    * Refreshes extension prompt metadata while preserving the runtime-owned prompt.
    * Changes take effect on the next agent turn.
    */
-  setActiveToolsByName(toolNames: string[], callableToolNames?: readonly string[]): void {
+  setActiveToolsByName(
+    toolNames: string[],
+    callableToolNames?: readonly string[],
+    operationCaps?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): void {
     const tools: AgentTool[] = [];
     const validToolNames: string[] = [];
     const callable = callableToolNames ? new Set(callableToolNames) : undefined;
     for (const name of toolNames) {
       const tool = this.toolRegistry.get(name);
       if (tool) {
-        tools.push(
+        const cap = operationCaps?.get(name);
+        const admitted =
           !callable || callable.has(name)
-            ? tool
-            : gateAgentToolExecution(
-                tool,
-                `${name} is not available in this turn. Do not retry ${name}.`,
-              ),
+            ? cap
+              ? boundToolOperations(tool)
+                ? restrictToolOperations(tool, (id) => cap.has(id))
+                : undefined
+              : tool
+            : undefined;
+        tools.push(
+          admitted ??
+            gateAgentToolExecution(
+              tool,
+              `${name} is not available in this turn. Do not retry ${name}.`,
+            ),
         );
         validToolNames.push(name);
       }

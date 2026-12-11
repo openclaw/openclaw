@@ -17,6 +17,8 @@ public enum OpenClawChatMediaArtifactLoader {
         response: ArtifactsDownloadResult,
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode?,
+        ifNoneMatch: String? = nil,
+        identifyBufferedMedia: (@Sendable (Data) -> String?)? = nil,
         source: @Sendable (String) async throws -> Source) async throws -> OpenClawChatLoadedMedia
     {
         let declaredMIME = response.artifact.mimetype?.lowercased()
@@ -44,6 +46,7 @@ public enum OpenClawChatMediaArtifactLoader {
         var request = URLRequest(url: source.url)
         request.timeoutInterval = kind == .video ? 60 : 20
         request.setValue(kind.acceptHeader, forHTTPHeaderField: "Accept")
+        if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         if canStream {
             request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         }
@@ -54,14 +57,24 @@ public enum OpenClawChatMediaArtifactLoader {
         guard (200..<300).contains(http.statusCode) else {
             throw LoadError.requestFailed(statusCode: http.statusCode)
         }
-        guard let mimeType = http.mimeType?.lowercased(), kind.acceptsMIMEType(mimeType) else {
-            throw LoadError.unsupportedMediaType
+        let mimeType: String
+        if let identifyBufferedMedia {
+            guard let identified = identifyBufferedMedia(data) else { throw LoadError.unsupportedMediaType }
+            mimeType = identified
+        } else {
+            guard let declared = http.mimeType?.lowercased(), kind.acceptsMIMEType(declared) else {
+                throw LoadError.unsupportedMediaType
+            }
+            mimeType = declared
         }
         if canStream {
             return .stream(OpenClawChatMediaStream(
                 url: source.url, mimeType: mimeType, sizeBytes: response.artifact.sizebytes))
         }
         guard data.count <= kind.maximumDownloadBytes else { throw LoadError.payloadTooLarge }
-        return .data(OpenClawChatMediaData(data: data, mimeType: mimeType))
+        return .data(OpenClawChatMediaData(
+            data: data,
+            mimeType: mimeType,
+            etag: http.value(forHTTPHeaderField: "ETag")))
     }
 }

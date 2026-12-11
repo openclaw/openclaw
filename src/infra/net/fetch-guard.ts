@@ -16,6 +16,7 @@ import {
 import { createPolicyDispatcherWithoutPinnedDns } from "./fetch-policy-dispatcher.js";
 import { captureGuardedFetchRequestAuthority } from "./fetch-request-authority.js";
 import { responseWithAbortSignal } from "./guarded-body-stream.js";
+import { withOutboundHttpFamily, type OutboundHttpFamily } from "./outbound-http-body-metrics.js";
 import { PinnedDispatcherPool, type PinnedDispatcherLease } from "./pinned-dispatcher-pool.js";
 import { resolveEnvHttpProxyUrl, shouldUseEnvHttpProxyForUrl } from "./proxy-env.js";
 import {
@@ -57,6 +58,8 @@ export type GuardedFetchMode = (typeof GUARDED_FETCH_MODE)[keyof typeof GUARDED_
 
 export type GuardedFetchOptions = {
   url: string;
+  /** Bounded transport attribution supplied by the caller's network owner. */
+  outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
   /** Final synchronous check after transport preparation and before each request or redirect. */
   beforeRequest?: () => void | undefined;
@@ -680,9 +683,11 @@ async function fetchWithSsrFGuardInternal(
           }
           assertCurrent?.();
           initiated = true;
-          return shouldUseRuntimeFetch
-            ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
-            : captureAdmission.fetchImpl(parsedUrl.toString(), init);
+          return withOutboundHttpFamily(params.outboundHttpFamily, () =>
+            shouldUseRuntimeFetch
+              ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
+              : captureAdmission.fetchImpl(parsedUrl.toString(), init),
+          );
         });
       } catch (error) {
         if (initiated) {

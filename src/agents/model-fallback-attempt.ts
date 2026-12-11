@@ -24,6 +24,7 @@ import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-f
 import { isLikelyContextOverflowError } from "./failover/classify.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import {
+  AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
   isAgentHarnessPreflightError,
   resolveAgentHarnessPreflightOwner,
@@ -378,7 +379,7 @@ function resolveResultClassificationError(
 }
 
 export function resolveNextFallbackCandidateIndex(params: {
-  candidates: ModelCandidate[];
+  candidates: readonly ModelCandidate[];
   currentIndex: number;
   excludedProviders: ReadonlySet<string>;
 }): number {
@@ -402,6 +403,10 @@ export function resolveHarnessPreflightFallbackIndex(params: {
     "cfg" | "agentId" | "sessionKey" | "resolveAgentHarnessRuntimeOverride"
   >;
 }): number | undefined {
+  if (params.error instanceof AgentHarnessToolPolicyError) {
+    const next = resolveNextFallbackCandidateIndex(params);
+    return next < params.candidates.length ? next : undefined;
+  }
   const failedHarnessId = resolveAgentHarnessPreflightOwner(params.error);
   if (!failedHarnessId) {
     // Pre-scope callers established that their preflight is global to the
@@ -600,6 +605,18 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
     normalizeRuntime(params.currentAgentHarnessRuntimeOverride) !==
     normalizeRuntime(params.error.agentRuntimeOverride)
   );
+}
+
+export function hasDifferentLiveSessionAuthProfileSelection(params: {
+  error: LiveSessionModelSwitchError;
+  currentUserLockedAuthProfileId?: string;
+}): boolean {
+  const currentLocked = normalizeOptionalString(params.currentUserLockedAuthProfileId);
+  const nextLocked =
+    params.error.authProfileIdSource === "user"
+      ? normalizeOptionalString(params.error.authProfileId)
+      : undefined;
+  return currentLocked !== nextLocked;
 }
 
 export function throwFallbackFailureSummary(params: {

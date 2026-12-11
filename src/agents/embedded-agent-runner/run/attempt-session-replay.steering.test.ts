@@ -33,7 +33,6 @@ it.each(["legacy", "worker"] as const)(
         };
         await withReplaySession(
           fixture,
-          false,
           async (session, submit) => {
             const requests: Context["messages"][] = [];
             streamMocks.streamSimple.mockImplementation((_model, context) => {
@@ -87,7 +86,7 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
       });
       await followUp.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
       try {
-        await withReplaySession(fixture, true, async (session, submit, sessionManager) => {
+        await withReplaySession(fixture, async (session, submit, sessionManager) => {
           const fixtureOperations: Promise<PromiseSettledResult<unknown>[]>[] = [];
           streamMocks.streamSimple
             .mockImplementationOnce(() => {

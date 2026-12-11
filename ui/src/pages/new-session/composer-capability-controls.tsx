@@ -131,9 +131,14 @@ export function StartControl(props: {
         aria-label={label()}
         onClick={() => props.onSubmit()}
       >
-        <Icon
-          name={busy() ? "loader" : props.options.nativeTerminal ? "squareTerminal" : "arrowUp"}
-        />
+        {/* Separate elements: WebKit keeps the busy spin running on a reused svg
+            after the busy class is gone, leaving the idle arrow rotating. */}
+        <Show
+          when={busy()}
+          fallback={<Icon name={props.options.nativeTerminal ? "squareTerminal" : "arrowUp"} />}
+        >
+          <Icon name="loader" />
+        </Show>
       </button>
     </openclaw-tooltip>
   );

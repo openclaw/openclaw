@@ -3,9 +3,14 @@ import {
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
+import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../../packages/agent-core/src/errors.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
+import {
+  MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
+  REPETITIVE_OUTPUT_ERROR_CODE,
+} from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
@@ -95,7 +100,21 @@ export async function needsReplyAfterFailedModelStep(
   if (
     hasAttemptTerminalState(attempt) ||
     attempt.keptAnswer !== undefined ||
-    hasComposedVisibleAnswerAfterSettledTools(attempt)
+    hasComposedVisibleAnswerAfterSettledTools({
+      assistantTexts: attempt.assistantTexts.filter(
+        (text) => text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT,
+      ),
+      messagesSnapshot: attempt.messagesSnapshot.map((message) =>
+        message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
+          ? {
+              ...message,
+              content: message.content.filter(
+                (block) => block.type !== "text" || block.text !== REPETITIVE_OUTPUT_STOPPED_TEXT,
+              ),
+            }
+          : message,
+      ),
+    })
   ) {
     return false;
   }
@@ -437,6 +456,8 @@ export function resolveSettledToolTerminalContinuation(
     intentionalTermination ||
     parkedCodeModeRun ||
     hasUnsettledToolError ||
+    // The caller needs a fresh skill selection; retain the actionable failure.
+    isSkillReadRecoveryMessage(attempt.lastToolError?.error) ||
     // A denied action must not reopen tools after an empty stop. Settled execution
     // failures retain their existing continuation and text-only summary contracts.
     (attempt.lastToolError?.executionStarted === false &&

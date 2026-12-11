@@ -570,6 +570,18 @@ describe("session lifecycle state", () => {
     expect(resumed.startedAt).toBe(2_100);
   });
 
+  it("preserves a settled run's failure when its yield arrives late", async () => {
+    const failed = await persistLifecycle(
+      runningEntry,
+      lifecycleEvent({ phase: "error", error: "Requester finished" }, { runId: "child" }),
+    );
+    const yieldEvent = lifecycleEvent(
+      { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
+      { runId: "child" },
+    );
+    expect(await persistLifecycle(failed, yieldEvent)).toEqual(failed);
+  });
+
   it.each([
     cronCase("accepts the initial owner while running", cronSessionEntry("running"), {
       runId: "initial-run",
