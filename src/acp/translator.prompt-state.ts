@@ -55,7 +55,7 @@ type AcpPendingToolCall = {
 };
 
 export type AcpAgentWaitResult = {
-  status?: "ok" | "error" | "timeout";
+  status?: "ok" | "error" | "timeout" | "pending";
   endedAt?: number;
   stopReason?: string;
   error?: string;

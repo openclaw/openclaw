@@ -9,7 +9,7 @@ extensions/active-memory/config.ts	2
 extensions/active-memory/index.ts	3
 extensions/active-memory/transcript-result.ts	2
 extensions/amazon-bedrock-mantle/discovery.ts	1
-extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts	3
+extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts	1
 extensions/amazon-bedrock/config-compat.ts	5
 extensions/amazon-bedrock/register.sync.runtime.ts	10
 extensions/amazon-bedrock/stream.runtime.ts	6
@@ -2130,7 +2130,7 @@ src/secrets/store/secret-store.ts	2
 src/secrets/target-registry-query.ts	1
 src/security/audit-channel.ts	4
 src/security/audit-extra.summary.ts	2
-src/security/audit-extra.sync.ts	8
+src/security/audit-extra.sync.ts	7
 src/security/audit-model-refs.ts	5
 src/security/audit-plugins-trust.ts	5
 src/security/config-regex.ts	1

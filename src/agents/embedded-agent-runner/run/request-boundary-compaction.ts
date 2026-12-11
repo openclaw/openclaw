@@ -28,7 +28,10 @@ import {
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
-import { sessionManagerReadTranscriptEntry } from "../../sessions/session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadTranscriptEntry,
+} from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
@@ -306,7 +309,12 @@ export function createRequestBoundaryCompaction(params: {
         });
       let source: Awaited<ReturnType<typeof resolveIdleCompactionSource>>;
       const matchesHistory = () =>
-        matchesIdleCompactionHistory(idle, source, manager, manager.getBranch());
+        matchesIdleCompactionHistory(
+          idle,
+          source,
+          manager,
+          manager[sessionManagerReadTranscriptBranch](),
+        );
       const discard = () => {
         promptCacheKeepWarmState.held.discard(idleKey, idle);
       };
@@ -365,7 +373,7 @@ export function createRequestBoundaryCompaction(params: {
         params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
+        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }

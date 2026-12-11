@@ -3,11 +3,7 @@ import type { ClawHubPackageObservation } from "./lib/plugin-clawhub-release.ts"
 import type { observeNpmPackage } from "./lib/plugin-npm-release.ts";
 export const FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1";
 export const FULL_RELEASE_PUBLICATION_ADMISSION_CONTRACT: "1";
-export type ValidationPurpose =
-  | "publish"
-  | "diagnostic"
-  | "main-qualification"
-  | "postpublish-confidence";
+export type ValidationPurpose = "publish" | "main-qualification" | "postpublish-confidence";
 export interface PublicationSelection {
   route: "normal" | "prepared" | "extended-stable";
   npmDistTag: "beta" | "latest" | "extended-stable";
