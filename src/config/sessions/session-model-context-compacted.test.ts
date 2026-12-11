@@ -17,6 +17,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
@@ -302,6 +303,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (
       [
         "compaction",
+        "anchor",
         "branch",
         "prior-reset",
         "pending",
@@ -315,6 +317,20 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
+    }
+    if (kind === "anchor") {
+      const request = requests[0]!;
+      await appendTranscriptMessage(scope, {
+        eventId: "after-anchor",
+        message: { role: "user", content: "Next turn", timestamp: 101 },
+      });
+      const [historical] = await readWorker({ scope, requests: [request] });
+      const bounded = readSessionTranscriptModelContext(scope, request.through, request.limits);
+      const current = readSessionTranscriptModelContext(scope, undefined, request.limits);
+      const appended = expect.objectContaining({ id: "after-anchor" });
+      expect(historical!.json).toBe(JSON.stringify(bounded));
+      expect(bounded.events).not.toContainEqual(appended);
+      expect(current.events).toContainEqual(appended);
     }
   }),
 );
