@@ -412,8 +412,31 @@ async function assertHistoricalLockOwnerStopped(
       undefined,
       describeGatewayLockHolder(payload, lockPath, owner === "alive" ? "live" : "unknown"),
       { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
+      // Schema leases project only into gateway.state.lock; the identity check proved this PID.
+      lockPath === paths.stateLockPath && owner === "alive"
+        ? "verified-compatibility"
+        : "compatibility",
     );
   }
+}
+
+/** Refusal diagnostics: recorded holder PID, role and the kind of lock that named it. */
+function describeContentionHolder(
+  error: GatewayStateOwnerContentionError,
+  lockPath: string | undefined,
+  paths: ReturnType<typeof resolveGatewayLockPaths>,
+): string {
+  const { holder } = error;
+  if (!holder) {
+    return "";
+  }
+  const lock = error.holderLock
+    ? "compatibility lock"
+    : lockPath === paths.ownerLockPath
+      ? "state owner lock"
+      : "state lock";
+  const kind = holder.stateOwnerKind === "schema" ? "schema lease" : "process owner";
+  return ` Holder pid ${holder.pid ?? "unknown"}, role ${holder.role ?? "gateway"}, ${kind}, ${lock}.`;
 }
 
 export async function acquireGatewayLock(
@@ -602,7 +625,7 @@ export async function acquireGatewayLock(
     const message = `failed to acquire gateway state ownership${waited ? `; waited ${Math.round(now() - startedAt)}ms for Gateway state ownership` : ""}${lockSuffix}`;
     const detail =
       error instanceof GatewayStateOwnerContentionError
-        ? `${message}: ${error.message}. ${(await captureStalledGatewayStartup(env))?.description ?? "Stop the Gateway or wait for the current OpenClaw operation to finish"}. Run \`openclaw gateway stop\`, then retry.`
+        ? `${message}: ${error.message}.${describeContentionHolder(error, contendedLockPath, paths)} ${(await captureStalledGatewayStartup(env))?.description ?? "Stop the Gateway or wait for the current OpenClaw operation to finish"}. Run \`openclaw gateway stop\`, then retry.`
         : error instanceof GatewayLockNamespaceError
           ? error.message
           : error instanceof DatabasePortRecoveryError
