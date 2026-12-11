@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { DecisionBatch, DecisionProviderV1 } from "openclaw/plugin-sdk/decisions";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getPreparedPluginSecretInput } from "openclaw/plugin-sdk/secret-input-runtime";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import plugin from "../extensions/subq/index.js";
 import { validateDecisionBatch, validateDecisionResult } from "../src/decisions/validation.js";
 
@@ -30,6 +30,10 @@ const cases = [
     },
   },
 ] satisfies { question: DecisionBatch["questions"][string]; answer: unknown }[];
+
+beforeAll(async () => {
+  await import("../extensions/subq/src/runtime.js");
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
