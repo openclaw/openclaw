@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/core";
 import type { JsonSchemaObject } from "openclaw/plugin-sdk/json-schema-runtime";
 import { describe, expect, it } from "vitest";
+import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 
 type GoogleManifest = {
   setup?: {
@@ -289,5 +290,42 @@ describe("google manifest webSearch headers", () => {
     });
     expect(manifest.uiHints?.["webSearch.headers"]?.sensitive).not.toBe(true);
     expect(manifest.uiHints?.["webSearch.headers.*"]?.sensitive).not.toBe(true);
+  });
+
+  it("defaults Gemini 4 Neon and Hydrogen to high thinking", () => {
+    const models =
+      (loadManifest() as unknown as {
+        modelCatalog: {
+          providers: Record<string, { models: Array<Record<string, unknown> & { id: string }> }>;
+        };
+      }).modelCatalog.providers.google.models;
+    const ids = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"];
+    const catalog = models
+      .filter((model) => ids.includes(model.id))
+      .map((model) => ({
+        provider: "google",
+        id: model.id,
+        reasoning: model.reasoning as boolean | undefined,
+        input: model.input as never,
+        thinkingLevelMap: model.thinkingLevelMap as never,
+        compat: model.compat as never,
+      }));
+    const defaults = Object.fromEntries(
+      ids.map((id) => [
+        id,
+        resolveThinkingSelectionForModel({
+          provider: "google",
+          model: id,
+          catalog,
+          agentRuntime: "openclaw",
+        }).requestedLevel,
+      ]),
+    );
+    expect(defaults).toEqual({
+      "gemini-4-neon": "high",
+      "gemini-4-hydrogen": "high",
+      "gemini-4-carbon": "medium",
+      "gemini-4-argon": "medium",
+    });
   });
 });

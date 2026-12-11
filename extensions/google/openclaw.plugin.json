@@ -128,7 +128,8 @@
               "minimal": null
             },
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "high"
             }
           },
           {
@@ -151,7 +152,8 @@
               "minimal": null
             },
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "high"
             }
           },
           {
