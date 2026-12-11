@@ -12,10 +12,11 @@ import * as promptPool from "../sessions/system-prompt-pool.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
-import { participationSplitsToolSeries } from "./run/participation-tool-series.js";
+import { selectSessionToolPolicyDigest } from "./run/participation-tool-series.js";
 import {
   clearEmbeddedSessionPromptStates,
   buildSystemPromptRouteKey,
+  hasSessionToolPin,
   parseSystemPromptRouteKey,
   beginSessionSystemPrompt,
   prepareEmbeddedSessionActiveProjectKeys,
@@ -959,7 +960,7 @@ describe("session tool surface", () => {
   });
 
   it.each([false, true])(
-    "shares the owner's pin with participants unless Code Mode would run (restored=%s)",
+    "lets participants reuse but never start the owner's pin (restored=%s)",
     async (restored) => {
       const entries: SessionEntry[] = [];
       const ceiling = {
@@ -968,34 +969,43 @@ describe("session tool surface", () => {
         sessionKey: "agent:main:shared",
         tools: ["read", "ls"],
       };
-      const attempt = { provider: "openai", modelId: "gpt-5.4", participationCeiling: ceiling };
-      expect(participationSplitsToolSeries(attempt, "main")).toBe(false);
-      expect(participationSplitsToolSeries({ ...attempt, codeModeOverride: true }, "main")).toBe(
-        true,
-      );
-      expect(
-        participationSplitsToolSeries(
-          { ...attempt, participationCeiling: undefined, codeModeOverride: true },
-          "main",
-        ),
-      ).toBe(false);
+      const attempt = { provider: "openai", modelId: "gpt-5.4" };
       const sharedPolicy = resolveSessionToolPolicyDigest({}, "main");
-      const codeModePolicy = resolveSessionToolPolicyDigest({}, "main", undefined, true);
-      expect(codeModePolicy).not.toBe(sharedPolicy);
+      const participantPolicy = resolveSessionToolPolicyDigest({}, "main", undefined, ceiling);
+      expect(participantPolicy).not.toBe(sharedPolicy);
+      expect(
+        resolveSessionToolPolicyDigest({}, "main", undefined, { ...ceiling, permission: "full" }),
+      ).not.toBe(participantPolicy);
+      const select = (participationCeiling?: typeof ceiling, codeModeOverride?: boolean) =>
+        selectSessionToolPolicyDigest(
+          { ...attempt, codeModeOverride },
+          "main",
+          participationCeiling,
+          (toolPolicy) =>
+            hasSessionToolPin({ state: fixture.state, routeKey, toolPolicy, entries }),
+        );
       const owner = ["exec", "ls", "message", "read"] as const;
-      for (const policy of [sharedPolicy, sharedPolicy, codeModePolicy, sharedPolicy]) {
+      const participant = ["ls", "read"] as const;
+      for (const [participationCeiling, built, policy, listed] of [
+        [ceiling, participant, participantPolicy, participant],
+        [undefined, owner, sharedPolicy, owner],
+        [ceiling, participant, sharedPolicy, owner],
+      ] as const) {
+        expect(select(participationCeiling)).toBe(policy);
         const tools = surface(
-          owner.map((name) => tool(name)),
+          built.map((name) => tool(name)),
           entries,
           routeKey,
           policy,
         );
-        expect(names(tools)).toEqual(owner);
+        expect(names(tools)).toEqual(listed);
         await persist(entries);
         if (restored) {
           fixture.reload();
         }
       }
+      expect(select(ceiling, true)).toBe(participantPolicy);
+      expect(select(undefined, true)).toBe(sharedPolicy);
     },
   );
 
