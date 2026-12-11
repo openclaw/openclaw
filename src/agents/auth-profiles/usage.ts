@@ -594,7 +594,7 @@ export async function markAuthProfileFailure(params: {
       return persist({
         kind: "failure",
         expectedProfile: profile,
-        rejectedOAuthAccessHash: params.rejectedOAuthAccessHash,
+        rejectedOAuthAccessHash: personal ? params.rejectedOAuthAccessHash : undefined,
         observedAt,
         reason,
         modelId,
@@ -611,11 +611,16 @@ export async function markAuthProfileFailure(params: {
     if (personal) {
       return record((reduction) => personal.record(reduction));
     }
-    return withAuthProfileUsage(store, profileId, agentDir, (usage) =>
-      record(async (reduction) => {
-        const receipt = await usage.record(reduction);
-        return receipt === null ? null : receipt.result;
-      }),
+    return withAuthProfileUsage(
+      store,
+      profileId,
+      agentDir,
+      (usage) =>
+        record(async (reduction) => {
+          const receipt = await usage.record(reduction);
+          return receipt === null ? null : receipt.result;
+        }),
+      reason === "auth" ? params.rejectedOAuthAccessHash : undefined,
     );
   });
   if (result === null) {

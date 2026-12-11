@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import * as refreshFence from "../../auth-profiles/oauth-refresh-fence.js";
 import { loadPersistedAuthProfileStore } from "../../auth-profiles/persisted.js";
 import * as modelAuth from "../../model-auth.js";
 import {
@@ -124,29 +125,64 @@ it.each([false, true])(
   },
 );
 
-it("attributes a late OAuth rejection to the access token used by the request", async () => {
-  await withRequestFixture(async (fixture) => {
-    const retry = createUsageRetry(fixture);
-    const rejectRequest = async () => {
-      retry.observeAttempt({});
-      await retry.maybeMarkAuthProfileFailure({ profileId, reason: "auth" });
-      return loadPersistedAuthProfileStore(fixture.agentDir)?.usageStats?.[profileId]
-        ?.cooldownReason;
-    };
-    await fixture.controller.initializeAuthProfile();
-    await expect(requestAuth(fixture)).resolves.toMatchObject({
-      auth: { apiKey: "synthetic-access-before" },
+it.each(["pending", "settled"] as const)(
+  "attributes a late OAuth rejection while a peer refresh is %s",
+  async (phase) => {
+    await withRequestFixture(async (fixture) => {
+      const retry = createUsageRetry(fixture);
+      const rejectRequest = async () => {
+        retry.observeAttempt({});
+        await retry.maybeMarkAuthProfileFailure({ profileId, reason: "auth" });
+        return loadPersistedAuthProfileStore(fixture.agentDir)?.usageStats?.[profileId]
+          ?.cooldownReason;
+      };
+      await fixture.controller.initializeAuthProfile();
+      await expect(requestAuth(fixture)).resolves.toMatchObject({
+        auth: { apiKey: "synthetic-access-before" },
+      });
+      const { peer, release } = await holdPeerRefresh(fixture);
+      if (phase === "pending") {
+        const observing = createDeferredCore();
+        const observe = refreshFence.observeOAuthRefreshFenceSettlement;
+        vi.spyOn(refreshFence, "observeOAuthRefreshFenceSettlement").mockImplementation(
+          (params) => {
+            observing.resolve();
+            return observe(params);
+          },
+        );
+        const rejected = rejectRequest();
+        try {
+          expect
+            .soft(
+              await Promise.race([
+                observing.promise.then(() => "waiting"),
+                rejected.then(() => "recorded"),
+              ]),
+            )
+            .toBe("waiting");
+          expect
+            .soft(
+              loadPersistedAuthProfileStore(fixture.agentDir)?.usageStats?.[profileId]
+                ?.cooldownReason,
+            )
+            .toBeUndefined();
+        } finally {
+          release();
+          await peer;
+        }
+        expect(await rejected).toBeUndefined();
+      } else {
+        release();
+        await peer;
+        expect(await rejectRequest()).toBeUndefined();
+      }
+      await expect(requestAuth(fixture)).resolves.toMatchObject({
+        auth: { apiKey: "synthetic-access-after" },
+      });
+      expect(await rejectRequest()).toBe("auth");
     });
-    const { peer, release } = await holdPeerRefresh(fixture);
-    release();
-    await peer;
-    expect(await rejectRequest()).toBeUndefined();
-    await expect(requestAuth(fixture)).resolves.toMatchObject({
-      auth: { apiKey: "synthetic-access-after" },
-    });
-    expect(await rejectRequest()).toBe("auth");
-  });
-});
+  },
+);
 
 it("does not mask a peer refresh that fails while this request waits on it", async () => {
   await withRequestFixture(async (fixture) => {
