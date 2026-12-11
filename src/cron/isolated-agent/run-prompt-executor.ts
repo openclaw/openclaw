@@ -19,12 +19,6 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
-import {
-  findModelInCatalog,
-  modelSupportsInput,
-  prepareModelRunCapabilities,
-} from "../../agents/model-catalog-lookup.js";
-import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -68,11 +62,7 @@ import {
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
-import {
-  resolveEffectiveAgentRuntime,
-  resolveSessionRuntimeOverrideForProvider,
-  resolveThinkingSelection,
-} from "./run.runtime.js";
+import { resolveSessionRuntimeOverrideForProvider } from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
@@ -145,8 +135,6 @@ export function createCronPromptExecutor(
       }
     | undefined;
   let attemptMediaTaskIds: ReadonlySet<string> = new Set();
-  let thinkingCatalog = params.thinkingCatalog;
-  let hydratedThinkingSelection: string | undefined;
   let preparedSessionAvailable = params.preRunSessionPersisted;
   const currentAttemptCommittedMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(params.runSessionKey, attemptMediaTaskIds);
@@ -296,6 +284,7 @@ export function createCronPromptExecutor(
           }),
         resolveAuthProfileId: (provider) => resolveLiveAuth(provider)?.authProfileId,
       },
+      thinking: params.thinking,
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
@@ -313,48 +302,8 @@ export function createCronPromptExecutor(
         const cliExecution = runOptions.route.kind === "cli";
         const executionProvider =
           runOptions.route.kind === "cli" ? runOptions.route.backend : providerOverride;
-        const candidateRuntime =
-          sessionRuntimeOverride ??
-          resolveEffectiveAgentRuntime({
-            cfg: params.cfgWithAgentDefaults,
-            provider: providerOverride,
-            modelId: modelOverride,
-            agentId: params.agentId,
-            sessionKey: params.runSessionKey,
-            sessionEntry: params.cronSession.sessionEntry,
-          });
-        const candidateConfiguredThinkLevel =
-          params.immutableThinkLevel ??
-          resolveConfiguredThinkingDefault({
-            cfg: params.cfgWithAgentDefaults,
-            agentId: params.agentId,
-            provider: providerOverride,
-            model: modelOverride,
-          });
-        // A fallback or runtime switch needs its own capability proof; retries reuse that selection.
-        const thinkingSelectionKey = `${providerOverride}/${modelOverride}\0${candidateRuntime}`;
-        if (
-          (candidateConfiguredThinkLevel !== "off" || candidateRuntime !== "openclaw") &&
-          hydratedThinkingSelection !== thinkingSelectionKey
-        ) {
-          hydratedThinkingSelection = thinkingSelectionKey;
-          const runtimeCatalog = await params.loadThinkingCatalog(
-            providerOverride,
-            modelOverride,
-            candidateRuntime,
-          );
-          thinkingCatalog = runtimeCatalog.length > 0 ? runtimeCatalog : thinkingCatalog;
-        }
-        // Revalidate the candidate without rewriting the durable thinking preference.
-        const { level: candidateThinkLevel } = resolveThinkingSelection({
-          cfg: params.cfgWithAgentDefaults,
-          agentId: params.agentId,
-          provider: providerOverride,
-          model: modelOverride,
-          level: candidateConfiguredThinkLevel,
-          catalog: thinkingCatalog,
-          agentRuntime: candidateRuntime,
-        });
+        const { plan } = runOptions;
+        const candidateRuntime = plan.runtime;
         assertCronRuntimeAuthorityCandidate({
           authority: params.job.runtimeAuthority,
           candidateRuntime,
@@ -434,8 +383,8 @@ export function createCronPromptExecutor(
             inputProvenance: params.inputProvenance,
             finalizePromptForResolvedTools,
             model: modelOverride,
-            thinkLevel: candidateThinkLevel,
-            thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
+            thinkLevel: plan.thinkLevel,
+            thinkingExplicit: plan.thinkingExplicit,
             reasoningLevel: params.agentPayload?.includeReasoning ? "on" : undefined,
             timeoutMs: params.timeoutMs,
             runId,
@@ -550,10 +499,7 @@ export function createCronPromptExecutor(
                   persistAssistantTranscript: true,
                   modelProvider: providerOverride,
                   requesterModel: { provider: providerOverride, model: modelOverride },
-                  modelHasVision: modelSupportsInput(
-                    findModelInCatalog(thinkingCatalog ?? [], providerOverride, modelOverride),
-                    "image",
-                  ),
+                  modelHasVision: plan.modelHasVision,
                   provider: executionProvider,
                   authProfileId,
                   cliSessionId: cliSessionBinding?.sessionId,
@@ -622,10 +568,7 @@ export function createCronPromptExecutor(
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           // Same capability the reply path and agent command prepare: harness-native effort lists
           // (Codex `max`) reach the runtime model only through it.
-          modelThinkingCapability: prepareModelRunCapabilities(
-            [thinkingCatalog, []],
-            [providerOverride, modelOverride, candidateRuntime],
-          ).modelThinkingCapability,
+          modelThinkingCapability: plan.modelThinkingCapability,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,
