@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
@@ -144,7 +146,6 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
       expect
         .soft(providerRequests.some((body) => body.includes("Respond to the invited participant.")))
         .toBe(true);
-      // The participant lists the creator's tools; its ceiling gates calls.
       expect.soft(providerToolNames(providerRequests.at(-1)!)).toEqual(creatorTools);
       await expect
         .soft(
@@ -419,7 +420,6 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
         }
       };
       const narrowed = await turn(invited, shared.key, "narrow-participant");
-      // The participant lists the creator's tools; its ceiling refuses the call at execution.
       for (const body of narrowed) {
         expect.soft(providerToolNames(body)).toEqual(originalTools);
       }
@@ -451,6 +451,75 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
         codeMode: false,
         toolSearch: true,
         exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    },
+  );
+});
+
+it("keeps a sender-denied tool's ordinary refusal for a participant instead of a requestable one", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, carol, providerRequests, providerReplies, state }) => {
+      const shared = await sender.request<{ key: string; sessionId: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Sender policy", visibility: "shared", permissionMode: "full" },
+        { signal },
+      );
+      await sender.request(
+        "session.members.add",
+        { sessionKey: shared.key, agentId: "main", identityId: carol.id, access: "send" },
+        { signal },
+      );
+      const calls = [
+        ["write", { path: "sender-denied.txt", content: "sender-denied-write-ran" }],
+        ["ls", { path: "." }],
+      ] as const;
+      let step = 0;
+      providerReplies.reply = (_body, response) => {
+        const next = calls[step++];
+        if (next) {
+          writeToolCall(response, next[0], next[1]);
+        } else {
+          writeOpenAiResponsesText(response, {
+            text: "Refusals observed.",
+            messageId: "sender-policy-reply",
+            responseId: "sender-policy-response",
+          });
+        }
+      };
+      const start = providerRequests.length;
+      await invited.request(
+        "chat.send",
+        { sessionKey: shared.key, message: "sender-policy", idempotencyKey: "sender-policy" },
+        { signal },
+      );
+      await expect(
+        sender.request("agent.wait", { runId: "sender-policy" }, { signal }),
+      ).resolves.toMatchObject({ status: "ok" });
+      const requests = providerRequests.slice(start);
+      expect(providerToolNames(requests[0]!)).toEqual(expect.arrayContaining(["ls", "write"]));
+      const outputs = (
+        JSON.parse(requests.at(-1)!) as { input: { type?: string; output?: string }[] }
+      ).input
+        .filter((item) => item.type === "function_call_output")
+        .map((item) => item.output ?? "");
+      expect(outputs).toHaveLength(2);
+      expect(outputs[0]).toBe("write is outside the tools this run allows. Do not retry write.");
+      expect(outputs[0]).not.toMatch(/requestable|session creator/);
+      expect(outputs[1]).toMatch(/^ls is outside this participant's access/);
+      await expect(fs.access(path.join(state.workspaceDir, "sender-denied.txt"))).rejects.toThrow();
+    },
+    {
+      invitedScopes: ["operator.sessions.read"],
+      maxInvitedAccess: "send",
+      invitedTools: ["read"],
+      tools: {
+        allow: ["read", "ls", "write"],
+        codeMode: false,
+        toolSearch: false,
+        toolsBySender: { "*": { deny: ["write"] } },
       },
     },
   );

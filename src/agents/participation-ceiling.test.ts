@@ -12,9 +12,11 @@ import {
 } from "./admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
+import { resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { projectConversationToolNames } from "./conversation-tool-policy-pipeline.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
+import { gateEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import {
   createEmbeddedRunPermissionChanges,
   withAuthorizedPermissionChange,
@@ -26,6 +28,9 @@ import {
   createParticipationToolGate,
   DEFAULT_PARTICIPATION_TOOLS,
   filterParticipationTools,
+  formatParticipationAccessNote,
+  gateParticipationTool,
+  isParticipationGatedTool,
   intersectParticipationCeilings,
   resolveParticipationTools,
   type ParticipationCeiling,
@@ -129,7 +134,6 @@ it("enforces admitted-only permission, filesystem and exact-ID tool policy", asy
     registerHeadlessToolSearchCatalog({ catalogRef, tools: [read, write] });
     const writeId = catalogRef.current!.entries.find((entry) => entry.name === "write")!.id;
     const runtime = new ToolSearchRuntime({ catalogRef, ...options }, resolveToolSearchConfig());
-    // Discovery lists the session's catalog; dispatch outside the ceiling is refused.
     expect(runtime.all().map((entry) => entry.name)).toEqual(["read", "write"]);
     const refused = await runtime.callExactId(writeId, {});
     expect(JSON.stringify(refused)).toContain("requestable");
@@ -161,6 +165,58 @@ it("refuses a gated participant call before preparation, naming whether it is gr
   expect(allowsAll(createStubTool("browser"))).toBeUndefined();
   expect(allowsAll(createStubTool("openclaw"))).toBeDefined();
   expect(execute).not.toHaveBeenCalled();
+});
+
+it("refuses as requestable only tools that every other turn policy admits", async () => {
+  const [read, browser, write, gateway] = ["read", "browser", "write", "gateway"].map(
+    createStubTool,
+  );
+  const { tools } = resolveTurnToolSurface({
+    turnTools: [read!],
+    sessionTools: [read!, browser!, write!, gateway!],
+    outsideTurnReason: (name) => `${name} is outside the tools this run allows.`,
+    ownerOnlyDenied: new Set(["gateway"]),
+    participation: {
+      toolsBeforeParticipation: [read!, browser!, gateway!],
+      gate: (tool) => gateParticipationTool(tool, ceiling),
+    },
+  });
+  const details = async (name: string) =>
+    (await tools.find((tool) => tool.name === name)!.execute("call", {})).details as Record<
+      string,
+      unknown
+    >;
+  expect(await details("browser")).toMatchObject({ participation: { status: "requestable" } });
+  for (const name of ["write", "gateway"]) {
+    expect(await details(name)).not.toHaveProperty("participation");
+  }
+  const [allowlisted] = gateEmbeddedAttemptToolsAllow(
+    [tools.find((tool) => tool.name === "browser")!],
+    ["read"],
+  );
+  expect(isParticipationGatedTool(allowlisted!)).toBe(false);
+  expect((await allowlisted!.execute("call", {})).details).not.toHaveProperty("participation");
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({
+    catalogRef,
+    tools: tools.filter((tool) => tool.name === "write"),
+  });
+  const runtime = new ToolSearchRuntime(
+    { catalogRef, ...prepareParticipationTestRun(ceiling) },
+    resolveToolSearchConfig(),
+  );
+  expect(JSON.stringify(await runtime.call("write", {}))).not.toContain("requestable");
+});
+
+it("names every retained tool list and the permission in the participant access note", () => {
+  const note = formatParticipationAccessNote({
+    ...ceiling,
+    tools: ["read", "ls"],
+    toolConstraints: [["read"]],
+    permission: "read-only",
+  });
+  expect(note).toContain("[read, ls]; [read]");
+  expect(note).toContain("permission is read-only");
 });
 
 describe("participation permission intersection", () => {

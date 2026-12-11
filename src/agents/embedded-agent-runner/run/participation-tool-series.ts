@@ -2,10 +2,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "../../code-mode-runtime.js";
 import type { ParticipationCeiling } from "../../participation-ceiling.js";
 
-/**
- * A participant turn shares the owner's tool pin, except where Code Mode would run:
- * participant turns never use Code Mode, so their listing differs there.
- */
 export function participationSplitsToolSeries(
   attempt: {
     config?: OpenClawConfig;

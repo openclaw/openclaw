@@ -983,7 +983,6 @@ describe("session tool surface", () => {
       const codeModePolicy = resolveSessionToolPolicyDigest({}, "main", undefined, true);
       expect(codeModePolicy).not.toBe(sharedPolicy);
       const owner = ["exec", "ls", "message", "read"] as const;
-      // A participant turn builds the session's tools; the pin serves them unchanged.
       for (const policy of [sharedPolicy, sharedPolicy, codeModePolicy, sharedPolicy]) {
         const tools = surface(
           owner.map((name) => tool(name)),

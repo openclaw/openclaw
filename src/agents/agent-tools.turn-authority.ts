@@ -41,8 +41,10 @@ export function resolveTurnToolSurface(params: {
   sessionTools?: AnyAgentTool[];
   /** Refusal for a listed tool the turn's policy omits; defaults to the completion-handoff text. */
   outsideTurnReason?: (toolName: string) => string;
-  /** Structured refusal for a listed tool outside the turn's policy; wins over `outsideTurnReason`. */
-  outsideTurnGate?: (tool: AnyAgentTool) => AnyAgentTool | undefined;
+  participation?: {
+    toolsBeforeParticipation: readonly AnyAgentTool[];
+    gate: (tool: AnyAgentTool) => AnyAgentTool;
+  };
   ownerOnlyDenied: ReadonlySet<string>;
   ownerToolCurrentAssertion?: (toolName: string) => (() => void) | undefined;
   /**
@@ -59,6 +61,16 @@ export function resolveTurnToolSurface(params: {
   );
   const turnAuthorized = (tool: { name: string }) => turnAuthorizedNames.has(tool.name);
   const turnPolicyTools = new Map(params.turnTools.map((tool) => [tool.name, tool]));
+  const participationOnlyDenied = new Set(
+    (params.participation?.toolsBeforeParticipation ?? [])
+      .filter(
+        (tool) =>
+          isAgentToolExecutionAvailable(tool) &&
+          !params.ownerOnlyDenied.has(tool.name) &&
+          !turnPolicyTools.has(tool.name),
+      )
+      .map((tool) => tool.name),
+  );
   const offered = params.sessionTools ?? params.turnTools;
   const tools = offered.map((tool) => {
     if (turnAuthorized(tool)) {
@@ -106,7 +118,7 @@ export function resolveTurnToolSurface(params: {
         ? turnTool.requiredClientCaps
         : undefined;
     const gated =
-      (!turnTool && params.outsideTurnGate?.(tool)) ||
+      (participationOnlyDenied.has(tool.name) && params.participation?.gate(tool)) ||
       gateAgentToolExecution(
         tool,
         !turnTool
@@ -135,7 +147,7 @@ export function resolveTurnToolSurface(params: {
         : gated;
     // A run allowlist or sender/group policy refusal: main removed these from the list.
     const runPolicy =
-      !turnTool && (params.outsideTurnReason !== undefined || params.outsideTurnGate !== undefined);
+      !turnTool && (params.outsideTurnReason !== undefined || params.participation !== undefined);
     return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, target), runPolicy);
   });
   const callableTools = tools.filter(

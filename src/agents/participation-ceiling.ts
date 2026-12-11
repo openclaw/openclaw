@@ -74,7 +74,6 @@ export function participationToolConstraints(ceiling: ParticipationCeiling): str
   ].map((allow) => allow.slice());
 }
 
-/** Tools no participant ceiling or creator grant can reach. */
 const NOT_GRANTABLE_PARTICIPATION_TOOLS: ReadonlySet<string> = new Set(["openclaw"]);
 
 /** Apply ordinary policy syntax while retaining an empty list as deny-all. */
@@ -116,10 +115,6 @@ export function participationAllowsTool(ceiling: ParticipationCeiling, name: str
   return filterParticipationTools([{ name }], ceiling).length === 1;
 }
 
-/**
- * A listed tool this participant cannot call. `requestable` names a tool the session
- * creator could grant; `not_grantable` names one no participation grant can reach.
- */
 export type ParticipationToolRefusal = {
   readonly status: "requestable" | "not_grantable";
   readonly tool: string;
@@ -143,16 +138,12 @@ export function formatParticipationToolRefusal(refusal: ParticipationToolRefusal
     : `${refusal.tool} is outside this participant's access to the session. The session creator can grant it; until then, do not retry ${refusal.tool}. Tell the participant what you would use it for.`;
 }
 
-const participationGatedTools = new WeakSet<object>();
+const participationGatedExecutors = new WeakSet<object>();
 
-export function isParticipationGatedTool(tool: object): boolean {
-  return participationGatedTools.has(tool);
+export function isParticipationGatedTool(tool: { execute: object }): boolean {
+  return participationGatedExecutors.has(tool.execute);
 }
 
-/**
- * Keep the session's definition listed and refuse this participant's call before it runs.
- * Every participant refusal is built here, with the original tool in hand.
- */
 export function gateParticipationTool<T extends AnyAgentTool>(
   tool: T,
   ceiling: ParticipationCeiling,
@@ -161,11 +152,10 @@ export function gateParticipationTool<T extends AnyAgentTool>(
   const gated = gateAgentToolExecution(tool, formatParticipationToolRefusal(refusal), {
     participation: refusal,
   });
-  participationGatedTools.add(gated);
+  participationGatedExecutors.add(gated.execute);
   return gated;
 }
 
-/** Gate a listed tool the ceiling excludes; other refusals keep their owner's reason. */
 export function createParticipationToolGate(
   ceiling: ParticipationCeiling,
   toolMeta: (tool: AnyAgentTool) => { pluginId: string; ownerUnverified?: boolean } | undefined,
@@ -176,12 +166,17 @@ export function createParticipationToolGate(
       : undefined;
 }
 
-/** Per-turn note for the participant's turn message; the tool list stays the session's. */
 export function formatParticipationAccessNote(ceiling: ParticipationCeiling): string {
-  const allowed = participationToolConstraints(ceiling)[0]!;
+  const lists = participationToolConstraints(ceiling).map((allow) =>
+    allow.length ? allow.join(", ") : "no tools",
+  );
+  const callable =
+    lists.length === 1
+      ? `This participant may call only tools matching: ${lists[0]}.`
+      : `This participant may call only tools that match every one of these lists: ${lists.map((list) => `[${list}]`).join("; ")}.`;
   return [
     "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
-    `The tool list is the session's. This participant may call: ${allowed.length ? allowed.join(", ") : "no tools"}. Other listed tools refuse the call and say whether the session creator can grant them.`,
+    `The tool list is the session's. ${callable} Their file and command permission is ${participationPermission(ceiling)}. ${[...NOT_GRANTABLE_PARTICIPATION_TOOLS].join(", ")} is never available to them. Other tools are also limited by this session's sender, group and agent policy. A refused call says whether the session creator can grant the tool.`,
   ].join("\n");
 }
 
