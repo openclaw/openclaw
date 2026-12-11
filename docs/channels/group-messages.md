@@ -67,6 +67,7 @@ Use the group chat command:
 - `/activation always`
 
 Only owner numbers (from `channels.whatsapp.allowFrom`, or the bot's own E.164 when unset) can change this; `/activation` from anyone else is ignored and stored as context only. Send `/status` as a standalone message in the group to see the current activation mode.
+Owner matching treats the old eight-digit and current nine-digit forms of the same Brazilian mobile number as one number, just like the sender allowlist.
 
 ## How to use
 

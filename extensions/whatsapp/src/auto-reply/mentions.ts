@@ -3,8 +3,8 @@ import {
   normalizeMentionText,
 } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { getMentionIdentities, getSelfIdentity, identitiesOverlap } from "../identity.js";
+import { normalizeWhatsAppIngressPhone } from "../inbound-policy.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
 import { isSelfChatMode } from "../targets-runtime.js";
 
@@ -65,7 +65,7 @@ export function resolveOwnerList(mentionCfg: MentionConfig, selfE164?: string | 
   const allowFrom = mentionCfg.allowFrom;
   const raw = allowFrom?.length ? allowFrom : selfE164 ? [selfE164] : [];
   return raw
-    .filter((entry): entry is string => Boolean(entry && entry !== "*"))
-    .map((entry) => normalizeE164(entry))
+    .filter((entry) => entry && entry !== "*")
+    .map((entry) => normalizeWhatsAppIngressPhone(String(entry)))
     .filter((entry): entry is string => Boolean(entry));
 }
