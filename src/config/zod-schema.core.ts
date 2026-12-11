@@ -437,15 +437,16 @@ const ModelCatalogRefreshConfigSchema = z
   })
   .optional();
 
-export const ModelsConfigSchema = z
-  .strictObject({
-    /** Merge provider config with bundled catalogs or replace bundled catalogs entirely. */
-    mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
-    providers: ModelProvidersSchema.optional(),
-    catalogRefresh: ModelCatalogRefreshConfigSchema,
-    usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
-  })
-  .optional();
+const ModelsConfigObjectSchema = z.strictObject({
+  /** Merge provider config with bundled catalogs or replace bundled catalogs entirely. */
+  mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
+  providers: ModelProvidersSchema.optional(),
+  catalogRefresh: ModelCatalogRefreshConfigSchema,
+  usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
+});
+
+export type OptionalModelsConfigSchema = z.ZodOptional<typeof ModelsConfigObjectSchema>;
+export const ModelsConfigSchema: OptionalModelsConfigSchema = ModelsConfigObjectSchema.optional();
 
 export const IdentitySchema = z
   .strictObject({

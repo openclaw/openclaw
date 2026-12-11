@@ -176,6 +176,7 @@ export function buildGoogleProvider(): ProviderPlugin {
         ? `Thinking level is a separate setting, not part of the model id. Use google/${suffixed.baseModelId} and set thinking to ${suffixed.thinkingLevel} (for example \`/think ${suffixed.thinkingLevel}\`).`
         : undefined;
     },
+    supportsSystemPromptCacheBoundary: true,
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||

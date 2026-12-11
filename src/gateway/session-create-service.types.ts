@@ -42,7 +42,11 @@ type TrustedCatalogSessionTarget = {
 
 export type GatewaySessionTitleModelSelection = Pick<
   InternalSessionEntry,
-  "agentRuntimeOverride" | "authProfileOverride" | "modelOverride" | "providerOverride"
+  | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
+  | "authProfileOverride"
+  | "modelOverride"
+  | "providerOverride"
 >;
 
 export type PreparedGatewaySessionLifecycle = {
