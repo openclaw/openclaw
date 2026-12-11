@@ -26,7 +26,8 @@ type ActivePrompt = {
   override?: string;
   persisted: boolean;
   internal: boolean;
-  replayCurrentTranscript?: true;
+  replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
+  includeToolFailureInstruction?: true;
   resumeAfterEngineCompaction?: true;
 };
 
@@ -81,7 +82,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
     }
   };
   let compactionContinuationInstruction: string | undefined;
+  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
   const activePrompt: ActivePrompt = {
+    ...(handedOffTranscript?.includeToolFailureInstruction
+      ? { includeToolFailureInstruction: true }
+      : {}),
     get override() {
       const instruction = compactionContinuationInstruction;
       return instruction && basePromptOverride?.trim()
@@ -203,13 +208,21 @@ export async function createEmbeddedRunSessionPromptState(input: {
   // a hidden prompt would append another user turn and runtime carrier on each retry and
   // break the provider prompt cache. Only a turn that cannot be replayed, or an attempt
   // whose tail is not a request to resend, continues through the hidden prompt.
-  const continueTranscript = (unsettledTail: boolean, includeToolFailureInstruction?: boolean) => {
-    if (!unsettledTail && canReplayCurrentUserTurn()) {
-      activePrompt.replayCurrentTranscript = true;
+  const continueTranscript = (options?: {
+    unsettledTail?: boolean;
+    includeToolFailureInstruction?: boolean;
+  }) => {
+    if (options?.includeToolFailureInstruction) {
+      activePrompt.includeToolFailureInstruction = true;
+    }
+    if (!options?.unsettledTail && canReplayCurrentUserTurn()) {
+      activePrompt.replayCurrentTranscript = activePrompt.includeToolFailureInstruction
+        ? "with_tool_failure_instruction"
+        : true;
       return;
     }
     activateInternalPrompt(
-      includeToolFailureInstruction
+      activePrompt.includeToolFailureInstruction
         ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
         : TRANSCRIPT_CONTINUATION_PROMPT,
     );
@@ -221,14 +234,13 @@ export async function createEmbeddedRunSessionPromptState(input: {
   };
   // An earlier model candidate handed this turn off after its tools settled. Start like
   // that candidate's own transcript retry: never as a new submission of the request.
-  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
   if (
     handedOffTranscript &&
     !params.pluginRuntimeRefreshContinuation &&
     params.modelRun !== true &&
     params.promptMode !== "none"
   ) {
-    continueTranscript(handedOffTranscript.unsettledTail);
+    continueTranscript(handedOffTranscript);
   }
 
   return {
@@ -373,7 +385,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
           messages,
         };
       }
-      continueTranscript(options?.unsettledTail === true, options?.includeToolFailureInstruction);
+      continueTranscript(options);
     },
     onUserMessagePersisted,
     waitForCurrentUserMessagePersistence,
@@ -384,7 +396,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       if (activePrompt.internal) {
         suppressNextUserMessagePersistence = activePrompt.persisted;
       } else if (activePrompt.persisted) {
-        continueTranscript(false, false);
+        continueTranscript();
       }
     },
   };
