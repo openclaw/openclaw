@@ -203,6 +203,41 @@ describe("goal tools", () => {
     });
   });
 
+  it.each([
+    { name: "edited during this turn", goal: { updatedAt: 20 }, refused: true },
+    { name: "unchanged", goal: { updatedAt: 5 }, refused: false },
+    { name: "created this turn", goal: { createdAt: 15, updatedAt: 15 }, refused: false },
+    {
+      name: "created this turn, then replaced",
+      goal: { createdAt: 15, updatedAt: 20 },
+      refused: true,
+    },
+    {
+      name: "run outside the Gateway after an ended turn",
+      goal: { updatedAt: 20 },
+      endedAt: 12,
+      refused: false,
+    },
+  ])(
+    "refuses a turn's status change only when the goal changed after it started ($name)",
+    async (row) => {
+      const { options, readGoal } = await createStoreConfig("global", {
+        startedAt: 10,
+        ...("endedAt" in row ? { endedAt: row.endedAt } : {}),
+        goal: makeGoal(row.goal),
+      });
+      const result = await createUpdateGoalTool(options).execute("call-complete", {
+        status: "complete",
+      });
+      expect(result.details).toMatchObject(
+        row.refused
+          ? { status: "error", error: "goal changed after this turn started" }
+          : { status: "updated", goal: { status: "complete" } },
+      );
+      expect(readGoal()?.status).toBe(row.refused ? "active" : "complete");
+    },
+  );
+
   it("keeps missing-session failures on the generic error path", async () => {
     const dir = tempDirs.make();
     const tool = createUpdateGoalTool({
