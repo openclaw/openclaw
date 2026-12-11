@@ -17,6 +17,7 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 // Shared external-plugin fixture for the reload continuation product entries.
 export const PLUGIN = "send-continuation-proof";
 export const TOOL = "send_continuation_probe";
+export const RELOAD_SEND_CONTINUATION_SCENARIOS = ["resume", "followup", "failed-reload"] as const;
 
 export type InputItem = {
   type?: string;
@@ -88,6 +89,7 @@ export async function definePluginReloadProductTest(
     testFile: string;
     loadScenarios: () => Promise<unknown>;
     relayOutput?: boolean;
+    timeoutMs?: number;
   },
   assertResult: (result: {
     code: number;
@@ -136,7 +138,7 @@ export async function definePluginReloadProductTest(
     await fixtureWorkers.dispose();
     throw error;
   }
-  it(options.name, async ({ signal }) =>
+  it(options.name, { timeout: options.timeoutMs }, async ({ signal }) =>
     lifetime.run(async () => {
       const root = lifetime.createTempDir(options.prefix);
       const handoff = path.join(root, "handoff");
