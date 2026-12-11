@@ -27,7 +27,7 @@ interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
-**Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
+**Automations**, **ClawHub**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
 
@@ -621,6 +621,10 @@ The sidebar uses a window of at most 300 sessions across agents for activity and
 With **Group by → None**, scrolling to the end of the flat list reveals more of
 the sessions already loaded. **Collapse** returns to the first page without
 revealing more rows. Scroll to the end again or select **Show more** to continue.
+
+In a grouped sidebar, **Show more** in a group reveals conversations that are
+already loaded in that group. **Load more sessions** at the end of the sidebar
+fetches older conversations for the entire filtered list.
 
 A saved session shortcut whose title has not loaded is labeled **Open session**. Selecting it looks up that session on demand. A missing session shows **Session not found**; a failed lookup asks you to try again.
 

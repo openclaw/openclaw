@@ -82,11 +82,13 @@ export class AgentHarnessPreflightError extends Error {
 export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {
   readonly runtimeLabel?: string;
 
-  constructor(message: string, runtimeLabel?: string) {
+  constructor(message: string, runtimeLabel?: string, userMessage?: string) {
     super(message, {
-      userMessage: runtimeLabel
-        ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
-        : undefined,
+      userMessage:
+        userMessage ??
+        (runtimeLabel
+          ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
+          : undefined),
     });
     this.runtimeLabel = runtimeLabel;
   }

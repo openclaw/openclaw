@@ -46,7 +46,8 @@ export type AgentRunContext = {
    * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
    * Later candidates of this run continue the transcript instead of resubmitting input.
    */
-  transcriptContinuation?: { unsettledTail: boolean };
+  transcriptContinuation?: { unsettledTail: boolean; includeToolFailureInstruction?: boolean };
+  reactivelyRefreshedAccounts?: Set<string>;
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;

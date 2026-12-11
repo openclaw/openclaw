@@ -167,7 +167,7 @@ async function expectHeaderCopy(page: Page, active: "plugins" | "skills" | "skil
     const title = page.locator(".topbar-page-title");
     await title.waitFor();
     // Plugins is the landing page for the Customize section.
-    expect(await title.textContent()).toBe(active === "plugins" ? "Customize" : expected.title);
+    expect(await title.textContent()).toBe(active === "plugins" ? "ClawHub" : expected.title);
   }
   const compactWorkshop =
     active === "skill-workshop" &&
@@ -254,7 +254,7 @@ function customizeSidebar(page: Page, mobile: boolean) {
       await page.locator("openclaw-app-sidebar [data-rail-more]").click();
       await page
         .locator(".sidebar-pages-menu")
-        .getByRole("link", { name: "Customize", exact: true })
+        .getByRole("link", { name: "ClawHub", exact: true })
         .click();
     },
     open: async (name: string) => {
@@ -795,9 +795,47 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiRoute(page, { routeId: "chat" });
+      const storefrontPaint = await page
+        .locator('openclaw-app-sidebar .sidebar-rail [data-sidebar-entry="route:plugins"] svg')
+        .evaluate((svg) =>
+          [...svg.querySelectorAll("path, rect")]
+            .filter((shape) => !shape.closest("mask, defs"))
+            .map((shape) => ({
+              fill: getComputedStyle(shape).fill,
+              stroke: getComputedStyle(shape).stroke,
+            })),
+        );
+      expect(storefrontPaint.length).toBeGreaterThan(0);
+      for (const shape of storefrontPaint) {
+        expect(shape.fill).not.toBe("none");
+        expect(shape.stroke).toBe("none");
+      }
       const customize = customizeSidebar(page, false);
       await customize.select();
       await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      await captureScreenshot(page, "clawhub-rail.png");
+      const rail = page.locator("openclaw-app-sidebar .sidebar-rail");
+      for (const [route, size] of [
+        ["cron", 19],
+        ["plugins", 23],
+        ["usage", 19],
+      ] as const) {
+        const dimensions = await rail
+          .locator(`[data-sidebar-entry="route:${route}"] .nav-item`)
+          .evaluate((button) => {
+            const control = button.getBoundingClientRect();
+            const icon = button.querySelector("svg")!.getBoundingClientRect();
+            return {
+              button: [control.width, control.height],
+              icon: [icon.width, icon.height],
+              center: [
+                icon.x + icon.width / 2 - control.x - control.width / 2,
+                icon.y + icon.height / 2 - control.y - control.height / 2,
+              ],
+            };
+          });
+        expect(dimensions, route).toEqual({ button: [36, 36], icon: [size, size], center: [0, 0] });
+      }
       await customize.row("Templates").waitFor();
       expect(
         await customize.sidebar

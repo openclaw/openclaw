@@ -33,7 +33,7 @@ Record all identities with the request:
 | P        | Independently trusted admission, aggregate policy, verification, publication. Authenticates C/Q, normalized inputs, and immutable Q transport before dispatch.                              |
 
 Invoking attests review of exact C/Q/coverage. `--trusted-workflow-ref main` and
-protected-tooling routes supply diagnostic/main-qualification/postpublish-confidence
+protected-tooling routes supply main-qualification/postpublish-confidence
 evidence only, never fresh publication evidence.
 
 Before creating a fresh validation request, the helper scans mock factories and
@@ -68,7 +68,7 @@ pnpm ci:full-release \
 - Every fresh run requires explicit `validation_purpose`. `publish` verifies
   complete committed source metadata before projecting selection or releasing
   producers. Source admission proves neither registry eligibility, test success,
-  nor publication authority. `diagnostic`, `main-qualification`, and
+  nor publication authority. `main-qualification` and
   `postpublish-confidence` omit `publication_selection_json`, mark source admission
   not applicable, and collect no registry observations. Coverage is independent.
 - Fresh publish tooling must support registry admission: after source verification,
@@ -79,7 +79,7 @@ pnpm ci:full-release \
 
 The helper packs `-f validation_purpose` and `-f publication_selection_json`
 into `trusted_workflow_json`. Raw dispatch uses this closed envelope:
-`{"trustedWorkflow":{"ref":"main","fullRef":"refs/heads/main","sha":"<tooling-sha>"},"validationPurpose":"diagnostic","publicationSelection":null}`.
+`{"trustedWorkflow":{"ref":"main","fullRef":"refs/heads/main","sha":"<tooling-sha>"},"validationPurpose":"main-qualification","publicationSelection":null}`.
 The direct branch route uses `trustedWorkflow:null` to infer executing identity;
 purpose stays explicit. Children receive only the resolved identity tuple.
 Existing artifacts reopen without converting inputs or witness digests.
@@ -299,7 +299,7 @@ soak, platforms, and exact policy-grant scope. Rerun missing/failed required wor
 New P admission, successful FRV, immutable plan, and final verification are mandatory.
 
 Admitted independent Q yields candidate-sealed C/Q evidence; the separate
-cross-revision diagnostic route cannot substitute. After success, consume with
+cross-revision nonpublish route cannot substitute. After success, consume with
 `pnpm release:candidate -- --full-release-validation-run-id <run> --skip-dispatch`
 and original candidate/tag, publication scope, and pinned P options. Fresh
 checklist qualification defaults Q=C; its `--workflow-sha` selects P, not Q.

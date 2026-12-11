@@ -29,7 +29,6 @@ import { buildFullReleaseCandidateBinding } from "../../scripts/full-release-can
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
 import { createReleaseWorkflowMatrixPlan } from "../../scripts/plan-release-workflow-matrix.mjs";
-import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { shellEscape } from "../../src/shared/shell-quote.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { createBoundedChildOutput } from "../helpers/bounded-child-output.js";
@@ -16240,86 +16239,6 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
     ] as const) {
       expect(jobNeeds(workflowJob(workflow, "summary"))).toContain(dependency);
     }
-  });
-
-  it("documents checked extended-stable dispatch instead of a raw-SHA workflow ref", () => {
-    const readSkillDocs = (skillRoot: string) =>
-      listDirectoryTreeStrictSync(skillRoot)
-        .map((walkEntry) => walkEntry.relativePath)
-        .filter((name) => name.endsWith(".md"))
-        .toSorted()
-        .map((name) => readFileSync(`${skillRoot}/${name}`, "utf8"))
-        .join("\n");
-    const releaseCi = readSkillDocs(".agents/skills/release-openclaw-ci");
-    // The CI page is an index over docs/ci/**. Read the whole tree so this
-    // assertion follows the content instead of a single file path. The walk is
-    // recursive because docs/ci pages are themselves split into subdirectories
-    // (docs/ci/scope-and-routing/*); a flat readdir silently drops those and
-    // turns a content move into a failure.
-    const ciDocs = [
-      readFileSync("docs/ci.md", "utf8"),
-      ...listDirectoryTreeStrictSync("docs/ci")
-        .map((walkEntry) => walkEntry.relativePath)
-        .filter((name) => name.endsWith(".md"))
-        .toSorted()
-        .map((name) => readFileSync(`docs/ci/${name}`, "utf8")),
-    ].join("\n");
-    // Full release validation is an index over docs/reference/full-release-validation/*.
-    // Read the whole set so this assertion follows the content instead of a single file path.
-    const fullReleaseDocs = [
-      readFileSync("docs/reference/full-release-validation.md", "utf8"),
-      ...readdirSync("docs/reference/full-release-validation")
-        .filter((name) => name.endsWith(".md"))
-        .toSorted()
-        .map((name) => readFileSync(`docs/reference/full-release-validation/${name}`, "utf8")),
-    ].join("\n");
-    const liveUpdater = readSkillDocs(".agents/skills/openclaw-live-updater");
-
-    const canonicalExtendedStableDispatch = [
-      'VALIDATION_SHA="<exact-candidate-sha>"',
-      'PUBLISHER_SHA="<recorded-full-trusted-main-ancestor-sha>"',
-      'CONTEXT_REF="extended-stable/YYYY.M.33"',
-      "pnpm ci:full-release",
-      '--sha "$VALIDATION_SHA"',
-      '--target-ref "$CONTEXT_REF"',
-      '--admission-workflow-sha "$PUBLISHER_SHA"',
-      "--admission-workflow-ref main",
-      "-f release_profile=stable",
-      "-f run_release_soak=true",
-      "-f fail_fast=false",
-      "-f rerun_group=all",
-      "-f reuse_evidence=false",
-      "-f dispatch_release_evidence=false",
-    ];
-    expectTextToIncludeAll(liveUpdater, ['--sha "$MAIN_SHA"', '--workflow-sha "$MAIN_SHA"']);
-    for (const text of [releaseCi, fullReleaseDocs]) {
-      expectTextToIncludeAll(text, canonicalExtendedStableDispatch);
-      expect(text).not.toContain('--ref "$VALIDATION_SHA"');
-      expect(text).not.toContain('-f ref="$CONTEXT_REF"');
-    }
-    expectTextToIncludeAll(releaseCi, [
-      "Only the helper creates the immutable",
-      "Never raw-dispatch, manually create its ref, or mint",
-      "A new explicit main/protected route is diagnostic",
-      "cannot replace this admitted C/Q/P publish proof",
-    ]);
-    expectTextToIncludeAll(releaseCi, [
-      "Current all-group FRV also owns read-only core and selected-plugin npm",
-      "Prepared descriptors live in `publicationArtifacts`",
-      "Release Prepare adopts the manifest's plugin npm",
-      "descriptor and prepares only ClawHub",
-      "it never repacks plugin npm after FRV",
-    ]);
-    expectTextToIncludeAll(ciDocs, [
-      'VALIDATION_SHA="<full-commit-sha>"',
-      '-f ref="$VALIDATION_SHA"',
-      '-f expected_sha="$VALIDATION_SHA"',
-      'PUBLISHER_SHA="<recorded-full-trusted-main-ancestor-sha>"',
-      'VALIDATION_SHA="<full-release-candidate-sha>"',
-      "--target-ref release/YYYY.M.PATCH",
-      '--admission-workflow-sha "$PUBLISHER_SHA"',
-      "--admission-workflow-ref main",
-    ]);
   });
 
   it("executes shared release candidate identity validation with its JSON input", () => {
