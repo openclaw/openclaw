@@ -142,7 +142,9 @@ it.each([false, true])(
       ...createStubTool("write"),
       execute: async (id: string) => {
         calls.push(id);
-        if (id === "original-write" || !succeeds) throw new Error("Write failed.");
+        if (id === "original-write" || !succeeds) {
+          throw new Error("Write failed.");
+        }
         return { content: [{ type: "text" as const, text: "Write completed." }], details: {} };
       },
     };
@@ -163,7 +165,9 @@ it.each([false, true])(
       const retry = context.messages.findLast((message) => message.role === "toolResult");
       expect(retry?.toolCallId).toBe("retried-write");
       expect(retry?.isError === true).toBe(!succeeds);
-      if (succeeds) expect(JSON.stringify(retry?.content)).toContain("Write completed.");
+      if (succeeds) {
+        expect(JSON.stringify(retry?.content)).toContain("Write completed.");
+      }
       return createAssistantResultStream(
         createAssistant(model, retry?.isError ? "Write failed." : "Write completed."),
       );
@@ -198,7 +202,8 @@ it.each([false, true])(
     expect(requests[1]).toContainEqual(
       expect.objectContaining({ role: "toolResult", toolCallId: "original-write", isError: true }),
     );
-    const [, , replayRequest, resultRequest] = requests;
+    const replayRequest = requests[2];
+    const resultRequest = requests[3];
     assert(replayRequest && resultRequest, "Expected both provider requests for the retried write");
     expect(JSON.stringify(replayRequest.at(-1))).toContain(TOOL_FAILURE_INSTRUCTION);
     const last = resultRequest.at(-1);
