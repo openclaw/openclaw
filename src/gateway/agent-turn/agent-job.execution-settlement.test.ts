@@ -142,7 +142,8 @@ describe("waitForAgentJob settled execution", () => {
         terminalDisposition: "visible",
       };
       const waiter = lifecycleFirst ? job.wait(source, 60_000) : undefined;
-      const recordLifecycle = () => job.emit({ ...settledTiming, terminalReply, terminalReceipt });
+      const recordLifecycle = () =>
+        job.emit({ ...settledTiming, stopReason: "length", terminalReply, terminalReceipt });
       if (lifecycleFirst) {
         recordLifecycle();
         await expect(job.wait(source)).resolves.toBeNull();
@@ -155,6 +156,7 @@ describe("waitForAgentJob settled execution", () => {
         status,
         startedAt: 100,
         endedAt: status === "ok" ? 200 : publishedAt,
+        stopReason: status === "ok" ? "length" : undefined,
         terminalReply,
         terminalReceipt,
       };

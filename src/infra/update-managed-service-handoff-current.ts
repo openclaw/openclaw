@@ -199,6 +199,7 @@ export function captureForegroundUpdateHandoffStop(params: {
           kind: "managed-update-handoff" as const,
           installRoot: root,
           handoffId: owner.handoffId,
+          ...(owner.updateRunId ? { updateRunId: owner.updateRunId } : {}),
         };
         owner.closeForStop = () => {
           if (canPark(identity)) {

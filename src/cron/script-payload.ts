@@ -12,6 +12,40 @@ function clampPositiveInteger(value: unknown, fallback: number, maximum: number)
   return Math.min(maximum, Math.max(1, Math.floor(value)));
 }
 
+function normalizeScriptTimeoutSeconds(value: number | undefined): number {
+  return clampPositiveInteger(
+    value,
+    DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
+    MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
+  );
+}
+
+/** The payload both the offer preview and its revision-checked Switch action submit. */
+export function buildCronScriptSwitchPayload(
+  source: CronPayload,
+  script: string,
+): Extract<CronPayload, { kind: "script" }> {
+  if (source.kind !== "agentTurn") {
+    throw new TypeError("Only an agent turn can switch to an offered script.");
+  }
+  if (source.skipIfScratchEmpty) {
+    throw new TypeError("The script cannot skip runs when the automation’s scratch is empty.");
+  }
+  const { timeoutSeconds } = source;
+  if (
+    timeoutSeconds !== undefined &&
+    normalizeScriptTimeoutSeconds(timeoutSeconds) !== timeoutSeconds
+  ) {
+    throw new TypeError("The script cannot preserve this automation’s saved timeout.");
+  }
+  return {
+    kind: "script",
+    script,
+    toolsAllow: ["exec"],
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+  };
+}
+
 /** Applies the persisted defaults and hard caps for unattended script payloads. */
 export function normalizeCronScriptPayload(
   payload: Extract<CronPayload, { kind: "script" }>,
@@ -19,11 +53,7 @@ export function normalizeCronScriptPayload(
   return {
     ...payload,
     script: payload.script.trim(),
-    timeoutSeconds: clampPositiveInteger(
-      payload.timeoutSeconds,
-      DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
-      MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
-    ),
+    timeoutSeconds: normalizeScriptTimeoutSeconds(payload.timeoutSeconds),
     toolBudget: clampPositiveInteger(
       payload.toolBudget,
       DEFAULT_CRON_SCRIPT_TOOL_BUDGET,

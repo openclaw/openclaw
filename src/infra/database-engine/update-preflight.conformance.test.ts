@@ -125,7 +125,7 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
       );
       config = { database: { engine: "postgres", postgres: { connection: connection! } } };
       for (const directory of [path.dirname(shared), path.dirname(agent), plugin]) {
-        await fs.mkdir(directory, { recursive: true });
+        await fs.mkdir(directory, { recursive: true, mode: 0o700 });
       }
       await fs.writeFile(configPath, JSON.stringify(config));
       await fs.writeFile(
@@ -234,7 +234,7 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
   });
   async function inspect(mode: string, extra: Record<string, unknown> = {}) {
     const stagingRoot = path.join(root, `inspection-${randomUUID()}`);
-    await fs.mkdir(stagingRoot);
+    await fs.mkdir(stagingRoot, { mode: 0o700 });
     return runUpdateStateInspectionWorker({
       nodeRunner: process.execPath,
       sourceEnv: env,
@@ -249,7 +249,7 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
       const before = await fs.readFile(shared);
       const targetStateDir = path.join(root, "inventory");
       const candidateRoot = path.join(root, "candidate");
-      await fs.mkdir(candidateRoot);
+      await fs.mkdir(candidateRoot, { mode: 0o700 });
       await fs.writeFile(path.join(candidateRoot, "package.json"), '{"name":"openclaw"}');
       const inventory = parseUpdateStateInspectionWorker(
         await inspect("inventory", { targetStateDir, candidateRoot }),
@@ -411,7 +411,7 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
           const storeId = randomUUID();
           const storeNamespace = `update_${id.replaceAll("-", "_")}_${storeId.replaceAll("-", "")}`;
           namespaces.add(storeNamespace);
-          await fs.mkdir(path.dirname(pathname), { recursive: true });
+          await fs.mkdir(path.dirname(pathname), { recursive: true, mode: 0o700 });
           {
             using source = openNodeSqliteDatabase(":memory:");
             source.exec(descriptor.sqlite);

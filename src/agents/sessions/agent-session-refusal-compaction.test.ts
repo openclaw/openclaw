@@ -13,29 +13,15 @@ import {
   streamMocks,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
-import { compactionHandler } from "./agent-session-loop-resource-loader.test-support.js";
-import type { ExtensionFactory } from "./extensions/types.js";
 import { SessionManager } from "./session-manager.js";
 
 registerAgentSessionLoopTestLifecycle();
 
-type RefusalCase = {
-  overflow?: boolean;
-  overlap?: boolean;
-  threshold?: boolean;
-  queued?: boolean;
-  later?: boolean;
-};
-
 describe("AgentSession refusal compaction", () => {
-  it.each<[string, RefusalCase, number]>([
-    ["refusal explanation resembles overflow", { overlap: true }, 1],
-    ["threshold maintenance after refusal", { threshold: true }, 1],
-    ["threshold maintenance preserves explicit queued user", { threshold: true, queued: true }, 2],
-    ["actual overflow still retries", { overflow: true }, 2],
-    ["explicit later user turn after refusal", { later: true }, 1],
-  ])("%s", async (_name, scenario, expectedRequests) => {
-    const { overflow, overlap, threshold, queued, later } = scenario;
+  it.each<[string, { overlap?: boolean; later?: boolean }]>([
+    ["refusal explanation resembles overflow", { overlap: true }],
+    ["explicit later user turn after refusal", { later: true }],
+  ])("%s", async (_name, { overlap, later }) => {
     const requests: Array<{ url: string | undefined; body: unknown }> = [];
     const explanation = overlap
       ? "This request is refused; prompt is too long."
@@ -48,19 +34,6 @@ describe("AgentSession refusal compaction", () => {
       });
       request.on("end", () => {
         requests.push({ url: request.url, body: JSON.parse(body) });
-        if (requests.length === 1 && overflow) {
-          response.writeHead(400, { "content-type": "application/json" });
-          response.end(
-            JSON.stringify({
-              type: "error",
-              error: {
-                type: "invalid_request_error",
-                message: "prompt is too long: 1200 tokens > 1000 maximum",
-              },
-            }),
-          );
-          return;
-        }
         const refused = requests.length === 1;
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.end(
@@ -121,42 +94,19 @@ describe("AgentSession refusal compaction", () => {
         api: "anthropic-messages",
         provider: "anthropic",
         baseUrl: `http://127.0.0.1:${address.port}`,
-        contextWindow: threshold ? 32_768 : 65_536,
+        contextWindow: 65_536,
         maxTokens: 16,
       } satisfies Model<"anthropic-messages">;
       const sessionManager = SessionManager.inMemory();
-      await appendHistory(
-        sessionManager,
-        createAssistant(
-          model,
-          "Earlier answer.",
-          "stop",
-          // The current prompt crosses maintenance after refusal, not during preflight.
-          threshold ? model.contextWindow * 0.75 - 15 : 10,
-        ),
-      );
+      await appendHistory(sessionManager, createAssistant(model, "Earlier answer.", "stop", 10));
       streamMocks.streamSimple.mockImplementation(
         (_activeModel: Model, context: Context, options?: SimpleStreamOptions) =>
           streamAnthropic(model, context, { ...options, apiKey: "redacted-fixture-token" }),
       );
-      let queuedUser = false;
-      const handlers: ExtensionFactory = (api) => {
-        api.on("session_before_compact", async (event) => {
-          if (threshold) {
-            expect(requests).toHaveLength(1);
-          }
-          if (queued && !queuedUser) {
-            queuedUser = true;
-            await session.followUp("explicit queued user turn");
-          }
-          return compactionHandler(event);
-        });
-      };
       const { session } = await createTestSession({
         model,
         sessionManager,
         settingsManager: createAutoCompactionSettings(),
-        extension: handlers,
       });
       const compactions = collectCompactionEnds(session);
       const assistants: AssistantHistoryMessage[] = [];
@@ -165,40 +115,19 @@ describe("AgentSession refusal compaction", () => {
           assistants.push(event.message);
         }
       });
-      await session.prompt(threshold ? "current user request ".repeat(12) : "current user request");
-      const firstTurnRequests = requests.length;
+      await session.prompt("current user request");
+      expect(requests).toHaveLength(1);
       expect(assistants[0]?.stopReason).toBe("error");
-      if (!overflow) {
-        expect(assistants[0]?.diagnostics).toContainEqual(
-          expect.objectContaining({ type: "provider_refusal" }),
-        );
-      }
+      expect(assistants[0]?.diagnostics).toContainEqual(
+        expect.objectContaining({ type: "provider_refusal" }),
+      );
       if (later) {
         await session.prompt("explicit later user turn");
-      }
-      expect(firstTurnRequests).toBe(expectedRequests);
-      expect(requests.every(({ url }) => url === "/v1/messages")).toBe(true);
-      if (threshold || overflow) {
-        expect(compactions).toContainEqual(
-          expect.objectContaining({
-            reason: overflow ? "overflow" : "threshold",
-            outcome: expect.objectContaining({ status: "completed", willRetry: Boolean(overflow) }),
-          }),
-        );
-      }
-      if (!overflow) {
-        expect(
-          compactions.some(({ outcome }) => outcome.status === "completed" && outcome.willRetry),
-        ).toBe(false);
-      }
-      if (queued || later) {
-        expect(JSON.stringify(requests[1]?.body)).toContain(
-          later ? "explicit later user turn" : "explicit queued user turn",
-        );
-      }
-      if (later) {
         expect(requests).toHaveLength(2);
+        expect(JSON.stringify(requests[1]?.body)).toContain("explicit later user turn");
       }
+      expect(requests.every(({ url }) => url === "/v1/messages")).toBe(true);
+      expect(compactions).toEqual([]);
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { RepetitionWatch } from "./repetition-guard.js";
 import {
+  distinctRecordOutputs,
+  irregularLineMixture,
+  irregularPhraseLoop,
   recordedPhraseLoop,
   recordedVariedLoopTail,
   variedRows,
 } from "./repetition-guard.test-fixtures.js";
 
-function firstStop(text: string, width = 32): number | undefined {
-  const watch = new RepetitionWatch();
+function firstStop(
+  text: string,
+  width = 32,
+  mode: "standard" | "aggressive" = "standard",
+): number | undefined {
+  const watch = new RepetitionWatch(mode);
   for (let offset = 0; offset < text.length; offset += width) {
     if (watch.feed(text.slice(offset, offset + width))) {
       return Math.min(offset + width, text.length);
@@ -48,6 +55,48 @@ describe("RepetitionWatch", () => {
       .join("")
       .slice(0, 12_000);
     expect(firstStop(unique + " Done, I will output it.".repeat(170))).toBeUndefined();
+  });
+
+  it.each([16, 64, 1024])(
+    "stops opted-in irregular mixtures across %i-character chunks",
+    (width) => {
+      expect(firstStop(irregularPhraseLoop, width, "aggressive")).toBe(
+        Math.ceil(16_000 / width) * width,
+      );
+    },
+  );
+
+  it("detects an opted-in mixture after a varied prefix leaves the rolling tail", () => {
+    expect(firstStop(variedRows + "\n" + irregularPhraseLoop, 1024, "aggressive")).toBe(128_000);
+  });
+
+  it.each([
+    { boundary: "\n", stopped: undefined },
+    { boundary: "\r", stopped: undefined },
+    { boundary: "x", stopped: 128_000 },
+  ])("counts complete lines at rolling boundary %j", ({ boundary, stopped }) => {
+    const prefix = variedRows.repeat(3).slice(0, 63_999) + boundary;
+    const tail = ("Unique transition.\n" + irregularPhraseLoop).slice(0, 64_000);
+    expect(firstStop(prefix + tail, 1024, "aggressive")).toBe(stopped);
+  });
+
+  it.each(distinctRecordOutputs)("keeps distinct records in aggressive mode: $name", ({ text }) => {
+    expect(firstStop(text, 1024, "aggressive")).toBeUndefined();
+  });
+
+  it("does not count indentation as repeated content coverage", () => {
+    const padded = irregularPhraseLoop
+      .split("\n")
+      .map((line) => " ".repeat(20) + line)
+      .join("\n");
+    expect(firstStop(padded, 1024, "aggressive")).toBeUndefined();
+  });
+
+  it("only aggregates intentional low-cardinality data when explicitly opted in", () => {
+    const rows = [1, 2, 4, 8].flatMap((value) => [`${value},high risk`, `${value},low risk`]);
+    const text = irregularLineMixture(6000, rows);
+    expect(firstStop(text)).toBeUndefined();
+    expect(firstStop(text, 32, "aggressive")).toBe(16_000);
   });
 
   it("eventually detects a loop after a long varied prefix", () => {

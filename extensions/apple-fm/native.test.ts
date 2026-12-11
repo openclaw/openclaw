@@ -1,11 +1,22 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+  createTestPluginApi,
+  createTestPluginServiceScheduler,
+} from "openclaw/plugin-sdk/plugin-test-api";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { commandResult } from "../test-support/command-result.test-support.js";
+import { buildAppleFmProviderConfig } from "./defaults.js";
+import plugin from "./index.js";
 import { createAppleFmNative, type AppleFmNative } from "./native.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runCommandBuffered: vi.fn() }));
@@ -41,6 +52,9 @@ beforeEach(async () => {
       await fs.writeFile(argv.at(-1)!, "synthetic executable", { mode: 0o700 });
       abortAfterCompile?.abort();
       return success();
+    }
+    if (argv[1] === "run") {
+      return success({ text: "done", toolCalls: [], inputTokens: 1, outputTokens: 1 });
     }
     return success(facts);
   });
@@ -87,10 +101,13 @@ it("does not probe or compile on non-Mac hosts", async () => {
 });
 
 it("keeps discovery disposable until selection installs a reusable helper", async () => {
+  const service = new AbortController();
+  await native.repairStaleHelper({ signal: service.signal });
   expect(await native.probe()).toEqual(facts);
   expect(await fs.readdir(directory)).toEqual([]);
   await expect(native.run({ messages: [] })).rejects.toThrow("setup again");
   expect(await native.prepare()).toMatchObject(facts);
+  await native.repairStaleHelper({ signal: service.signal });
   expect(await native.probe()).toEqual(facts);
   expect(await native.prepare()).toEqual(facts);
   const flags = command.mock.calls.flatMap(([argv]) => argv.filter((arg) => arg.startsWith("-O")));
@@ -99,12 +116,132 @@ it("keeps discovery disposable until selection installs a reusable helper", asyn
   expect(command.mock.calls.every(([, options]) => !options?.baseEnv?.OPENAI_API_KEY)).toBe(true);
 });
 
+it("keeps stale-helper repair on the Gateway service when a request expires", async () => {
+  await native.prepare();
+  vi.mocked(os.release).mockReturnValue("27.0.0");
+  command.mockClear();
+
+  const request = new AbortController();
+  await expect(native.run({ messages: [] }, { signal: request.signal })).rejects.toThrow(
+    "out of date",
+  );
+  expect(command).not.toHaveBeenCalled();
+
+  const registerService = vi.fn<OpenClawPluginApi["registerService"]>();
+  const api = createTestPluginApi({
+    registerService,
+    rootDir: fileURLToPath(new URL(".", import.meta.url)),
+  });
+  plugin.register(api);
+  const service = registerService.mock.calls[0]?.[0];
+  assert(service?.apiVersion === 2);
+  const clock = createGatewaySchedulerClock();
+  const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+  const compiling = Promise.withResolvers<AbortSignal | undefined>();
+  const finish = Promise.withResolvers<void>();
+  const execute = command.getMockImplementation();
+  assert(execute);
+  command.mockImplementation(async (argv, options) => {
+    if (argv[0] === "/usr/bin/xcrun") {
+      compiling.resolve(options?.signal);
+      await finish.promise;
+    }
+    return execute(argv, options);
+  });
+
+  await service.start({
+    config: { models: { providers: { "apple-fm": buildAppleFmProviderConfig(facts) } } },
+    stateDir: directory,
+    logger: api.logger,
+    scheduler,
+  });
+  const wake = clock.advanceBy(0);
+  try {
+    expect(await compiling.promise).toBe(scheduler.signal);
+    await expect(native.run({ messages: [] }, { signal: request.signal })).rejects.toThrow(
+      "out of date",
+    );
+    request.abort();
+    expect(scheduler.signal.aborted).toBe(false);
+  } finally {
+    finish.resolve();
+    await wake;
+    await scheduler.stop();
+  }
+  await expect(native.run({ messages: [] })).resolves.toMatchObject({ text: "done" });
+  expect(command.mock.calls.filter(([argv]) => argv.includes("-O"))).toHaveLength(1);
+});
+
 it("reports missing developer tools without starting an installer", async () => {
   command.mockResolvedValue({ ...success(), code: 1 });
   await expect(native.probe()).rejects.toThrow("does not install developer tools automatically");
   expect(runCommandBuffered).toHaveBeenCalledOnce();
   expect(await fs.readdir(directory)).toEqual([]);
 });
+
+it.each([
+  [1_000, "1 second."],
+  [2_000, "2 seconds."],
+] as const)("reports the native timeout at %i ms", async (timeoutMs, duration) => {
+  await native.prepare();
+  command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
+  await expect(native.run({ messages: [] }, { timeoutMs })).rejects.toMatchObject({
+    message: `Apple Foundation Models helper timed out and stopped after ${duration}`,
+  });
+});
+
+for (const hook of ["createStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+  it.each([
+    [600, 600_000],
+    [undefined, 120_000],
+  ] as const)(`honors timeoutSeconds=%s through ${hook}`, async (timeoutSeconds, timeoutMs) => {
+    await native.prepare({ timeoutMs: 600_000 });
+    expect(command).toHaveBeenLastCalledWith(
+      expect.arrayContaining(["info"]),
+      expect.objectContaining({ timeoutMs: 15_000 }),
+    );
+    command.mockClear();
+    command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
+
+    const registerProvider = vi.fn<OpenClawPluginApi["registerProvider"]>();
+    plugin.register(
+      createTestPluginApi({
+        registerProvider,
+        rootDir: fileURLToPath(new URL(".", import.meta.url)),
+      }),
+    );
+    const provider = registerProvider.mock.calls[0]?.[0];
+    const model = makeProviderModel("openai-completions", "apple-fm", "system");
+    const streamFn = provider?.[hook]?.({
+      config: {
+        models: {
+          providers: { "apple-fm": { ...buildAppleFmProviderConfig(facts), timeoutSeconds } },
+        },
+      },
+      provider: "apple-fm",
+      modelId: "system",
+      model,
+    });
+    assert(streamFn);
+    const signal = new AbortController().signal;
+    const stream = await streamFn(model, { messages: [] }, { signal });
+    const result = await stream.result();
+
+    expect(command).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["run"]),
+      expect.objectContaining({
+        signal,
+        timeoutMs,
+        maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
+        killProcessTree: true,
+      }),
+    );
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining(`stopped after ${timeoutMs / 1000} seconds`),
+    });
+  });
+}
 
 it("preserves native context errors and rejects malformed helper output", async () => {
   await native.prepare();

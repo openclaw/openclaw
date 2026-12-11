@@ -29,8 +29,9 @@ import { hasSessionActiveAutoModelFallback } from "../config/sessions/model-over
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { updateLegacySessionStore } from "../infra/state-migrations.legacy-session-store.js";
-import { listPluginDoctorSessionRouteStateOwners } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { DoctorSessionRouteStateOwner } from "../plugins/doctor-session-route-state-owner-types.js";
+import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../sessions/agent-harness-session-key.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
@@ -318,14 +319,28 @@ function scanEntryForOwner(params: {
 }
 
 /** Streams session entries into compact plugin-owned route-state findings. */
+/** Prepare the route-state owners and model policies the synchronous scanner reads. */
+export async function preparePluginSessionStateDoctorScan(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+}): Promise<DoctorSessionRouteStateOwner[]> {
+  const owners = await readPluginDoctorContracts({
+    config: params.cfg,
+    env: params.env,
+    surface: "sessionRouteStateOwners",
+  });
+  await prepareProviderModelPolicySurfaces();
+  return owners;
+}
+
 export function createPluginSessionStateDoctorScanner(params: {
   agentId?: string;
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
+  owners: readonly DoctorSessionRouteStateOwner[];
 }) {
   const repairs: DoctorSessionRouteStateRepair[] = [];
   const manualReview: DoctorSessionRouteStateManualReview[] = [];
-  let owners: DoctorSessionRouteStateOwner[] | undefined;
   const routeByAgentId = new Map<string, DoctorSessionRouteState>();
   const explicitSelections = new Map<
     string,
@@ -349,7 +364,7 @@ export function createPluginSessionStateDoctorScanner(params: {
       if (!entryMayContainPluginSessionRouteState(key, entry)) {
         return;
       }
-      owners ??= listPluginDoctorSessionRouteStateOwners({ config: params.cfg, env: params.env });
+      const owners = params.owners;
       if (owners.length === 0) {
         return;
       }
@@ -460,7 +475,6 @@ export function createPluginSessionStateDoctorScanner(params: {
                         provider: model.provider,
                         modelId: model.model,
                         requestedRuntime: selection.runtime,
-                        contextManagement: harness.contextManagement,
                         config: params.cfg,
                         agentId,
                         sessionKey: selection.key,
@@ -549,6 +563,9 @@ function applySessionRouteStateRepair(params: {
   if (params.repair.reasons.includes("pinned runtime")) {
     for (const key of params.repair.pinnedRuntimeKeys) {
       clear(key);
+      if (key === "agentRuntimeOverride") {
+        clear("agentRuntimeOverrideSource");
+      }
     }
   }
   if (params.repair.reasons.includes("CLI session binding")) {

@@ -446,6 +446,30 @@ describe("trigger handling", () => {
     },
   );
 
+  it.each(["/default", "/DEFAULT"])(
+    "%s clears a pinned session model like /model default",
+    async (command) => {
+      await withTempHome(async (home) => {
+        const cfg = makeCfg(home);
+        const storePath = requireSessionStorePath(cfg);
+        await seedTargetSession(storePath, MAIN_SESSION_KEY, {
+          providerOverride: "openai",
+          modelOverride: "gpt-5.4",
+          modelOverrideSource: "user",
+        });
+
+        const res = await runAuthorizedSmsCommand(command, cfg);
+
+        expect(maybeReplyText(res)).toContain(
+          "Session model reset to configured default (anthropic/claude-opus-4-7)",
+        );
+        const entry = loadSessionEntry({ storePath, sessionKey: MAIN_SESSION_KEY });
+        expect(entry?.providerOverride).toBeUndefined();
+        expect(entry?.modelOverride).toBeUndefined();
+      });
+    },
+  );
+
   it("enforces reset authorization, strips inline commands, and preserves unauthorized status text", async () => {
     await withTempHome(async (home) => {
       for (const command of ["/new", "/reset"] as const) {

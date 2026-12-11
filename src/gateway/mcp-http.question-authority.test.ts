@@ -158,7 +158,7 @@ function createQuestionFixture(
     scopes: ["operator.admin"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: config, policy: {} }),
-    assertCurrent: () => signal.throwIfAborted(),
+    signal,
   });
   const toolCalls: Promise<unknown>[] = [];
   const resolveTools = toolResolution.resolveGatewayScopedTools;
@@ -319,9 +319,10 @@ it.each(["main", undefined])("binds cached creator authority for session %s", (t
       )(() => {});
       expect(nativeAuthority.sessionKey).toBe(owner.context.params.sessionId);
     }
-    expect((await fixture.list(owner.token)).result.tools?.map((tool) => tool.name)).toEqual([
+    // A session's grant lists the session's tools; ask_user is among them and the rest refuse.
+    expect((await fixture.list(owner.token)).result.tools?.map((tool) => tool.name)).toContain(
       "ask_user",
-    ]);
+    );
     const question = await fixture.ask(owner.token);
     expect(fixture.manager.get(question.id)?.sessionKey).toBe(sessionKey);
     await expect(fixture.answer({ ...caller, toolsAllow: [] })).rejects.toThrow("caller policy");

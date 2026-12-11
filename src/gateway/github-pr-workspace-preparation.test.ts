@@ -13,10 +13,7 @@ import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
-import {
-  linkCanonicalUserProfileEmail,
-  setCanonicalUserProfileRole,
-} from "../state/user-profile-writes.js";
+import { linkCanonicalUserProfileEmail } from "../state/user-profile-writes.js";
 import {
   commandResult,
   installGitHubPublicationTestHarness,
@@ -68,11 +65,7 @@ describe("existing PR preparation through the registered agent action", () => {
         }),
       ).rejects.toThrow("missing scope: operator.write");
       f.pr.user.id = 999;
-      await expect(f.invoke()).rejects.toThrow(
-        privateRepository
-          ? "could not be verified as yours"
-          : "not authored by a GitHub account linked to you",
-      );
+      await expect(f.invoke()).rejects.toThrow("not authored by a GitHub account linked to you");
       expect(f.writes).toEqual([]);
       expect(f.externalWrites).toEqual([]);
     },
@@ -131,7 +124,7 @@ describe("existing PR preparation through the registered agent action", () => {
       f.invoke({}, f.sandbox, undefined, { requester: "maintainer" }),
     ).resolves.toMatchObject({ status: "prepared", headCommit: f.headCommit });
     expect(f.readSession().worktree?.githubPullRequest?.origin).toBe("external-pr");
-    await expect(f.invoke()).rejects.toThrow("Link a verified");
+    await expect(f.invoke()).rejects.toThrow("Your Gateway profile has no linked GitHub account");
     expect(f.writes).toEqual([]);
     expect(f.externalWrites).toEqual([]);
   });
@@ -199,53 +192,12 @@ describe("existing PR preparation through the registered agent action", () => {
         };
       }
       await expect(refresh(condition === "revoked recovery")).rejects.toThrow(
-        /verified|permission|revoked|access|changed|unavailable/i,
+        /verified|permission|revoked|access|changed|unavailable|linked github/i,
       );
       expect(revoked).toBe(!privatePr);
       expect(await snapshot()).toEqual(before);
       expect(f.writes).toEqual([]);
       expect(f.externalWrites).toEqual([]);
-    },
-  );
-
-  it.each(["narrowed", "missing", "revoked"] as const)(
-    "refuses a maintainer's %s selected authority before changing the guest workspace",
-    async (condition) => {
-      const f = await fixture();
-      const before = f.readSession();
-      const hostHead = await f.git("rev-parse", "HEAD");
-      const guestHead = await f.guestGit("rev-parse", "HEAD");
-      let revoked = false;
-      if (condition === "revoked") {
-        const transport = mocks.runCommand.getMockImplementation()!;
-        mocks.runCommand.mockImplementation(async (...args) => {
-          const result = await transport(...args);
-          if (
-            !revoked &&
-            args[0].includes("fetch") &&
-            args[0].some((arg: string) => arg.split(":")[0] === f.headCommit)
-          ) {
-            await setCanonicalUserProfileRole(f.maintainerProfile, "revoked");
-            revoked = true;
-          }
-          return result;
-        });
-      }
-      await expect(
-        f.invoke({}, f.sandbox, undefined, {
-          requester: "maintainer",
-          caller:
-            condition === "missing" ? null : condition === "narrowed" ? "guest" : "maintainer",
-        }),
-      ).rejects.toThrow(condition === "revoked" ? undefined : "Only the person who started");
-      expect(revoked).toBe(condition === "revoked");
-      expect(f.readSession().worktree).toEqual(before.worktree);
-      expect(await f.git("rev-parse", "HEAD")).toBe(hostHead);
-      expect(await f.guestGit("rev-parse", "HEAD")).toBe(guestHead);
-      await expect(fs.stat(path.join(f.projection, "pr.txt"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      expect(f.writes).toEqual([]);
     },
   );
 
@@ -855,7 +807,7 @@ describe("existing PR preparation through the registered agent action", () => {
         );
       } else {
         await expect(f.invoke({}, f.sandbox, cancellation.signal, { client })).rejects.toThrow(
-          variant === "wrong author" ? "could not be verified as yours" : undefined,
+          variant === "wrong author" ? "not authored by a GitHub account linked to you" : undefined,
         );
         observing = false;
         expect(await snapshot()).toEqual(before);

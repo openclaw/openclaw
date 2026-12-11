@@ -46,6 +46,21 @@ Related:
 - [Configuration](/gateway/configuration)
 - [Doctor](/gateway/doctor)
 
+## Older Gateway still running after an npm upgrade
+
+If you install a newer package while an older Gateway, such as 2026.9.37, is still
+running, `openclaw gateway restart` can ask you to stop and start it instead. Run
+these commands under the same account and with any profile option you normally use:
+
+```bash
+openclaw gateway stop --force
+openclaw gateway start
+```
+
+This briefly takes the Gateway offline. `--force` allows the stop from a
+non-interactive shell; it does not bypass ownership checks during restart. If
+start reports a configuration problem, follow its repair hint before retrying.
+
 ## Unexpected Gateway exits
 
 A supervisor can restart a crashed Gateway so quickly that current health looks

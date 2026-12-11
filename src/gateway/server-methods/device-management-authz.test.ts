@@ -23,6 +23,7 @@ function client(overrides: Partial<GatewayClient>): GatewayClient {
         nonce: "nonce",
       },
     },
+    internal: { operatorDeviceTokenIdentity: { deviceId: "browser-1", key: "key" } },
     ...overrides,
   };
 }

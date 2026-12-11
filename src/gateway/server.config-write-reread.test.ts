@@ -11,17 +11,22 @@ import {
 import { getRuntimeConfig } from "../config/io.runtime.js";
 import { invalidateConfigGetResponseCache } from "./config-get-response.js";
 
+// The first write validates and reenters config.get inside the write hook;
+// fixture restoration separately joins config.apply and waits for the reload.
+const CONFIG_WRITE_TIMEOUT_MS = 45_000;
+
 describe("gateway config canonical rereads", () => {
   installSharedConfigWriteGatewayHooks({
     watchConfigFiles: false,
     fixturePaths: ["logging.json"],
+    restoreApplyTimeoutMs: CONFIG_WRITE_TIMEOUT_MS,
   });
 
-  it.each(["config.set", "config.patch"] as const)(
+  it.for(["config.set", "config.patch"] as const)(
     "%s settles when an external edit invalidates the canonical reread",
-    async (method) => {
+    async (method, { signal }) => {
       const configFactory = await import("../config/io.factory.js");
-      const original = await getCurrentConfigObject();
+      const original = await getCurrentConfigObject(signal);
       await writeJsonFile(path.join(path.dirname(original.path), "logging.json"), {
         level: "info",
       });
@@ -31,7 +36,7 @@ describe("gateway config canonical rereads", () => {
         gateway: { reload: { mode: method === "config.set" ? "off" : "hybrid" } },
       });
       invalidateConfigGetResponseCache();
-      const draft = await getCurrentConfigObject();
+      const draft = await getCurrentConfigObject(signal);
       let committed: Awaited<ReturnType<typeof getCurrentConfigObject>> | undefined;
       const createIO = configFactory.createConfigIO;
       vi.spyOn(configFactory, "createConfigIO").mockImplementation((options) => {
@@ -42,20 +47,25 @@ describe("gateway config canonical rereads", () => {
             const written = await io.writeConfigFile(...args);
             if (io.configPath === original.path) {
               invalidateConfigGetResponseCache();
-              committed = await getCurrentConfigObject();
+              committed = await getCurrentConfigObject(signal);
               await fs.writeFile(original.path, "{ external editor incomplete\n");
             }
             return written;
           },
         };
       });
-      const result = await rpcReq(requireClient(), method, {
-        raw: JSON.stringify({
-          ...(method === "config.set" ? draft.config : {}),
-          ui: { prefs: { locale: "fr" } },
-        }),
-        baseHash: draft.hash,
-      });
+      const result = await rpcReq(
+        requireClient(),
+        method,
+        {
+          raw: JSON.stringify({
+            ...(method === "config.set" ? draft.config : {}),
+            ui: { prefs: { locale: "fr" } },
+          }),
+          baseHash: draft.hash,
+        },
+        CONFIG_WRITE_TIMEOUT_MS,
+      );
       expect(result.ok, result.error?.message).toBe(method === "config.set");
       expect(committed?.config).toMatchObject({ logging: { level: "info" } });
       const receipt = { config: committed?.config, hash: committed?.hash };

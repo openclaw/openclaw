@@ -59,8 +59,8 @@ motives from sparse context.
 
 1. **Knowledge (always):** the resolve chain in [identity](identity.md), plus
    related pages (the company page when enriching a person, and the reverse).
-2. **Web research (Key and Notable):** send what Knowledge already says as
-   context and ask for what's new, so results are a delta, not a rehash.
+2. **Web research (Key and Notable):** search with public identifiers and compare
+   results against Knowledge locally. Keep private vault context out of the query.
 3. **Social profiles (any tier, only when a handle is known):** best signal for
    what someone currently thinks.
 4. **People/company enrichment APIs (Key, only if available):** career history,

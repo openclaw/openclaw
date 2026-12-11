@@ -257,6 +257,7 @@ export function createImageTool(options?: {
   sandbox?: MediaToolSandbox;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   agentChannel?: string | null;
   agentAccountId?: string | null;
   currentChannelId?: string | null;
@@ -312,7 +313,6 @@ export function createImageTool(options?: {
           : suppliedSignal;
         const assertCurrent = () => {
           capturedOperator.assertInvocationCurrent?.();
-          operatorAuthority?.assertCurrent();
           signal?.throwIfAborted();
         };
         assertCurrent();
@@ -431,6 +431,7 @@ export function createImageTool(options?: {
             workspaceDir: options?.workspaceDir,
             cwd: options?.cwd,
             fsPolicy: options?.fsPolicy,
+            mediaHostReadAllowed: options?.mediaHostReadAllowed,
             sandbox: sandboxConfig,
           });
           const resolvedImage = resolvedPath ?? normalizedRef;
@@ -536,7 +537,15 @@ export function createImageTool(options?: {
           preparedModelRuntime: options?.preparedModelRuntime,
         });
 
-        return buildTextToolResult(result, buildMediaReferenceDetails(loadedImages, "image"));
+        const output = buildTextToolResult(
+          result,
+          buildMediaReferenceDetails(loadedImages, "image"),
+        );
+        output.content.push({
+          type: "text",
+          text: `Image model: ${result.provider}/${result.model}`,
+        });
+        return output;
       }),
   };
 }
