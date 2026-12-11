@@ -127,7 +127,7 @@ suite.define(() => {
       await composer.locator('[data-chat-model-select="true"]').click();
       await expect
         .poll(() => composer.locator("[data-chat-model-catalog-state]").textContent())
-        .toContain("Couldn’t refresh some models");
+        .toContain("Couldn’t refresh the model list.");
       await page.keyboard.press("Escape");
       const retryAfter = await gateway.deferNext("models.list");
       await composer.locator('[data-chat-model-select="true"]').click();
@@ -143,7 +143,7 @@ suite.define(() => {
       await gateway.resolveDeferred("models.list");
       await expect
         .poll(() => composer.locator("[data-chat-model-catalog-state]").textContent())
-        .toContain("Couldn’t refresh some models");
+        .toContain("Couldn’t refresh the model list.");
       await expect.poll(() => effort.isVisible()).toBe(true);
       await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("xhigh");
       await expectUnreserved(effortPicker);

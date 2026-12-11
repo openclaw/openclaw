@@ -22,6 +22,9 @@ import { resolveCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
 
+export const CLI_FORK_HISTORY_REFUSAL =
+  "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.";
+
 /** What preparation learned about the account a CLI turn runs under. */
 export type CliHistoryAdmission = {
   /** False when saved history must stay out of this turn's prompt. */

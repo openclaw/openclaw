@@ -6,6 +6,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import * as sessionFixtures from "../../lib/sessions/session-capability.test-support.ts";
+import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
@@ -63,14 +64,17 @@ it("starts one ordinary session and opens its acknowledged run", async () => {
 });
 
 it("shows a failed creation without automatically retrying", async () => {
+  const toastHost = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => toastHost.remove());
   const mounted = await mountLearningPage();
   const { context, button } = mounted;
   context.sessions.state.error = "The Gateway refused this session.";
   context.sessions.createResult = vi.fn(async () => null);
   button.click();
   await vi.waitFor(() =>
-    expect(mounted.getByRole("alert").textContent).toContain("Gateway refused"),
+    expect(toastHost.querySelector('[role="alert"]')?.textContent).toContain("Gateway refused"),
   );
+  expect(mounted.container.textContent).not.toContain("Gateway refused");
   expect(context.sessions.createResult).toHaveBeenCalledOnce();
   expect(context.navigate).not.toHaveBeenCalled();
 });

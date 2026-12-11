@@ -501,6 +501,70 @@ it("expires pin visibility when a snooze ends during roster preparation", async 
   }
 });
 
+it.each([false, true])(
+  "recovers a pin's first failed involvement lookup through the owner filter (late failure: %s)",
+  async (lateFailure) => {
+    const parent = "agent:main:saved-parent";
+    const child = pinRow("agent:main:participated-child", {
+      label: "Participated child",
+      spawnedBy: parent,
+    });
+    const sibling = pinRow("agent:main:unrelated-child", { spawnedBy: parent });
+    const { sidebar, sessions, result } = await mountRoster(
+      undefined,
+      [],
+      undefined,
+      [pinRow(parent, { childSessions: [child.key, sibling.key] })],
+      [],
+      [child, sibling],
+    );
+    let filtered = Promise.withResolvers<SessionsListResult>();
+    const list = sessions.list.getMockImplementation()!;
+    sessions.list.mockImplementation((query) =>
+      query?.spawnedBy === parent && query.involvingMe ? filtered.promise : list(query),
+    );
+    sidebar.sidebarEntries = [`session:${parent}`];
+    const pins = '[data-session-section="pinned"]';
+    const toggle = () =>
+      sidebar.querySelector<HTMLButtonElement>(`${pins} [data-child-session-toggle="${parent}"]`);
+    const childRow = (key: string) => sidebar.querySelector(`${pins} [data-session-key="${key}"]`);
+    const retry = () =>
+      sidebar.querySelector<HTMLButtonElement>(`${pins} [data-retry-child-sessions="${parent}"]`);
+    await vi.waitFor(() => expect(toggle()).not.toBeNull());
+    toggle()!.click();
+    await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
+    await selectFilter(sidebar, "involving-me");
+    await settleRoster(sidebar);
+    if (lateFailure) {
+      await selectFilter(sidebar, "owner:");
+      await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
+    }
+    filtered.reject(new Error("Could not load child chats"));
+    await vi.waitFor(() =>
+      expect(
+        sessions.sessions.listSnapshot({ ...childSessionListQuery(parent), involvingMe: true })
+          .error,
+      ).toBeTruthy(),
+    );
+    if (!lateFailure) {
+      expect(childRow(child.key)).toBeNull();
+      expect(childRow(sibling.key)).toBeNull();
+      await selectFilter(sidebar, "owner:");
+    }
+    await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
+    expect(retry()).toBeNull();
+    filtered = Promise.withResolvers<SessionsListResult>();
+    await selectFilter(sidebar, "involving-me");
+    filtered.resolve({ ...result, sessions: [child], count: 1 });
+    await vi.waitFor(() =>
+      expect(childRow(child.key)?.textContent).toContain("Participated child"),
+    );
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    expect(retry()).toBeNull();
+    expect(childRow(sibling.key)).toBeNull();
+  },
+);
+
 it("keeps loaded off-window pinned children through filter changes and failed refreshes", async () => {
   const parent = "agent:main:saved-parent";
   const child = pinRow("agent:main:participated-child", {

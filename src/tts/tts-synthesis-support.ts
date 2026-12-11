@@ -326,6 +326,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerConfig,
           persona,
           providerId: candidateProvider.id,
+          isModelFallback,
         });
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {

@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { listen } from "./reactive/listener.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
@@ -107,7 +108,9 @@ export class GatewaySpeechPlayback {
     });
     try {
       // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
-      const { synthesizeAndPlay } = await import("./speech-playback-queue.ts");
+      const { synthesizeAndPlay } = await retryControlUiImport(
+        () => import("./speech-playback-queue.ts"),
+      );
       await synthesizeAndPlay({
         client,
         method,

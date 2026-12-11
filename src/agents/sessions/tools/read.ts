@@ -47,7 +47,7 @@ import {
   resolveToCwd,
 } from "./path-utils.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
-import { createBoundedReadTextPage, exactTextRead, type ExactTextFile } from "./read-page.js";
+import { createBoundedReadTextPage } from "./read-page.js";
 import {
   createReadTextCapture,
   decodeReadTextBuffer,
@@ -218,7 +218,7 @@ interface ReadOperations {
   resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
   /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
-  readFile: (absolutePath: string, signal?: AbortSignal, maxBytes?: number) => Promise<Buffer>;
+  readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
   /** Check if file is readable (throw if not) */
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
   /** Detect image MIME type, return null or undefined for non-images */
@@ -226,27 +226,6 @@ interface ReadOperations {
     absolutePath: string,
     buffer: Buffer,
   ) => Promise<string | null | undefined>;
-}
-
-async function readBackendFile(
-  ops: ReadOperations,
-  path: string,
-  signal?: AbortSignal,
-  file?: ExactTextFile,
-): Promise<Buffer> {
-  if (!file) {
-    return ops.readFile(path, signal);
-  }
-  const saved = file.snapshot;
-  if (saved?.operations === ops && saved.path === path) {
-    return saved.bytes;
-  }
-  const bytes = await ops.readFile(path, signal, file.maxBytes);
-  if (bytes.length > file.maxBytes) {
-    throw new Error("The supplied file exceeds the search budget.");
-  }
-  file.snapshot = { operations: ops, path, bytes };
-  return bytes;
 }
 
 const defaultReadOperations: ReadOperations = {
@@ -515,14 +494,12 @@ function createReadToolDefinitionInternal(
     parameters: readToolInputSchema,
     outputSchema: readToolOutputSchema,
     async execute(
-      toolCallId,
+      _toolCallId,
       { path, offset, limit, cursor = 0, optional },
       signal,
       _onUpdate,
       ctx,
     ) {
-      const scope = exactTextRead.getStore();
-      const sourceRead = scope?.toolCallId === toolCallId ? scope : undefined;
       if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 1)) {
         throw new Error("Offset must be an integer at least 1");
       }
@@ -573,9 +550,6 @@ function createReadToolDefinitionInternal(
                       : ops.access,
                     !skillRoot && ops === defaultReadOperations,
                   );
-                  if (sourceRead && resolved.note) {
-                    throw new Error("The supplied filename did not match exactly.");
-                  }
                   assertFileToolNotAborted(signal);
                   return {
                     ...resolved,
@@ -584,7 +558,6 @@ function createReadToolDefinitionInternal(
                           resolved.absolutePath,
                           {
                             skillRoot: skillRoot ? selectedPath(resolved.absolutePath) : undefined,
-                            textOnly: sourceRead ? true : undefined,
                             offset: offset ?? 1,
                             cursor,
                             limit:
@@ -596,12 +569,7 @@ function createReadToolDefinitionInternal(
                           signal,
                         )
                       : {
-                          buffer: await readBackendFile(
-                            ops,
-                            resolved.absolutePath,
-                            signal,
-                            sourceRead?.file,
-                          ),
+                          buffer: await ops.readFile(resolved.absolutePath, signal),
                           text: undefined,
                         }),
                   };
@@ -641,9 +609,6 @@ function createReadToolDefinitionInternal(
               modelHasVision === false
                 ? "[Current model does not support images. The image will be omitted from this request.]"
                 : undefined;
-            if (sourceRead && !capturedText && buffer.length > 0 && attachment?.class !== "text") {
-              throw new Error("The supplied file does not contain searchable text.");
-            }
             if (attachment?.class === "document") {
               content = [
                 {
@@ -696,9 +661,6 @@ function createReadToolDefinitionInternal(
               } = capturedText;
               let outputText: string;
               if (totalFileLines === 0) {
-                if (sourceRead && buffer.length === 0) {
-                  textDetails = { kind: "text", content: "" };
-                }
                 outputText =
                   buffer.length === 0
                     ? "File is empty (0 bytes)."
@@ -762,17 +724,6 @@ function createReadToolDefinitionInternal(
               content = [{ type: "text", text: outputText }];
             }
 
-            if (sourceRead) {
-              if (!textDetails) {
-                throw new Error("The read did not return a file text page.");
-              }
-              sourceRead.page = {
-                content: textDetails.content,
-                continuation:
-                  textDetails.kind === "truncated" ? { ...textDetails.continuation } : undefined,
-              };
-              content = [{ type: "text", text: textDetails.content }];
-            }
             if (note && content[0]?.type === "text") {
               content = [
                 { ...content[0], text: `${note}\n${content[0].text}` },

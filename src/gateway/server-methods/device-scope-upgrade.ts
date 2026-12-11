@@ -170,7 +170,7 @@ export const scopeUpgradeHandlers: GatewayRequestHandlers = {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
-          "Pairing was approved, but this browser's previously narrowed token still lacks the requested access. Run openclaw dashboard --json on the Gateway host for a fresh one-time owner pairing link. Open its browserUrl in this browser using the same web app address and Gateway URL to restore administrator access.",
+          "Pairing was approved, but this browser's previously narrowed token still lacks the requested access. Run openclaw dashboard --json --browser-only on the Gateway host for a fresh one-time owner pairing link. Open its browserUrl in this browser using the same web app address and Gateway URL to restore administrator access.",
         );
         return;
       }

@@ -311,7 +311,8 @@ export function BackupsSettings() {
                       ) : undefined}
                       <button
                         class="btn"
-                        disabled={busy() || !client()}
+                        disabled={!client()}
+                        aria-disabled={busy() ? "true" : undefined}
                         aria-label={t("configView.backups.checkLocation", {
                           name: location().name,
                         })}

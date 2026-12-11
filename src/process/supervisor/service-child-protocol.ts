@@ -17,6 +17,7 @@ export type ServiceChildStart = {
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   secretFd?: number;
   terminateOnHostLoss?: true;
+  detachedPayload?: true;
   controlFd?: number;
   /** Host-owned lineage writer; absent for older hosts retained by update --no-restart. */
   lineageFd?: number;
@@ -88,11 +89,12 @@ export type ServiceChildAnchorPayload =
       type: "closing";
       reason: "cancel" | "lineage-closed" | "lineage-lost" | "parent-lost";
       descendantsReaped?: true;
+      forced?: true;
     }
   | {
-      /** The owner gave up custody without signalling; these processes keep running. */
       type: "released";
       survivors: ReleasedProcess[];
+      forced?: true;
     }
   | {
       type: "startup-error";

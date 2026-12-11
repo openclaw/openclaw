@@ -607,8 +607,8 @@ describe("renderAgentFiles", () => {
       );
       if (!showMissing) {
         resolutionButtons.forEach((button) => button.click());
-        expect(onFileReload).toHaveBeenCalledWith("SOUL.md");
-        expect(onFileOverwrite).toHaveBeenCalledWith("SOUL.md");
+        expect(onFileReload).toHaveBeenCalledExactlyOnceWith("SOUL.md", expect.any(Function));
+        expect(onFileOverwrite).toHaveBeenCalledExactlyOnceWith("SOUL.md", expect.any(Function));
       }
     },
   );

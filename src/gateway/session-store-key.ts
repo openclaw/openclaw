@@ -319,6 +319,18 @@ export function resolveStoredSessionKeyForAgentStore(params: {
   });
 }
 
+export function resolveIncognitoSessionStoreKey(
+  cfg: OpenClawConfig,
+  agentId: string,
+  sessionKey: string,
+): string | undefined {
+  if (!/:incognito-/i.test(sessionKey) && !/:incognito-/i.test(cfg.session?.mainKey ?? "")) {
+    return undefined;
+  }
+  const key = resolveStoredSessionKeyForAgentStore({ cfg, agentId, sessionKey });
+  return isIncognitoSessionKey(key) ? key : undefined;
+}
+
 /** Existing stored lineage wins; only absence permits the shipped main-alias lookup. */
 export function selectStoredSessionLineage<T>(params: {
   cfg: OpenClawConfig;

@@ -11,10 +11,26 @@ import type { TranscriptIndexEntry } from "../../config/sessions/session-transcr
 import {
   prepareProjectionSource,
   prepareSessionTranscriptProjection,
+  selectSessionTranscriptProjectionReadSelection,
 } from "../../config/sessions/session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
 import type { PortEndpoint } from "./port-types.js";
+
+// Mirror jsonObjectFieldsForScan: validate before JSON enumeration and preserve exceptional raw text.
+const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
+  "CASE",
+  "WHEN navigation_json IS NOT NULL THEN (navigation_json::jsonb -> 'navigation')::text",
+  "WHEN event_json IS NULL THEN '{}'::json::text",
+  "WHEN coalesce(pg_input_is_valid(event_json, 'jsonb'), false) THEN CASE",
+  "WHEN json_typeof(event_json::json) = 'object' THEN COALESCE((",
+  "SELECT json_object_agg(field, value ORDER BY ordinal)",
+  "FROM json_each(event_json::json) WITH ORDINALITY AS event_fields(field, value, ordinal)",
+  "WHERE field IN ('type', 'id', 'parentId', 'targetId', 'appendParentId', 'appendMode')",
+  "), '{}'::json)::text ELSE '{}'::json::text END",
+  "ELSE event_json",
+  "END",
+].join(" ");
 
 export const AGENT_PORT_PROJECTION_TABLES = [
   // Payload encoding and predicate materialization change across engines; absence keeps fallback exact.
@@ -60,12 +76,39 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
     if (target.engine === "sqlite") {
       plan = prepareSessionTranscriptProjection(target.db, sessionId);
     } else {
-      const events = (
+      const navigationEvents = (
         await target.db.query<{ event_json: string; seq: string; created_at: string }>(
-          "SELECT event_json, seq, created_at FROM transcript_events WHERE session_id = $1 ORDER BY seq",
+          "SELECT " +
+            POSTGRES_TRANSCRIPT_NAVIGATION_SQL +
+            " AS event_json, seq, created_at FROM transcript_events WHERE session_id = $1 ORDER BY seq",
           [sessionId],
         )
       ).rows.map((row) => ({
+        event_json: row.event_json,
+        seq: Number(row.seq),
+        created_at: Number(row.created_at),
+      }));
+      const selection = selectSessionTranscriptProjectionReadSelection(navigationEvents);
+      if (!selection) {
+        continue;
+      }
+      const bodyRows =
+        selection.visibleSeqs === undefined
+          ? (
+              await target.db.query<{ event_json: string; seq: string; created_at: string }>(
+                "SELECT event_json, seq, created_at FROM transcript_events WHERE session_id = $1 ORDER BY seq",
+                [sessionId],
+              )
+            ).rows
+          : selection.visibleSeqs.length === 0
+            ? []
+            : (
+                await target.db.query<{ event_json: string; seq: string; created_at: string }>(
+                  "SELECT event_json, seq, created_at FROM transcript_events WHERE session_id = $1 AND seq = ANY($2::bigint[]) ORDER BY seq",
+                  [sessionId, selection.visibleSeqs],
+                )
+              ).rows;
+      const events = bodyRows.map((row) => ({
         event_json: row.event_json,
         seq: Number(row.seq),
         created_at: Number(row.created_at),
@@ -76,7 +119,7 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
         transcriptGeneration: String(session.generation ?? "") || null,
         transcriptUpdatedAt:
           session.transcript_updated_at == null ? null : Number(session.transcript_updated_at),
-        rows: () => events,
+        rows: (navigationOnly) => (navigationOnly ? navigationEvents : events),
         row: (seq) => bySequence.get(seq),
       });
     }
