@@ -9,6 +9,7 @@ import type { StreamOptions } from "../types.js";
 export class CodexApiError extends Error {
   readonly code?: string;
   readonly status?: number;
+  readonly headers?: Headers;
   readonly payload?: Record<string, unknown>;
 
   constructor(
@@ -16,6 +17,7 @@ export class CodexApiError extends Error {
     options?: {
       code?: string;
       status?: number;
+      headers?: Headers;
       payload?: Record<string, unknown>;
       cause?: unknown;
     },
@@ -24,6 +26,7 @@ export class CodexApiError extends Error {
     this.name = "CodexApiError";
     this.code = options?.code;
     this.status = options?.status;
+    this.headers = options?.headers;
     this.payload = options?.payload;
     this.cause = options?.cause;
   }

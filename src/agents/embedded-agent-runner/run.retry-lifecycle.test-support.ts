@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runChatgpt } from "../../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
@@ -390,13 +391,20 @@ describe("direct embedded retry lifecycle", () => {
   );
 
   it.each([
+    {
+      progress: true,
+      budget: undefined,
+      codexWaitMs: 120_250,
+      expectedAttempts: 3,
+      expectedRetries: [1, 1],
+    },
     { progress: true, budget: 8, expectedAttempts: 3, expectedRetries: [1, 1] },
     { progress: false, budget: 8, expectedAttempts: 3, expectedRetries: [1, 2] },
     { progress: true, budget: 1, expectedAttempts: 3, expectedRetries: [1, 1] },
     { progress: false, budget: 1, expectedAttempts: 2, expectedRetries: [1] },
   ])(
     "handles a later outage after model progress=$progress with retry budget=$budget",
-    async ({ progress, budget, expectedAttempts, expectedRetries }) => {
+    async ({ progress, budget, codexWaitMs, expectedAttempts, expectedRetries }) => {
       const { buildEmbeddedRunPayloads } =
         await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
       mockedBuildEmbeddedRunPayloads.mockImplementation(buildEmbeddedRunPayloads);
@@ -409,14 +417,32 @@ describe("direct embedded retry lifecycle", () => {
           attempts += 1;
           if (attempts === 2) {
             // A resumed task can complete model/tool work for minutes before another outage.
-            nowMs += 130_000;
+            nowMs += codexWaitMs ? 238_000 : 130_000;
           }
           const failed = attempts < 3;
-          const assistant = makeRetryAssistant(
+          let assistant = makeRetryAssistant(
             failed,
             "An error occurred while processing the request.",
           );
+          if (attempts === 2 && codexWaitMs) {
+            using fetchOverload = vi.spyOn(globalThis, "fetch");
+            fetchOverload.mockImplementation(async () => {
+              nowMs += 60_562;
+              return Response.json(
+                {
+                  error: {
+                    code: "server_is_overloaded",
+                    type: "service_unavailable_error",
+                    message: "The service is overloaded.",
+                  },
+                },
+                { status: 503, headers: { "retry-after-ms": String(codexWaitMs) } },
+              );
+            });
+            assistant = await runChatgpt({ transport: "sse" });
+          }
           return session.makeAttemptResult({
+            providerRetryMaxDelayMs: codexWaitMs,
             providerRetryMaxRetries: budget,
             hasSuccessfulModelResponse: attempts === 2 ? progress : false,
             assistantTexts: failed ? [] : ["Recovered reply"],
@@ -429,7 +455,8 @@ describe("direct embedded retry lifecycle", () => {
           ...session.runParams,
           provider: "mock",
           model: "model",
-          timeoutMs: 30 * 60_000,
+          trigger: "cron",
+          timeoutMs: 3_600_000,
           onAgentEvent,
         });
         expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(expectedAttempts);
@@ -437,6 +464,14 @@ describe("direct embedded retry lifecycle", () => {
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
         expect(retries.map((event) => event.data.retryAttempt)).toEqual(expectedRetries);
+        if (codexWaitMs) {
+          expect(retries.at(-1)?.data).toMatchObject({
+            reason: "overloaded",
+            retryAttempt: 1,
+            maxRetries: 8,
+            delayMs: codexWaitMs,
+          });
+        }
         if (expectedAttempts === 3) {
           expect(result.payloads).toEqual(
             expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
