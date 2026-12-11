@@ -53,8 +53,15 @@ export async function deleteAgent(
   ) {
     return;
   }
-  const finish = agents.beginDeletion(agent.id);
-  if (!finish) {
+  let reservation: Set<string>;
+  const started = agents.updateDeletions((pending) => {
+    if (pending.has(agent.id)) {
+      return false;
+    }
+    reservation = pending.add(agent.id);
+    return true;
+  });
+  if (!started) {
     return;
   }
   try {
@@ -62,6 +69,8 @@ export async function deleteAgent(
   } catch (error) {
     showToast({ severity: "error", message: formatUiError(error) });
   } finally {
-    await agents.refreshList().finally(finish);
+    await agents.refreshList().finally(() => {
+      agents.updateDeletions((pending) => pending === reservation && pending.delete(agent.id));
+    });
   }
 }

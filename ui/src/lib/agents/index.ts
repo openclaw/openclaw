@@ -338,18 +338,12 @@ export function createAgentCapability(gateway: AgentGateway) {
     ensureList: () => loadList(false),
     refreshList: () => loadList(true),
     isDeleting: (agentId: string) => pendingDeletions.has(agentId),
-    beginDeletion(agentId: string) {
-      const pending = pendingDeletions;
-      if (disposed || pending.has(agentId)) {
-        return null;
+    updateDeletions(change: (pending: Set<string>) => boolean) {
+      if (disposed || !change(pendingDeletions)) {
+        return false;
       }
-      pending.add(agentId);
       publish();
-      return () => {
-        if (pending === pendingDeletions && pending.delete(agentId)) {
-          publish();
-        }
-      };
+      return true;
     },
     beginCreation,
     async create(
