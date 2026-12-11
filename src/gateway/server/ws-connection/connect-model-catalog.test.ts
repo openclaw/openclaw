@@ -6,7 +6,9 @@ import type { GatewayWsClient } from "../ws-types.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 
 const target = { agentId: "main", sessionKey: "agent:main:example" };
-const catalog = { models: [{ id: "fixed", name: "Fixed", provider: "fixture", available: true }] };
+const catalog = {
+  models: [{ id: "fixed", name: "Fixed ".repeat(48), provider: "fixture", available: true }],
+};
 
 it("makes conditional publication a consequence of the current authorized wire response", async () => {
   const run = async ({
@@ -19,6 +21,7 @@ it("makes conditional publication a consequence of the current authorized wire r
     legacy = false,
     reorder = false,
     stablePrincipal = true,
+    unavailableUntil,
   }: {
     known?: string;
     recoveryScope?: string;
@@ -29,6 +32,7 @@ it("makes conditional publication a consequence of the current authorized wire r
     legacy?: boolean;
     reorder?: boolean;
     stablePrincipal?: boolean;
+    unavailableUntil?: number;
   } = {}) => {
     const client: GatewayWsClient = {
       // This boundary uses the dispatcher to own transport and authorization.
@@ -67,9 +71,10 @@ it("makes conditional publication a consequence of the current authorized wire r
                   models: [
                     {
                       ...(reorder
-                        ? { provider: "fixture", name: "Fixed", id: "fixed" }
+                        ? { provider: "fixture", name: catalog.models[0]!.name, id: "fixed" }
                         : catalog.models[0]),
                       available,
+                      ...(unavailableUntil === undefined ? {} : { unavailableUntil }),
                     },
                   ],
                 },
@@ -114,7 +119,32 @@ it("makes conditional publication a consequence of the current authorized wire r
     event: "models.snapshot",
     payload: { target, scope: target, revision: known, unchanged: true },
   });
-  expect(JSON.stringify(ack).length).toBeLessThan(JSON.stringify(full).length);
+  const legacy = await run({ legacy: true });
+  // Compare to the old full frame, budgeting the added challenge and masked
+  // connect fields plus header growth. This is not a compressed wire benchmark.
+  const negotiationBytes =
+    Buffer.byteLength(JSON.stringify("model-catalog-revision")) +
+    Buffer.byteLength(JSON.stringify({ knownModelCatalogRevision: known })) +
+    16;
+  expect(Buffer.byteLength(JSON.stringify(ack)) + negotiationBytes).toBeLessThan(
+    Buffer.byteLength(JSON.stringify(legacy)),
+  );
+  expect(await run()).toEqual(full);
+  const deadline = 2_000_000_000_000;
+  const cooling = (await run({ available: false, unavailableUntil: deadline })) as {
+    payload: ModelsSnapshotEvent;
+  };
+  expect(cooling.payload.revision).toBeDefined();
+  expect(await run({ available: false, unavailableUntil: deadline })).toEqual(cooling);
+  expect(
+    await run({
+      available: false,
+      unavailableUntil: deadline + 1,
+      known: cooling.payload.revision,
+    }),
+  ).toMatchObject({
+    payload: { catalog: { models: [{ unavailableUntil: deadline + 1 }] } },
+  });
 
   for (const change of [
     { recoveryScope: "other" },
