@@ -194,6 +194,7 @@ export type ScheduledSessionAutomation = {
   ) => boolean | NonNullable<CronRunOutcome["admissionDeferredReason"]>;
   /** Retain an on-exit occurrence until existing foreground work settles. */
   waitForIdle?: (signal?: AbortSignal, operation?: ReplyOperationObservation) => Promise<void>;
+  beforeNoticeExposure?: () => Promise<void>;
   onStarted?: () => void;
   onLaneWait?: (info: { waiting: boolean }) => void;
   onExecutionStarted?: (info: {

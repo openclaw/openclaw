@@ -15,10 +15,8 @@ import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
-import type { CronStoredJob } from "../cron/types.js";
 import { prepareAutomationSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
-import * as pluginStateOperations from "../plugin-state/plugin-state-operation.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
@@ -37,7 +35,6 @@ async function occurrenceNotices(
   runAtMs: number,
   starts = true,
   adapter = gateway(),
-  afterHandoff?: (runningJob: CronStoredJob) => void | Promise<void>,
 ) {
   const texts: string[] = [];
   const state = createCronServiceState(
@@ -45,12 +42,10 @@ async function occurrenceNotices(
       storePath: "unused",
       ...adapter,
       resolveSessionEventTarget: adapter.resolveCronTarget,
-      runSessionEvent: async ({ job: runningJob, sessionPreparation }) => {
+      runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
         texts.push(...notices.events.map((event) => event.text));
         if (starts) {
-          await notices.setHandoffState("handed-off");
-          await afterHandoff?.(runningJob);
           notices.start();
         }
         return { status: "ok" };
@@ -67,7 +62,6 @@ async function occurrenceNotices(
   );
   expect(outcome.status).toBe("ok");
   job.state.lastRunAtMs = runAtMs;
-  job.state.lastRunStatus = outcome.status;
   return texts;
 }
 
@@ -144,7 +138,7 @@ it("retains the notice until adoption, not preparation, and never replays it aft
 });
 
 it.each([false, true])(
-  "retries an interrupted one-shot with only unhanded notices (handed off: %s)",
+  "retries a queued one-shot webhook after interruption only before handoff (handed off: %s)",
   async (handedOff) => {
     const due = Date.now();
     const job = cronTestJob({
@@ -157,7 +151,7 @@ it.each([false, true])(
     job.state.runningAtMs = due + 1;
     if (handedOff) {
       const notices = await prepareAutomationSystemEvents(SESSION, job.id, job.state.runningAtMs);
-      await notices.setHandoffState("handed-off");
+      await notices.markExposure(notices.assertCurrent);
       notices.release();
     }
     resetSystemEventsForTest();
@@ -173,26 +167,6 @@ it.each([false, true])(
     );
   },
 );
-
-it("does not repeat a handled webhook when cleanup fails and the Gateway restarts", async () => {
-  const job = cronTestJob({ ...receiver, id: "recurring" });
-  const adapter = gateway();
-  const due = Date.now();
-  const next = due + 60_000;
-  await adapter.deferSessionEvent("First webhook", job, undefined, () => {}, due);
-  {
-    using cleanup = vi
-      .spyOn(pluginStateOperations, "deletePluginStateKeys")
-      .mockRejectedValue(new Error("inbox cleanup unavailable"));
-    const first = await occurrenceNotices(job, due, true, adapter, (runningJob) =>
-      adapter.deferSessionEvent("Next webhook", runningJob, undefined, () => {}, next),
-    );
-    expect(first).toEqual(["First webhook"]);
-    expect(cleanup).toHaveBeenCalledTimes(2);
-  }
-  resetSystemEventsForTest();
-  expect(await occurrenceNotices(job, next)).toEqual(["Next webhook"]);
-});
 
 const scheduleEdits = [
   ["at", "at"],

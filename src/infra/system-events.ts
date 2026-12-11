@@ -104,11 +104,7 @@ type AutomationNoticeOwner = {
   notBeforeRunAtMs?: number;
   /** The saved record a restored notice came from; one queued occurrence per record. */
   durableKey?: string;
-  setHandoffState?: (
-    atMs: number,
-    state: "handed-off" | "pending",
-    assertCurrent: () => void,
-  ) => Promise<void>;
+  markExposure?: (assertCurrent: () => void) => Promise<void>;
   /** Reports whether a started run adopted the notice, as receipt settlement does. */
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
@@ -637,11 +633,9 @@ export async function prepareAutomationSystemEvents(
   }
   return {
     events: selected.map(cloneSystemEvent),
-    async setHandoffState(state: "handed-off" | "pending") {
-      if (runAtMs !== undefined) {
-        for (const event of selected) {
-          await turnOwners.get(event)?.automation?.setHandoffState?.(runAtMs, state, assertCurrent);
-        }
+    async markExposure(assertOccurrenceCurrent: () => void) {
+      for (const event of selected) {
+        await turnOwners.get(event)?.automation?.markExposure?.(assertOccurrenceCurrent);
       }
     },
     assertCurrent,

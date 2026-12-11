@@ -19,6 +19,7 @@ import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -576,6 +577,12 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
+              if (
+                options.scheduledAutomation?.beforeNoticeExposure &&
+                hasGlobalHooks("before_message_write")
+              ) {
+                await options.scheduledAutomation.beforeNoticeExposure();
+              }
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
@@ -742,6 +749,7 @@ export function enqueueSessionEventForHost(
               generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));
             }
             await prepareCurrent();
+            await options.scheduledAutomation?.beforeNoticeExposure?.();
             await options.onAdopted?.();
             assertCurrent();
             accept();

@@ -69,7 +69,7 @@ type Notice = {
   conversation: string;
   // Missing custody identifies a pre-upgrade row whose requester cannot be recovered.
   custody?:
-    | { kind: "scheduled"; handoffRunAtMs?: number | null }
+    | { kind: "scheduled"; pendingHandoff?: true }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
     | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
@@ -92,22 +92,13 @@ function conversationFor(
   ]);
 }
 
-function noticeHandoffState(job: Pick<CronJob, "state">, notice: Notice) {
-  const custody = notice.custody;
-  if (custody?.kind === "scheduled") {
-    const { handoffRunAtMs } = custody;
-    if (typeof handoffRunAtMs === "number") {
-      return handoffRunAtMs === job.state.runningAtMs ? "live" : "spent";
-    }
-    if (
-      handoffRunAtMs === undefined &&
-      job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
-      (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
-    ) {
-      return "spent";
-    }
-  }
-  return "pending";
+function interruptedNotice(job: Pick<CronJob, "schedule" | "state">, notice: Notice) {
+  return (
+    notice.custody?.kind === "scheduled" &&
+    job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs &&
+    (job.schedule.kind !== "at" || !notice.custody.pendingHandoff)
+  );
 }
 
 /** Resolve and admit scheduler events against the current roster and canonical session owner. */
@@ -362,7 +353,7 @@ export function createGatewayCronTargetResolver(
               value.conversation === absent &&
               value.custody?.kind === "scheduled" &&
               !adopted.get(owner)?.has(id) &&
-              noticeHandoffState(receiver, value) !== "spent",
+              !interruptedNotice(receiver, value),
           )
         ) {
           if (incoming.notice.custody?.kind === "manual") {
@@ -478,39 +469,20 @@ export function createGatewayCronTargetResolver(
                 notice.custody && notice.custody.kind !== "scheduled" ? true : undefined,
               receiverKey: key,
               durableKey: id,
+              markExposure:
+                notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
+                  ? (assertCurrent) =>
+                      turns.enqueue(key, () =>
+                        store.register(
+                          id,
+                          { ...notice, custody: { kind: "scheduled" } },
+                          { assertCurrent },
+                        ),
+                      )
+                  : undefined,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
-              setHandoffState: (atMs, state, assertCurrent) => {
-                if (state === "handed-off") {
-                  return turns.enqueue(key, () =>
-                    store.register(
-                      id,
-                      { ...notice, custody: { kind: "scheduled", handoffRunAtMs: atMs } },
-                      { assertCurrent },
-                    ),
-                  );
-                }
-                return turns
-                  .enqueue(key, async () => {
-                    const current = await store.lookup(id);
-                    if (
-                      current?.custody?.kind === "scheduled" &&
-                      current.custody.handoffRunAtMs === atMs
-                    ) {
-                      await store.register(id, {
-                        ...current,
-                        custody: { kind: "scheduled", handoffRunAtMs: null },
-                      });
-                    }
-                  })
-                  .catch((error: unknown) => {
-                    log.warn(
-                      { jobId: job.id, noticeId: id, error: String(error) },
-                      "cron: could not return an unstarted notice to pending",
-                    );
-                  });
-              },
               coalescing:
                 notice.custody?.kind === "scheduled" &&
                 receiver &&
@@ -733,14 +705,10 @@ export function createGatewayCronTargetResolver(
             }
             continue;
           }
-          const handoff = noticeHandoffState(job, value);
-          if (handoff === "live" && value.conversation === conversation) {
-            continue;
-          }
           if (
             value.conversation !== conversation ||
             adopted.get(key)?.has(id) ||
-            handoff === "spent"
+            interruptedNotice(job, value)
           ) {
             withdrawAutomationSystemEvents("durableKey", id);
             stale.push(id);
@@ -827,7 +795,10 @@ export function createGatewayCronTargetResolver(
           ? { kind: "requester", requester: scheduledRequester }
           : source
             ? { kind: "manual", source }
-            : { kind: "scheduled", handoffRunAtMs: null },
+            : {
+                kind: "scheduled",
+                pendingHandoff: job.schedule.kind === "at" ? true : undefined,
+              },
       },
       liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,
