@@ -3573,6 +3573,27 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/trajectory/runtime-archive.sqlite.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["archiveState", "readTrajectoryArchiveStatusInDatabase"],
+        evidence:
+          "The bulk export CLI reads status inside its bounded native read snapshot in runtime-archive-read.ts. Remaining status and archiveState callers run in the admitted agent execution worker.",
+      },
+      {
+        tier: "W",
+        operations: [
+          "recordTrajectoryArchiveActivity",
+          "advanceTrajectoryArchive",
+          "acknowledgeTrajectoryArchive",
+        ],
+        evidence:
+          "Registration and acknowledgment dispatch through openclaw-agent-execution-operations.ts. Activity recording is part of the same worker's trajectory append transaction.",
+      },
+    ],
+  ],
+  [
     "src/trajectory/runtime-store.sqlite.ts",
     [
       {
@@ -3580,6 +3601,8 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
+          "trimGuardedTrajectoryWindow",
+          "trajectoryWindowBytes",
         ],
         evidence:
           "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
@@ -3687,6 +3710,7 @@ const workerModules = new Set([
   "extensions/knowledge/src/storage-base.ts", // Base of KnowledgeStorage, constructed only by storage-host.ts in storage-worker.ts.
   "extensions/knowledge/src/storage-ingestion.ts", // Ingestion runs on the KnowledgeStorage instance created by storage-host.ts in storage-worker.ts.
   "extensions/knowledge/src/storage-journal.ts", // Layer of KnowledgeStorage, constructed only by storage-host.ts in storage-worker.ts.
+  "extensions/knowledge/src/storage-publication.ts", // Production writes run on the KnowledgeStorage instance created by storage-host.ts inside storage-worker.ts.
   "extensions/knowledge/src/storage-schema.ts", // Called only by identity-store.ts and store-registry.ts schema admission inside the storage and registry workers.
   "extensions/knowledge/src/store-registry.ts", // StoreRegistry is constructed only by registry-host.ts in registry-worker.ts; main-thread imports are types and bindingState.
   "extensions/team-reports/src/store-database.ts", // Only store.worker.ts and offline port workers admit this schema.
@@ -3807,6 +3831,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts", // acquireSqliteStagingToken holds the private snapshot admission/retirement lock through native transactions.
 ]);
 const cliModules = new Map([
+  [
+    "src/trajectory/runtime-archive-read.ts",
+    "Only the owner-local export-trajectories command reads these bounded native SQLite snapshots; Gateway registration and acknowledgment use the agent execution worker.",
+  ],
   [
     "src/config/sessions/session-cold-storage-reset-siblings.ts",
     "Only the offline scoped reset in session-accessor.sqlite-reset.ts checks other stores for references to the selected cold files.",

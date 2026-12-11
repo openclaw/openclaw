@@ -509,14 +509,15 @@ export async function handleSendChat(
   }
 
   const { replyTargetOverride = previousReplyTarget } = opts ?? {};
-  const replyTarget = isInlineEditSubmission ? null : replyTargetOverride;
+  const replyTarget = isInlineEditSubmission || opts?.recoveryRunId ? null : replyTargetOverride;
   // Persisted ids use replyToId; synthetic replies fall back to a quote.
   const replyToId = isInlineEditSubmission
     ? inlineEdit.replyToId
     : replyTarget?.sourceMessageId?.trim() || undefined;
   const quotedMessage =
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
-  const acceptsAmbientContext = acceptsChatAmbientContext(userMessage, quotedMessage, intent);
+  const acceptsAmbientContext =
+    !opts?.recoveryRunId && acceptsChatAmbientContext(userMessage, quotedMessage, intent);
   const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
   const context = acceptsAmbientContext
     ? isInlineEditSubmission
@@ -618,7 +619,7 @@ export async function handleSendChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
-    const sendRunId = generateUUID();
+    const sendRunId = opts?.recoveryRunId ? `retry:${opts.recoveryRunId}` : generateUUID();
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),

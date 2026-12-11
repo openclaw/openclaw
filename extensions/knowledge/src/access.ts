@@ -3,6 +3,12 @@ import type { MemoryCallerContext } from "./memory-provider-types.js";
 import type { Scope } from "./model.js";
 import type { GrantAccess } from "./stores-contract.js";
 
+export function attachmentWorkspace(
+  tool: Extract<FeatureInvocationContext, { source: "tool" }>["tool"],
+) {
+  return tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
+}
+
 const denied = () =>
   new Error("Knowledge access unavailable: trusted agent/session authority is required.");
 // The host mints no audience for several reasons (stale or ineligible lineage,

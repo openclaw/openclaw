@@ -17,8 +17,5 @@ const cronExecutionCliRuntimeLoader = createLazyImportLoader(
 );
 const cli = createLazyRuntimeMethodBinder(cronExecutionCliRuntimeLoader.load);
 
-/** Lazily resolves complete CLI bindings so cron continuations preserve reuse metadata. */
-export const getCliSessionBinding = cli((runtime) => runtime.getCliSessionBinding);
-
 /** Lazily runs the CLI-backed agent path used by isolated cron execution. */
 export const runCliAgent = cli((runtime) => runtime.runCliAgent);
