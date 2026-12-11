@@ -47,6 +47,7 @@ export type SessionColdBatchInput = {
 export type SessionColdBatchPrepared = {
   cleanupCursor?: SessionColdCleanupCursor;
   freePages: number;
+  purgePending?: boolean;
   cleanupSessionIds: string[];
   needsReconcile: boolean;
   protectionKeys: string[];

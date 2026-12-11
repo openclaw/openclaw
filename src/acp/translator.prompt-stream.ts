@@ -212,6 +212,40 @@ export class AcpTranslatorPromptStream {
   }
 
   async handleGatewayEvent(evt: EventFrame): Promise<void> {
+    if (evt.event === "chat.side_result") {
+      const { sessionKey, runId, text, isError } = asRecord(evt.payload);
+      if (
+        typeof sessionKey !== "string" ||
+        !sessionKey ||
+        typeof runId !== "string" ||
+        !runId ||
+        typeof text !== "string"
+      ) {
+        return;
+      }
+      const pending = this.findPendingBySessionKey(sessionKey, runId);
+      if (!pending || !this.claimPendingPrompt(pending)) {
+        return;
+      }
+      void pending.confirmAcceptance?.();
+      try {
+        await this.sessionUpdates.emit({
+          sessionId: pending.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: isError ? `[OpenClaw interruption] ${text}` : text },
+          },
+        });
+        await this.finishPrompt(pending.sessionId, pending, "end_turn", { claimed: true });
+      } catch (err) {
+        await this.rejectPendingPrompt(
+          pending,
+          err instanceof Error ? err : new Error(String(err)),
+          { claimed: true },
+        );
+      }
+      return;
+    }
     if (evt.event === "chat") {
       const payload = evt.payload as Record<string, unknown> | undefined;
       if (!payload) {

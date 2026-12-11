@@ -32,6 +32,7 @@ import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { linkEmail, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveGatewayAuthForConfig } from "../auth-resolve.js";
 import { setControlUiPluginAuthCookie } from "../control-ui-plugin-auth-cookie.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import type { HealthSummary } from "../health/types.js";
@@ -527,6 +528,7 @@ async function withCookieSessionReader(
           } as IncomingMessage;
           const authorized = authorizeControlUiPluginCookieRequest(req, {
             requestPath: SECURE_HOOK_PATH,
+            auth: resolveGatewayAuthForConfig({ config }),
             authGeneration: "http-generation",
           });
           expect(authorized).not.toBeNull();

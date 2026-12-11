@@ -1,6 +1,5 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
@@ -8,7 +7,6 @@ import { prepareCandidateModelProfile } from "../../agents/model-profile-selecti
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -19,10 +17,12 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
 import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
 import {
   invalidateTurnCompactionContext,
@@ -38,7 +38,6 @@ import type {
   AgentFallbackCycleParams,
 } from "./agent-runner-fallback-cycle.types.js";
 import { buildRunEntrySelection } from "./agent-runner-run-params.js";
-import { resolveReplyCandidateRuntime } from "./agent-runner-runtime.js";
 import {
   buildModelResolveContext,
   mintReplyMessageActionTurnCapability,
@@ -126,19 +125,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const sessionThinkLevel = speedEntry?.thinkingLevel;
-  const resolveCandidateRuntime = (
-    provider: string,
-    model: string,
-    sessionRuntimeOverride: string | undefined,
-  ) =>
-    resolveReplyCandidateRuntime({
-      run: params.effectiveRun,
-      config: params.runtimeConfig,
-      provider,
-      model,
-      sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-      sessionRuntimeOverride,
-    });
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
@@ -161,6 +147,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
+        pinnedHarnessId: resolveSessionPinnedHarnessId(
+          params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
+        ),
       },
       identity: {
         runId: params.runId,
@@ -183,23 +172,12 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
             cfg: params.runtimeConfig,
           }),
-        resolveContextEngineHost: (provider, model, runtimeOverride) => {
-          const runtime = resolveCandidateRuntime(provider, model, runtimeOverride);
-          if (!runtime.useCliExecution) {
-            return undefined;
-          }
-          const backend = resolveCliBackendConfig(
-            runtime.cliExecutionProvider,
-            params.runtimeConfig,
-            { agentId: turn.followupRun.run.agentId },
-          );
-          return buildGenericCliContextEngineHostSupport({
-            backendId: backend?.id ?? runtime.cliExecutionProvider,
-            ...(backend?.contextEngineHostCapabilities
-              ? { capabilities: backend.contextEngineHostCapabilities }
-              : {}),
-          });
-        },
+        resolveAuthProfileId: (provider, model) =>
+          resolveRunAuthProfile(
+            resolveFallbackCandidateRun(params.effectiveRun, provider, model),
+            provider,
+            { config: params.runtimeConfig },
+          ).authProfileId,
       },
       behavior: {
         kind: "channel-delivery",
@@ -246,19 +224,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         invalidateTurnCompactionContext(params.state.compaction);
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
-        const runtime = params.timing.measureSync("fallback_resolve_runtime", () =>
-          resolveCandidateRuntime(provider, model, runOptions.agentHarnessRuntimeOverride),
-        );
-        const candidateRun = runtime.candidateRun;
+        const useCliExecution = runOptions.route.kind === "cli";
+        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         // CLI prompts are fixed to their session binding, so dispatch must publish that
         // same stable mode or a valid assistant reply can be silently suppressed.
         const candidateSourceReplyDeliveryMode =
-          sourceReplyDeliveryModeOrigin === "runtime_default" && runtime.useCliExecution
+          sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution
             ? (candidateRun.cliSessionBindingFacts?.sourceReplyDeliveryMode ?? "automatic")
             : sourceReplyDeliveryRuntime.currentMode;
         const applySourceReplyDeliveryModeBeforeInvocation =
-          sourceReplyDeliveryModeOrigin !== "runtime_default" || runtime.useCliExecution;
+          sourceReplyDeliveryModeOrigin !== "runtime_default" || useCliExecution;
         if (candidateSourceReplyDeliveryMode && applySourceReplyDeliveryModeBeforeInvocation) {
           sourceReplyDeliveryRuntime.applyMode(candidateRun, candidateSourceReplyDeliveryMode);
         }
@@ -274,7 +250,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,
-          cliExecution: runtime.useCliExecution,
+          cliExecution: useCliExecution,
         });
         if (candidateRun.scheduledAutomation) {
           assertCronCandidateSandboxPlacement({
@@ -284,8 +260,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               sessionKey: candidateRun.sessionKey,
               preparedSessionEntry: turn.getActiveSessionEntry() ?? null,
             }),
-            cliExecution: runtime.useCliExecution,
-            executionProvider: runtime.cliExecutionProvider,
+            cliExecution: useCliExecution,
+            executionProvider:
+              runOptions.route.kind === "cli" ? runOptions.route.backend : provider,
           });
         }
         const thinkingModel = findModelInCatalog(
@@ -335,7 +312,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           model,
           thinkLevel: candidateThinkLevel,
           agentRuntime: candidateAgentRuntime,
-          cliExecution: runtime.useCliExecution,
+          cliExecution: useCliExecution,
         });
         const runStart = params.createAgentRunStartCallbacks();
         let announcedFallback = false;
@@ -449,10 +426,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             deferredLifecycle: params.state.deferredLifecycle,
           } satisfies AgentFallbackCandidateCommonParams;
           let result: EmbeddedAgentRunResult;
-          if (runtime.useCliExecution) {
+          if (runOptions.route.kind === "cli") {
             result = await runCliFallbackCandidate({
               ...common,
-              cliExecutionProvider: runtime.cliExecutionProvider,
+              cliExecutionProvider: runOptions.route.backend,
               lifecycleGeneration: params.state.lifecycleGeneration,
               onCompactionAccounting: (fact) => {
                 if (fact.kind === "durable") {
