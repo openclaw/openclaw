@@ -426,12 +426,12 @@ export class GatewayProtocolClient<TPlan> {
         this.requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.clearHandshakeTimer();
         this.connectFailure = undefined;
-        this.reconnectSupervisor.reset();
         this.recordTiming("hello", generation, plan);
         const publishHello = () => {
           if (!this.isConnectCurrent(socket, generation)) {
             return;
           }
+          this.reconnectSupervisor.reset();
           this.invoke("hello", () => this.opts.onHello?.(hello));
           if (!this.isConnectCurrent(socket, generation)) {
             return;
