@@ -93,7 +93,7 @@ export type SqliteSessionReclamationDiagnostics = {
     | "maintenance-pages"
     | "cold-batch"
     | "cold-maintain"
-    | "cold-purge"
+    | "cold-detach"
     | "cold-sweep"
     | "cold-restore";
   workerThreadId?: number;
