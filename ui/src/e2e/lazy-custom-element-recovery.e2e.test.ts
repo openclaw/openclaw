@@ -167,13 +167,14 @@ const systemBusyness = {
       .first(),
 };
 
+const homeWidth = 460;
 const dockedCases = [
-  ...(["right", "bottom"] as const).map((dock) => ({
-    name: `Home ${dock}`,
+  {
+    name: "Home right",
     label: "Assistant sidebar",
     tag: "openclaw-assistant-panel-content",
     modulePath: "ui/src/components/assistant-panel-content-solid.tsx",
-    dock,
+    dock: "right" as const,
     frame: (page: Page) => page.locator(".assistant-panel"),
     close: (page: Page) => button(page, "Close assistant sidebar"),
     open: async (page: Page) => {
@@ -181,25 +182,18 @@ const dockedCases = [
     },
     ready: (page: Page) =>
       page.locator("openclaw-assistant-panel .agent-chat__composer-combobox textarea"),
-  })),
+  },
   systemBusyness,
 ];
 
-async function installDockedScenario(
-  page: Page,
-  dock?: "right" | "bottom",
-  route: "chat" | "new" = "chat",
-) {
+async function installDockedScenario(page: Page, dock?: "right", route: "chat" | "new" = "chat") {
   if (dock) {
-    await page.addInitScript((side) => {
-      const key = "openclaw.custodian.panel.v1";
+    await page.addInitScript((width) => {
+      const key = `openclaw.assistant.panel.target.v1:ws://${location.host}`;
       if (!localStorage.getItem(key)) {
-        localStorage.setItem(
-          key,
-          JSON.stringify({ open: false, dock: side, height: 360, width: 520 }),
-        );
+        localStorage.setItem(key, JSON.stringify({ destination: "home", homeWidth: width }));
       }
-    }, dock);
+    }, homeWidth);
   }
   const workKey = "agent:main:loading-proof";
   await installMockGateway(page, {
@@ -422,18 +416,14 @@ suite.define(() => {
             const loadingBounds = await frame.boundingBox();
             expect(loadingBounds).not.toBeNull();
             if (testCase.dock) {
-              expect(loadingBounds?.[testCase.dock === "right" ? "width" : "height"]).toBe(
-                testCase.dock === "right" ? 520 : 360,
-              );
+              expect(loadingBounds?.width).toBe(homeWidth);
               await expect
                 .poll(async () => {
                   const bounds = await composer.boundingBox();
                   if (!bounds || !loadingBounds) {
                     return false;
                   }
-                  return testCase.dock === "right"
-                    ? bounds.x + bounds.width <= loadingBounds.x + 1
-                    : bounds.y + bounds.height <= loadingBounds.y + 1;
+                  return bounds.x + bounds.width <= loadingBounds.x + 1;
                 })
                 .toBe(true);
             }
