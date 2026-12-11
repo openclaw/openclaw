@@ -171,6 +171,7 @@ describe("managed removal custody", () => {
     try {
       const removed = await remove(created.id);
       await started.promise;
+      expect(path.basename(retired)).toContain(`.openclaw-removing-${created.id}.`);
       expect(await read(retired)).toBe("base\n");
       expect((await service.gc()).orphansDeleted).toBe(0);
       expect(await read(retired)).toBe("base\n");
