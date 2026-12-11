@@ -151,6 +151,10 @@ workflow changes still use the normal tooling-change process. Keep authorization
 and detailed diagnostics in the release handoff, not the ledger or public docs;
 Q branches in a public repository are public, not private storage. Main contains
 an empty ledger; actual grants belong only on the selected release Q branch.
+For nonpublishing extended-stable plugin npm preflight, a pinned `release-ci/*`
+ref may run at a Q descended from the exact canonical candidate when the only
+tree change from C is a modification to the waiver ledger. This exception does
+not apply to trusted-publisher preflight or npm publication.
 Missing or malformed Q ledgers, failed authentication, and transport errors remain
 blocking. There is no fallback to historical grants from main or another revision.
 
