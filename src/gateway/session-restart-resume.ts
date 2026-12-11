@@ -674,6 +674,7 @@ async function resumeRestartStore(
                     source: "restart",
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
+                    assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: signal,
                     // A session's latest destination cannot receive the interrupted requester's result.

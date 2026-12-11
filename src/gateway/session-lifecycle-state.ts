@@ -2,14 +2,12 @@ import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/no
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { hasAdmittedRestartSource } from "../config/sessions/session-restart-resume-scope.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
-  type SessionLifecyclePatchInput,
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
@@ -30,17 +28,9 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
-import {
-  captureRunningMemoryImport,
-  captureSessionRestartOperatorSource,
-} from "./session-restart-requester-source.js";
+import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-
-type LifecycleRestartCapture = Pick<
-  SessionLifecyclePatchInput,
-  "gatewayShutdown" | "restartOperatorSource" | "runningMemoryImport"
->;
 
 type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
@@ -82,22 +72,12 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
       ? true
       : undefined;
   const clientRunId = params.clientRunId ?? params.event.clientRunId;
-  const operation =
-    resumeOnShutdown || phase === "start"
-      ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
-        (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
-      : undefined;
+  const operation = resumeOnShutdown
+    ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
+      (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
+    : undefined;
   // The controller lookup selects one live operation; the lifecycle writer owns target checks.
-  const restart: LifecycleRestartCapture = {
-    gatewayShutdown: resumeOnShutdown,
-    restartOperatorSource: resumeOnShutdown
-      ? captureSessionRestartOperatorSource(operation)
-      : undefined,
-    runningMemoryImport:
-      !resumeOnShutdown && phase === "start"
-        ? captureRunningMemoryImport(operation, params.sessionKey, params.event.sessionId)
-        : undefined,
-  };
+  const restartOperatorSource = captureSessionRestartOperatorSource(operation);
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
@@ -109,7 +89,13 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   return async () => {
     const sessionEntry = await prepared;
     try {
-      await persistPreparedGatewaySessionLifecycleEvent(params, phase, sessionEntry, restart);
+      await persistPreparedGatewaySessionLifecycleEvent(
+        params,
+        phase,
+        sessionEntry,
+        resumeOnShutdown,
+        restartOperatorSource,
+      );
     } catch (error) {
       // Drain settlement transfers the outcome to deletion, not to a successful write.
       if (
@@ -128,7 +114,8 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 { ...params, assertCommitAllowed },
                 phase,
                 sessionEntry,
-                restart,
+                resumeOnShutdown,
+                restartOperatorSource,
               ),
           },
         )
@@ -143,7 +130,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
-  restart: LifecycleRestartCapture,
+  resumeOnShutdown?: true,
+  restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
 ): Promise<void> {
   if (!sessionEntry.entry) {
     return;
@@ -151,8 +139,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
   if (
     startedRunId &&
-    (!restart.runningMemoryImport ||
-      hasAdmittedRestartSource(sessionEntry.entry.resumeAfterRestart, startedRunId)) &&
     sessionEntry.entry.lifecycleRunId === startedRunId &&
     sessionEntry.entry.status === undefined &&
     sessionEntry.entry.endedAt === undefined &&
@@ -224,7 +210,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         canonicalKey: sessionEntry.canonicalKey,
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
-        ...restart,
+        gatewayShutdown: resumeOnShutdown,
+        restartOperatorSource,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview

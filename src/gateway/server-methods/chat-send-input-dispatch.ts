@@ -27,7 +27,10 @@ import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import {
+  captureMemoryImportStart,
+  captureQueuedOperatorRecoverySource,
+} from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { chatAbortPendingInputEndCause } from "../server-chat-state.js";
@@ -448,6 +451,11 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
+              ...captureMemoryImportStart(
+                clientRunId,
+                request.toolBindings?.knowledge_scribe,
+                admission.operatorAuthority,
+              ),
               lastRunId: undefined,
               lastInteractionAt: admissionStartedAt,
             },

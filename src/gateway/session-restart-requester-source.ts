@@ -1,8 +1,5 @@
-import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
-import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
@@ -45,51 +42,4 @@ export function captureSessionRestartOperatorSource(
   } catch {
     return { kind: "unavailable", reason: "no-source" };
   }
-}
-
-export function captureRunningMemoryImport(
-  operation: ReplyOperation | undefined,
-  sessionKey: string,
-  sessionId: string | undefined,
-) {
-  if (
-    !operation ||
-    operation.key !== sessionKey ||
-    (sessionId && !operation.hasOwnedSessionId(sessionId))
-  ) {
-    return undefined;
-  }
-  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-  if (
-    claim?.operation !== operation ||
-    claim.released ||
-    claim.releaseRequested ||
-    claim.inputs.length !== 1 ||
-    claim.sources.length > 1
-  ) {
-    return undefined;
-  }
-  const input = claim.inputs[0];
-  const source = claim.sources[0] ?? input?.source;
-  if (!source || source.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
-    return undefined;
-  }
-  const { inputProvenance, internalEventExecution, toolBindings } = source.run;
-  const direct =
-    input?.protocolRunId &&
-    getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind === "chat-send" &&
-    (!inputProvenance || inputProvenance.kind === "external_user");
-  const restarted =
-    internalEventExecution &&
-    inputProvenance?.kind === "internal_system" &&
-    inputProvenance.sourceTool === "restart";
-  if (!direct && !restarted) {
-    return undefined;
-  }
-  const memoryImport = toolBindings?.knowledge_scribe;
-  if (!isMemoryScribeSelection(memoryImport)) {
-    return undefined;
-  }
-  const admittedSource = captureSessionRestartOperatorSource(operation);
-  return admittedSource?.kind === "gateway" ? { admittedSource, memoryImport } : undefined;
 }

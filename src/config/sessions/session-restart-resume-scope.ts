@@ -13,7 +13,9 @@ export function hasAdmittedRestartSource(
   marker: RestartResumeMarker | undefined,
   runId: string | undefined,
 ) {
-  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
+  return Boolean(
+    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
+  );
 }
 
 /**
