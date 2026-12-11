@@ -14,7 +14,10 @@ import {
 } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
-import { MessageInjectionTargetUnavailableError } from "./message-injection-authority.js";
+import {
+  MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
+} from "./message-injection-authority.js";
 
 function prepareCurrentSteeringRead(assertCurrent: () => void) {
   return {
@@ -56,7 +59,8 @@ export function prepareSteeringDelivery(params: {
     params.assertCurrent();
     const entry = current ?? fallbackEntry;
     if (!matchesExecutionSettings(entry)) {
-      throw new MessageInjectionTargetUnavailableError(
+      throw new MessageInjectionPolicyMismatchError(
+        "execution-settings-changed",
         "Execution settings changed during steering preparation",
       );
     }

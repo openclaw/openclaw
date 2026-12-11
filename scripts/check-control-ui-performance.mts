@@ -151,6 +151,8 @@ const controlUiPerformanceBudgets = {
   // Vyctor approved the docked side conversation: gzip measured on d6634c3ad750, raw on 9f00e98c91f5.
   // The prompt cache popover measured 353,646 B gzip / 1,802,164 B raw on b0bbc6595911.
   // The approved 64 B of headroom fits the existing raw ceiling.
+  // Vyctor approved the Home session name header (2026-12-10): with #216735 on main f9b634683567,
+  // measured 353,671 B gzip (within the existing ceiling) / 1,802,559 B raw, with no added headroom.
   totalCssGzipBytes: 353_710,
   totalCssRawBytes: 1_802_718,
 } satisfies Record<string, number>;

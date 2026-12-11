@@ -76,7 +76,7 @@ const enLogin = {
     failure: {
       rawError: "Show details",
       busy: {
-        title: "Gateway busy, retrying…",
+        title: "Gateway is busy",
         summary:
           "Couldn’t connect because the Gateway is busy. This page will retry automatically.",
         countdown: "Retrying in {seconds}s…",
