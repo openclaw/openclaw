@@ -173,6 +173,138 @@ it("pipelines only the first cursor subscription on each advertising socket", as
     await vi.advanceTimersToNextTimerAsync();
   }
 });
+function startCursorWindow(supported = true) {
+  const acceptance = createDeferred();
+  const timing = vi.fn();
+  const controller = new AbortController();
+  const { client, connection } = startProtocolHarness({
+    connectTimeoutMs: 200,
+    onConnectHello: () => acceptance.promise,
+    onConnectFailure: () => ({ keepOpen: true, closeCode: 1008, closeReason: "pairing pending" }),
+    resolveClose: () => ({ retry: false, notify: false }),
+    onRequestTiming: timing,
+  });
+  receiveConnectChallenge(connection, {
+    nonce: "test",
+    capabilities: supported ? ["chat-cursor-subscribe-pipeline-v1"] : [],
+  });
+  const method = "sessions.messages.subscribe";
+  const result = client
+    .request(
+      method,
+      { key: "main", initialHistory: { cursor: "saved" } },
+      { timeoutMs: 10, signal: controller.signal },
+    )
+    .catch((error: unknown) => error);
+  return { acceptance, client, connection, result, controller, method, timing };
+}
+it.each(["reply", "timeout"])(
+  "starts the pipelined cursor response deadline at accepted hello: %s",
+  async (outcome) => {
+    const { acceptance, connection, result, method, timing } = startCursorWindow();
+    const cursor = lastFrame(connection);
+    expect(connection.frames.map((frame) => frame.method)).toEqual(["connect", method]);
+    await vi.advanceTimersByTimeAsync(15);
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(timing.mock.calls.filter(([event]) => event.method === method)).toHaveLength(0);
+    if (outcome === "reply") {
+      respond(connection, cursor.id, { kind: "delta" });
+      await expect(result).resolves.toEqual({ kind: "delta" });
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+      respond(connection, cursor.id, { kind: "late" });
+    }
+    acceptance.resolve();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(timing.mock.calls.filter(([event]) => event.method === method)).toHaveLength(1);
+    expect(connection.frames).toHaveLength(2);
+  },
+);
+it.each(["abort", "close", "reject", "no hello", "legacy"])(
+  "settles a cursor during connection acquisition: %s",
+  async (reason) => {
+    const { client, connection, controller, result, method } = startCursorWindow(
+      reason !== "legacy",
+    );
+    if (reason === "abort") {
+      controller.abort();
+    }
+    if (reason === "close") {
+      connection.close(1006, "gone");
+    }
+    if (reason === "reject") {
+      const connect = connection.frames[0];
+      assert(connect);
+      respond(connection, connect.id, { code: "NOT_PAIRED", message: "pairing pending" }, false);
+    }
+    if (reason === "no hello") {
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    if (reason === "legacy") {
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    const error = await result;
+    if (reason === "legacy") {
+      expect(error).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: false });
+    } else if (reason === "reject") {
+      expect(error).toMatchObject({ code: "NOT_PAIRED", message: "pairing pending" });
+    } else if (reason === "no hello") {
+      expect(error).toMatchObject({ message: "gateway closed (4000): connect timeout" });
+    } else if (reason === "close") {
+      expect(error).toMatchObject({ message: "gateway closed (1006): gone" });
+    } else {
+      expect(error).toMatchObject({
+        message: "gateway request aborted for sessions.messages.subscribe",
+      });
+    }
+    expect(connection.frames.map((frame) => frame.method)).toEqual(
+      reason === "legacy" ? ["connect"] : ["connect", method],
+    );
+    if (reason === "reject") {
+      expect(client.hasPendingRequests).toBe(false);
+    }
+  },
+);
+it("keeps the ordinary timeout for a cursor requested after hello", async () => {
+  const { acceptance, client, connection, result, method } = startCursorWindow();
+  const early = lastFrame(connection);
+  receiveHello(connection);
+  acceptance.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  respond(connection, early.id, "early");
+  await expect(result).resolves.toBe("early");
+  const next = client
+    .request(method, { key: "main", initialHistory: { cursor: "next" } }, { timeoutMs: 10 })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(10);
+  await expect(next).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+  expect(connection.frames).toHaveLength(3);
+});
+it("retains the cursor deadline across a correlated startup retry", async () => {
+  const { connection, result, method } = startCursorWindow();
+  const cursor = lastFrame(connection);
+  await vi.advanceTimersByTimeAsync(12);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(6);
+  respond(
+    connection,
+    cursor.id,
+    {
+      code: "UNAVAILABLE",
+      message: "not ready",
+      retryable: true,
+      retryAfterMs: 2,
+      details: { reason: "startup-sidecars", method },
+    },
+    false,
+  );
+  await vi.advanceTimersByTimeAsync(2);
+  expect(connection.frames).toEqual([connection.frames[0], cursor, cursor]);
+  await vi.advanceTimersByTimeAsync(2);
+  await expect(result).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+});
 it("stops releasing held requests when an earlier onSent closes before its close event", async () => {
   const { client, connection } = startProtocolHarness(
     { resolveClose: () => ({ retry: false, notify: false }) },
