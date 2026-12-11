@@ -743,6 +743,66 @@ describe("launchd process ancestry guards", () => {
   );
 
   it.each([
+    ["matching selected-target port", 19789, true],
+    ["superseded-dotenv port", 18789, false],
+  ] as const)(
+    "discards superseded dotenv non-selector values when following a selected target (%s)",
+    async (_case, port, shouldPark) => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-launchd-superseded-"));
+      try {
+        const defaultStateDir = path.join(tempDir, ".openclaw");
+        const selectedStateDir = path.join(tempDir, "selected-state");
+        const writeRealAndFixtureDotEnv = (filePath: string, body: string) => {
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          fs.writeFileSync(filePath, body);
+          const resolved = fs.realpathSync(filePath);
+          const target = state.resolveFsPath?.(resolved);
+          if (target && target !== resolved) {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, body);
+          }
+        };
+        writeRealAndFixtureDotEnv(
+          path.join(defaultStateDir, ".env"),
+          `OPENCLAW_STATE_DIR=${selectedStateDir}\nOPENCLAW_GATEWAY_PORT=18789\n`,
+        );
+        writeRealAndFixtureDotEnv(
+          path.join(selectedStateDir, ".env"),
+          "OPENCLAW_GATEWAY_PORT=19789\n",
+        );
+
+        getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+        setGatewayPlist(["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"], {
+          HOME: "/Users/test",
+          OPENCLAW_HOME: tempDir,
+        });
+
+        const descendantEnv = {
+          ...ENV,
+          OPENCLAW_HOME: tempDir,
+          OPENCLAW_STATE_DIR: selectedStateDir,
+          OPENCLAW_GATEWAY_PORT: String(port),
+        };
+        using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+        await expect(parkCurrentLaunchAgentForMaintenance({ port })).resolves.toBe(shouldPark);
+
+        if (shouldPark) {
+          expectServiceCalls("print", "disable");
+          expect(park).toHaveBeenCalledWith({
+            env: descendantEnv,
+            waitForPid: process.pid,
+          });
+        } else {
+          expectServiceCalls("print");
+          expect(park).not.toHaveBeenCalled();
+        }
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
     ["matching loaded job state", "/Users/test/prod", true],
     ["matching only the edited saved plist", "/Users/test/next", false],
   ] as const)(

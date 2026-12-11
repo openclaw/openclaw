@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import JSON5 from "json5";
 import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
+import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import { resolveConfigIncludes } from "../config/includes.js";
 import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import { normalizeStateDirEnv, resolveConfigPath, resolveIncludeRoots } from "../config/paths.js";
@@ -430,6 +431,25 @@ function unwrapLaunchAgentProgramArguments(
   return layout ? args.slice(layout.commandStartIndex) : args;
 }
 
+function restoreSupersededJobSelectionEnv(params: {
+  env: NodeJS.ProcessEnv;
+  before: Record<string, string | undefined>;
+  preservedKeys: ReadonlySet<string>;
+}): void {
+  const keys = new Set([...Object.keys(params.before), ...Object.keys(params.env)]);
+  for (const key of keys) {
+    if (params.preservedKeys.has(key.toUpperCase())) {
+      continue;
+    }
+    const previous = params.before[key];
+    if (previous === undefined) {
+      delete params.env[key];
+    } else {
+      params.env[key] = previous;
+    }
+  }
+}
+
 async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Promise<void> {
   let targetSelectedByConfig = false;
   const seenSignatures = new Set<string>();
@@ -443,9 +463,10 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
     }
     seenSignatures.add(signature);
 
+    const envBeforePass = { ...jobEnv };
     const stateEnvPath = path.join(stateDir, ".env");
     const configEnvPath = path.join(path.dirname(configPath), ".env");
-    await loadGlobalRuntimeDotEnvFilesAsync({
+    const loadedDotEnv = await loadGlobalRuntimeDotEnvFilesAsync({
       env: jobEnv,
       ...(targetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
       stateEnvPath,
@@ -459,6 +480,28 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
     const afterDotEnvConfigPath = resolveConfigPath(jobEnv, afterDotEnvStateDir);
     const afterDotEnvSignature = `${normalizePathForCompare(afterDotEnvStateDir)}\0${normalizePathForCompare(afterDotEnvConfigPath)}`;
     if (afterDotEnvSignature !== signature) {
+      let preservedKeys: ReadonlySet<string> = GATEWAY_CONFIG_SELECTION_ENV_KEYS;
+      if (
+        loadedDotEnv?.stateEnvAppliedKeys.some((key) =>
+          GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()),
+        )
+      ) {
+        const fallbackSelectorKeys = new Set(
+          loadedDotEnv.gatewayEnvAppliedKeys
+            .map((key) => key.toUpperCase())
+            .filter((key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key)),
+        );
+        if (fallbackSelectorKeys.size > 0) {
+          preservedKeys = new Set(
+            [...GATEWAY_CONFIG_SELECTION_ENV_KEYS].filter((key) => !fallbackSelectorKeys.has(key)),
+          );
+        }
+      }
+      restoreSupersededJobSelectionEnv({
+        env: jobEnv,
+        before: envBeforePass,
+        preservedKeys,
+      });
       continue;
     }
 
@@ -490,6 +533,11 @@ async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Pro
     const afterConfigSignature = `${normalizePathForCompare(afterConfigStateDir)}\0${normalizePathForCompare(afterConfigPath)}`;
     if (afterConfigSignature !== afterDotEnvSignature) {
       targetSelectedByConfig = true;
+      restoreSupersededJobSelectionEnv({
+        env: jobEnv,
+        before: envBeforePass,
+        preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+      });
       continue;
     }
     break;
