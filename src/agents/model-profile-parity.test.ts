@@ -222,26 +222,35 @@ describe("model profile parity at attempt preparation", () => {
     });
   });
 
-  it("prepares an explicit utility completion with its selected model and profile", async () => {
-    const result = await prepareUtilityCompletionForAgent({
-      cfg: {
-        agents: {
-          defaults: { model: "openai/gpt-5.4", utilityModel: "anthropic/claude-haiku-5-5" },
-        },
-      },
-      agentId: "main",
-      useUtilityModel: true,
-      preferredProfile: "anthropic:parity-fixture",
-      manifestPlugins: [],
-    });
-
-    expect(result).toMatchObject({
-      provider: "anthropic",
-      model: "claude-haiku-5-5",
+  it.each([
+    { utilityModel: "anthropic/claude-haiku-5-5", authProfileId: undefined },
+    {
+      utilityModel: "anthropic/claude-haiku-5-5@anthropic:parity-fixture",
       authProfileId: "anthropic:parity-fixture",
-      outputTextPolicy: "strict-visible",
-      thinkLevel: "off",
-    });
-    expect(result).not.toHaveProperty("agentHarnessRuntimeOverride");
-  });
+    },
+  ])(
+    "prepares the explicit utility route $utilityModel without borrowing a caller profile",
+    async ({ utilityModel, authProfileId }) => {
+      const result = await prepareUtilityCompletionForAgent({
+        cfg: {
+          agents: {
+            defaults: { model: "openai/gpt-5.4", utilityModel },
+          },
+        },
+        agentId: "main",
+        useUtilityModel: true,
+        preferredProfile: "anthropic:caller",
+        manifestPlugins: [],
+      });
+
+      expect(result).toMatchObject({
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        authProfileId,
+        outputTextPolicy: "strict-visible",
+        thinkLevel: "off",
+      });
+      expect(result).not.toHaveProperty("agentHarnessRuntimeOverride");
+    },
+  );
 });
