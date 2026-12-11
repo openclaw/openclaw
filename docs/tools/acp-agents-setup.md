@@ -526,6 +526,17 @@ is `agents.defaults.subagents.runTimeoutSeconds`. With the default hybrid reload
 mode, changing `timeoutSeconds` automatically reloads the plugin. See
 [Config hot reload](/gateway/configuration/hot-reload).
 
+### Idle agent processes
+
+A persistent ACP chat keeps its agent process running between messages. On
+macOS and Linux, after 15 minutes without activity, OpenClaw stops that agent
+process and the helper processes it started, such as
+MCP servers. When more than four chats are idle, OpenClaw stops the oldest idle
+one at once. The chat stays open: the next message starts the agent again and
+reattaches the conversation (`session/resume` or `session/load`). OpenClaw
+stops only agents that advertise one of these, and never during a turn. On
+Windows, agent processes keep running until the Gateway stops.
+
 <a id="health-probe-agent-configuration" />
 
 ### Health check agent configuration
