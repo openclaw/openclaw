@@ -1,3 +1,4 @@
+import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   bootstrapHarnessContextEngine,
   buildAgentHookContextChannelFields,
@@ -6,6 +7,7 @@ import {
   embeddedAgentLog,
   getAgentHarnessHookRunner,
   isHostScopedAgentToolActive,
+  projectSemanticSkillPrompt,
   resolveContextEngineOwnerPluginId,
   runHarnessContextEngineMaintenance,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -187,14 +189,23 @@ export async function prepareCodexAttemptContext(
     sandboxed: sandbox?.enabled === true,
   });
   const agentWorkspaceDeveloperInstructions = workspaceBootstrapContext.threadDeveloperInstructions;
+  const skillPrompt = await projectSemanticSkillPrompt({
+    query: params.transcriptPrompt ?? params.prompt,
+    snapshot: params.skillsSnapshot,
+    socketPath: process.env.OPENCLAW_SEMANTIC_SKILLS_SOCKET,
+    supported:
+      !sandbox?.enabled &&
+      !usesSupervisionConnection &&
+      shouldIncludeAgentHarnessRuntimeContext(runtimeParams),
+  });
   const skillsInstructions = renderCodexSkillsInstructions({
     attempt: runtimeParams,
-    skillsPrompt: params.skillsSnapshot?.prompt,
+    skillsPrompt: skillPrompt,
     dynamicTools: toolBridge.availableSpecs,
     remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
   });
-  // Session-stable context on the native thread carrier, inside the cached prefix and
-  // separate from immutable policy. Managed relays add only parent-only text per request.
+  // Keep the refreshable context on the native thread carrier separate from immutable policy.
+  // With semantic discovery enabled, the skill section can vary by turn.
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
@@ -287,6 +298,7 @@ export async function prepareCodexAttemptContext(
     openClawBaseInstructions,
     buildOpenClawPromptContext,
     skillsInstructions,
+    skillPrompt,
     refreshableInstructions,
     promptState,
     codexContextProjectionMaxChars,
