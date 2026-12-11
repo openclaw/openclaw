@@ -6,6 +6,7 @@ import type {
   ModelCatalogEntry,
   ModelCatalogProviderOutcome,
 } from "../../api/types.ts";
+import { modelChainEntryFromRef } from "../../lib/agents/model-chain.ts";
 import {
   buildModelProviderCards,
   buildUnconfiguredProviderOptions,
@@ -66,7 +67,12 @@ function modelSelection(
   fallbacks: string[] = [],
   utilityModel: DefaultModelSelection["utilityModel"] = null,
 ) {
-  return { primary, fallbacks, utilityModel };
+  return {
+    primary,
+    fallbacks,
+    fallbackChain: fallbacks.map((ref) => modelChainEntryFromRef(ref)),
+    utilityModel,
+  };
 }
 function defaults(selection: DefaultModelSelection) {
   return {
@@ -425,6 +431,7 @@ it("reads string and object defaults and preserves disabled utility", () => {
     defaults: {
       primary: "openai/main",
       fallbacks: ["anthropic/fallback"],
+      fallbackChain: [{ model: "anthropic/fallback", profile: "", thinking: "" }],
       utilityModel: "openai/utility",
     },
   });

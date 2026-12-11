@@ -85,6 +85,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onAddProvider: () => undefined,
     onPrimaryChange: () => undefined,
     onFallbackChange: () => undefined,
+    onFallbackChainChange: () => undefined,
     onUtilityChange: () => undefined,
     onUtilityFallbackChange: () => undefined,
     onDecisionChange: () => undefined,

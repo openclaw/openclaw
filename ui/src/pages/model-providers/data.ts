@@ -31,6 +31,12 @@ import {
   resolveAgentModelPrimary,
 } from "../../lib/agents/display.ts";
 import {
+  modelChainEntryToRef,
+  readModelChainFallbacks,
+  readModelChainPrimary,
+  type ModelChainEntry,
+} from "../../lib/agents/model-chain.ts";
+import {
   canonicalModelAuthProviderId,
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
@@ -445,6 +451,14 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
 export type DefaultModelSelection = {
   primary: string;
   fallbacks: string[];
+  /** Authored reasoning level of the chat primary entry. */
+  primaryThinking?: string;
+  /**
+   * Ordered chat fallback entries with their per-entry auth profile and reasoning level.
+   * The chain editor is the single writer of this list; `fallbacks` above stays the
+   * plain-ref projection other controls read.
+   */
+  fallbackChain?: ModelChainEntry[];
   /** Exact global model policies, independent of the credential agent's catalog. */
   runtimes?: Record<string, { id?: string; pickerRuntimes?: string[] }>;
   /** null = automatic/unset; empty string = explicitly disabled. */
@@ -588,6 +602,11 @@ export function readModelProviderConfig(config: Record<string, unknown> | null):
   const agents = asRecord(config?.agents);
   const defaults = asRecord(agents?.defaults);
   const model = readModelSetting(defaults?.model);
+  // The chat chain keeps each entry's auth profile and reasoning; the flat fallback refs
+  // are its projection for the other controls, so a legacy string list and the object form
+  // both round-trip without dropping metadata.
+  const chatChain = readModelChainFallbacks(defaults?.model);
+  const primaryThinking = readModelChainPrimary(defaults?.model).thinking;
   const subagentModel = readModelSetting(asRecord(defaults?.subagents)?.model);
   const runtimes: NonNullable<DefaultModelSelection["runtimes"]> = {};
   for (const [key, value] of Object.entries(asRecord(defaults?.models) ?? {})) {
@@ -622,7 +641,9 @@ export function readModelProviderConfig(config: Record<string, unknown> | null):
     }),
     defaults: {
       primary: modelSettingPrimary(model) ?? "",
-      fallbacks: modelSettingFallbacks(model),
+      fallbacks: chatChain.map(modelChainEntryToRef),
+      ...(primaryThinking ? { primaryThinking } : {}),
+      fallbackChain: chatChain,
       ...(Object.keys(runtimes).length ? { runtimes } : {}),
       utilityModel: readModelSetting(defaults?.utilityModel),
       ...(typeof defaults?.decisionModel === "string"

@@ -2,6 +2,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { applyMergePatch } from "../../../../src/config/merge-patch.js";
+import { AgentModelSchema } from "../../../../src/config/zod-schema.agent-model.js";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import {
   runModelProviderDefaultsMutation,
@@ -315,4 +316,115 @@ describe("model provider config patches", () => {
       });
     },
   );
+
+  it("reads the chat chain losslessly: legacy string entries and the object form both survive", async () => {
+    const model = {
+      primary: "anthropic/claude-opus-5-5@anthropic:personal",
+      primaryThinking: "high",
+      fallbacks: [
+        "anthropic/claude-opus-5-5@anthropic:work",
+        { model: "openai/gpt-5.4", thinking: "low" },
+      ],
+    };
+    const config = { agents: { defaults: { model } } };
+    const defaults = readModelProviderConfig(config).defaults;
+    expect(defaults.primary).toBe("anthropic/claude-opus-5-5@anthropic:personal");
+    expect(defaults.primaryThinking).toBe("high");
+    expect(defaults.fallbacks).toEqual([
+      "anthropic/claude-opus-5-5@anthropic:work",
+      "openai/gpt-5.4",
+    ]);
+    expect(defaults.fallbackChain).toEqual([
+      { model: "anthropic/claude-opus-5-5", profile: "anthropic:work", thinking: "" },
+      { model: "openai/gpt-5.4", profile: "", thinking: "low" },
+    ]);
+    // Re-submitting the untouched draft keeps every byte of the authored chain.
+    const patch = await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) });
+    expect(applyMergePatch(config, patch)).toMatchObject({
+      agents: { defaults: { model } },
+    });
+  });
+
+  it("edits the global chain through one writer without collapsing sibling metadata", async () => {
+    let defaults = readModelProviderConfig({
+      agents: {
+        defaults: {
+          model: {
+            primary: "openai/first",
+            fallbacks: [
+              "anthropic/second@anthropic:work",
+              { model: "google/third", thinking: "low" },
+            ],
+          },
+        },
+      },
+    }).defaults;
+    const actions = modelDefaultsActions(
+      () => defaults,
+      (patch) => {
+        defaults = { ...defaults, ...patch };
+      },
+    );
+    // The head picker replaces the first entry but keeps the rest's reasoning.
+    actions.onFallbackChange("openai/second");
+    expect(defaults.fallbackChain).toEqual([
+      { model: "openai/second", profile: "", thinking: "" },
+      { model: "google/third", profile: "", thinking: "low" },
+    ]);
+    // The chain editor writes the whole ordered list, including the same model on two accounts.
+    actions.onFallbackChainChange([
+      { model: "anthropic/claude-opus-5-5", profile: "anthropic:personal", thinking: "high" },
+      { model: "anthropic/claude-opus-5-5", profile: "anthropic:work", thinking: "" },
+      { model: "openai/gpt-5.4", profile: "", thinking: "" },
+    ]);
+    expect(defaults.fallbacks).toEqual([
+      "anthropic/claude-opus-5-5@anthropic:personal",
+      "anthropic/claude-opus-5-5@anthropic:work",
+      "openai/gpt-5.4",
+    ]);
+    const patch = await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) });
+    expect(patch).toMatchObject({
+      agents: {
+        defaults: {
+          model: {
+            primary: "openai/first",
+            fallbacks: [
+              { model: "anthropic/claude-opus-5-5@anthropic:personal", thinking: "high" },
+              "anthropic/claude-opus-5-5@anthropic:work",
+              "openai/gpt-5.4",
+            ],
+          },
+        },
+      },
+    });
+    // What the page saves is a legal agents.defaults.model value: the config schema accepts
+    // the ordered chain, its account suffixes and its per-entry reasoning as written.
+    const savedAgents = isRecord(patch) && isRecord(patch.agents) ? patch.agents : {};
+    const savedDefaults = isRecord(savedAgents.defaults) ? savedAgents.defaults : {};
+    expect(AgentModelSchema.safeParse(savedDefaults.model).success).toBe(true);
+  });
+
+  it("keeps a chain's whole ordered list when a legacy ref list is promoted to primary", async () => {
+    let defaults = readModelProviderConfig({
+      agents: {
+        defaults: {
+          model: { primary: "openai/first", fallbacks: ["openai/second", "google/third"] },
+        },
+      },
+    }).defaults;
+    const actions = modelDefaultsActions(
+      () => defaults,
+      (patch) => {
+        defaults = { ...defaults, ...patch };
+      },
+    );
+    actions.onPrimaryChange("openai/second");
+    expect(defaults.primary).toBe("openai/second");
+    expect(defaults.fallbacks).toEqual(["google/third"]);
+    expect(await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) })).toMatchObject({
+      agents: {
+        defaults: { model: { primary: "openai/second", fallbacks: ["google/third"] } },
+      },
+    });
+  });
 });
