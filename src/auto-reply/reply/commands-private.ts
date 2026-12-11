@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
+  setChannelConversationBindingMaxAgeBySessionKeyAsync,
+} from "../../channels/plugins/conversation-bindings.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -94,6 +99,25 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
         conversation,
         metadata: { boundBy: params.command.senderId },
       });
+      const lifecycle = getChannelPlugin(conversation.channel)?.conversationBindings;
+      if (lifecycle?.setIdleTimeoutBySessionKeyAsync || lifecycle?.setIdleTimeoutBySessionKey) {
+        const pin = {
+          channelId: conversation.channel,
+          targetSessionKey: created.key,
+          accountId: conversation.accountId,
+        };
+        const idle = await setChannelConversationBindingIdleTimeoutBySessionKeyAsync({
+          ...pin,
+          idleTimeoutMs: 0,
+        });
+        const maxAge = await setChannelConversationBindingMaxAgeBySessionKeyAsync({
+          ...pin,
+          maxAgeMs: 0,
+        });
+        if (idle.length === 0 || maxAge.length === 0) {
+          throw new Error("the private binding could not be kept until /private off");
+        }
+      }
       return commandReply(PRIVATE_ON_REPLY);
     } catch (error) {
       return commandReply(`Could not complete /private ${mode}: ${formatErrorMessage(error)}.`);

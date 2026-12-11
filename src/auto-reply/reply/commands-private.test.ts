@@ -34,21 +34,59 @@ const channel = "telegram";
 const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
+const lifecycle = new Map<string, { idleTimeoutMs?: number; maxAgeMs?: number }>();
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
 beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
+  lifecycle.clear();
   testing.resetSessionBindingAdaptersForTests();
   setActivePluginRegistry(
     createTestRegistry([
       {
         pluginId: channel,
         source: "test",
-        plugin: createChannelTestPluginBase({
-          id: channel,
-          capabilities: { chatTypes: ["direct", "group"] },
-        }),
+        plugin: {
+          ...createChannelTestPluginBase({
+            id: channel,
+            capabilities: { chatTypes: ["direct", "group"] },
+          }),
+          conversationBindings: {
+            setIdleTimeoutBySessionKeyAsync: async ({
+              targetSessionKey,
+              idleTimeoutMs,
+            }: {
+              targetSessionKey: string;
+              idleTimeoutMs: number;
+            }) =>
+              records
+                .filter((r) => r.targetSessionKey === targetSessionKey)
+                .map((r) => {
+                  lifecycle.set(r.targetSessionKey, {
+                    ...lifecycle.get(r.targetSessionKey),
+                    idleTimeoutMs,
+                  });
+                  return { boundAt: r.boundAt, lastActivityAt: r.boundAt, idleTimeoutMs };
+                }),
+            setMaxAgeBySessionKeyAsync: async ({
+              targetSessionKey,
+              maxAgeMs,
+            }: {
+              targetSessionKey: string;
+              maxAgeMs: number;
+            }) =>
+              records
+                .filter((r) => r.targetSessionKey === targetSessionKey)
+                .map((r) => {
+                  lifecycle.set(r.targetSessionKey, {
+                    ...lifecycle.get(r.targetSessionKey),
+                    maxAgeMs,
+                  });
+                  return { boundAt: r.boundAt, lastActivityAt: r.boundAt, maxAgeMs };
+                }),
+          },
+        },
       },
     ]),
   );
@@ -216,6 +254,7 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
     const privateKey = records[0]!.targetSessionKey;
     expect(privateKey).toMatch(/^agent:main:private:[0-9a-f-]{36}$/);
     expect(records[0]!.conversation).toMatchObject({ channel, conversationId: "user-1" });
+    expect(lifecycle.get(privateKey)).toEqual({ idleTimeoutMs: 0, maxAgeMs: 0 });
     const privateEntry = loadSessionEntryReadOnly({ storePath, sessionKey: privateKey });
     expect(privateEntry?.privateSession).toBe(true);
     expect(privateEntry?.displayName).toBe("Private session");
