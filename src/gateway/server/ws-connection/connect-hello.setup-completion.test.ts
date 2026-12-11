@@ -24,6 +24,7 @@ import { createPresencePublisher } from "../presence-events.js";
 vi.mock("../health-state.js", () => ({
   buildGatewaySnapshot: vi.fn(() => ({
     presence: [],
+    uptimeMs: 0,
     health: {},
     stateVersion: { presence: 1, health: 1 },
   })),
@@ -360,7 +361,12 @@ it("emits legacy, full and compact feature catalogs through the hello response",
       { payload: import("../../../../packages/gateway-protocol/src/index.js").HelloOk },
     ];
     const payload = JSON.parse(JSON.stringify(frame.payload)) as typeof frame.payload;
-    expect(Value.Check(HelloOkSchema, payload)).toBe(true);
+    expect(
+      [...Value.Errors(HelloOkSchema, payload)].map(({ instancePath, message }) => ({
+        instancePath,
+        message,
+      })),
+    ).toEqual([]);
     return payload;
   };
   const legacy = await sendHello();
