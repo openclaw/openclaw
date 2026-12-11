@@ -123,7 +123,9 @@ this requirement.
 `.deb` installs stay owned by the system package manager; installing the download
 does not add an APT repository. AppImages use the signed in-app updater.
 After replacing an existing app with a different runtime build, choose
-**Use bundled runtime…** in the tray to activate it for the local Gateway.
+**Use bundled runtime…** in the tray or in **Gateways → Manage Gateways…** to
+activate it for the local Gateway. GNOME shows the tray only with an
+AppIndicator extension.
 Updating the app alone does not replace an existing Gateway service. A successful
 activation retains the previous runtime for recovery and keeps any runtime
 still used by a running process.
@@ -205,7 +207,7 @@ be absent. A service that appears during setup blocks that installation. The app
 runtime marker is informational and never authorizes automatic service changes.
 
 For any existing Gateway that uses another runtime, choose **Use bundled
-runtime…** in the tray menu. This includes Node, an older bundled Bun after an
+runtime…** in the tray menu or in **Manage Gateways**. This includes Node, an older bundled Bun after an
 app update, and an operator-selected runtime. The confirmation shows the current
 runtime. The CLI install checks that the service definition and runtime pin still
 match what you confirmed before switching to the app's bundled runtime. If either
