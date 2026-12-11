@@ -452,6 +452,35 @@ it.each<
 );
 
 it.each([
+  { exitCode: 1, stderr: "", summary: undefined },
+  { exitCode: 1, stderr: "boom", summary: "stdout:\nNO_REPLY\n\nstderr:\nboom" },
+  { exitCode: 0, stderr: "boom", summary: "stdout:\nNO_REPLY\n\nstderr:\nboom" },
+])(
+  "keeps stdout NO_REPLY silent (exit $exitCode, stderr '$stderr')",
+  async ({ exitCode, stderr, summary }) => {
+    const result = await runNode(
+      `process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write("NO_REPLY\\n"); process.exitCode = ${exitCode};`,
+      { timeoutSeconds: 5 },
+      321,
+    );
+    expectOutcome(result, {
+      status: exitCode === 0 ? "ok" : "error",
+      replyDisposition: "silent",
+      summary,
+      ...(exitCode === 0
+        ? {}
+        : {
+            error: `command exited with code ${exitCode}`,
+            errorClassification: { kind: "permanent", retryOnEnable: true },
+            failureNotificationDetail: { kind: "command-exit", exitCode },
+          }),
+    });
+    expect(result.diagnostics?.summary).toBe(summary);
+    expect(result.diagnostics?.entries[0]).toMatchObject({ ts: 321, exitCode });
+  },
+);
+
+it.each([
   {
     script: `
       if (process.platform === "linux") {

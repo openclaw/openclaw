@@ -178,10 +178,22 @@ export async function runCronCommandJob(params: {
         : result.stdout.trim()
           ? result.stdout
           : result.stderr;
-    const prepared =
-      status === "ok" ? prepareAgentRunTerminalReply({ rawText: rawOutput }) : undefined;
-    const summary =
-      prepared && prepared.text !== rawOutput ? prepared.text || undefined : rawSummary;
+    // Only stdout carries the reply. An explicit NO_REPLY there stays silent whatever the
+    // exit code or stderr; the run summary still keeps stderr for history and diagnostics.
+    const stdoutReply = prepareAgentRunTerminalReply({ rawText: result.stdout });
+    const silent = stdoutReply.terminalReply.disposition === "silent";
+    const prepared = silent
+      ? stdoutReply
+      : status === "ok"
+        ? prepareAgentRunTerminalReply({ rawText: rawOutput })
+        : undefined;
+    const summary = silent
+      ? result.stderr.trim()
+        ? rawSummary
+        : undefined
+      : prepared && prepared.text !== rawOutput
+        ? prepared.text || undefined
+        : rawSummary;
     const error = ok
       ? cleanupFailure?.message
       : commandErrorMessage({

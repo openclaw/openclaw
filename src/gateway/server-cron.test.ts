@@ -1477,39 +1477,53 @@ describe("buildGatewayCronService", () => {
     }
   });
 
-  it("suppresses command cron NO_REPLY output before announce delivery", async () => {
-    const cfg = createCronConfig("server-cron-command-no-reply");
-    await withCronService(cfg, async (state) => {
-      const job = await addCommandJob(
-        state,
-        "silent-command",
-        "process.stdout.write('NO_REPLY\\n')",
-        {
-          deleteAfterRun: false,
-          delivery: { mode: "announce", channel: "telegram", to: "123" },
-        },
-      );
+  it.each([
+    { exitCode: 0, stderr: "", status: "ok", completionStatus: "succeeded" },
+    { exitCode: 1, stderr: "", status: "error", completionStatus: "failed" },
+    { exitCode: 1, stderr: "boom", status: "error", completionStatus: "failed" },
+    { exitCode: 0, stderr: "boom", status: "ok", completionStatus: "succeeded" },
+  ])(
+    "suppresses command cron NO_REPLY before announce delivery (exit $exitCode, stderr '$stderr')",
+    async ({ exitCode, stderr, status, completionStatus }) => {
+      const cfg = createCronConfig("server-cron-command-no-reply");
+      await withCronService(cfg, async (state) => {
+        const job = await addCommandJob(
+          state,
+          "silent-command",
+          `process.stderr.write(${JSON.stringify(stderr)}); process.stdout.write('NO_REPLY\\n'); process.exitCode = ${exitCode};`,
+          {
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", to: "123" },
+          },
+        );
 
-      await state.cron.run(job.id, "force");
+        await state.cron.run(job.id, "force");
 
-      expect(state.cron.getJob(job.id)?.state.lastDeliveryError).toBeUndefined();
-      expect(state.cron.getJob(job.id)?.state).toMatchObject({
-        lastRunStatus: "ok",
-        lastDeliveryStatus: "not-delivered",
-        lastDelivered: false,
-        deliverySuppressionReason: "silent",
-      });
-      expect(mocks.announce).not.toHaveBeenCalled();
-      expect(mocks.changed.mock.calls.map(([event]) => event)).toContainEqual(
-        expect.objectContaining({
-          jobId: job.id,
-          action: "finished",
-          completionStatus: "succeeded",
+        const jobState = state.cron.getJob(job.id)?.state;
+        expect(jobState?.lastDeliveryError).toBeUndefined();
+        expect(jobState?.lastError).toBe(
+          exitCode === 0 ? undefined : `command exited with code ${exitCode}`,
+        );
+        expect(jobState).toMatchObject({
+          lastRunStatus: status,
+          lastDeliveryStatus: "not-delivered",
+          lastDelivered: false,
           deliverySuppressionReason: "silent",
-        }),
-      );
-    });
-  });
+        });
+        // Only the normal failure alert may still be sent, never the command output.
+        for (const [request] of mocks.announce.mock.calls) {
+          expect(JSON.stringify(request.payload)).not.toContain("NO_REPLY");
+        }
+        expect(mocks.announce).toHaveBeenCalledTimes(exitCode === 0 ? 0 : 1);
+        const finished = finishedEvent(job.id);
+        expect(finished).toMatchObject({ completionStatus, deliverySuppressionReason: "silent" });
+        // stderr stays in the run history even though the reply is silent.
+        expect(finished?.summary).toBe(
+          stderr ? `stdout:\nNO_REPLY\n\nstderr:\n${stderr}` : undefined,
+        );
+      });
+    },
+  );
 
   registerGatewayCronCompletionTests({
     createCronConfig,
