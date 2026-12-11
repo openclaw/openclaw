@@ -290,7 +290,6 @@ function* savedMemoryParts(text: string) {
   yield* passage(start, text.length, firstLine, line - 1);
 }
 
-// A batch of this many short memories still leaves room for the larger originals' outbox chunks.
 const IMPORT_GROUP_LIMIT = 2048;
 
 type SavedMemoryOriginal = { requestId: string; filename: string; text: string; sha256: string };
@@ -401,7 +400,6 @@ async function publishSavedMemoryRows(
       }
     }
   }
-  // A group can finish several sources. Observe all their states before recovery.
   for (const requestId of pending) {
     signal?.throwIfAborted();
     if ((await runtime.client.call("resume", access, { requestId })).state !== "published") {
@@ -471,7 +469,6 @@ export async function importLanceDbMemories(
   let alreadyKnown = 0;
   let cursor: string | undefined;
   const observe = tool.toolBindings?.knowledge_memory_import_progress;
-  // Read pages stay small. Publication spans pages and yields the shared store between groups.
   const rows: LanceDbMemorySource[] = [];
   let sourceBytes = 0;
 

@@ -69,7 +69,6 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
-// Some providers drop additionalProperties. A null-only field still rules out a supplied value.
 const unusedImportField = Type.Optional(Type.Null());
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
