@@ -557,11 +557,6 @@ index d59de1733b5205898cf1d52b72cd79e85c8a310e..2f1bca0b6122b2d99fbb2335e4793afa
 diff --git a/dist/src/servers/feishu-wire.js.map b/dist/src/servers/feishu-wire.js.map
 deleted file mode 100644
 index 5d46e6175c75164acc788669791a75490f9e55d6..0000000000000000000000000000000000000000
---- a/dist/src/servers/feishu-wire.js.map
-+++ /dev/null
-@@ -1 +0,0 @@
--{"version":3,"file":"feishu-wire.js","sourceRoot":"","sources":["../../../src/servers/feishu-wire.ts"],"names":[],"mappings":"AAAA,OAAO,QAAQ,MAAM,qBAAqB,CAAC;AAc3C,8EAA8E;AAC9E,gFAAgF;AAChF,MAAM,IAAI,GAAG,QAAQ,CAAC,IAAI,CAAC,QAAQ,CAAC;IAClC,MAAM,EAAE;QACN,MAAM,EAAE;YACN,MAAM,EAAE;gBACN,GAAG,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;gBAChD,KAAK,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;aACnD;SACF;QACD,KAAK,EAAE;YACL,MAAM,EAAE;gBACN,KAAK,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;gBAClD,KAAK,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;gBAClD,OAAO,EAAE,EAAE,IAAI,EAAE,OAAO,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;gBACnD,MAAM,EAAE,EAAE,IAAI,EAAE,OAAO,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;gBAClD,OAAO,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE,IAAI,EAAE,UAAU,EAAE;gBACpD,eAAe,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE;gBAC1C,WAAW,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE;gBACtC,OAAO,EAAE,EAAE,IAAI,EAAE,OAAO,EAAE,EAAE,EAAE,CAAC,EAAE;gBACjC,QAAQ,EAAE,EAAE,IAAI,EAAE,QAAQ,EAAE,EAAE,EAAE,CAAC,EAAE;aACpC;SACF;KACF;CACF,CAAC,CAAC,UAAU,EAAE,CAAC;AAChB,MAAM,SAAS,GAAG,IAAI,CAAC,UAAU,CAAC,OAAO,CAAC,CAAC;AAE3C,MAAM,UAAU,iBAAiB,CAAC,KAAkB;IAClD,KAAK,MAAM,KAAK,IAAI,CAAC,KAAK,CAAC,KAAK,EAAE,KAAK,CAAC,KAAK,CAAC,EAAE,CAAC;QAC/C,IAAI,CAAC,oBAAoB,CAAC,IAAI,CAAC,KAAK,CAAC,IAAI,MAAM,CAAC,KAAK,CAAC,GAAG,mBAAsB,EAAE,CAAC;YAChF,MAAM,IAAI,KAAK,CAAC,kDAAkD,CAAC,CAAC;QACtE,CAAC;IACH,CAAC;IACD,MAAM,OAAO,GAAG,SAAS,CAAC,UAAU,CAAC,KAAK,CAAC,CAAC;IAC5C,MAAM,KAAK,GAAG,SAAS,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC;IACxC,IAAI,KAAK,EAAE,CAAC;QACV,MAAM,IAAI,KAAK,CAAC,KAAK,CAAC,CAAC;IACzB,CAAC;IACD,OAAO,SAAS,CAAC,MAAM,CAAC,OAAO,CAAC,CAAC,MAAM,EAAE,CAAC;AAC5C,CAAC;AAED,MAAM,UAAU,iBAAiB,CAAC,KAAiB;IACjD,OAAO,SAAS,CAAC,QAAQ,CAAC,SAAS,CAAC,MAAM,CAAC,KAAK,CAAC,EAAE;QACjD,KAAK,EAAE,MAAM;QACb,MAAM,EAAE,IAAI;KACb,CAAgB,CAAC;AACpB,CAAC;AAED,MAAM,UAAU,YAAY,CAAC,KAAkB,EAAE,GAAW;IAC1D,OAAO,KAAK,CAAC,OAAO,CAAC,IAAI,CAAC,CAAC,MAAM,EAAE,EAAE,CAAC,MAAM,CAAC,GAAG,KAAK,GAAG,CAAC,EAAE,KAAK,CAAC;AACnE,CAAC","sourcesContent":["import protobuf from \"protobufjs/light.js\";\n\nexport type FeishuFrame = {\n  SeqID: string;\n  LogID: string;\n  service: number;\n  method: number;\n  headers: Array<{ key: string; value: string }>;\n  payloadEncoding?: string;\n  payloadType?: string;\n  payload?: Uint8Array;\n  LogIDNew?: string;\n};\n\n// The official protocol is proto2. A private root avoids modifying protobuf's\n// shared descriptor registry; SDK clients that reconfigure Long run separately.\nconst root = protobuf.Root.fromJSON({\n  nested: {\n    Header: {\n      fields: {\n        key: { type: \"string\", id: 1, rule: \"required\" },\n        value: { type: \"string\", id: 2, rule: \"required\" },\n      },\n    },\n    Frame: {\n      fields: {\n        SeqID: { type: \"uint64\", id: 1, rule: \"required\" },\n        LogID: { type: \"uint64\", id: 2, rule: \"required\" },\n        service: { type: \"int32\", id: 3, rule: \"required\" },\n        method: { type: \"int32\", id: 4, rule: \"required\" },\n        headers: { type: \"Header\", id: 5, rule: \"repeated\" },\n        payloadEncoding: { type: \"string\", id: 6 },\n        payloadType: { type: \"string\", id: 7 },\n        payload: { type: \"bytes\", id: 8 },\n        LogIDNew: { type: \"string\", id: 9 },\n      },\n    },\n  },\n}).resolveAll();\nconst frameType = root.lookupType(\"Frame\");\n\nexport function encodeFeishuFrame(frame: FeishuFrame): Uint8Array {\n  for (const value of [frame.SeqID, frame.LogID]) {\n    if (!/^(0|[1-9][0-9]*)$/u.test(value) || BigInt(value) > 0xffff_ffff_ffff_ffffn) {\n      throw new Error(\"Feishu frame IDs must be uint64 decimal strings.\");\n    }\n  }\n  const message = frameType.fromObject(frame);\n  const error = frameType.verify(message);\n  if (error) {\n    throw new Error(error);\n  }\n  return frameType.encode(message).finish();\n}\n\nexport function decodeFeishuFrame(bytes: Uint8Array): FeishuFrame {\n  return frameType.toObject(frameType.decode(bytes), {\n    longs: String,\n    arrays: true,\n  }) as FeishuFrame;\n}\n\nexport function feishuHeader(frame: FeishuFrame, key: string): string | undefined {\n  return frame.headers.find((header) => header.key === key)?.value;\n}\n"]}
-\ No newline at end of file
 diff --git a/dist/src/servers/feishu-wire.proto b/dist/src/servers/feishu-wire.proto
 new file mode 100644
 index 0000000000000000000000000000000000000000..136fad0dcc722660bfef186ae8c156fd442e9f46
@@ -608,10 +603,10 @@ index 0000000000000000000000000000000000000000..a545a259d03b6849b4b2193aaeccf456
 +writeFileSync(target, "// Generated from feishu-wire.proto by protobufjs-cli 2.7.0; see generate-feishu-wire.mjs.\n" +
 +  source.replace(sharedRoot, "// Keep this schema private; other protobuf clients may use the shared default root.\nconst $root = {};"));
 diff --git a/dist/src/servers/telegram.js b/dist/src/servers/telegram.js
-index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f043170fd860b 100644
+index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..f4f78e1502622671c7c8cb9d7375241c0af6fa17 100644
 --- a/dist/src/servers/telegram.js
 +++ b/dist/src/servers/telegram.js
-@@ -774,6 +774,28 @@ function takeNextTelegramMessageId(state, chatId) {
+@@ -774,6 +774,31 @@ function takeNextTelegramMessageId(state, chatId) {
      state.nextMessageIds.set(telegramChatKey(chatId), messageId + 1);
      return messageId;
  }
@@ -633,14 +628,33 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
 +    }
 +    const chat = resolveTelegramChat(state, body.chatId ?? body.chat_id);
 +    const messageId = toIntegerValue(value);
-+    return chat && messageId !== undefined && messageId > 0
-+        ? (state.messages.get(telegramMessageKey(chat.id, messageId)) ?? null)
-+        : null;
++    const message = chat && messageId !== undefined && messageId > 0
++        ? state.messages.get(telegramMessageKey(chat.id, messageId))
++        : undefined;
++    // Telegram quotes only a message in the same chat and topic.
++    const threadId = telegramMessageThreadId(body.messageThreadId ?? body.message_thread_id);
++    return message && message.message_thread_id === threadId ? message : null;
 +}
  function createOutboundMessage(state, body, text) {
      const chat = resolveTelegramChat(state, body.chat_id);
      if (!chat) {
-@@ -940,6 +962,7 @@ function createInboundUpdate(state, body) {
+@@ -883,10 +908,13 @@ function createEditedMessage(state, body, text) {
+     if (parsedThreadId !== undefined && !canTargetTelegramTopic(state, chat)) {
+         return undefined;
+     }
++    // An edit names only chat and message; the message keeps its topic, sender and date.
++    const previous = state.messages.get(telegramMessageKey(chat.id, messageId));
+     return {
++        ...previous,
+         chat,
+-        date: Math.floor(Date.now() / 1000),
+-        from: createBotUser(state),
++        date: previous?.date ?? Math.floor(Date.now() / 1000),
++        from: previous?.from ?? createBotUser(state),
+         message_id: messageId,
+         ...(parsedThreadId !== undefined ? { message_thread_id: parsedThreadId } : {}),
+         text,
+@@ -940,6 +968,7 @@ function createInboundUpdate(state, body) {
      if (threadId !== undefined && !canTargetTelegramTopic(state, inboundChat)) {
          return undefined;
      }
@@ -648,7 +662,7 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
      return {
          message: {
              chat: inboundChat,
-@@ -953,6 +976,7 @@ function createInboundUpdate(state, body) {
+@@ -953,6 +982,7 @@ function createInboundUpdate(state, body) {
              message_id: messageId ?? nextTelegramMessageId(state, chat.id),
              ...(entities && entities.length > 0 ? { entities } : {}),
              ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
@@ -656,7 +670,7 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
              text,
          },
          update_id: updateId ?? state.nextUpdateId,
-@@ -1384,6 +1408,9 @@ async function handleTelegramAdminInbound(params) {
+@@ -1384,6 +1414,9 @@ async function handleTelegramAdminInbound(params) {
              (explicitUpdateId.present && explicitUpdateId.value < nextUpdateId)) {
              return telegramError("Bad Request: explicit IDs must be valid and monotonic");
          }
@@ -666,7 +680,7 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
          const update = createInboundUpdate(params.state, params.body);
          params.state.nextUpdateId = nextUpdateId;
          if (update &&
-@@ -1451,6 +1478,7 @@ async function handleTelegramAdminInbound(params) {
+@@ -1451,6 +1484,7 @@ async function handleTelegramAdminInbound(params) {
          }
          registerTelegramChat(params.state, update.message.chat);
          params.state.updates.push(update);
@@ -674,7 +688,7 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
          params.state.updates.sort((left, right) => left.update_id - right.update_id);
          if (params.state.webhook) {
              scheduleTelegramWebhookDelivery(params.state, 0);
-@@ -2044,6 +2072,14 @@ async function handleRequest(params) {
+@@ -2044,6 +2078,14 @@ async function handleRequest(params) {
              state: params.state,
          });
          event.accepted = response.ok;
@@ -689,7 +703,7 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
          try {
              await appendEvent(params.state, event);
          }
-@@ -2061,6 +2097,9 @@ async function handleRequest(params) {
+@@ -2061,6 +2103,9 @@ async function handleRequest(params) {
          state: params.state,
      });
      event.accepted = response.ok;
@@ -699,7 +713,7 @@ index c7bafd11890fc2ec3c4497b60ae187b238c7cf8c..e3d5d7a79cdd9b69d24c53426f7f0431
      await appendEvent(params.state, event);
      return response;
  }
-@@ -2118,6 +2157,7 @@ export async function startTelegramServer(params = {}) {
+@@ -2118,6 +2163,7 @@ export async function startTelegramServer(params = {}) {
          chatsByUsername: new Map(),
          inboundAdmission: Promise.resolve(),
          maxPendingInboundEvents: resolveMaxPendingInboundEvents(params.maxPendingInboundEvents),

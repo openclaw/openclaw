@@ -83,4 +83,45 @@ describe("Crabline provider-native inbound message identity", () => {
       });
     });
   });
+
+  it("rejects a Telegram reply to a message from another topic of the same chat", async () => {
+    await withTransport("telegram", async (transport) => {
+      const conversation = { id: "42", kind: "direct" as const };
+      const { post, send } = telegramApi(transport);
+      const messageId = await send(conversation.id, "10", "topic answer");
+      const reply = (threadId: string, text: string) =>
+        transport.sendInbound({
+          conversation,
+          senderId: conversation.id,
+          text,
+          threadId,
+          replyToId: String(messageId),
+        });
+      await expect(reply("11", "cross-topic follow-up")).rejects.toThrow(
+        "Crabline telegram inbound injection failed with HTTP 400.",
+      );
+      // editMessageText names no topic; the edited message keeps the one it was sent in.
+      await post("editMessageText", {
+        chat_id: conversation.id,
+        message_id: messageId,
+        text: "edited topic answer",
+      });
+      await reply("10", "same-topic follow-up");
+      await expect(post("getUpdates", {})).resolves.toMatchObject({
+        result: [
+          {
+            message: {
+              message_thread_id: 10,
+              reply_to_message: {
+                message_id: messageId,
+                message_thread_id: 10,
+                text: "edited topic answer",
+              },
+              text: "same-topic follow-up",
+            },
+          },
+        ],
+      });
+    });
+  });
 });
