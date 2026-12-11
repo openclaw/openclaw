@@ -230,8 +230,10 @@ afterEach(() => {
 
 it.each([
   { baseUrl: openAIModel.baseUrl, expected: undefined },
+  { baseUrl: "", expected: undefined },
   { baseUrl: "https://compatible.example/v1", expected: 0.5 },
 ])("sends GPT-6.3 Astra top_p only where supported ($baseUrl)", async ({ baseUrl, expected }) => {
+  vi.stubEnv("OPENAI_BASE_URL", undefined);
   const fetchMock = vi.fn<typeof fetch>(async () => completedResponse());
   configureAiTransportHost({ buildModelFetch: () => fetchMock });
   const stream = createManagedFixtureStream(

@@ -206,6 +206,17 @@ function createResponsesTransportExecutor(config: {
             model,
             params as Record<string, unknown>,
           ) as typeof params;
+          if (
+            params.top_p !== undefined &&
+            model.id === "gpt-6.3-astra" &&
+            supportsNativeOpenAIResponsesEndpoint({
+              provider: model.provider,
+              api: model.api,
+              baseUrl: client.baseURL,
+            })
+          ) {
+            delete params.top_p;
+          }
           params = sanitizeResponsesImagePayload(params);
           if (responsesOptions?.openclawCodeModeToolSurface === true) {
             const visibleToolNames = resolveCodeModeResponsesVisibleToolNames(context);

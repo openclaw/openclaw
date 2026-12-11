@@ -28,7 +28,6 @@ import {
   type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
@@ -204,9 +203,9 @@ export function buildOpenAIResponsesParams(
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;
   }
+  // Native GPT-6 rejects top_p; Azure deployments retain their configured sampling.
   if (
     options?.topP !== undefined &&
-    !(model.id === "gpt-6.3-astra" && supportsNativeOpenAIResponsesEndpoint(model)) &&
     (!isOpenAIGpt6Model(model) || resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
   ) {
     params.top_p = options.topP;
