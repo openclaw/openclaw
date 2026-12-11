@@ -40,6 +40,7 @@ import { createHotTailPlan } from "./server-reload-handlers.config.test-support.
 import * as modelRuntimeReload from "./server-reload-model-runtime-scope.js";
 import {
   registerGatewaySecretCredentialReloadCases,
+  registerSecretAccountIdentityReloadCases,
   type CredentialReloadHarnessOptions,
 } from "./server-secrets-reload.test-support.js";
 import {
@@ -300,6 +301,9 @@ describe("gateway aux handlers", () => {
   );
 
   registerGatewaySecretCredentialReloadCases(createCredentialReloadHarness);
+  registerSecretAccountIdentityReloadCases((before, after) =>
+    createRotationHarness({}, before, after),
+  );
 
   it("does not restart account targets already covered by a whole-channel target", async () => {
     const { reload, startChannel, stopChannel } = createRotationHarness({
@@ -318,9 +322,11 @@ describe("gateway aux handlers", () => {
 
   it("coalesces concurrent secrets.reload calls so channels are not restarted twice", async () => {
     const buildReloadPlan = vi.fn(buildRestartChannelsPlan("slack"));
-    activateSnapshot(slackConfig("old-slack-secret"));
+    const previousConfig = slackConfig("old-slack-secret");
+    const candidateConfig = slackConfig("new-slack-secret");
+    activateSnapshot(previousConfig);
 
-    const preparedFirst = createSnapshot(slackConfig("new-slack-secret"));
+    const preparedFirst = createSnapshot(candidateConfig);
     const prepareRuntimeSecretsSnapshot = vi.fn().mockImplementationOnce(async () => {
       // Let a concurrent caller enter if the handler is not serialized.
       await Promise.resolve();
@@ -335,7 +341,10 @@ describe("gateway aux handlers", () => {
     await Promise.all([reload(), reload()]);
 
     expect(prepareRuntimeSecretsSnapshot).toHaveBeenCalledTimes(1);
-    expect(buildReloadPlan).toHaveBeenCalledExactlyOnceWith(["channels.slack.signingSecret"]);
+    expect(buildReloadPlan).toHaveBeenCalledExactlyOnceWith(["channels.slack.signingSecret"], {
+      previousConfig,
+      candidateConfig,
+    });
     expect(stopChannel.mock.calls).toEqual([["slack"]]);
     expect(startChannel.mock.calls).toEqual([["slack", undefined, { reason: "secrets-reload" }]]);
     expect(respond).toHaveBeenNthCalledWith(1, true, { ok: true, warningCount: 0 });
