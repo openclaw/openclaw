@@ -1,9 +1,9 @@
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
-import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createAbortError } from "../infra/abort-signal.js";
 import * as agentDatabase from "../state/openclaw-agent-execution.js";
 import {
   getPreparedModelRuntimeSnapshot,
@@ -13,13 +13,18 @@ import {
 
 const fixture = usePreparedModelRuntimeHarness({ label: "model-database-retirement" });
 
-it.each(["retirement", "unrelated"] as const)(
+it.each([
+  ["retirement", (signal: AbortSignal) => signal.reason],
+  ["unrelated", (_signal: AbortSignal) => new Error("unrelated database failure")],
+  ["wrapped", (signal: AbortSignal) => createAbortError("aborted", { cause: signal.reason })],
+  ["bare", (_signal: AbortSignal) => new DOMException("aborted", "AbortError")],
+] as const)(
   "handles %s database cancellation during startup replacement",
-  async (failureSource) => {
+  async (failureSource, makeFailure) => {
     fixture.mocks.configuredAgentIds = ["default"];
     const cfg = {};
     const entered = createDeferred<AbortSignal>();
-    const unrelated = new DOMException("unrelated database cancellation", "AbortError");
+    let failure!: Error;
     using preparation = vi
       .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
       .mockImplementationOnce(async (_options, _assertCurrent, signal) => {
@@ -29,9 +34,8 @@ it.each(["retirement", "unrelated"] as const)(
           signal!.addEventListener(
             "abort",
             () => {
-              const reason = failureSource === "retirement" ? signal!.reason : unrelated;
-              assert(reason instanceof Error);
-              reject(reason);
+              failure = makeFailure(signal!);
+              reject(failure);
             },
             { once: true },
           );
@@ -57,11 +61,7 @@ it.each(["retirement", "unrelated"] as const)(
       });
       expect(retired.aborted).toBe(true);
       await replacement;
-      if (failureSource === "retirement") {
-        expect(await outcome).toBeUndefined();
-      } else {
-        expect(await outcome).toBe(unrelated);
-      }
+      expect(await outcome).toBe(failureSource === "unrelated" ? failure : undefined);
       expect(preparation).toHaveBeenCalledTimes(2);
       expect(
         getPreparedModelRuntimeSnapshot({

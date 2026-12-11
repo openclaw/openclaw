@@ -3,6 +3,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
 import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
 import {
@@ -37,6 +38,7 @@ import { prepareConfiguredModelFacts } from "./prepared-model-runtime.configured
 import {
   assertPreparedModelRuntimeInputCurrent,
   assertPreparedModelRuntimeCandidatesCurrent,
+  isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import {
@@ -623,6 +625,19 @@ export function startSerializedSnapshotBuildBatch(
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {
     abandoned = true;
+    // Node APIs reject with a bare AbortError that drops the supersession reason. Normalize it
+    // at the acquisition boundary so the publication queue can join the replacement refresh.
+    if (
+      acquisitionSignal?.aborted &&
+      isAbortError(error) &&
+      !isPreparedModelRuntimePublicationSupersededError(error) &&
+      isPreparedModelRuntimePublicationSupersededError(acquisitionSignal.reason)
+    ) {
+      throw new PreparedModelRuntimePublicationSupersededError(
+        "prepared model runtime publication was superseded",
+        { cause: error },
+      );
+    }
     throw error;
   });
   // A timeout only settles its observer. Serialize later builds behind the raw work
