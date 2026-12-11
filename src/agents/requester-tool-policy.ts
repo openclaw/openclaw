@@ -37,7 +37,11 @@ import {
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
-import { toolPolicyRestrictsTools } from "./tool-policy.js";
+import {
+  attachToolAllowlistIntersection,
+  readToolAllowlistIntersection,
+  toolPolicyRestrictsTools,
+} from "./tool-policy.js";
 
 export const MAX_DELEGATION_LINEAGE_DEPTH = 32;
 
@@ -241,18 +245,32 @@ function resolveDelegatedPolicy(
       ? (targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope))
       : undefined;
     const completionDeny = [...(completionPolicy?.deny ?? []), ...(targetFloor?.deny ?? [])];
+    const completionAllow = [completionPolicy?.allow, targetFloor?.allow].flatMap((allow) =>
+      allow ? (readToolAllowlistIntersection(allow) ?? [allow]) : [],
+    );
     return envelope
       ? {
           delegated: true,
           source: "completion-handoff",
           sessionPolicy: targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope),
-          policy: completionDeny.length
-            ? { ...completionPolicy, deny: completionDeny }
-            : completionPolicy,
+          policy:
+            completionAllow.length || completionDeny.length
+              ? {
+                  ...(completionAllow.length
+                    ? {
+                        allow: attachToolAllowlistIntersection(
+                          completionAllow.flat(),
+                          completionAllow,
+                        ),
+                      }
+                    : {}),
+                  ...(completionDeny.length ? { deny: completionDeny } : {}),
+                }
+              : undefined,
           ...(targetEnvelope?.delegatedToolPolicy
             ? {
                 policyForSpawn: {
-                  ...completionPolicy,
+                  ...policyFromEnvelope(targetEnvelope),
                   deny: [...(completionPolicy?.deny ?? []), ...targetEnvelope.inheritedToolDeny],
                 },
                 delegatedToolPolicy: targetExecutionPolicy

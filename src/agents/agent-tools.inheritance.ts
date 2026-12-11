@@ -4,7 +4,6 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { hasRestrictiveAllowPolicy, replaceWithEffectiveToolAllowlist } from "./tool-policy.js";
 import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
 
@@ -45,11 +44,11 @@ export function captureChildToolAllowlist(params: {
       replaceWithEffectiveToolAllowlist(params.requesterToolAllowlist, tools);
     }
     const fallback = capabilityProfile.policy.delegatedToolPolicy?.allow
-      ? createToolPolicyMatcher(capabilityProfile.policy.inheritedToolPolicyForSpawn)
+      ? capabilityProfile.policy.inheritedToolPolicyForSpawn?.allow
       : undefined;
     replaceWithEffectiveToolAllowlist(
       params.inheritedToolAllowlist,
-      fallback ? tools.filter((tool) => fallback(tool.name)) : tools,
+      fallback ? fallback.map((name) => ({ name })) : tools,
     );
   }
 }
