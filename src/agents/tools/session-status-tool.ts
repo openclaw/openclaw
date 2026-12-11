@@ -418,7 +418,7 @@ export function createSessionStatusTool(opts?: {
           });
           if (!visibleSession.ok) {
             // The resolver's copy already names the denying policy (including the
-            // watched-group carve-out); a local string here would drift from it.
+            // group-watch carve-out); a local string here would drift from it.
             throw new Error(visibleSession.error);
           }
           const visibleAgentId = resolveSessionToolTargetAgentId({

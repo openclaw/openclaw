@@ -10,6 +10,7 @@ import {
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../../lib/ime.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -85,6 +86,7 @@ export function SessionRailComposer(props: {
   const inputHandle = createChatAttachmentInputHandle();
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
+  const application = useOptionalApplication();
   const dictationControl = new DirectDictationControl({
     textarea: createDirectDictationTextarea(() => textarea ?? null),
     getClient: () => props.client,
@@ -94,6 +96,7 @@ export function SessionRailComposer(props: {
     onMessage: (message) => props.onDraftChange?.(message),
     onError: (message) => showToast({ severity: "error", message }),
     onSubmit: () => props.submit(),
+    onOpenDictationSettings: application ? () => application.navigate("talk") : undefined,
   });
   const dictation = projectOwner(dictationControl, (owner) => owner);
   onSettled(() => {

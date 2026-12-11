@@ -195,7 +195,7 @@ export function installMarkdownMath(markdownParser: MarkdownIt) {
   markdownParser.core.ruler.before("normalize", "math_budget", (state) => {
     state.env.mathBudget ??= { rendered: 0 };
   });
-  markdownParser.block.ruler.before("paragraph", "math_block", parseDisplayMath, {
+  markdownParser.block.ruler.before("lheading", "math_block", parseDisplayMath, {
     alt: ["paragraph"],
   });
   markdownParser.inline.ruler.before("escape", "math_inline", parseInlineMath);

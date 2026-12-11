@@ -125,9 +125,17 @@ vi.mock("../secrets/runtime.js", () => ({
   refreshActiveSecretsRuntimeSnapshotForConfig: mocks.refreshSecrets,
 }));
 // mock-isolation: Capture startup diagnostics without process logging state.
-vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ info: mocks.info, warn: mocks.warn, error: mocks.warn }),
-}));
+vi.mock("../logging/subsystem.js", async () => {
+  const { createMockSubsystemLogger } = await import("../../test/helpers/mock-subsystem-logger.js");
+  return {
+    createSubsystemLogger: (subsystem: string) =>
+      createMockSubsystemLogger(subsystem, {
+        info: mocks.info,
+        warn: mocks.warn,
+        error: mocks.warn,
+      }),
+  };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -266,6 +274,7 @@ function createFleet(
         activateGatewayAgentDatabaseStartup({
           admission,
           context,
+          defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
           preparationReady,
           waitForPostReadyWork: () => postReadyWork,
           scheduleSessionFactsBackfill: mocks.scheduleFacts,

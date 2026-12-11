@@ -2,6 +2,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { compareSessionProviderReview } from "../../config/sessions/provider-review-store.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
@@ -133,6 +134,26 @@ it("rejects a reply when an archive commits before admission", async () => {
     retryable: false,
     message: `Session "${sessionKey}" is archived. Restore it before starting new work.`,
   });
+});
+it("admits only an authorized reset into a chat paused on provider review", async () => {
+  const storePath = store();
+  await compareSessionProviderReview(
+    { storePath, sessionKey, sessionId },
+    {
+      expectedReview: undefined,
+      nextReview: {
+        id: "review-1",
+        sessionId,
+        runId: "refused-run",
+        provider: "openai",
+        model: "gpt-test",
+        runtimeId: "openclaw",
+      },
+      assertCurrent: () => {},
+    },
+  );
+  await expect(admitStored(storePath)).rejects.toMatchObject({ reason: "provider_review" });
+  owned(await admitStored(storePath, { resetTriggered: true })).complete();
 });
 it("rejects a reply when deletion commits before admission", async () => {
   const storePath = store();

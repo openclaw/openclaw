@@ -204,6 +204,8 @@ model descriptor.
 
 ## Tool metadata reference
 
+For a [grouped feature tool](/plugins/feature-plugins#define-operations-once), `policyOperations` lists its additional plugin-local operation IDs. Profiles and plugin groups include those operations; an exact tool-name policy still grants only the matching operation.
+
 `toolMetadata` uses the same `configSignals` and `authSignals` shapes as generation provider metadata, keyed by tool name. `contracts.tools` declares ownership. `toolMetadata` declares cheap availability evidence so OpenClaw can avoid importing a plugin runtime just to have its tool factory return `null`.
 
 ```json
@@ -285,6 +287,11 @@ Every plugin should set `activation.onStartup` intentionally. Set it to `true` o
 | `onRoutes`         | No       | `string[]`                                           | Route kinds that should include this plugin in activation/load plans.                                                                                                                       |
 | `onConfigPaths`    | No       | `string[]`                                           | Root-relative config paths that should include this plugin in startup/load plans when the path is present and not explicitly disabled.                                                      |
 | `onCapabilities`   | No       | `Array<"provider" \| "channel" \| "tool" \| "hook">` | Broad capability hints used by control-plane activation planning. Prefer narrower fields when possible.                                                                                     |
+
+With `activation.agentHarnessesUseProviderId: true`, an unloaded harness in
+`onAgentHarnesses` retains its saved runtime for the provider with the same ID.
+For a different provider, the route policy must explicitly list the runtime in
+`compatibleIds`. Once registered, the harness’s `supports` method checks the selected route.
 
 Activation planner consumers:
 

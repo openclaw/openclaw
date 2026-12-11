@@ -43,7 +43,7 @@ import {
   resolveCodexPluginThreadConfigStartupPolicy,
 } from "./plugin-thread-config-deadline.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
-import type { CodexDynamicToolSpec, JsonObject } from "./protocol.js";
+import type { CodexDynamicToolSpec } from "./protocol.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import {
   ensureCodexSandboxExecServerEnvironment,
@@ -196,12 +196,9 @@ export async function startCodexAttemptThread(params: {
         startupClientForAbandonedRequestCleanup = undefined;
       },
       operation: async () => {
-        const threadConfig = mergeCodexThreadConfigs(
-          params.configuredMcpDynamicSurface
-            ? undefined
-            : (params.bundleMcpThreadConfig?.configPatch as JsonObject | undefined),
-          params.directToolEndpoint ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG : undefined,
-        );
+        const threadConfig = params.directToolEndpoint
+          ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG
+          : undefined;
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
@@ -505,11 +502,8 @@ export async function startCodexAttemptThread(params: {
                 userMcpServersEnabled: params.configuredMcpDynamicSurface
                   ? false
                   : params.nativeToolSurfaceEnabled,
-                mcpServersFingerprint: params.configuredMcpDynamicSurface
-                  ? undefined
-                  : params.bundleMcpThreadConfig.fingerprint,
-                mcpServersFingerprintEvaluated:
-                  params.configuredMcpDynamicSurface || params.bundleMcpThreadConfig.evaluated,
+                // Bundle servers reach Codex only through the user MCP projection above.
+                mcpServersFingerprintEvaluated: true,
                 configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
                 environmentSelection: startupEnvironmentSelection,
                 appServerRuntimeFingerprint,

@@ -438,7 +438,9 @@ descriptors with `node.pluginTools.update` after a successful connect or
 reconnect. Headless node hosts restart to apply declarative MCP inventory
 changes. This update method is the only publication path; plugin tool descriptors are not accepted in
 `connect` params. Each descriptor must use a provider-safe tool `name` and name
-a `command` in the node's current command allowlist. The Gateway trusts descriptor
+a `command` in the node's current command allowlist. Descriptors cannot claim the
+built-in `core` plugin ID. Names that collide with core tools or tools already
+assembled for the agent receive a node-prefixed alias. The Gateway trusts descriptor
 metadata from the paired node, filters descriptors outside the approved command
 surface, removes them when the node disconnects, and rejects operator attempts
 to mutate another node's catalog. Set `gateway.nodes.pluginTools.enabled: false`

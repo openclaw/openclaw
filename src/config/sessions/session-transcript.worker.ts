@@ -330,12 +330,36 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           result: readSessionArchivePruningInWorker(request),
         };
       }
+      if (request.kind === "session-maintenance-usage") {
+        const { withOpenClawAgentDatabaseReadOnly } =
+          await import("../../state/openclaw-agent-db-readonly.js");
+        const { readSessionEntryCount } =
+          await import("./session-accessor.sqlite-entry-inventory.js");
+        const count = withOpenClawAgentDatabaseReadOnly(
+          (database) => readSessionEntryCount(database, { includeArchived: false }),
+          { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+        );
+        if (!count.found) {
+          throw new Error("Session maintenance usage could not read the database");
+        }
+        const diskBytes = request.measureDisk
+          ? (
+              await (
+                await import("./disk-budget-files.js")
+              ).readSessionPhysicalDiskUsage(request.storePath)
+            ).totalBytes
+          : undefined;
+        return { kind: request.kind, unarchived: count.value, diskBytes };
+      }
       if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
         return request.kind === "cold-metadata"
           ? cold.readSessionColdMetadataInWorker(options, request.sessionId, request.readCustody)
-          : { kind: request.kind, ...cold.readSessionColdStorageInventoryInWorker(options) };
+          : {
+              kind: request.kind,
+              ...cold.readSessionColdStorageInventoryInWorker(options, request.detachPreview),
+            };
       }
       if (request.kind === "session-target-prepare" || request.kind === "session-store-target") {
         const { readSessionStoreTargetWorkerRequest } =
@@ -354,8 +378,23 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         return readExactSessionEntriesWithLifecycleAsync(request, control.signal);
       }
       if (request.kind === "session-row-facts") {
-        const { readSessionRowDatabaseFacts } = await import("./session-entry-read.worker.js");
-        return readSessionRowDatabaseFacts(request);
+        const [{ readSessionRowDatabaseFacts }, title] = await Promise.all([
+          import("./session-entry-read.worker.js"),
+          request.transcript
+            ? Promise.all([
+                import("../../gateway/session-transcript-title-reader.worker.js"),
+                import("../../gateway/derive-goal-session-title.js"),
+              ])
+            : undefined,
+        ]);
+        return readSessionRowDatabaseFacts(
+          request,
+          title &&
+            ((scope) =>
+              title[1].deriveGoalSessionTitle(
+                title[0].readSessionTitleFieldsFromTranscript(scope).firstUserMessage,
+              ) ?? null),
+        );
       }
       if (request.kind === "session-entry-current") {
         const { readSessionEntryCurrentFacts } =
@@ -408,7 +447,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const { readSessionEntryList } = await import("./session-entry-list.worker.js");
         return {
           kind: "session-entry-list" as const,
-          ...(await readSessionEntryList(request)),
+          ...readSessionEntryList(request),
         };
       }
       if (request.kind === "session-store-projection") {

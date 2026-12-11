@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type { SessionDeleteTarget } from "../../lib/sessions/session-capability.ts";
@@ -40,7 +41,7 @@ afterEach(() => {
 
 async function setupArchivedPage(
   sessions: SessionCapability,
-  expandedSessionKey: string | null = null,
+  linkedSessionKey: string | null = null,
 ) {
   const { gateway } = createGateway({} as GatewayBrowserClient);
   const { context, changeScope } = withNotifyingAgentSelection(
@@ -51,7 +52,7 @@ async function setupArchivedPage(
     context,
     sessionsResult([archivedRow("agent:writer:old-1")], 1),
     "archived",
-    expandedSessionKey,
+    linkedSessionKey,
   );
   return { page, context, changeScope };
 }
@@ -268,10 +269,10 @@ describe("session selection across roster refresh", () => {
       const page = await createRenderedPage(context, sessionsResult(rows, revision));
       try {
         selectRows(page, original, stable);
-        page.onPageChange(1);
+        page.querySelector<HTMLButtonElement>(".sessions-select")?.click();
         await page.updateComplete;
         expect(page.selectedSessions.size).toBe(2);
-        expect(page.querySelector(".data-table-bulk-bar")?.textContent).toContain("2 selected");
+        expect(page.querySelector(".sessions-selection__count")?.textContent).toBe("2 selected");
 
         vi.mocked(showConfirmDialog).mockReturnValueOnce(confirmation.promise);
         let deletion: ReturnType<typeof page.deleteSelected> | undefined;
@@ -324,11 +325,12 @@ describe("sessions page lifecycle", () => {
     const managed = createManagedSessions();
     const context = createContext(createGateway().gateway, managed.sessions);
     const page = await createRenderedPage(context, initial);
-    const searchInput = () =>
-      page.querySelector<HTMLInputElement>(".sessions-filter-popover__search input")!;
+    const searchInput = () => page.querySelector<HTMLInputElement>(".sessions-search__input")!;
     const [query] = managed.subscribeList.mock.calls[0]!;
     const input = searchInput();
-    const row = page.querySelector(".session-data-row");
+    const row = page.querySelector(".session-row");
+    expect(input).not.toBeNull();
+    expect(row).not.toBeNull();
     selectRows(page, target);
     await page.updateComplete;
     const refresh = () => page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!;
@@ -346,7 +348,7 @@ describe("sessions page lifecycle", () => {
       await vi.waitFor(() => {
         expect(refresh().disabled).toBe(false);
         expect(searchInput()).toBe(input);
-        expect(page.querySelector(".session-data-row")).toBe(row);
+        expect(page.querySelector(".session-row")).toBe(row);
         expect(page.selectedSessions.has(target.key)).toBe(true);
         if (error) {
           expect(page.textContent).toContain(error);
@@ -358,7 +360,7 @@ describe("sessions page lifecycle", () => {
   });
 
   it("shows command progress while the session owner holds its follow-up roster read", async () => {
-    const target = sessionRow("held-command", { label: "Before edit" });
+    const target = sessionRow("held-command", { label: "Before edit", category: "Research" });
     const refreshed = createDeferred<ReturnType<typeof sessionsResult>>();
     const readStarted = createDeferred();
     let edited = false;
@@ -383,16 +385,19 @@ describe("sessions page lifecycle", () => {
     );
     const page = await createRenderedPage(context, sessionsResult([target], 1), "all");
     const next = sessionsResult([{ ...target, label: "After edit" }], 2);
+    onTestFinished(() => localStorage.removeItem("openclaw:sessions:group-by"));
     try {
-      page.querySelector<HTMLButtonElement>(".session-details-toggle")!.click();
-      await waitForFast(() =>
-        expect(
-          page.querySelector<HTMLInputElement>(".session-overrides-grid input")?.disabled,
-        ).toBe(false),
-      );
-      const label = page.querySelector<HTMLInputElement>(".session-overrides-grid input")!;
-      label.value = "After edit";
-      label.dispatchEvent(new Event("change", { bubbles: true }));
+      page.onGroupByChange("category");
+      await page.updateComplete;
+      const ungrouped = [...page.querySelectorAll(".session-list__group")].at(-1)!;
+      const drop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(drop, "dataTransfer", {
+        value: {
+          types: [SESSION_DRAG_MIME],
+          getData: (type: string) => (type === SESSION_DRAG_MIME ? target.key : ""),
+        },
+      });
+      ungrouped.dispatchEvent(drop);
       await readStarted.promise;
       await waitForFast(() => expect(page.textContent).toContain("Working"));
       refreshed.resolve(next);

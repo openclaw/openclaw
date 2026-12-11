@@ -14,7 +14,11 @@ export type MicrophoneMenuActions = { items: () => MenuEntry[]; select: (id: str
 export function MicrophoneMenu(props: {
   picker: MicrophonePickerProps;
   renderItems: (items: () => readonly MenuEntry[]) => JSX.Element;
-  readTrigger: () => { host: HTMLDivElement; handle?: MenuHandle; openingFocus?: "first" | "last" };
+  readTrigger?: () => {
+    host: HTMLDivElement;
+    handle?: MenuHandle;
+    openingFocus?: "first" | "last";
+  };
   onReady: (actions: MicrophoneMenuActions | undefined) => void;
 }) {
   let pointerDeviceSelection = false;
@@ -256,7 +260,7 @@ export function MicrophoneMenu(props: {
           props.picker.onSelect(id.slice("device:".length));
           // Pointer selection should not leave the hover-revealed microphone expanded.
           if (pointer) {
-            const trigger = props.readTrigger().handle?.overlay.trigger;
+            const trigger = props.readTrigger?.().handle?.overlay.trigger;
             queueMicrotask(() => trigger?.blur());
           }
         } else if (id === "capability:realtime") {
@@ -270,9 +274,10 @@ export function MicrophoneMenu(props: {
         }
       },
     });
-    if (props.readTrigger().openingFocus) {
+    const readTrigger = props.readTrigger;
+    if (readTrigger?.().openingFocus) {
       onSettled(() => {
-        const { host, handle, openingFocus } = props.readTrigger();
+        const { host, handle, openingFocus } = readTrigger();
         const active = host.ownerDocument.activeElement;
         if (handle?.overlay.open && (active === handle.overlay.surface || host.contains(active))) {
           if (openingFocus === "last") {

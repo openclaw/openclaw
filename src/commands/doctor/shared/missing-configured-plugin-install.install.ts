@@ -228,6 +228,7 @@ async function installCandidatePackage(
           extensionsDir,
           expectedPluginId: candidate.pluginId,
           expectedIntegrity: source.expectedIntegrity,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         if (source.source === "clawhub") {
@@ -293,7 +294,9 @@ async function installCandidatePackage(
       warnings: [
         ...warnings,
         ...channelNotices,
-        `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
+        params.repairReason === "source-checkout-replacement"
+          ? `Failed to replace source-checkout copy of plugin "${candidate.pluginId}" with ${installedSource.spec}: ${installResult.error}`
+          : `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
       ],
       failedPluginId: candidate.pluginId,
     };
@@ -335,7 +338,9 @@ async function installCandidatePackage(
     changes: [
       staleRuntimeRepair
         ? `Refreshed stale configured plugin "${pluginId}" from ${installSpec}.`
-        : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
+        : params.repairReason === "source-checkout-replacement"
+          ? `Replaced source-checkout copy of plugin "${pluginId}" with ${installSpec}.`
+          : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
     ],
     notices: [...channelNotices, ...warnings],
     warnings: [],

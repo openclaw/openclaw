@@ -108,14 +108,16 @@ function parseOllamaNdjsonRecord(value: string, requestHeaders: HeadersInit): Ol
     throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
   }
   if (typeof parsed.error === "string") {
-    const detail = redactProviderResponseErrorText(parsed.error, requestHeaders);
+    const redact = (text: string) =>
+      redactProviderResponseErrorText(text, requestHeaders, { streamed: true });
+    const detail = redact(parsed.error);
     const status =
       typeof parsed.status === "number" && Number.isFinite(parsed.status)
         ? parsed.status
         : undefined;
     throw Object.assign(new Error(status === undefined ? detail : `${status}: ${detail}`), {
       ...(status === undefined ? {} : { status }),
-      body: redactProviderResponseErrorText(value, requestHeaders),
+      body: redact(JSON.stringify(parsed)),
     });
   }
   if (!isRecord(parsed.message) || typeof parsed.done !== "boolean") {

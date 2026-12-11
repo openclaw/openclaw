@@ -124,7 +124,7 @@ it("publishes scope discovery and reference installs without revisiting unchange
   const record = createAdmission();
   const references = new SharedArrayBuffer(8);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(0, references);
+  record.references = new Map(record.references).set(0, references);
   const registry = new SqliteDatabaseAdmissionRegistry();
   registry.records.set(record.identity, record);
   const receipts = createReceipts(record, {
@@ -211,7 +211,7 @@ it("sweeps remote retirements after keyed publication and imports new scope cell
   const record = createAdmission();
   const references = new SharedArrayBuffer(8);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(0, references);
+  record.references = new Map(record.references).set(0, references);
   const registry = new SqliteDatabaseAdmissionRegistry();
   registry.records.set(record.identity, record);
   const receipts = createReceipts(record, {

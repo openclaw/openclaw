@@ -1,4 +1,5 @@
 import type { AssistantMessage, StreamFn } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   OpenAIResponsesWebSocketPreDispatchError,
@@ -8,9 +9,10 @@ import {
 import { safeDebugValue } from "./openai-responses-debug.js";
 import {
   createResponsesStreamWithRecovery,
+  hasRecoveryOutput,
   isInvalidEncryptedContentError,
   isResponsesItemConflict,
-  readResponsesRecoveryEvent,
+  readResponsesRecoveryFailure,
   resolveNextResponsesEncryptedContentAttempt,
 } from "./openai-responses-replay-internal.js";
 import {
@@ -34,12 +36,11 @@ export function createRecoverableResponsesWebSocketStream<
   websocketSignal: AbortSignal;
   options: Parameters<StreamFn>[2];
   output: AssistantMessage;
-  buildRequest: (mode: "full-history") => Promise<TRequest>;
+  buildRequest: () => Promise<TRequest>;
   buildItemConflictRequest: () => Promise<TRequest>;
   createSseStream: (
     request?: TRequest,
     kind?: RecoveryParams["initialAttemptKind"],
-    rejected?: RecoveryParams["initialRejectedCompaction"],
   ) => Promise<AsyncIterable<unknown>>;
   closeWebSocketForFallback: (reason: string) => void;
   logWebSocketFallback: (reason: string) => void;
@@ -64,8 +65,9 @@ export function createRecoverableResponsesWebSocketStream<
       let outputObserved = false;
       try {
         for await (const event of trackedWebSocketStream) {
-          const { failure, hasResponseOutput } = readResponsesRecoveryEvent(event);
-          outputObserved ||= hasResponseOutput;
+          const record = isRecord(event) ? event : undefined;
+          outputObserved ||= hasRecoveryOutput(record);
+          const failure = readResponsesRecoveryFailure(record);
           if (isResponsesItemConflict(failure) && !outputObserved && output.content.length === 0) {
             throw new OpenAIResponsesWebSocketSafeRetryError(
               "item_conflict",
@@ -115,7 +117,7 @@ export function createRecoverableResponsesWebSocketStream<
               responsesServiceTierObserver.reject(options, rejectedTier);
             }
             yield* await createSseStream({
-              ...(await buildRequest("full-history")),
+              ...(await buildRequest()),
               service_tier: nextTier,
             });
             return;
@@ -138,10 +140,7 @@ export function createRecoverableResponsesWebSocketStream<
                   request: { ...websocket.request, stream: true } as TRequest,
                 },
                 error,
-                {
-                  buildFullHistoryRequest: () => buildRequest("full-history"),
-                  buildItemConflictRequest: params.buildItemConflictRequest,
-                },
+                { buildItemConflictRequest: params.buildItemConflictRequest },
               )
             : undefined;
           if (replayRejected && !recovery) {
@@ -151,9 +150,8 @@ export function createRecoverableResponsesWebSocketStream<
             `safe_server_error code=${error.code} status=${safeDebugValue(error.status)} param=${safeDebugValue(error.param)}`,
           );
           yield* await createSseStream(
-            recovery?.request ?? (await buildRequest("full-history")),
+            recovery?.request ?? (await buildRequest()),
             recovery?.kind ?? "continuation-rejected",
-            recovery?.rejectedCompaction,
           );
           return;
         }

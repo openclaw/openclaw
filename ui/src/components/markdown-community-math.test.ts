@@ -7,6 +7,7 @@ describe("LaTeX", () => {
   it.each([
     ["\\(x^2\\)", false],
     ["$$x^2$$", true],
+    ["$$\nx\n=\ny\n$$", true],
     ["\\[x^2\\]", true],
     ["$$\nx^2\n\n+ y^2\n$$", true],
     ["\\[\nx^2\n\n+ y^2\n\\]", true],
@@ -25,10 +26,9 @@ describe("LaTeX", () => {
   );
 
   it("keeps math source searchable as visible text", () => {
-    const [text] = markdownVisibleTexts(
-      {},
-      "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.",
-    );
+    const {
+      texts: [text],
+    } = markdownVisibleTexts({}, "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.");
 
     expect(text).toContain("Solve x^2 today.");
     expect(text).toMatch(/\\frac\{1\}\{2\}\n+Done\./u);

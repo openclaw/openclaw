@@ -164,7 +164,8 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(buildScheduledExecutionContext(stored, facts())).toEqual({
       status: "fail",
-      error: "stored operator source is invalid",
+      error:
+        "stored operator source is invalid. Recreate the automation from a chat that still has access.",
     });
   });
 

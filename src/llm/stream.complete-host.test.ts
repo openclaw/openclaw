@@ -3,6 +3,8 @@ import { createApiRegistry, createLlmRuntime } from "@openclaw/ai";
 import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/llm-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import * as providerHttp from "../agents/provider-transport-dispatcher-pool.js";
+import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
@@ -15,7 +17,7 @@ import {
   withProviderRateLimitRetryDeadline,
   withTargetedRateLimitProbe,
 } from "./provider-rate-limit.js";
-import { complete, completeSimple, streamSimple } from "./stream.js";
+import { complete, completeSimple, stream, streamSimple } from "./stream.js";
 import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 
 afterEach(() => vi.useRealTimers());
@@ -102,6 +104,121 @@ function createCompletionRuntime(wrap = false) {
   };
   return { model: boundModel, runtime, message, providerStream, run, limit, rateLimit, embedded };
 }
+
+it.each([
+  { entry: "stream", floor: 999, sendAt: 999 },
+  { entry: "complete", floor: 1000, sendAt: 1000 },
+  { entry: "stream", floor: 10_000, sendAt: 0 },
+  { entry: "complete", floor: 10_000, sendAt: 0 },
+  { entry: "streamSimple", floor: 10_000, sendAt: 0 },
+  { entry: "completeSimple", floor: 10_000, sendAt: 0 },
+  { entry: "complete", floor: 999, sendAt: null },
+  { entry: "complete", floor: 10_000, sendAt: 0, enclosing: "timeoutMs" },
+  { entry: "stream", floor: 10_000, sendAt: 0, enclosing: "maxRetryDelayMs" },
+] as const)("applies the direct resend policy: %j", async (scenario) => {
+  const { entry, floor, sendAt } = scenario;
+  const enclosing = "enclosing" in scenario ? scenario.enclosing : undefined;
+  const { model, message, run, providerStream, rateLimit } = createCompletionRuntime();
+  // Warm the runtime before controlling queue time. The fixture provider replays one rejected send.
+  await run();
+  vi.useFakeTimers();
+  const key = ["fixture", entry, floor, sendAt, enclosing].join("-");
+  const controller = new AbortController();
+  const attempts: number[] = [];
+  using http = vi
+    .spyOn(providerHttp, "fetchWithProviderHttpGuard")
+    .mockImplementation(async ({ url }) => {
+      attempts.push(performance.now());
+      return {
+        response: new Response(null, {
+          status: attempts.length === 1 ? 400 : performance.now() < floor ? 429 : 200,
+        }),
+        finalUrl: url,
+        release: async () => {},
+      };
+    });
+  const send = buildGuardedModelFetch(model);
+  const peer = createProviderRateLimitRequest(model, { apiKey: key });
+  const resendStarted = Promise.withResolvers<void>();
+  providerStream.mockImplementationOnce((target, _context, options) => {
+    const output = createAssistantMessageEventStream();
+    const post = () =>
+      send(target.baseUrl, {
+        method: "POST",
+        headers: { authorization: "Bearer " + options?.apiKey },
+        signal: options?.signal,
+      });
+    void (async () => {
+      const first = await post();
+      await first.text();
+      if (first.status !== 400) {
+        throw new Error("fixture did not request a replay");
+      }
+      peer.observe?.(rateLimit(key, floor));
+      resendStarted.resolve();
+      const replay = await post();
+      await replay.text();
+      if (!replay.ok) {
+        throw new Error("provider returned " + replay.status);
+      }
+      output.push({ type: "done", reason: "stop", message });
+      output.end();
+    })().catch((error: unknown) => {
+      const failure = {
+        ...message,
+        stopReason: "error" as const,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+      output.push({ type: "error", reason: "error", error: failure });
+      output.end();
+      resendStarted.reject(error);
+    });
+    return output;
+  });
+  const options = {
+    apiKey: key,
+    maxRetryDelayMs: enclosing ? 60_000 : 1000,
+    timeoutMs: enclosing ? 60_000 : undefined,
+    signal: controller.signal,
+  };
+  const invoke = () =>
+    entry === "stream" || entry === "streamSimple"
+      ? { stream, streamSimple }[entry](model, emptyContext, options).result()
+      : { complete, completeSimple }[entry](model, emptyContext, options);
+  const result = enclosing
+    ? withModelTransportContext({ requestId: key, [enclosing]: 1000 }, invoke)
+    : invoke();
+  try {
+    await resendStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    if (sendAt !== 0) {
+      await vi.advanceTimersByTimeAsync(floor - 1);
+      expect(attempts).toEqual([0]);
+    }
+    if (sendAt === null) {
+      controller.abort(new Error("direct call cancelled"));
+      await expect(result).resolves.toMatchObject({
+        stopReason: "error",
+        errorMessage: "direct call cancelled",
+      });
+      expect(http).toHaveBeenCalledOnce();
+    } else {
+      await vi.advanceTimersByTimeAsync(sendAt === 0 ? 0 : 1);
+      expect(attempts).toEqual([0, sendAt]);
+      if (sendAt === 0) {
+        await expect(result).resolves.toMatchObject({
+          stopReason: "error",
+          errorMessage: "provider returned 429",
+        });
+      } else {
+        await expect(result).resolves.toEqual(message);
+      }
+    }
+  } finally {
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(floor + 60_000);
+  }
+});
 
 async function createLimitedRuntime(organization: string, options: SimpleStreamOptions) {
   const fixture = createCompletionRuntime();
@@ -352,7 +469,9 @@ it("spends a targeted admission once and retires only the verified floor", async
     withTargetedRateLimitProbe({ matchesBearer: (sent) => sent === options.apiKey }, async () => {
       const admission = request();
       await admission.wait();
-      await createProviderRateLimitRequest(model, admission.options).wait();
+      await admission.runWithSendLimit((admittedOptions) =>
+        createProviderRateLimitRequest(model, admittedOptions).wait(),
+      );
       claimTargetedProbeFetch(model, { authorization: `Bearer ${bearer}` });
       await after?.();
     });
