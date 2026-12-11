@@ -492,6 +492,7 @@ export async function markAuthProfileFailure(params: {
   store: AuthProfileStore;
   profileId: string;
   reason: AuthProfileFailureReason;
+  rejectedOAuthAccessHash?: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
   runId?: string;
@@ -530,6 +531,7 @@ export async function markAuthProfileFailure(params: {
       return persist({
         kind: "failure",
         expectedProfile: profile,
+        rejectedOAuthAccessHash: params.rejectedOAuthAccessHash,
         observedAt,
         reason,
         modelId,
