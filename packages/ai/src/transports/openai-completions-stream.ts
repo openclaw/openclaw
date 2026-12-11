@@ -424,6 +424,7 @@ export async function processCompletionsStream(
   };
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
   let maxReasoningTokens = 0;
+  let reasoningOpaque: string | undefined;
   let providerProcessingMs: number | undefined;
   let generationTokensPerSecond: number | undefined;
   for await (const rawChunk of events) {
@@ -527,6 +528,9 @@ export async function processCompletionsStream(
     for (const normalizedDelta of normalizeToolCallDeltas(rawChoiceDelta, choice.finish_reason)) {
       const choiceDelta = normalizedDelta.delta;
       const deltaFields = choiceDelta as Record<string, unknown>;
+      if (typeof deltaFields.reasoning_opaque === "string" && deltaFields.reasoning_opaque) {
+        reasoningOpaque = deltaFields.reasoning_opaque;
+      }
       const reasoningBatch = readOpenAICompletionsReasoningBatch(
         deltaFields,
         visibleReasoningDetailTypes,
@@ -701,6 +705,18 @@ export async function processCompletionsStream(
       });
     },
   });
+  if (reasoningOpaque && output.stopReason !== "error" && output.stopReason !== "aborted") {
+    const holder = output.content.find((block) => block.type === "thinking");
+    const thinkingSignature = JSON.stringify({
+      reasoning_opaque: reasoningOpaque,
+      ...(holder?.thinkingSignature ? { field: holder.thinkingSignature } : {}),
+    });
+    if (holder) {
+      holder.thinkingSignature = thinkingSignature;
+    } else if (output.content.length > 0) {
+      output.content.push({ type: "thinking", thinking: "", thinkingSignature });
+    }
+  }
   output.usage.usageReport ??= { state: "unavailable" };
   if (
     (!output.usage.contextUsage || output.usage.usageReport.state === "unavailable") &&

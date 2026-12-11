@@ -239,6 +239,8 @@ editors, Memory Import selections, Activity history, Dreaming results, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
+When the connection is healthy, hovering over the avatar does not repeat the green
+dot's status. Screen readers still announce the connection state with the avatar.
 While automatic reconnection is running, the indicator shows **Reconnecting…**
 with the sidebar's standard spinner and without a Retry button. **Retry** remains available when automatic recovery stops.
 A required page refresh keeps its separate refresh action.
@@ -432,9 +434,11 @@ If a narration subscription encounters a retryable failure or times out, it retr
 
 Failed narration releases use the same backoff, including while the tab is hidden. If a session is needed again, its queued release is canceled and its subscription is renewed safely. Closing the Gateway connection cancels release retries.
 
-Closed Terminal, Browser, and Desktop panels initialize when you open them rather than during initial navigation. Home/Ask OpenClaw and System busyness keep lightweight frames ready and defer their conversation or diagnostic contents until opened. Home preserves its saved dock position and size throughout loading. Panels saved as open still restore after a reload. Settings does not automatically reopen Ask OpenClaw; its control and diagnostic actions can still open it explicitly.
+Closed Terminal, Browser, and Desktop panels initialize when you open them rather than during initial navigation. Home/Ask OpenClaw and System busyness keep lightweight frames ready and defer their conversation or diagnostic contents until opened. Home and Ask OpenClaw open only on the right. Each starts at 400 pixels wide and remembers its own width between 360 and 480 pixels. On phones, both open as full-width sheets. Panels saved as open still restore after a reload. Settings does not automatically reopen Ask OpenClaw; its control and diagnostic actions can still open it explicitly.
 
 Minimizing and reopening the Dashboard side panel preserves loaded MCP Apps and their unsaved in-app input while the app lease remains valid.
+
+When the conversation moves into a side panel narrower than 768 px, its messages drop the avatar column and fill the panel, as they do in a narrow window.
 
 MCP Apps and Canvas previews also retain their loaded frames through a connection
 blip to the same Gateway. Gateway-backed actions pause until reconnection; they
@@ -827,7 +831,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and

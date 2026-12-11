@@ -76,6 +76,7 @@ type MutableAgentState = Omit<
 
 /** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
+  repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   /** Initial transcript, tools, model, and prompt state. */
   initialState?: Partial<
     Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">
@@ -148,6 +149,7 @@ export class Agent {
   public transformContext?: NonNullable<AgentOptions["transformContext"]>;
   public runtime?: AgentCoreStreamRuntimeDeps;
   public streamFn: StreamFn;
+  public repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   public getApiKey?: NonNullable<AgentOptions["getApiKey"]>;
   public onPayload?: AgentOptions["onPayload"];
   public onResponse?: AgentOptions["onResponse"];
@@ -203,6 +205,7 @@ export class Agent {
     this.transformContext = options.transformContext;
     this.runtime = options.runtime;
     this.streamFn = resolveAgentCoreStreamFn(options.runtime, options.streamFn);
+    this.repetitionGuard = options.repetitionGuard;
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
@@ -523,6 +526,7 @@ export class Agent {
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
+      repetitionGuard: this.repetitionGuard,
       thinkingLevel: this.mutableState.thinkingLevel,
       reasoning: resolveAgentReasoningOption(
         this.mutableState.model,
