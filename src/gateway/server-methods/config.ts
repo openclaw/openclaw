@@ -10,7 +10,6 @@ import {
   validateConfigSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readAgentRosterProperty } from "../../agents/agent-scope-config.js";
-import { prepareFirstAgentMemory } from "../../cli/fresh-install-config.js";
 import {
   createConfigIO,
   parseConfigJson5,
@@ -19,7 +18,6 @@ import {
 import { ConfigWritePostCommitError } from "../../config/io.write-errors.js";
 import { applyMergePatch, createMergePatch } from "../../config/merge-patch.js";
 import { normalizeSubmittedConfigModelRefs } from "../../config/model-input-normalization.js";
-import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 import { isBuiltInModelProviderOverlayId } from "../../config/model-provider-overlay-ids.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
@@ -34,7 +32,7 @@ import { projectRuntimeChangesOntoSource } from "../../config/source-value-proje
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
-import { DEFAULT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
@@ -657,22 +655,11 @@ export const configHandlers: GatewayRequestHandlers = {
       snapshot.sourceConfig,
       modelIdNormalizationPolicies,
     );
-    const selectsDefaultModel = resolveAgentModelPrimaryValue(
-      normalizedPatch.agents?.defaults?.model,
-    );
-    const enroll =
-      selectsDefaultModel && !normalizedPatch.plugins && !readAgentRosterProperty(normalizedPatch)
-        ? await prepareFirstAgentMemory(snapshot, sourceConfig)
-        : undefined;
-    const mergedSource = applyMergePatch(
-      enroll?.(DEFAULT_AGENT_ID) ?? sourceConfig,
-      normalizedPatch,
-      {
-        // Arrays with stable ids behave like maps for partial control-plane edits.
-        mergeObjectArraysById: true,
-        replaceArrayPaths: replacePaths,
-      },
-    );
+    const mergedSource = applyMergePatch(sourceConfig, normalizedPatch, {
+      // Arrays with stable ids behave like maps for partial control-plane edits.
+      mergeObjectArraysById: true,
+      replaceArrayPaths: replacePaths,
+    });
     const uiHints = loadGatewayConfigRedactionHints();
     const restoredMerge = restoreRedactedValues(mergedSource, snapshot.config, uiHints);
     if (!restoredMerge.ok) {

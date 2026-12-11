@@ -10,11 +10,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { loadManifestModelCatalog } from "../agents/model-catalog.js";
-import {
-  isFreshLocalSetup,
-  prepareFirstAgentMemory,
-  isUnconfiguredConfigSource,
-} from "../cli/fresh-install-config.js";
+import { canEnrollFirstAgentMemory } from "../cli/fresh-install-config.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
@@ -23,9 +19,8 @@ import {
   OPENAI_API_DEFAULT_MODEL_REF,
 } from "../commands/onboard-inference.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
-import { applyUnsetPathsForWrite } from "../config/config-path-mutation.js";
-import { readPendingFirstAgentMemory } from "../config/initial-memory-enrollment.js";
 import { hashConfigRaw, resolveConfigSnapshotHash } from "../config/io.read-helpers.js";
+import type { ConfigWriteOptions } from "../config/io.types.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { applyMergePatch, createMergePatch, mergePatchConflicts } from "../config/merge-patch.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
@@ -378,14 +373,6 @@ async function verifyAndActivateCandidate(
           onlyUnset: params.automaticSetup === true,
           workspaceDir: ctx.workspace,
         });
-  const fresh = isFreshLocalSetup(snapshot);
-  const selectsAgent =
-    params.agentId && params.selectModel !== false && params.kind !== "existing-model";
-  const enroll =
-    fresh || selectsAgent ? await prepareFirstAgentMemory(snapshot, prepared) : undefined;
-  const pendingEnrollment = Boolean(selectsAgent && enroll && !fresh);
-  const initializesMemory = Boolean(!selectsAgent && fresh && enroll);
-  const configured = selectsAgent ? (enroll?.(routeAgentId) ?? prepared) : prepared;
   const patchOptions = {
     mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
       ([id, provider]) =>
@@ -397,18 +384,24 @@ async function verifyAndActivateCandidate(
   };
   const providerPatch = createMergePatch(
     cfg,
-    stripPendingPluginInstallRecords(configured),
+    stripPendingPluginInstallRecords(prepared),
     patchOptions,
   );
+  const hasRoster = hasResolvedRosterBeforeMigrations(snapshot);
+  const provisional =
+    params.selectModel !== false &&
+    params.agentId &&
+    !hasRoster &&
+    (await canEnrollFirstAgentMemory(snapshot, prepared));
   const selectModel: (config: OpenClawConfig, previousConfig: OpenClawConfig) => OpenClawConfig =
     params.kind === "existing-model"
       ? (config: OpenClawConfig) => config
       : await createSystemAgentModelSelectionUpdater({
           model: staged.modelRef,
           ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
-          ...(params.agentId ? { targetAgentId: routeAgentId } : {}),
+          ...(params.agentId && !provisional ? { targetAgentId: routeAgentId } : {}),
           ...(staged.agentRuntimeId ? { agentRuntimeId: staged.agentRuntimeId } : {}),
-          runtimeInDefaults: !params.agentId && !hasResolvedRosterBeforeMigrations(snapshot),
+          runtimeInDefaults: !hasRoster && (!params.agentId || Boolean(provisional)),
           ...(staged.authProfileId ? { authProfileId: staged.authProfileId } : {}),
         });
   const buildCandidate = (base: OpenClawConfig) => {
@@ -610,13 +603,12 @@ async function verifyAndActivateCandidate(
     const config = currentSnapshot.runtimeConfig ?? currentSnapshot.config;
     const sourceConfig = currentSnapshot.sourceConfig;
     if (
-      (resolveConfigSnapshotHash(currentSnapshot) !== resolveConfigSnapshotHash(snapshot) &&
-        ((pendingEnrollment && !(await readPendingFirstAgentMemory(currentSnapshot))) ||
-          ((initializesMemory || (enroll && fresh)) &&
-            currentSnapshot.exists &&
-            !isUnconfiguredConfigSource(
-              currentSnapshot.sourceConfigBeforeMigrations ?? sourceConfig,
-            )))) ||
+      (provisional &&
+        resolveConfigSnapshotHash(currentSnapshot) !== resolveConfigSnapshotHash(snapshot) &&
+        (currentSnapshot.sourceConfig.wizard?.firstAgentSetupId !==
+          source.wizard?.firstAgentSetupId ||
+          hasResolvedRosterBeforeMigrations(currentSnapshot) ||
+          !(await canEnrollFirstAgentMemory(currentSnapshot, sourceConfig)))) ||
       !isDeepStrictEqual(await project(config, sourceConfig), baselineRoute) ||
       mergePatchConflicts(
         source,
@@ -688,39 +680,22 @@ async function verifyAndActivateCandidate(
       write: async (_candidate, { writeOptions, captureUndo }) => {
         const { transformConfigWithPendingPluginInstalls: transform } =
           await import("../plugins/install-record-commit.js");
-        const captureFileUndo = (base: ConfigFileSnapshot, written: OpenClawConfig) => {
-          const previousSource = stripPendingPluginInstallRecords(base.sourceConfig);
-          const rosterPath = ["agents", "entries", routeAgentId];
-          const undo = captureSetupInferenceFileUndo(
-            {
-              ...base,
-              sourceConfig: pendingEnrollment
-                ? applyUnsetPathsForWrite(previousSource, [rosterPath])
-                : previousSource,
-            },
-            stripPendingPluginInstallRecords(written),
-          );
-          captureUndo((options) =>
-            undo(
-              pendingEnrollment
-                ? copyRuntimeConfigWriteApplication(options, {
-                    ...options,
-                    initializesFirstMemoryAgent: () => true,
-                    allowedAgentRosterRemovals: [routeAgentId],
-                    unsetPaths: [rosterPath],
-                  })
-                : options,
+        const captureFileUndo = (base: ConfigFileSnapshot, written: OpenClawConfig) =>
+          captureUndo(
+            captureSetupInferenceFileUndo(
+              {
+                ...base,
+                sourceConfig: stripPendingPluginInstallRecords(base.sourceConfig),
+              },
+              stripPendingPluginInstallRecords(written),
             ),
           );
-        };
         const committed = await transform({
           base: "source",
-          writeOptions: initializesMemory
-            ? copyRuntimeConfigWriteApplication(writeOptions, {
-                ...writeOptions,
-                initializesFirstMemoryAgent: () => true,
-              })
-            : writeOptions,
+          writeOptions: copyRuntimeConfigWriteApplication<ConfigWriteOptions>(writeOptions, {
+            ...writeOptions,
+            startsFirstAgentSetup: true,
+          }),
           transform: async (current, context) => {
             await ctx.beforePersistentEffect();
             await revalidate(context.snapshot);

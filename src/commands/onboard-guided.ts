@@ -268,6 +268,7 @@ async function runGuidedOnboardingFlow(
       configPath: snapshot.path,
       workspace,
       ...(teamCoordinatorId ? { teamCoordinatorId } : {}),
+      firstAgentSetupId: sourceConfig.wizard?.firstAgentSetupId,
       securityAcknowledgedAt: committedSecurityAcknowledgedAt,
       runId,
       ...(replacePreviousSetup

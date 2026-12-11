@@ -13,7 +13,7 @@ export type LocalOnboardingState = {
   securityAcknowledgedAt: string;
   startedAtMs: number;
   completedAtMs?: number;
-  pendingFirstAgentMemory?: true;
+  pendingFirstAgentMemory?: string;
 };
 
 export function localOnboardingStateKey(configPath: string): string {

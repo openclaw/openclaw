@@ -16,8 +16,8 @@ automatic local Git checkpoints, and you can inspect everything in a read-only
 **Knowledge** explorer and project **Timeline** inside the Control UI.
 
 Fresh local setup selects Knowledge and enrolls the first agent in Active Memory
-when you create the agent or save its default model. Existing installations keep
-their memory settings when they update.
+when both plugins are installed and the agent is created. Signing in or saving a
+global default model can come first. Existing installations keep their memory settings.
 
 ## What Knowledge does
 

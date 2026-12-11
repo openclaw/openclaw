@@ -1,6 +1,7 @@
 import type fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { firstAgentMemoryPublication } from "../cli/fresh-install-config.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store.js";
 import { isVerbose } from "../global-state.js";
 import {
@@ -38,10 +39,6 @@ import {
   setDeferredPluginMigrationConfigFacts,
 } from "./deferred-plugin-migration-config.js";
 import { resolveKeyedAgentEntryIncludePreservation } from "./include-write-boundary.js";
-import {
-  awaitsFirstMemoryAgent,
-  prepareFirstMemoryAgentReceipt,
-} from "./initial-memory-enrollment.js";
 import {
   appendConfigAuditRecord,
   capConfigAuditIssues,
@@ -256,8 +253,12 @@ export async function writeConfigFileFromContext(
     // Validate removals now; apply them once to the final authored output after materialization.
     const config = applyUnsetPathsForWrite(candidate, unsetPaths);
     if (containsConfigIncludeDirective(config)) {
-      return context.resolveWriteSourceConfigs(config, undefined, undefined, validationEnvBase)
-        .sourceConfig;
+      return context.resolveRuntimePreflightSourceConfig(
+        config,
+        undefined,
+        undefined,
+        validationEnvBase,
+      );
     }
     // Plain writes resolve references without running the preflight's compatibility migrations.
     const resolution = resolveConfigForRead(
@@ -351,14 +352,13 @@ export async function writeConfigFileFromContext(
   const gatewayModeBefore = resolveGatewayMode(snapshot.resolved);
   const includeFileHashes: Record<string, string> = {};
   const includeFileTargets: Record<string, string> = {};
-  const { sourceConfig: sourceConfigForPreflight, authoredConfig: publishedAuthoredConfig } =
-    context.resolveWriteSourceConfigs(
-      // Receipts must reflect JSON omissions, just like a later read of this file.
-      JSON.parse(json),
-      includeFileHashes,
-      includeFileTargets,
-      validationEnvBase,
-    );
+  const sourceConfigForPreflight = context.resolveRuntimePreflightSourceConfig(
+    // Receipts must reflect JSON omissions, just like a later read of this file.
+    JSON.parse(json),
+    includeFileHashes,
+    includeFileTargets,
+    validationEnvBase,
+  );
   const committedRevision = hashConfigRevision(json, includeFileHashes, includeFileTargets);
   // Compare resolved modes: an unchanged authored $include has no local mode literal.
   const gatewayModeAfter = resolveGatewayMode(sourceConfigForPreflight);
@@ -467,7 +467,7 @@ export async function writeConfigFileFromContext(
   };
   let restoreFile: ((assertCurrent: () => void) => Promise<boolean>) | undefined;
   let rollbackStatus: ConfigWriteRollbackStatus = "not-restored";
-  let memoryReceipt: Awaited<ReturnType<typeof prepareFirstMemoryAgentReceipt>> | null = null;
+  let memoryReceipt: ReturnType<typeof firstAgentMemoryPublication>;
   const stateDirectory = resolveConfigWriteDirectory(configPath, publicationPath, deps);
   try {
     options.assertConfigPathForWrite?.();
@@ -538,24 +538,9 @@ export async function writeConfigFileFromContext(
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)
       : null;
-    const initializeMemory = options.initializesFirstMemoryAgent?.() === true;
-    if (
-      initializeMemory &&
-      awaitsFirstMemoryAgent(publishedAuthoredConfig) &&
-      !stateSelection?.ok
-    ) {
-      throw new Error("First-agent memory setup requires a writable local state database.", {
-        cause: stateSelection?.error,
-      });
-    }
-    memoryReceipt = await withConfigWriteState(stateSelection, () =>
-      prepareFirstMemoryAgentReceipt({
-        snapshot,
-        nextConfig: publishedAuthoredConfig,
-        initialize: initializeMemory,
-        env: deps.env,
-      }),
-    );
+    memoryReceipt = databaseAccessAllowed
+      ? firstAgentMemoryPublication(snapshot, sourceConfigForPreflight, deps.env)
+      : undefined;
     const publish = () => {
       options.assertBeforePublish?.();
       const published = preparedFile.publish();
@@ -569,7 +554,7 @@ export async function writeConfigFileFromContext(
         )
       : publish();
     options.assertConfigPathForWrite?.();
-    await memoryReceipt?.commit?.();
+    await memoryReceipt?.commit();
     publication.phase = "accepted";
     recordUpdateDoctorConfigWrite(configPath, previousHash, nextHash, snapshot.parsed, json);
     const acceptedStateSelection = databaseAccessAllowed
@@ -664,10 +649,10 @@ export async function writeConfigFileFromContext(
       },
       [configWritePostCommitRollback]: {
         restoreFile: async (assertCurrent) => {
-          if (memoryReceipt?.prepareRollback) {
+          if (memoryReceipt) {
             assertCurrent();
             writeGuard.assertPublishedIdentity();
-            await memoryReceipt.prepareRollback();
+            await memoryReceipt.restore();
           }
           return await rollbackFile(assertCurrent);
         },

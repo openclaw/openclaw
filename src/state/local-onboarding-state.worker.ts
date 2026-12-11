@@ -12,23 +12,32 @@ import type { WorkerOperations, WorkerWriteOperationContext } from "./worker-ope
 
 export const localOnboardingOperations = {
   "localOnboarding.setPendingFirstAgentMemory": (
-    input: { configPath: string; pending: boolean },
+    input: { configPath: string; next: string | null; expected?: string | null },
     context: WorkerWriteOperationContext,
   ) =>
     context.write(
       ({ db }) => {
+        let changed = false;
         updateConfigMachineStateInDatabase<Partial<LocalOnboardingState>>(
           db,
           localOnboardingStateKey(input.configPath),
           (value) => {
-            if (input.pending) {
-              return { ...value, pendingFirstAgentMemory: true };
+            if (
+              input.expected !== undefined &&
+              (value?.pendingFirstAgentMemory ?? null) !== input.expected
+            ) {
+              return value;
+            }
+            changed = true;
+            if (input.next !== null) {
+              return { ...value, pendingFirstAgentMemory: input.next };
             }
             const { pendingFirstAgentMemory: _pending, ...state } = value ?? {};
             return Object.keys(state).length ? state : undefined;
           },
           Date.now(),
         );
+        return changed;
       },
       { operationLabel: "localOnboarding.setPendingFirstAgentMemory" },
     ),

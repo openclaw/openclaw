@@ -174,12 +174,12 @@ export function createConfigIoContext(
     };
   }
 
-  function resolveWriteSourceConfigs(
+  function resolveRuntimePreflightSourceConfig(
     candidate: unknown,
     includeFileHashes?: Record<string, string>,
     includeFileTargets?: Record<string, string>,
     baseEnv: NodeJS.ProcessEnv = deps.env,
-  ) {
+  ): OpenClawConfig {
     const env = cloneEnvWithPlatformSemantics(baseEnv);
     const resolvedIncludes = resolveConfigIncludesForRead(
       candidate,
@@ -191,7 +191,7 @@ export function createConfigIoContext(
     const resolution = resolveConfigForRead(resolvedIncludes, env, deps.lowerPrecedenceEnv);
     const config = coerceConfig(applyImplicitAgentRosterDefaults(resolution.resolvedConfigRaw));
     setConfigResolutionFacts(config, resolution.resolutionFacts);
-    return { sourceConfig: config, authoredConfig: coerceConfig(resolution.resolvedConfigRaw) };
+    return config;
   }
 
   function* prepareRecoveryBackupCandidateSteps(
@@ -324,7 +324,7 @@ export function createConfigIoContext(
     finalizeLoadedRuntimeConfig,
     finalizeLoadedRuntimeConfigAsync,
     createValidationPluginMetadataSnapshotLoader,
-    resolveWriteSourceConfigs,
+    resolveRuntimePreflightSourceConfig,
     prepareRecoveryBackupCandidate: (candidate: ConfigRecoveryCandidate) =>
       runConfigIoSync(prepareRecoveryBackupCandidateSteps(candidate)),
     prepareRecoveryBackupCandidateAsync: async (candidate: ConfigRecoveryCandidate) =>

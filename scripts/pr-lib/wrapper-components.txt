@@ -589,6 +589,7 @@ src/templates/add-state-worker-contract.ts
 src/templates/provenance-secondary-references.ts
 src/cli/command-format.ts
 src/cli/daemon-cli/restart-health.types.ts
+src/cli/fresh-install-config.ts
 src/cli/parse-bytes.ts
 src/cli/parse-duration.ts
 src/cli/profile-utils.ts
@@ -694,7 +695,6 @@ src/config/implicit-agent-roster.ts
 src/config/implicit-primary-era.ts
 src/config/include-write-boundary.ts
 src/config/includes.ts
-src/config/initial-memory-enrollment.ts
 src/config/io.audit.ts
 src/config/io.clobber-snapshot.ts
 src/config/io.context.ts

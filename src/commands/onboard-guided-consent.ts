@@ -1,4 +1,3 @@
-import { isFreshLocalSetup, prepareFirstAgentMemory } from "../cli/fresh-install-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { t } from "../wizard/i18n/index.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -26,17 +25,13 @@ async function persistRiskAcknowledgement(config: OpenClawConfig): Promise<strin
     return undefined;
   }
   const { mutateConfigFileWithRetry } = await import("../config/config.js");
-  let initializesMemory = false;
   const committed = await mutateConfigFileWithRetry({
-    writeOptions: { initializesFirstMemoryAgent: () => initializesMemory },
-    mutate: async (draft, { snapshot }) => {
-      initializesMemory = false;
+    writeOptions: { startsFirstAgentSetup: true },
+    mutate: (draft) => {
       if (!draft.wizard?.securityAcknowledgedAt) {
         draft.wizard = { ...draft.wizard, securityAcknowledgedAt };
       }
       if (config.telemetry?.consentedAt && !draft.telemetry?.consentedAt) {
-        initializesMemory =
-          isFreshLocalSetup(snapshot) && Boolean(await prepareFirstAgentMemory(snapshot, draft));
         draft.telemetry = config.telemetry;
       }
     },

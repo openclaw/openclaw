@@ -47,6 +47,7 @@ export function beginLocalOnboarding(params: {
   workspace: string;
   teamCoordinatorId?: string;
   securityAcknowledgedAt: string;
+  firstAgentSetupId?: string;
   replace?: boolean;
   expectedRunId?: string;
   runId: string;
@@ -83,9 +84,8 @@ export function beginLocalOnboarding(params: {
       if (current && (!params.replace || current.runId !== params.expectedRunId)) {
         return current;
       }
-      return value?.pendingFirstAgentMemory &&
-        (!current || current.securityAcknowledgedAt === securityAcknowledgedAt)
-        ? { ...pending, pendingFirstAgentMemory: true }
+      return params.firstAgentSetupId && params.firstAgentSetupId === value?.pendingFirstAgentMemory
+        ? { ...pending, pendingFirstAgentMemory: value.pendingFirstAgentMemory }
         : pending;
     },
     params.database,
@@ -125,23 +125,28 @@ export async function completeLocalOnboarding(params: {
   );
 }
 
-export async function hasPendingFirstAgentMemory(configPath: string, env?: NodeJS.ProcessEnv) {
+export async function hasPendingFirstAgentMemory(
+  configPath: string,
+  setupId: string,
+  env?: NodeJS.ProcessEnv,
+) {
   const state = await readConfigMachineStateAsync<
     Pick<LocalOnboardingState, "pendingFirstAgentMemory">
   >(localOnboardingStateKey(configPath), { env }, { artifactPreservingReadOnly: true });
-  return state?.pendingFirstAgentMemory === true;
+  return state?.pendingFirstAgentMemory === setupId;
 }
 
-export async function setPendingFirstAgentMemory(
+export async function changeFirstAgentMemorySetup(
   configPath: string,
-  pending: boolean,
+  next: string | null,
+  expected: string | null | undefined,
   env: NodeJS.ProcessEnv,
 ) {
   const context = captureOpenClawStateWorkerContext({ env });
-  await runOpenClawStateWorkerOperation(context, (scope) =>
+  return runOpenClawStateWorkerOperation(context, (scope) =>
     scope.execute({
       type: "localOnboarding.setPendingFirstAgentMemory",
-      input: { configPath, pending },
+      input: { configPath, next, expected },
     }),
   );
 }

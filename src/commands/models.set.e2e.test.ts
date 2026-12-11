@@ -112,9 +112,6 @@ describe("models set + fallbacks", () => {
   ] as const)("sets %s as %s", async (input, expected, checkWarnings) => {
     await modelsSetCommand(input, runtime);
     expectWrittenPrimaryModel(expected);
-    expect(getWrittenConfig().plugins?.entries?.["active-memory"]?.config?.agents).toEqual([
-      "main",
-    ]);
     if (checkWarnings) {
       expect(runtime.error).not.toHaveBeenCalled();
     }
