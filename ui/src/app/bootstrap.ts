@@ -65,6 +65,7 @@ import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
@@ -285,6 +286,7 @@ export function bootstrapApplication(
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
+    initialRosterVisible: !startsApplicationRouter || !usesBrowserDrawer(isMobileNavLayout()),
     bootRecord,
     connectionBootstrap,
   });

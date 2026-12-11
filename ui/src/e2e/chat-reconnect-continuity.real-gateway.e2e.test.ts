@@ -6,6 +6,7 @@ import {
   waitForControlUiGatewayReady,
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { startScrollInferenceFixture } from "./chat-collaborator-scroll.real-gateway.test-support.ts";
 import { exactButton, requireString } from "./chat-flow.test-support.ts";
 import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
@@ -85,7 +86,14 @@ const occurrences = (value: string, marker: string) => value.split(marker).lengt
 
 suite.define(() => {
   it("reconstructs one streamed turn after browser socket loss, then aborts and follows up cleanly", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+    const mobile = { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 844 } };
+    await suite.withPage(mobile, async ({ page }) => {
+      for (let index = 0; index < 100; index++) {
+        await client.request("sessions.create", {
+          key: `agent:main:drawer-${index}`,
+          label: `Drawer fixture ${index}`,
+        });
+      }
       await client.request("sessions.create", {
         key: sessionKey,
         agentId: "main",
@@ -251,6 +259,48 @@ suite.define(() => {
       );
       await assistant(followUpReply).waitFor();
 
+      const canonical = () =>
+        sent.filter(
+          ({ method, params }) =>
+            method === "sessions.list" &&
+            params?.rowMode === "sidebar" &&
+            params.source === "sidebar" &&
+            params.agentId === "main" &&
+            !params.ownerId &&
+            !params.involvingMe &&
+            !params.spawnedBy &&
+            !params.archived,
+        );
+      console.info(
+        "closed drawer reads",
+        canonical().map(({ connection, id, params }) => {
+          const payload = response(id)?.payload;
+          return {
+            connection,
+            conditional: typeof params?.ifRowsRevision === "string",
+            responseJsonBytes: payload ? Buffer.byteLength(JSON.stringify(payload)) : null,
+            unchanged: payload && "rowsUnchanged" in payload && payload.rowsUnchanged === true,
+            delta: payload && "rowsDelta" in payload,
+          };
+        }),
+      );
+      expect(
+        canonical().map(({ connection }) => connection),
+        "canonical reads on boot and authenticated reconnect with the drawer closed",
+      ).toEqual([]);
+      await navigationDrawerToggle(page).click();
+      const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
+      await drawer.locator("[data-session-key]").first().waitFor();
+      await expect.poll(() => response(canonical()[0]?.id)).toMatchObject(ack);
+      const closeDrawer = async () => {
+        await page.locator(".shell-nav-backdrop").click({ position: { x: 388, y: 420 } });
+        await drawer.waitFor({ state: "hidden" });
+      };
+      await closeDrawer();
+      await navigationDrawerToggle(page).click();
+      await drawer.locator("[data-session-key]").first().waitFor();
+      expect(canonical()).toHaveLength(1);
+      await closeDrawer();
       await page.reload();
       await waitForControlUiGatewayReady(page);
       await assistant(followUpReply).waitFor();
@@ -275,6 +325,10 @@ suite.define(() => {
       expect(occurrences(transcript, followUpReply)).toBe(1);
       expect([aborts().length, provider.requests()]).toEqual([1, 2]);
       expect(provider.failures).toEqual([]);
+      expect(canonical()).toHaveLength(1);
+      await page.setViewportSize({ width: 1280, height: 844 });
+      await expect.poll(() => response(canonical()[1]?.id)).toMatchObject(ack);
+      expect(canonical()).toHaveLength(2);
     });
   }, 120_000);
 });

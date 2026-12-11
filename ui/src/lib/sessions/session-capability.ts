@@ -22,6 +22,7 @@ import type {
 export type * from "./session-types.ts";
 
 export type SessionCacheOptions = {
+  initialRosterVisible?: boolean;
   bootRecord?: BootRecord | null;
   connectionBootstrap?: ConnectionBootstrapCoordinator;
 };
@@ -77,6 +78,7 @@ export type SessionCapability = Pick<
     SessionRoster,
     | "list"
     | "listSnapshot"
+    | "setNavigationRosterVisible"
     | "subscribeList"
     | "observeList"
     | "refreshList"

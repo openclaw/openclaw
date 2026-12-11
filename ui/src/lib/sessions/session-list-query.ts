@@ -478,6 +478,7 @@ export type QueuedSessionRefresh = {
   options: SessionRefreshOptions;
   intent: "explicit" | "automatic" | "reconcile" | (() => string | null);
   foreground?: boolean;
+  requiresRoster: boolean;
   bootstrap?: boolean;
   errorOwner: { options: SessionRefreshOptions; isCurrent?: () => boolean };
   completions: Array<{
@@ -519,6 +520,7 @@ export function coalesceSessionRefresh(
     // Reconciliation may own a matching query's error without replacing selection.
     current.errorOwner = next.errorOwner;
   }
+  current.requiresRoster = current.requiresRoster && next.requiresRoster;
   current.completions.push(...next.completions);
   return current;
 }
