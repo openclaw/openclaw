@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { runProcess } from "./upgrade-survivor-shard.test-support.js";
@@ -355,5 +356,85 @@ activate_pending_update "$UNIT_ROOT/update.json" "2026.12.6" "" "$UNIT_ROOT/cand
     } else {
       expect(result.status).not.toBe(0);
     }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  ["dfd1af4", "candidate-build", "Published job disappeared"],
+  ["dfd1af4f", "candidate-build", "Serving Gateway commit differs"],
+  ["dfd1af4f47939828f9d7ea9cd48bf8777d4580a4", "candidate-build", "Serving Gateway commit differs"],
+  ["dfd1af", "candidate-build", "Serving Gateway commit differs"],
+  ["DFD1AF4", "candidate-build", "Serving Gateway commit differs"],
+  ["0000000", "candidate-build", "Serving Gateway commit differs"],
+  ["not-hex", "candidate-build", "Serving Gateway commit differs"],
+  [null, "candidate-build", "Serving Gateway commit differs"],
+  ["dfd1af4", "other-build", "Serving Gateway buildId differs"],
+  ["dfd1af4", null, "Serving Gateway buildId differs"],
+] as const)(
+  "checks the authenticated serving identity before cron proof (%s/%s)",
+  (commit, buildId, failure) => {
+    const root = tempDirs.make("cron-requester-build-");
+    const packageRoot = path.join(root, "package");
+    const state = path.join(root, "state");
+    mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+    mkdirSync(path.join(packageRoot, "node_modules/ws"), { recursive: true });
+    mkdirSync(path.join(state, "state"), { recursive: true });
+    writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: "openclaw" }));
+    writeFileSync(
+      path.join(packageRoot, "dist/build-info.json"),
+      JSON.stringify({
+        version: "2026.12.6",
+        commit: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
+        buildId: "candidate-build",
+      }),
+    );
+    writeFileSync(
+      path.join(root, "cron-requester-fixture.json"),
+      JSON.stringify({ jobId: "missing-job" }),
+    );
+    const db = new DatabaseSync(path.join(state, "state/openclaw.sqlite"));
+    try {
+      db.exec(
+        "CREATE TABLE cron_jobs(job_id TEXT, job_json TEXT, state_json TEXT, enabled INTEGER)",
+      );
+    } finally {
+      db.close();
+    }
+    writeFileSync(
+      path.join(packageRoot, "node_modules/ws/index.js"),
+      `
+const { EventEmitter } = require("node:events");
+module.exports = class WebSocket extends EventEmitter {
+  static CLOSED = 3;
+  constructor() {
+    super();
+    this.readyState = 1;
+    queueMicrotask(() => this.emit("message", JSON.stringify({ type: "event", event: "connect.challenge", payload: { nonce: "fixture" } })));
+  }
+  send(text) {
+    const request = JSON.parse(text);
+    const payload = { auth: { scopes: ["operator.read", "operator.sessions.read", "operator.sessions.write", "operator.cron"] }, server: JSON.parse(process.env.UNIT_SERVER) };
+    queueMicrotask(() => this.emit("message", JSON.stringify({ type: "res", id: request.id, ok: true, payload })));
+  }
+  close() { this.readyState = 3; this.emit("close"); }
+  terminate() { this.close(); }
+};
+`,
+    );
+    const result = runProcess(
+      process.versions.bun ? "node" : process.execPath,
+      ["scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs", "prove", packageRoot],
+      {
+        ...process.env,
+        UNIT_SERVER: JSON.stringify({ version: "2026.12.6", commit, buildId }),
+        OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
+        OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+        OPENCLAW_STATE_DIR: state,
+        OPENCLAW_CONFIG_PATH: path.join(state, "config.json"),
+      },
+      10_000,
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(failure);
   },
 );

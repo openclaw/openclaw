@@ -557,8 +557,16 @@ async function prove(p, packageRoot) {
   let browser;
   try {
     const installed = readJson(path.join(packageRoot, "dist/build-info.json"));
-    assert.equal(client.server.version, installed.version);
-    assert.equal(client.server.commit, installed.commit);
+    assert.match(installed.commit, /^[a-f0-9]{40}$/, "Installed package commit is not a full SHA");
+    assert.equal(client.server.version, installed.version, "Serving Gateway version differs");
+    assert.equal(
+      client.server.commit,
+      installed.commit.slice(0, 7),
+      "Serving Gateway commit differs",
+    );
+    assert.equal(typeof installed.buildId, "string", "Installed package buildId is missing");
+    assert(installed.buildId.length > 0, "Installed package buildId is empty");
+    assert.equal(client.server.buildId, installed.buildId, "Serving Gateway buildId differs");
     assertUnrecorded(stored(p, fixture.jobId), fixture.profileId);
     const loaded = await client.call("cron.get", { id: fixture.jobId });
     assert.equal(loaded.id, fixture.jobId);
