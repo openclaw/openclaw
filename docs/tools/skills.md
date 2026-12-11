@@ -935,6 +935,20 @@ ineligible, and model-hidden skills are not added by search. Existing explicit
 user references remain separate. Search does not query ClawHub, install a
 skill, or grant permission to execute its commands.
 
+To try semantic matching, set `OPENCLAW_SEMANTIC_SKILLS_SOCKET` on the Gateway
+to the absolute Unix socket path of a local ranker you operate. When lexical
+search finds no results, `skills_search` can ask this service for a shortlist.
+The request contains the tool's search query and eligible skill names and
+descriptions, with temporary IDs. OpenClaw does not include skill paths or
+instruction bodies in the request. Allow this only for a service you trust
+with the search text and catalog metadata.
+
+The service should accept `POST /v1/rank` with
+`{ "version": 1, "query": "...", "catalog": [{ "id": "0", "name": "...", "description": "..." }] }`
+and return `{ "version": 1, "ids": ["0"] }` with up to 20 unique IDs in
+ranked order. OpenClaw keeps the lexical result if the service fails, returns
+invalid data, or takes longer than 250 ms. The ranker is a separate service.
+
 When Tool Search defers these tools in its default `tools` mode, call
 `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}` or
 `{"id":"skills_search","args":{"query":"<query>"}}`. The Skills prompt selects
