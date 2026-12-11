@@ -765,7 +765,9 @@ export function enqueueSessionEventForHost(
       accept();
     } else {
       if (!started && waitingProvider === undefined) {
-        genericFailure ??= "Session event was not admitted; retry against the current session";
+        genericFailure ??= result.sessionEventFinalDispatchRefusal
+          ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
+          : "Session event was not admitted; retry against the current session";
       }
       finish();
     }
