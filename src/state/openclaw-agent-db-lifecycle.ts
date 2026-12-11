@@ -370,10 +370,10 @@ export function closeAgentDatabaseByPathWithReceipt(pathname: string, expectedAg
   return receipt;
 }
 
-type OpenClawAgentDatabaseWorkerCloseResult = {
-  errors: Error[];
-  settled: boolean;
-};
+type OpenClawAgentDatabaseWorkerCloseResult = { errors: Error[] } & (
+  | { settled: true }
+  | { settled: false; pending: "database handle close" | "lease release" }
+);
 
 /** Capture only the exact claim belonging to this admitted Worker connection. */
 export function readOpenClawAgentDatabaseWorkerLeaseReceipt(
@@ -442,10 +442,12 @@ export async function settleOpenClawAgentDatabaseWorkerClose(
     }
   }
 
-  return {
-    errors,
-    settled: !cache.databases.get(resolvedPath)?.db.isOpen && !cache.leases.has(resolvedPath),
-  };
+  if (cache.databases.get(resolvedPath)?.db.isOpen) {
+    return { errors, settled: false, pending: "database handle close" };
+  }
+  return cache.leases.has(resolvedPath)
+    ? { errors, settled: false, pending: "lease release" }
+    : { errors, settled: true };
 }
 
 export function closeOpenClawAgentDatabases(rootPath?: string): void {

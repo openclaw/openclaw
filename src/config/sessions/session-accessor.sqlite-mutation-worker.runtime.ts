@@ -60,15 +60,9 @@ import type { ValidatedCanonicalSessionValidationBatch } from "./session-canonic
 import type { SessionColdWorkerData } from "./session-cold-storage-worker.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-async function settleReclamationDatabase(pathname: string): Promise<{
-  cleanupWarnings: string[];
-  settled: boolean;
-}> {
-  const outcome = await settleOpenClawAgentDatabaseWorkerClose(pathname);
-  return {
-    cleanupWarnings: outcome.errors.map((error) => error.message),
-    settled: outcome.settled,
-  };
+async function settleReclamationDatabase(pathname: string) {
+  const { errors, ...status } = await settleOpenClawAgentDatabaseWorkerClose(pathname);
+  return { ...status, cleanupWarnings: errors.map((error) => error.message) };
 }
 
 function throwReclamationFailure(
@@ -79,7 +73,7 @@ function throwReclamationFailure(
   if (!cleanup.settled) {
     throw new AggregateError(
       [error, ...cleanup.cleanupWarnings.map((warning) => new Error(warning))],
-      "SQLite session reclamation failed and Worker cleanup is incomplete; restart OpenClaw before deleting the owning agent",
+      `SQLite session reclamation failed and Worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before deleting the owning agent`,
       { cause: error },
     );
   }
@@ -111,11 +105,6 @@ export async function runColdMutationWorkerPort(
         },
         operationId,
       );
-      if (result.result.cleanupIncomplete) {
-        throw new Error(
-          "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
-        );
-      }
       // Source readers and the agent lease have settled before closing this task's shared state.
       closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
       return result;
@@ -238,17 +227,21 @@ async function runColdMutationWorker(
     throwReclamationFailure(error, cleanup, commitGate);
   }
   const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+  if (!cleanup.settled) {
+    throw new Error(
+      `Cold transcript worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before another maintenance operation`,
+    );
+  }
   const workerResult = {
     result,
     ...(cleanup.cleanupWarnings.length > 0 ? { cleanupWarnings: cleanup.cleanupWarnings } : {}),
-    ...(!cleanup.settled ? { cleanupIncomplete: true } : {}),
   };
   return {
     type: "reclaimed",
     operationId,
     result: workerResult,
     settled: true,
-    validation: cleanup.settled ? validation : undefined,
+    validation,
   } satisfies SqliteMutationWorkerMessage<typeof workerResult>;
 }
 
@@ -307,7 +300,9 @@ export async function runReclamationWorkerPort(
           const cleanup = await closeDatabase();
           if (pooledTask) {
             if (!cleanup.settled) {
-              throw new Error("Canonical validation task could not close its agent database");
+              throw new Error(
+                `Canonical validation task could not close its agent database (${cleanup.pending})`,
+              );
             }
             // Keep native close under this task's coordinator and parent's writer admission.
             closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
