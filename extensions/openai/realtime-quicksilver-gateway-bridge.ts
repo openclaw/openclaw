@@ -1,6 +1,5 @@
 // Gateway-owned GPT-Live bridge over released WebRTC and unlisted direct transport.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceAudioOutputPort,
@@ -61,18 +60,6 @@ const RELAY_SAMPLE_RATE = 24_000;
 const QUICKSILVER_SESSION_TTL_MS = 30 * 60_000;
 const QUICKSILVER_CONNECT_TIMEOUT_MS = 30_000;
 const WEBSOCKET_OPEN = 1;
-// Socket and fetch failures carry fixed codes such as ECONNRESET; provider prose never matches.
-const SYSTEM_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
-
-type OpenAIQuicksilverRelayStep =
-  | "auth"
-  | "peer"
-  | "offer"
-  | "call"
-  | "sideband"
-  | "answer"
-  | "session"
-  | "runtime";
 
 type OpenAIQuicksilverBridgeConfig = RealtimeVoiceBridgeCreateRequest & {
   model: string;
@@ -112,7 +99,6 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   private connectPromise: Promise<void> | undefined;
   private delegations: OpenAIQuicksilverDelegationController | undefined;
   private connected = false;
-  private connectStep: OpenAIQuicksilverRelayStep = "auth";
   private closed = false;
   private closingPromise: Promise<void> | undefined;
   private closeReason: "completed" | "error" = "completed";
@@ -229,13 +215,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     try {
       auth = await waitForOpenAIQuicksilverConnectStep(this.config.resolveAuth(), connectSignal);
     } catch (error) {
-      const redacted = this.redactError(error, "auth", {
-        message: projectOpenAIQuicksilverAuthErrorMessage(error),
-      });
       if (!this.closingPromise) {
         this.releaseResources("abort");
       }
-      throw redacted;
+      throw this.redactError(error, projectOpenAIQuicksilverAuthErrorMessage(error));
     }
     try {
       const requestIds = createOpenAIQuicksilverRequestIds();
@@ -258,12 +241,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         this.scheduleExpiry(QUICKSILVER_SESSION_TTL_MS);
       }
     } catch (error) {
-      // Record the step and transport before releasing resources clears the transport.
-      const redacted = this.redactError(error, this.connectStep);
       if (!this.closingPromise) {
         this.releaseResources("abort");
       }
-      throw redacted;
+      throw this.redactError(error);
     }
   }
 
@@ -277,7 +258,6 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     this.delegations = this.createDelegationController({
       onSessionStarted: ready.resolve,
     });
-    this.connectStep = "sideband";
     await this.connectSocket(
       auth,
       requestIds,
@@ -297,7 +277,6 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     if (socket?.readyState === WEBSOCKET_OPEN) {
       socket.send(JSON.stringify(event));
     }
-    this.connectStep = "session";
     await waitForOpenAIQuicksilverConnectStep(ready.promise, connectSignal);
   }
 
@@ -307,7 +286,6 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     connectSignal: AbortSignal,
   ): Promise<void> {
     this.transport = "webrtc";
-    this.connectStep = "peer";
     this.pendingAudio.append(this.audio.decodeInput(this.pendingRawAudio.take()));
     this.delegations = this.createDelegationController();
     const createPeer =
@@ -348,12 +326,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       this.pendingAudio = new OpenAIQuicksilverPendingAudio();
       this.peer.adoptPendingAudio(pendingAudio);
     }
-    this.connectStep = "offer";
     const offerSdp = await waitForOpenAIQuicksilverConnectStep(
       this.peer.createOffer(),
       connectSignal,
     );
-    this.connectStep = "call";
     const call = await waitForOpenAIQuicksilverConnectStep(
       createOpenAIQuicksilverCall(
         {
@@ -377,10 +353,8 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       throw new Error("GPT-Live gateway relay unexpectedly used the GA realtime call shape");
     }
     // Applying the answer can emit the only session.started event.
-    this.connectStep = "sideband";
     await this.connectSocket(auth, requestIds, call.sidebandUrl, connectSignal);
     connectSignal.throwIfAborted();
-    this.connectStep = "answer";
     await waitForOpenAIQuicksilverConnectStep(this.peer.applyAnswer(call.answerSdp), connectSignal);
   }
 
@@ -449,11 +423,11 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       const reason = normalizeSidebandCloseReason(rawReason);
       if (!this.closed) {
         if (isOpenAIGptLiveApiModel(this.config.model) && !this.providerSessionClosed) {
-          this.fail(new Error("GPT-Live transport ended without session.closed"), closeCode);
+          this.fail(new Error("GPT-Live transport ended without session.closed"));
         } else if (closeCode === 1000) {
           void this.teardown("completed");
         } else {
-          this.fail(new Error(describeSidebandClose(closeCode, reason)), closeCode);
+          this.fail(new Error(describeSidebandClose(closeCode, reason)));
         }
       }
     });
@@ -550,47 +524,17 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     ).unref();
   }
 
-  private fail(error: Error, closeCode?: number): void {
-    const redactedError = this.redactError(error, this.connected ? "runtime" : this.connectStep, {
-      closeCode,
-    });
+  private fail(error: Error): void {
+    const redactedError = this.redactError(error);
     void this.teardown("error", () => this.config.onError?.(redactedError));
   }
 
   private redactError(
     error: unknown,
-    step: OpenAIQuicksilverRelayStep,
-    {
-      message = projectOpenAIQuicksilverErrorMessage("gateway"),
-      closeCode,
-    }: { message?: string; closeCode?: number } = {},
+    message = projectOpenAIQuicksilverErrorMessage("gateway"),
   ): Error {
-    const timedOut = error instanceof Error && error.name === "TimeoutError";
-    // A failure after local close is our own teardown, not a relay fault.
-    if (!this.closed) {
-      // Provider text can quote private routes or speech: log fixed fields and system codes only.
-      const code =
-        extractErrorCode(error) ??
-        extractErrorCode(error instanceof Error ? error.cause : undefined);
-      const fields = [`step=${step}`];
-      if (this.transport) {
-        fields.push(`transport=${this.transport}`);
-      }
-      if (closeCode !== undefined) {
-        fields.push(`closeCode=${closeCode}`);
-      }
-      if (code && SYSTEM_ERROR_CODE.test(code)) {
-        fields.push(`code=${code}`);
-      }
-      if (timedOut) {
-        fields.push("name=TimeoutError");
-      }
-      this.config.logger.warn(
-        `${projectOpenAIQuicksilverErrorMessage("gateway")} (${fields.join(", ")})`,
-      );
-    }
     const projected = new Error(message);
-    if (timedOut) {
+    if (error instanceof Error && error.name === "TimeoutError") {
       projected.name = "TimeoutError";
     }
     return projected;

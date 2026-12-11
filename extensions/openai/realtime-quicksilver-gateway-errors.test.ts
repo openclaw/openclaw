@@ -66,11 +66,6 @@ describe("GPT-Live gateway relay error projection", () => {
       expect(socketFactory).not.toHaveBeenCalled();
     }
     expect(harness.onError).not.toHaveBeenCalled();
-    expect(harness.logger.warn).toHaveBeenCalledWith(
-      phase === "auth-store"
-        ? "OpenAI GPT-Live gateway relay failed (step=auth)"
-        : "OpenAI GPT-Live gateway relay failed (step=sideband, transport=direct)",
-    );
     expectNoPrivateDetail(harness);
   });
 
@@ -88,11 +83,6 @@ describe("GPT-Live gateway relay error projection", () => {
 
       expect(harness.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(relayError));
       expect(harness.onClose).toHaveBeenCalledWith("error");
-      expect(harness.logger.warn).toHaveBeenCalledWith(
-        terminalEvent === "error"
-          ? "OpenAI GPT-Live gateway relay failed (step=runtime, transport=direct)"
-          : "OpenAI GPT-Live gateway relay failed (step=runtime, transport=direct, closeCode=1011)",
-      );
       expectNoPrivateDetail(harness);
     },
   );

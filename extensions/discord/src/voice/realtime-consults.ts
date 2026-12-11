@@ -142,8 +142,6 @@ export class DiscordRealtimeConsults {
     if (this.params.stopped() && this.detachedProviderEpoch === undefined) {
       throw new Error("Discord realtime speaker session is closed");
     }
-    // An empty result lets the voice model claim a completion nobody confirmed. A detached
-    // session already handed its reply to text fallback, so its empty result is expected.
     if (!text.trim() && this.detachedProviderEpoch === undefined) {
       return { text: DISCORD_REALTIME_EMPTY_CONSULT_TEXT };
     }
