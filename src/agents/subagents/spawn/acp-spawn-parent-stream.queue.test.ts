@@ -38,7 +38,7 @@ it("coalesces bursts, reclaims slot, retries on drain, and stops on dispose or d
   const fill = (n: number, p: string) => {
     sys.resetSystemEventsForTest();
     for (let i = 0; i < n; i += 1) {
-      q(`${p}-${i}`, { sessionKey: sk, contextKey: `${p}:${i}`, wake: true });
+      q(`${p}-${i}`, { sessionKey: sk, contextKey: `${p}:${i}` });
     }
   };
   const keys = () => sys.peekSystemEventEntries(sk).map((e) => e.contextKey);
