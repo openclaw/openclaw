@@ -48,6 +48,63 @@
       "childRole": "stableClientCompatibility",
       "jobName": "ios / qualify",
       "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-15 (node)",
+      "reason": "Operator (Dallin Romney) waived the new FRV 48718044025 flaky failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-32 (node)",
+      "reason": "Operator (Dallin Romney) waived the new FRV 48718044025 flaky failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-46 (node)",
+      "reason": "Operator (Dallin Romney) waived the new FRV 48718044025 flaky failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-28 (node)",
+      "reason": "Operator (Dallin Romney) waived the new FRV 48718044025 flaky failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (1/3)",
+      "reason": "Operator (Dallin Romney) waived the new FRV 48718044025 flaky failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "Operator (Dallin Romney) waived the new FRV 48718044025 flaky failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "targetSha": "7d91a95a31241ede57fbe58886b9642383a40488",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Operator-approved reseal: suite summary fails only because of waived jobs on this candidate."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "targetSha": "7d91a95a31241ede57fbe58886b9642383a40488",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Operator-approved reseal: suite summary fails only because of waived jobs on this candidate."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "targetSha": "7d91a95a31241ede57fbe58886b9642383a40488",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Operator-approved reseal: suite summary fails only because of waived jobs on this candidate."
     }
   ]
 }
