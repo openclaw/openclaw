@@ -9,6 +9,7 @@ import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-detail
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import type { ChatSessionToolGrantRow } from "./chat-session-tool-grants-data.ts";
 import "./chat-details-people.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -24,6 +25,9 @@ type ChatDetailsPeopleFacts = {
 export type ChatDetailsPeopleProps = ChatDetailsPeopleFacts & {
   ownerIdentity?: SessionParticipantIdentity;
   personActivity?: PersonActivityRouting;
+  toolGrants?: ReadonlyMap<string, readonly ChatSessionToolGrantRow[]>;
+  revokeToolGrantDisabledReason?: string;
+  onRevokeToolGrant?: (identityId: string, tool: string) => void;
 };
 
 export type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {

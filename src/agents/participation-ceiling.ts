@@ -243,7 +243,7 @@ export function formatParticipationAccessNote(ceiling: ParticipationCeiling): st
       : `This participant may call only tools that match every one of these lists: ${lists.map((list) => `[${list}]`).join("; ")}.`;
   return [
     "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
-    `The tool list is the session's. ${callable} Their file and command permission is ${participationPermission(ceiling)}. ${[...NOT_GRANTABLE_PARTICIPATION_TOOLS].join(", ")} is never available to them. Other tools are also limited by this session's sender, group and agent policy. A call refused only by this participant's access waits while the session creator is asked to allow it once; other refused calls say whether the session creator can grant the tool. Never ask the participant to approve it.`,
+    `The tool list is the session's. ${callable} Their file and command permission is ${participationPermission(ceiling)}. ${[...NOT_GRANTABLE_PARTICIPATION_TOOLS].join(", ")} is never available to them. Other tools are also limited by this session's sender, group and agent policy. A call refused only by this participant's access waits while the session creator is asked to allow it once or for this session; other refused calls say whether the session creator can grant the tool. Never ask the participant to approve it.`,
   ].join("\n");
 }
 

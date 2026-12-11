@@ -83,6 +83,12 @@ export const StandingGrantApprovalScopeSchema = closedObject({
   expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
+export const ParticipantSessionGrantApprovalScopeSchema = closedObject({
+  kind: Type.Literal("participant-session-grant"),
+  participant: Type.String({ minLength: 1, maxLength: 128 }),
+  tool: Type.String({ minLength: 1, maxLength: 128 }),
+});
+
 /**
  * Owner-declared blast-radius facts for a pending approval. Variants are
  * named schemas so native protocol generators emit the discriminated union.
@@ -92,6 +98,7 @@ export const ApprovalScopeSchema = Type.Union([
   PaymentApprovalScopeSchema,
   ExternalPostApprovalScopeSchema,
   StandingGrantApprovalScopeSchema,
+  ParticipantSessionGrantApprovalScopeSchema,
 ]);
 
 /** Reviewer-safe projection of a plugin-owned external verification choice. */

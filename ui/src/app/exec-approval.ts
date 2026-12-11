@@ -125,6 +125,10 @@ function parseApprovalScope(value: unknown): ApprovalScope | null {
     return null;
   }
   switch (value.kind) {
+    case "participant-session-grant":
+      return typeof value.participant === "string" && typeof value.tool === "string"
+        ? { kind: "participant-session-grant", participant: value.participant, tool: value.tool }
+        : null;
     case "standing-grant":
       return typeof value.automation === "string" && typeof value.command === "string"
         ? {

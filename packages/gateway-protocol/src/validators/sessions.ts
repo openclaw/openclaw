@@ -167,6 +167,10 @@ export const validateSessionMemberSetAccessParams = createProtocolValidator(
   S.SessionMemberSetAccessParamsSchema,
   Checks.isSessionMemberSetAccessParams,
 );
+export const validateSessionMemberToolGrantRevokeParams = createProtocolValidator(
+  S.SessionMemberToolGrantRevokeParamsSchema,
+  Checks.isSessionMemberToolGrantRevokeParams,
+);
 export const validateSessionMemberRemoveParams = createProtocolValidator(
   S.SessionMemberRemoveParamsSchema,
   Checks.isSessionMemberRemoveParams,

@@ -60,6 +60,8 @@ export type ChatSessionSharingProps = {
     identityId: string,
     access: SessionMemberPermissionLevel,
   ) => ChatSessionSharingAction;
+  toolGrantRevokeDisabledReason?: string;
+  onToolGrantRevoke?: (identityId: string, tool: string) => ChatSessionSharingAction;
 };
 
 export type PreparedChatSessionSharing = Omit<

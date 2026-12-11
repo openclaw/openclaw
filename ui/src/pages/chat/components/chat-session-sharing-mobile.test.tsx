@@ -448,3 +448,43 @@ it("reads native permission readiness and retains people through refresh and fai
   expect(view.getByRole("alert").textContent).toContain("Permission refresh failed");
   expect(view.person()).toBe(person);
 });
+
+it("shows a participant's session grants on mobile and revokes through the sharing owner", async () => {
+  const onToolGrantRevoke = vi.fn(async () => ({ status: "success" as const }));
+  const initial = prepared({
+    onMemberAccessChange: vi.fn(async () => ({ status: "success" as const })),
+    onToolGrantRevoke,
+  });
+  initial.state!.result = {
+    ...initial.state!.result!,
+    permissions: [
+      {
+        identityId: "member",
+        invitation: "member",
+        level: "send",
+        options: ["read", "suggest", "send"],
+      },
+    ],
+    toolGrants: [
+      {
+        identityId: "member",
+        tool: "write",
+        grantedBy: "owner",
+        grantedAt: 1,
+        actions: ["revoke"],
+      },
+    ],
+  };
+  const view = sharingFixture(initial);
+  await waitForSolid(() => expect(view.getByText("Allowed for this session")).toBeDefined());
+  expect(view.container.querySelector(".chat-session-tool-grants__grant")?.textContent).toBe(
+    "writeallowed by OwnerRevoke",
+  );
+  view.getByRole("button", { name: "Revoke write for Pat Member" }).click();
+  await waitForSolid(() =>
+    expect(onToolGrantRevoke).toHaveBeenCalledExactlyOnceWith("member", "write"),
+  );
+  view.setSource((current) => ({ ...current, toolGrantRevokeDisabledReason: "Read only" }));
+  flush();
+  await view.expectDisabled(/Revoke write for Pat Member/, true);
+});

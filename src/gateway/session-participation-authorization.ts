@@ -13,6 +13,7 @@ import {
 } from "../agents/participation-ceiling.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
+import { listSessionParticipantGrantedTools } from "../config/sessions/session-participant-tool-grant-owner.js";
 import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
@@ -20,9 +21,22 @@ import { requiresSessionParticipation } from "./method-scopes.js";
 import { readGatewayRequestAdmission } from "./operator-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import { isParticipantPublicationMethod } from "./session-method-policy.js";
+import { canGrantParticipantToolForSession } from "./session-participant-tool-grants.js";
 import type { SessionMutationAuthorizationParams } from "./session-sharing-authorization.js";
 import { hiddenSessionNotFound, type SessionSharingTarget } from "./session-sharing-policy.js";
 import type { createSessionSharingConsumption } from "./session-sharing-read.js";
+
+function withSessionToolGrants(
+  invited: readonly string[],
+  entry: SessionSharingTarget["entry"],
+  profileId: string,
+  sessionKey: string,
+): string[] {
+  const granted = listSessionParticipantGrantedTools(entry, profileId).filter((tool) =>
+    canGrantParticipantToolForSession({ kind: "send", profileId, sessionKey }, tool),
+  );
+  return [...new Set([...invited, ...granted])];
+}
 
 /** The exact target owns the invitation alternative, fixed when the request is admitted. */
 export function createSessionParticipationAuthorization(
@@ -86,19 +100,24 @@ export function createSessionParticipationAuthorization(
           ? params.client.internal.operatorRunAuthority.profileId
           : undefined) ??
         (params.assertPrincipalTargetCurrent ? policy?.identity?.id : undefined);
+      const tools =
+        target?.entry.sessionId && profileId
+          ? withSessionToolGrants(
+              policy?.invitedTools ?? DEFAULT_PARTICIPATION_TOOLS,
+              target.entry,
+              profileId,
+              target.canonicalKey,
+            )
+          : undefined;
       if (
         !target?.entry.sessionId ||
         !profileId ||
+        !tools ||
         !access?.invitedAccessCeiling ||
         !permitsMethod ||
         (isParticipantPublicationMethod(params.method, params.requestParams) &&
           !participationAllowsTool(
-            {
-              kind: "send",
-              profileId,
-              sessionKey: target.canonicalKey,
-              tools: policy?.invitedTools,
-            },
+            { kind: "send", profileId, sessionKey: target.canonicalKey, tools },
             "github_publish",
           ))
       ) {
@@ -116,7 +135,7 @@ export function createSessionParticipationAuthorization(
         kind: "send",
         profileId,
         sessionKey: target.canonicalKey,
-        tools: [...(policy?.invitedTools ?? DEFAULT_PARTICIPATION_TOOLS)],
+        tools,
         permission: intersectSessionPermissionModes(
           policy?.invitedPermission ?? "workspace",
           target.entry.permissionMode ?? "full",

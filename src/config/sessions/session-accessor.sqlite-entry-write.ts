@@ -213,6 +213,19 @@ function prepareSessionEntryWrite(
   ) {
     delete normalizedEntry.publicShare;
   }
+  if (
+    !Object.hasOwn(normalizedEntry, "participantToolGrants") &&
+    canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
+    canonicalPreviousEntry.participantToolGrants
+  ) {
+    normalizedEntry.participantToolGrants = canonicalPreviousEntry.participantToolGrants;
+  }
+  if (
+    normalizedEntry.incognito === true ||
+    normalizedEntry.participantToolGrants?.sessionId !== normalizedEntry.sessionId
+  ) {
+    delete normalizedEntry.participantToolGrants;
+  }
   const previousEntry = normalized.previousEntry;
   const updatedAt = normalizedEntry.updatedAt;
   const canonicalEntry = stripRuntimeOnlySessionSkillsFields(

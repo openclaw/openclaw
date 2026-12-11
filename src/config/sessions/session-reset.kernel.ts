@@ -11,6 +11,7 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
+import { clearSessionParticipantToolGrants } from "./session-participant-tool-grants.js";
 import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
 import type { SessionResetCommit } from "./session-reset.types.js";
 
@@ -41,9 +42,11 @@ export function applySessionResetInDatabase(
       projection,
     ),
   );
-  // Manual resets keep the transcript id but end its publication.
+  // Manual resets keep the transcript id but end its publication and participant tool grants.
   const clearPublication = replaced && input.resetBoundary?.context === "clear";
-  const nextEntry = clearPublication ? clearSessionPublicShare(input.nextEntry) : input.nextEntry;
+  const nextEntry = clearPublication
+    ? clearSessionParticipantToolGrants(clearSessionPublicShare(input.nextEntry))
+    : input.nextEntry;
   const written = writeSessionEntry(database, input.target.canonicalKey, nextEntry, {
     previousEntry: current?.entry ?? null,
   });
