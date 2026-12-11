@@ -37,6 +37,12 @@ import {
 } from "./common.js";
 import { createCronAutomationActions } from "./cron-tool-automation.js";
 import {
+  CRON_SELF_SCOPE_ALWAYS_ALLOWED,
+  CRON_SELF_SCOPE_INVOCATION_ACTIONS,
+  CRON_SELF_SCOPE_OWN_JOB_ACTIONS,
+  formatCronSelfScopeError,
+} from "./cron-tool-self-scope.js";
+import {
   isEmptyRecoveredCronPatch,
   prepareCronToolArguments,
   readCronToolJob,
@@ -106,8 +112,6 @@ function requireCronJobIdParam(params: Record<string, unknown>): string {
 const CRON_RUN_MAX_WAIT_MS = 10 * 60_000;
 const CRON_RUN_ENQUEUE_TIMEOUT_MS = 60_000;
 
-const CRON_SELF_REMOVE_SCOPE_ERROR = "Automations tool is restricted to the current automation.";
-
 function readCronSelfRemoveOnlyJobId(opts: CronToolOptions | undefined) {
   return opts?.selfRemoveOnlyJobId?.trim() || undefined;
 }
@@ -118,19 +122,17 @@ function assertCronSelfRemoveScope(
   params: Record<string, unknown>,
 ) {
   const selfRemoveOnlyJobId = readCronSelfRemoveOnlyJobId(opts);
-  if (!selfRemoveOnlyJobId || action === "status" || action === "list") {
+  if (!selfRemoveOnlyJobId || CRON_SELF_SCOPE_ALWAYS_ALLOWED.includes(action)) {
     return;
   }
-  const invocationAction = ["next_check", "scratch_get", "scratch_set", "record_result"].includes(
-    action,
-  );
-  if (invocationAction || ["get", "remove", "runs"].includes(action)) {
+  const invocationAction = CRON_SELF_SCOPE_INVOCATION_ACTIONS.includes(action);
+  if (invocationAction || CRON_SELF_SCOPE_OWN_JOB_ACTIONS.includes(action)) {
     const id = readToolStringParam(params, "jobId") ?? readToolStringParam(params, "id");
     if (id === selfRemoveOnlyJobId || (invocationAction && !id)) {
       return;
     }
   }
-  throw new Error(CRON_SELF_REMOVE_SCOPE_ERROR);
+  throw new Error(formatCronSelfScopeError());
 }
 
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
