@@ -25,6 +25,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { drainScenarioDatabase } from "./test-helpers/embedded-run-scenario.test-support.js";
+import { TOOL_FAILURE_INSTRUCTION } from "./tool-outcome-instructions.js";
 
 type ProviderFault =
   | { status: 200; text: string }
@@ -874,12 +875,14 @@ it.each([
               expiresAtMs: Date.now() + 60_000,
             }
           : undefined;
+      const repairFailedTool = retryFirst && tool === "settled";
+      const reply = repairFailedTool ? "The deploy failed." : "The deploy finished.";
       const executed = {
         ...makeTextToolResult(
           "exec-once",
           "exec",
-          approval ? "Approval required." : "Deployed.",
-          false,
+          approval ? "Approval required." : repairFailedTool ? "Deploy failed." : "Deployed.",
+          repairFailedTool,
           3,
         ),
         ...(approval ? { details: approval } : {}),
@@ -915,6 +918,9 @@ it.each([
           lastAssistant: firstLimit,
           providerRetryMaxDelayMs: 60_000,
           toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
+          lastToolError: repairFailedTool
+            ? { toolName: "exec", error: "Deploy failed." }
+            : undefined,
           didSendDeterministicApprovalPrompt: Boolean(approval),
           itemLifecycle: {
             startedCount: 1,
@@ -930,6 +936,9 @@ it.each([
         assistant: typeof limited | undefined,
         fields: Partial<EmbeddedRunAttemptResult>,
       ) => {
+        if (repairFailedTool && params.provider === "openai") {
+          expect(params.prompt).toContain(TOOL_FAILURE_INSTRUCTION);
+        }
         expect(params.prompt).not.toBe(user.content);
         expect(params.suppressNextUserMessagePersistence).toBe(true);
         expect(params.sessionTarget).toMatchObject(target);
@@ -955,6 +964,15 @@ it.each([
           replayMetadata: replayMetadataFromState(params.initialReplayState),
         };
       };
+      if (repairFailedTool) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) =>
+          continueWithoutTools(
+            params,
+            { ...limited, errorMessage: "thinking level not supported; supported values: minimal" },
+            {},
+          ),
+        );
+      }
       if (retryFirst || status === 401) {
         runEmbeddedAttemptMock.mockImplementationOnce((params) => {
           if (status === 401) {
@@ -995,11 +1013,11 @@ it.each([
         const assistant = buildEmbeddedRunnerAssistant({
           provider: params.provider,
           model: params.modelId,
-          content: [{ type: "text", text: "The deploy finished." }],
+          content: [{ type: "text", text: reply }],
         });
         return continueWithoutTools(params, assistant, {
           currentAttemptCompletedAssistant: assistant,
-          assistantTexts: ["The deploy finished."],
+          assistantTexts: [reply],
           assistantTranscriptOwned: true,
         });
       });
@@ -1026,6 +1044,7 @@ it.each([
       ).toEqual([
         ["openai", "mock-1"],
         ...(retryFirst || status === 401 ? [["openai", "mock-1"]] : []),
+        ...(repairFailedTool ? [["openai", "mock-1"]] : []),
         ...(repairSettings ? [winner] : []),
         ...(tool === "settled" ? [winner] : []),
       ]);
@@ -1043,9 +1062,7 @@ it.each([
         model: winner[1],
         attempts: sameModel ? [] : [{ provider: "openai", model: "mock-1", reason }],
       });
-      expect(outcome.result.payloads).toEqual([
-        expect.objectContaining({ text: "The deploy finished." }),
-      ]);
+      expect(outcome.result.payloads).toEqual([expect.objectContaining({ text: reply })]);
     });
   },
 );

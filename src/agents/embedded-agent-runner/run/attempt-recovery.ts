@@ -703,7 +703,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
     }
-    if (failureReason !== "rate_limit") {
+    if (
+      failureReason !== "rate_limit" &&
+      (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
+    ) {
       sessionPromptState.markOwnedTranscriptRetry();
       sessionPromptState.continueFromCurrentTranscript(continuation);
     }
