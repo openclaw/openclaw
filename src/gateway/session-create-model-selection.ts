@@ -27,7 +27,6 @@ import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
 import type { ModelAccountConnectAction } from "./model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "./model-account-connect-errors.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   prepareSessionPatchRuntimeSelection,
   prepareSessionPatchModelSelection,
@@ -44,7 +43,12 @@ import { resolveSessionWorkerPlacementContext } from "./session-worker-placement
 export async function prepareSessionCreateRuntimeSelection(params: {
   request: Pick<
     CreateGatewaySessionParams,
-    "cfg" | "model" | "agentRuntime" | "requestingOperatorScopes" | "waitForModelCatalog"
+    | "cfg"
+    | "model"
+    | "agentRuntime"
+    | "callerCanConsentToNativeRuntime"
+    | "preparedPermissionSelection"
+    | "waitForModelCatalog"
   >;
   agentId: string;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -68,7 +72,8 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     agentId: params.agentId,
     operatorAuthority: params.operatorAuthority,
     validateInheritedRuntime: true,
-    callerCanConsent: request.requestingOperatorScopes?.includes(ADMIN_SCOPE) === true,
+    callerCanConsent:
+      request.callerCanConsentToNativeRuntime === true && !request.preparedPermissionSelection,
     patch: { key: sessionKey, agentRuntime: request.agentRuntime, model: request.model },
     entry,
     catalog: params.catalog?.entries,
