@@ -73,6 +73,10 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
     validatePluginsSessionActionParams,
     async (options) => {
       const { params, client, context } = options;
+      const scopes = Array.isArray(client?.connect.scopes) ? [...client.connect.scopes] : [];
+      const roleAgents = resolveOperatorRoleAgents(client ?? null, context.getRuntimeConfig());
+      const admittedAgents = roleAgents ? new Set(roleAgents) : undefined;
+      const sharedGateway = hasMultipleResidentSessionSharingIdentities();
       let actionIdentity: { pluginId: string; actionId: string } | undefined;
       let handlerMs = 0;
       let reloadWaitMs = 0;
@@ -150,7 +154,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           pluginId: truncateUtf16Safe(registration.pluginId, 240),
           actionId: truncateUtf16Safe(registration.action.id, 240),
         };
-        const scopes = Array.isArray(client?.connect.scopes) ? client.connect.scopes : [];
         const requiredScopes =
           registration.action.requiredScopes && registration.action.requiredScopes.length > 0
             ? registration.action.requiredScopes
@@ -195,16 +198,8 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               client: {
                 ...(client?.connId ? { connId: client.connId } : {}),
                 scopes: [...scopes],
-                // Live policy, not snapshots: role config and the profile roster can
-                // change while an awaited action runs, and handlers check right before effects.
-                allowsAgent: (agentId: string) => {
-                  const roleAgents = resolveOperatorRoleAgents(
-                    client ?? null,
-                    context.getRuntimeConfig(),
-                  );
-                  return !roleAgents || roleAgents.includes(agentId);
-                },
-                isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
+                allowsAgent: (agentId: string) => !admittedAgents || admittedAgents.has(agentId),
+                isSharedGateway: () => sharedGateway,
                 assertCurrent,
               },
             }),

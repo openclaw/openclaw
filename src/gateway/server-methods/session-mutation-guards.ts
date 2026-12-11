@@ -211,7 +211,10 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
     },
   );
   const authority: GatewayRequestMutationAuthority = {
-    assertPreparationCurrent: source.assertPreparationCurrent,
+    assertPreparationCurrent: () => {
+      source.assertPreparationCurrent();
+      assertInvocationCurrent?.();
+    },
     questionCallerRead: source.questionCallerRead,
     assertCurrent,
     assertLifetimeCurrent: source.assertLifetimeCurrent,

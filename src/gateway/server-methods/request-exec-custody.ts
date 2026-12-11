@@ -27,7 +27,7 @@ export function withGatewayRequestExecCustody<T>(
   const target =
     request.sessionAccessAuthority?.target ?? request.sessionMutationAuthorization?.admittedTarget;
   const requestAuthority = readGatewayRequestMutationAuthority(request);
-  requestAuthority.assertCurrent();
+  requestAuthority.assertPreparationCurrent();
   return withExecRequestInvocation(
     {
       ...(target

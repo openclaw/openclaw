@@ -134,15 +134,9 @@ export type PluginSessionActionContext = {
   client?: {
     connId?: string;
     scopes: string[];
-    /**
-     * Live check: whether the caller's current operator role allows this agent.
-     * Re-evaluated on every call, so check it right before reading agent data.
-     */
+    /** Whether the operator role admitted for this request allows this agent. */
     allowsAgent?: (agentId: string) => boolean;
-    /**
-     * Live check: whether several people currently share this Gateway, so admin
-     * scope distinguishes the owner. Re-evaluated on every call.
-     */
+    /** Whether several people shared this Gateway when this request was admitted. */
     isSharedGateway?: () => boolean;
     /**
      * Live check: throws once this caller's request authority has ended, for
