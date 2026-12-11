@@ -65,19 +65,24 @@ describe("Gateway invites (spec section 6.3)", () => {
     const first = createDeferredCore<{ body: string; signature: string | null; path: string }>();
     const requests: string[] = [];
     let responseStatus = 202;
-    const issuer = createServer(async (request, response) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) {
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = Buffer.concat(chunks).toString("utf8");
-      requests.push(body);
-      first.resolve({
-        body,
-        signature: request.headers["openclaw-signature"]?.toString() ?? null,
-        path: request.url ?? "",
+    const issuer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        const body = Buffer.concat(chunks).toString("utf8");
+        requests.push(body);
+        first.resolve({
+          body,
+          signature: request.headers["openclaw-signature"]?.toString() ?? null,
+          path: request.url ?? "",
+        });
+        response.writeHead(responseStatus).end();
+      })().catch((error: unknown) => {
+        first.reject(error);
+        response.destroy();
       });
-      response.writeHead(responseStatus).end();
     });
     await new Promise<void>((resolve) => {
       issuer.listen(0, "127.0.0.1", resolve);
@@ -158,7 +163,7 @@ describe("Gateway invites (spec section 6.3)", () => {
     });
     const lifecycle = new AbortController();
     const publisher = createInviteRecipientPublisher({
-      current: claw.authority.current,
+      current: () => claw.authority.current(),
       issuer: () => "https://issuer.example.test/api/auth",
       signer: () => loadGatewaySigner(claw.stateDir, claw.prep.k_gw),
       signal: () => lifecycle.signal,
