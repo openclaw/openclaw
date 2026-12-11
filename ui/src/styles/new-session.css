@@ -2139,6 +2139,34 @@ span.new-session-page__select {
   box-shadow: var(--focus-ring);
 }
 
+@container chat-composer (max-width: 560px) {
+  .new-session-page__context-tray .new-session-page__trigger-label {
+    min-inline-size: 0;
+  }
+}
+
+@container chat-composer (max-width: 320px) {
+  .new-session-page .agent-chat__composer-footer,
+  .new-session-page__context-tray .new-session-page__triggers,
+  .new-session-page__context-tray .new-session-page__workspace {
+    flex-wrap: wrap;
+  }
+
+  .new-session-page .agent-chat__composer-controls {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
+
+  .new-session-page .agent-chat__composer-actions {
+    margin-inline-start: auto;
+  }
+
+  .new-session-page__context-tray .new-session-page__triggers {
+    height: auto;
+    min-height: 36px;
+  }
+}
+
 .new-session-page__picker-panel,
 .new-session-page__picker-panel > .new-session-page__environment-layout,
 .new-session-page__picker-popover .new-session-page__browser,
