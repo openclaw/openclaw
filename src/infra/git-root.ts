@@ -292,9 +292,11 @@ function readGitWorktreeBacklinkValue(adminPath: string): string {
 
 export function readGitWorktreeBacklink(adminPath: string): string | undefined {
   const backlink = readGitWorktreeBacklinkValue(adminPath);
-  return path.isAbsolute(backlink)
-    ? backlink
-    : resolveRelativeWorktreePath(fs.realpathSync.native(adminPath), backlink, () => {});
+  if (path.isAbsolute(backlink)) {
+    const root = path.parse(backlink).root;
+    return resolveRelativeWorktreePath(root, backlink.slice(root.length), () => {});
+  }
+  return resolveRelativeWorktreePath(fs.realpathSync.native(adminPath), backlink, () => {});
 }
 
 function resolveRelativeWorktreePath(base: string, relative: string, assertBudget: () => void) {

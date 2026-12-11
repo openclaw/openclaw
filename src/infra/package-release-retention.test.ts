@@ -52,7 +52,7 @@ async function switchTo(
 }
 
 describe.skipIf(process.platform === "win32")("release collection", () => {
-  it.each(["aliases", "lock", "publication"] as const)(
+  it.each(["aliases", "lock", "publication", "repair"] as const)(
     "retires only collectible Git worktrees and preserves locks and outside checkouts (%s)",
     async (race) => {
       const repo = path.join(dir, "repo");
@@ -130,6 +130,12 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       fs.symlinkSync(broken, root("broken-alias"));
       fs.mkdirSync(root("forged"), { recursive: true });
       fs.copyFileSync(path.join(outside, ".git"), path.join(root("forged"), ".git"));
+      const outsideAdmin = git("-C", outside, "rev-parse", "--absolute-git-dir").trim();
+      fs.mkdirSync(path.join(outside, "nested"));
+      fs.symlinkSync(path.join(outside, "nested"), path.join(root("forged"), "redirect"));
+      const outsideBacklink = `${root("forged")}/redirect/..`;
+      fs.writeFileSync(path.join(outsideAdmin, "gitdir"), `${outsideBacklink}/.git\n`);
+      expect(fs.realpathSync.native(outsideBacklink)).toBe(outside);
       const interrupted = path.join(prefix, "releases", ".collecting-interrupted-deadbeef");
       const retired = path.join(prefix, "releases", ".collecting-retired-deadbeef");
       for (const id of ["interrupted", "retired"]) {
@@ -206,7 +212,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         fs.utimesSync(releasePrefix(id), past, past);
       }
 
-      if (race === "publication") {
+      if (race === "publication" || race === "repair") {
         fs.writeFileSync(
           path.join(root("raced"), "replacement"),
           "must retain inspected successor",
@@ -249,6 +255,16 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         }
         return open(...args);
       });
+      const reassigned = path.join(dir, "reassigned");
+      const rename = fsPromises.rename;
+      const renameSpy = vi.spyOn(fsPromises, "rename").mockImplementation(async (...args) => {
+        await rename(...args);
+        if (race === "repair" && args[0] === releasePrefix("raced")) {
+          fs.renameSync(path.join(String(args[1]), "lib", "node_modules", "openclaw"), reassigned);
+          git("-C", racedRepo, "worktree", "repair", reassigned);
+          replaced = true;
+        }
+      });
       const outcome = await withEnvAsync(
         { GIT_DIR: path.join(dir, "absent-git-dir"), GIT_COMMON_DIR: repo, GIT_WORK_TREE: repo },
         () =>
@@ -260,6 +276,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       ).finally(() => {
         statSpy.mockRestore();
         openSpy.mockRestore();
+        renameSpy.mockRestore();
         fs.closeSync(administrationFd);
       });
       expect(replaced).toBe(race !== "publication");
@@ -274,13 +291,16 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       expect(fs.readFileSync(path.join(root("interrupted"), "replacement"), "utf8")).toBe(
         "must survive collection",
       );
-      expect(git("-C", racedRepo, "worktree", "list", "--porcelain")).toContain(root("raced"));
+      const survivingRacedRoot = race === "repair" ? reassigned : root("raced");
+      expect(git("-C", racedRepo, "worktree", "list", "--porcelain")).toContain(survivingRacedRoot);
       expect(fs.existsSync(path.join(racedAdmin, "gitdir"))).toBe(true);
       expect(fs.existsSync(path.join(racedAdmin, "locked"))).toBe(false);
-      expect(fs.readFileSync(path.join(root("raced"), "replacement"), "utf8")).toBe(
+      expect(fs.readFileSync(path.join(survivingRacedRoot, "replacement"), "utf8")).toBe(
         "must retain inspected successor",
       );
-      expect.soft(registrations).toContain(outside);
+      expect.soft(registrations).toContain(outsideBacklink);
+      expect(fs.existsSync(path.join(outsideAdmin, "gitdir"))).toBe(true);
+      expect(git("-C", outside, "rev-parse", "--is-inside-work-tree").trim()).toBe("true");
       expect(registrations.filter((rootPath) => rootPath === root("reused"))).toHaveLength(1);
       expect(fs.existsSync(reusedAdmin)).toBe(true);
       expect(fs.readFileSync(path.join(root("reused"), "replacement"), "utf8")).toBe(

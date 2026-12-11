@@ -78,6 +78,22 @@ function assertGitReleaseLockCurrent(lock: GitReleaseLock): void {
     throw new Error(`Git release administration changed: ${lock.gitDir}.`);
   }
   assertGitReleaseMarkerCurrent(lock);
+  const registeredRoot = readGitWorktreeBacklink(lock.gitDir);
+  if (!registeredRoot || path.relative(registeredRoot, lock.originalRoot) !== "") {
+    throw new Error(`Git registration no longer names release ${lock.originalRoot}.`);
+  }
+}
+
+function assertGitReleaseRetiredCurrent(lock: GitReleaseLock): void {
+  assertGitReleaseLockCurrent(lock);
+  if (fsSync.lstatSync(lock.originalRoot, { throwIfNoEntry: false })) {
+    const replacement = readGitMetadataDirectories(lock.originalRoot);
+    if (!replacement || replacement.gitDir === lock.gitDir) {
+      throw new Error(
+        `Git registration may still belong to a live checkout: ${lock.originalRoot}.`,
+      );
+    }
+  }
 }
 
 function assertGitReleaseMarkerCurrent(lock: GitReleaseLock): void {
@@ -196,10 +212,6 @@ async function removeReleaseContainer(
         const lock = { ...administration, fd, marker: fsSync.fstatSync(fd, { bigint: true }) };
         locks.set(fd, lock);
         assertGitReleaseLockCurrent(lock);
-        const registeredRoot = readGitWorktreeBacklink(lock.gitDir);
-        if (!registeredRoot || path.relative(registeredRoot, lock.originalRoot) !== "") {
-          throw new Error(`Git registration no longer names release ${lock.originalRoot}.`);
-        }
       } catch (error) {
         if (!locks.has(fd)) {
           fsSync.closeSync(fd);
@@ -217,18 +229,17 @@ async function removeReleaseContainer(
       await fs.rename(releasePrefix, doomed);
     }
     for (const lock of locks.values()) {
-      assertGitReleaseLockCurrent(lock);
-      if (readGitMetadataDirectories(lock.originalRoot)?.gitDir === lock.gitDir) {
-        throw new Error(`Git registration still belongs to a live checkout: ${lock.originalRoot}.`);
-      }
+      assertGitReleaseRetiredCurrent(lock);
       // Only this registration is disposable. Never give Git a checkout pathname to delete.
       for (const child of await fs.readdir(lock.gitDir)) {
-        if (child !== "locked") {
-          assertGitReleaseLockCurrent(lock);
+        if (child !== "locked" && child !== "gitdir") {
+          assertGitReleaseRetiredCurrent(lock);
           await fs.rm(path.join(lock.gitDir, child), { recursive: true, force: true });
         }
       }
-      assertGitReleaseLockCurrent(lock);
+      assertGitReleaseRetiredCurrent(lock);
+      // Keep the backlink available for every check after an awaited deletion.
+      fsSync.unlinkSync(path.join(lock.gitDir, "gitdir"));
       fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
       fsSync.closeSync(lock.fd);
       locks.delete(lock.fd);
