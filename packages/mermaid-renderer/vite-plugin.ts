@@ -77,11 +77,17 @@ export function peleClassicBundlePlugin(): Plugin {
         if (!appBuild || !bundle) {
           return html;
         }
-        const scripts = Object.values(bundle).flatMap((chunk) =>
+        const renderers = Object.values(bundle).flatMap((chunk) =>
           chunk.type === "chunk" &&
           chunk.moduleIds.some((id) => id.replaceAll("\\", "/").endsWith(RENDERER_MODULE_SUFFIX))
-            ? [...(chunk.viteMetadata?.importedAssets ?? [])].filter((file) => file.endsWith(".js"))
+            ? [chunk]
             : [],
+        );
+        if (renderers.length === 0) {
+          return html;
+        }
+        const scripts = renderers.flatMap((chunk) =>
+          [...(chunk.viteMetadata?.importedAssets ?? [])].filter((file) => file.endsWith(".js")),
         );
         const hashes = scripts.map((file) => {
           const asset = bundle[file];
