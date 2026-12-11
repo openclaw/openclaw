@@ -556,11 +556,22 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Use the displayed passage to save its facts or supply a specific reason for finding none.`,
                   );
                 }
-                if (learning?.some((claim) => claim.needsClause)) {
+                for (const [index, claim] of (learning ?? []).entries()) {
+                  if (!claim.needsClause) {
+                    continue;
+                  }
+                  if (claim.unsupportedTextDate) {
+                    const { value, wording } = claim.unsupportedTextDate;
+                    return {
+                      completed: [],
+                      nextAction: `Item ${index + 1} puts ${value} in its text without a supporting date for that event. Remove that date from this item's text and date fields. Use the undated source wording when supplied. Keep the other facts in separate items, with occurred_at and a verbatim date_clause for each dated event.`,
+                      ...(wording && { excerpt: wording }),
+                    };
+                  }
                   return {
                     completed: [],
-                    nextAction:
-                      "Retry this file. Copy date_clause word for word from the verified excerpt, including the event, its date and any deadline or validity wording. If the whole excerpt is the right clause, copy it unchanged. If the date belongs to another event, omit it from both the claim text and its date fields.",
+                    excerpt: suppliedPassage,
+                    nextAction: `Retry item ${index + 1}. Copy date_clause word for word from the verified excerpt, including the event, its date and any deadline or validity wording. Keep this item's wording if it is supported. If the whole excerpt is its dated clause, copy it unchanged as date_clause. Keep other facts separate and omit dates that belong to another event.`,
                   };
                 }
                 let counts;
@@ -652,13 +663,9 @@ export function createKnowledgeService(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
         if ("nextAction" in result) {
-          if (suppliedPassage && budget) {
-            const retry = { ...result, excerpt: suppliedPassage };
-            if (toolResultFitsBudget(JSON.stringify(retry), budget)) {
-              return retry;
-            }
-          }
-          return result;
+          return budget && toolResultFitsBudget(JSON.stringify(result), budget)
+            ? result
+            : { completed: result.completed, nextAction: result.nextAction };
         }
         const output =
           savedMemoryImport && "files" in result && result.files

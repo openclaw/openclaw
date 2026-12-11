@@ -297,8 +297,9 @@ export function importClaimDates<
   let usedClause = false;
   for (const field of dateFields) {
     const stated = evidence?.body.filter((d) => d.field === field) ?? [];
-    const dates = evidence?.quoted.filter((d) => d.field === field) ?? [];
-    const value = item[field] === undefined && dates.length === 1 ? dates[0]?.value : item[field];
+    const dates = clause ? (evidence?.quoted.filter((d) => d.field === field) ?? []) : stated;
+    const inferred = (field !== "occurred_at" || item.kind === "event") && dates.length === 1;
+    const value = item[field] === undefined && inferred ? dates[0]?.value : item[field];
     if (value === undefined) {
       continue;
     }
@@ -326,10 +327,31 @@ export function importClaimDates<
       delete result[field];
     }
   }
-  if (evidence && !excerpt?.includes(text)) {
-    needsClause ||= evidence.body.some((d) => evidence.supports(d.value, d.field) !== true);
+  let unsupportedTextDate: { value: string; wording?: string } | undefined;
+  if (evidence && excerpt !== undefined && !excerpt.includes(text)) {
+    for (const date of evidence.body) {
+      const support = evidence.supports(date.value, date.field);
+      if (support === false) {
+        const withoutDate = (
+          text.slice(0, date.start).trimEnd() +
+          " " +
+          text.slice(date.end).trimStart()
+        ).replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/gu, "");
+        unsupportedTextDate = { value: date.value };
+        if (withoutDate && excerpt.includes(withoutDate)) {
+          unsupportedTextDate.wording = withoutDate;
+        }
+        break;
+      }
+      needsClause ||= support === "need-clause";
+    }
   }
-  return { item: result ?? item, needsClause, clause: usedClause ? clause : undefined };
+  return {
+    item: result ?? item,
+    needsClause: needsClause || unsupportedTextDate !== undefined,
+    unsupportedTextDate,
+    clause: usedClause ? clause : undefined,
+  };
 }
 const occurrenceDateHint =
   "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";

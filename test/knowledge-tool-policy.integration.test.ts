@@ -479,7 +479,8 @@ it("keeps dates in their cited temporal roles", async () => {
   const window =
     "The Birch pass is valid from 2026-12-01T00:00:00Z and expires at 2026-12-10T12:00:00Z.";
   const partial = "The renewal is due in March 2022.";
-  const excerpt = [due, window, partial].join(" ");
+  const compound = "The Aster flight was canceled and the Bracken hotel closed on April 18, 2023.";
+  const excerpt = [due, window, partial, compound].join(" ");
   await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
   const [file] = (await check("workspace")).files;
   await run({
@@ -492,11 +493,13 @@ it("keeps dates in their cited temporal roles", async () => {
           text: summary,
           date_clause: "committed to filing its application by 2026-12-15",
           kind: "commitment",
+          due_at: "2026-12-15",
           occurred_at: "2026-12-15",
           expires_at: "2026-12-10T12:00:00Z",
         },
-        { text: due, kind: "commitment", due_at: "2026-12-15", date_clause: due },
+        { text: due, kind: "commitment" },
         { text: partial, kind: "commitment", date_clause: partial },
+        { text: compound, kind: "fact", date_clause: compound },
         {
           text: "The committee promised to file its application.",
           kind: "commitment",
@@ -524,9 +527,17 @@ it("keeps dates in their cited temporal roles", async () => {
       records.find((record) => record?.body?.trim() === text),
       "saved claim",
     ).metadata;
+  expect
+    .soft(
+      metadata(compound).occurred_at,
+      "A fact must not acquire a default occurrence from its citation",
+    )
+    .toBeUndefined();
   expect(metadata(partial).due_at).toBeUndefined();
   expect(metadata(partial).occurred_at).toBeUndefined();
-  expect(metadata(due).due_at).toBe("2026-12-15");
+  expect
+    .soft(metadata(due).due_at, "A literal commitment must retain its due date")
+    .toBe("2026-12-15");
   expect(metadata("The committee promised to file its application.").due_at).toBe("2026-12-15");
   const commitment = metadata(summary);
   expect(commitment.due_at).toBe("2026-12-15");
@@ -717,9 +728,19 @@ it("saves paraphrases with their own verified date clauses and recovers an older
     run({
       operation: "complete",
       file,
-      result: { excerpt, items: [{ kind: "fact", text: flight + " on April 18, 2023" }] },
+      result: {
+        excerpt: compound,
+        items: [
+          { kind: "fact", text: "The Bracken hotel closed on April 18, 2023." },
+          { kind: "fact", text: flight + " on April 18, 2023." },
+        ],
+      },
     }),
-  ).resolves.toMatchObject({ completed: [], nextAction: expect.stringContaining("date_clause") });
+  ).resolves.toMatchObject({
+    completed: [],
+    excerpt: flight,
+    nextAction: expect.stringContaining("Item 2"),
+  });
   const saved = await run({
     operation: "save",
     file,
