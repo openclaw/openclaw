@@ -16,6 +16,7 @@ import { migrateMemoryIndexStorage } from "./memory-schema-storage-migration.js"
 import { memoryTextSearchSchema } from "./memory-search-schema.js";
 import {
   admitSqliteMemoryTextSearch,
+  assertSafeMemorySqlIdentifier,
   backfillMemoryPathFtsRows,
   dropDisabledMemoryFts,
   dropMemoryChunkFtsTriggers,
@@ -441,8 +442,14 @@ export function ensureMemoryIndexSchema(params: {
   ftsEnabled: boolean;
   ftsTokenizer?: "unicode61" | "trigram";
 }): { ftsAvailable: boolean; ftsError?: string } {
-  const embeddingCacheTable = params.embeddingCacheTable ?? MEMORY_EMBEDDING_CACHE_TABLE;
-  const ftsTable = params.ftsTable ?? MEMORY_INDEX_FTS_TABLE;
+  const embeddingCacheTable = assertSafeMemorySqlIdentifier(
+    params.embeddingCacheTable ?? MEMORY_EMBEDDING_CACHE_TABLE,
+    "embedding cache table",
+  );
+  const ftsTable = assertSafeMemorySqlIdentifier(
+    params.ftsTable ?? MEMORY_INDEX_FTS_TABLE,
+    "FTS table",
+  );
   const tokenizer = params.ftsTokenizer ?? "unicode61";
   const admissionKey = memoryIndexSchemaAdmissionKey(params);
   memoryIndexSchemaAdmissionKeys.set(sqlPublicationAnchor(params.db), admissionKey);

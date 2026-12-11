@@ -62,9 +62,10 @@ function inspectMemoryFts(
 /** Remove only derived FTS state whose persisted schema no longer matches. */
 function dropMismatchedFtsTable(
   db: DatabaseSync,
-  tableName: string,
+  requestedTableName: string,
   status: FtsTableSchemaStatus,
 ): void {
+  const tableName = assertSafeMemorySqlIdentifier(requestedTableName, "FTS table");
   if (status === "missing" || status === "matching") {
     return;
   }
@@ -152,11 +153,22 @@ export function ensureMemoryChunkFtsTriggers(db: DatabaseSync): void {
   }
 }
 
+const MEMORY_SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Caller-supplied table names are interpolated into DDL, so they cannot carry SQL. */
+export function assertSafeMemorySqlIdentifier(name: string, label: string): string {
+  if (!MEMORY_SQL_IDENTIFIER.test(name)) {
+    throw new Error(`Memory ${label} "${name}" is not a safe SQL identifier`);
+  }
+  return name;
+}
+
 export function rebuildMemoryChunkFts(
   db: DatabaseSync,
-  ftsTable: string,
+  requestedFtsTable: string,
   options: { fresh?: boolean } = {},
 ): void {
+  const ftsTable = assertSafeMemorySqlIdentifier(requestedFtsTable, "FTS table");
   if (!options.fresh) {
     db.exec(`DELETE FROM ${ftsTable}`);
   }
@@ -171,9 +183,10 @@ export function rebuildMemoryChunkFts(
 
 export function reconcileMemoryChunkFtsRows(
   db: DatabaseSync,
-  ftsTable: string,
+  requestedFtsTable: string,
   force = false,
 ): void {
+  const ftsTable = assertSafeMemorySqlIdentifier(requestedFtsTable, "FTS table");
   // Admitted body FTS DDL keeps the default columnsize=1, so FTS5 stores one %_docsize row per
   // document; counting it returns COUNT(*) of the FTS table without a full scan of %_content.
   const rowCounts = db
@@ -205,10 +218,12 @@ export function admitSqliteMemoryTextSearch(
   options: { fresh?: true } = {},
 ): SearchSchema {
   const body = definition.text!.body!;
-  const ftsTable =
+  const ftsTable = assertSafeMemorySqlIdentifier(
     definition.text!.paths && body.table === MEMORY_INDEX_CHUNKS_TABLE
       ? MEMORY_INDEX_FTS_TABLE
-      : body.table;
+      : body.table,
+    "FTS table",
+  );
   // The portable declarations are already persisted on PostgreSQL; retain their exact shape.
   const tokenizer = body.postgres?.mode === "trigram" ? "trigram" : "unicode61";
   if (ftsTable.toLowerCase() === MEMORY_INDEX_PATHS_FTS_TABLE.toLowerCase()) {
@@ -277,7 +292,12 @@ export function admitSqliteMemoryTextSearch(
   };
 }
 
-export function dropDisabledMemoryFts(db: DatabaseSync, ftsTable: string, enabled: boolean): void {
+export function dropDisabledMemoryFts(
+  db: DatabaseSync,
+  requestedFtsTable: string,
+  enabled: boolean,
+): void {
+  const ftsTable = assertSafeMemorySqlIdentifier(requestedFtsTable, "FTS table");
   if (enabled) {
     return;
   }
