@@ -396,10 +396,10 @@ function isDisplayHeartbeatAcknowledgement(
   );
 }
 
-function shouldHideProjectedHistoryMessage(
+export function isHiddenChatMessage(
   message: Record<string, unknown>,
-  roleContent: RoleContentMessage | null,
-  heartbeatUser: boolean,
+  roleContent = asRoleContentMessage(message),
+  heartbeatUser = Boolean(roleContent && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT)),
 ): boolean {
   if (
     isDisplayHiddenProjectedMessage(message) ||
@@ -597,7 +597,7 @@ export function filterVisibleProjectedHistoryMessages(
       i++;
       continue;
     }
-    if (shouldHideProjectedHistoryMessage(current, currentRoleContent, heartbeatUser)) {
+    if (isHiddenChatMessage(current, currentRoleContent, heartbeatUser)) {
       changed = true;
       // The latest wake decides: a heartbeat after a resumed command starts its own turn.
       pendingTurnBoundary = projectedHistoryTurnBoundary(current) || pendingTurnBoundary;
