@@ -25,14 +25,17 @@ import {
   getPluginRegistryInspectionResources,
   type PluginRegistryInspectionResources,
 } from "./registry-inspection-resources.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRegistryResourceOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRegistrationContext } from "./runtime.js";
 import { prepareGatewayContextBindingOwner } from "./runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 import { createRuntimeBase } from "./runtime/runtime-base.js";
 import type {
   CreatePluginRuntimeOptions,
@@ -148,6 +151,78 @@ export function createDeferredGatewayNodesRuntime(runtime: PluginRuntime): Plugi
     list: (...args) => runtime.nodes.list(...args),
     invoke: (...args) => runtime.nodes.invoke(...args),
     openDuplex: (...args) => runtime.nodes.openDuplex(...args),
+  };
+}
+
+export function createBorrowedGatewayRuntimeOptions(params: {
+  shouldActivate: boolean;
+  borrowedGatewayRuntime?: PluginRuntime;
+  usesProcessEnv: boolean;
+  getSelfRuntime: () => PluginRuntime | undefined;
+  runtimeOptions?: CreatePluginRuntimeOptions;
+  defaultModelAuth: PluginRuntime["modelAuth"];
+  defaultModelConfig: PluginRuntime["modelConfig"];
+}): CreatePluginRuntimeOptions {
+  const subagent = params.borrowedGatewayRuntime
+    ? createDeferredGatewaySubagentRuntime(params.borrowedGatewayRuntime)
+    : undefined;
+  const nodes = params.borrowedGatewayRuntime
+    ? createDeferredGatewayNodesRuntime(params.borrowedGatewayRuntime)
+    : undefined;
+  const resolveRuntimeContextsFromRegistry = (
+    registry: PluginRegistry | null | undefined,
+    self: PluginRuntime | undefined,
+  ) => {
+    if (!registry || isPluginRegistryRetired(registry)) {
+      return undefined;
+    }
+    const candidate = getPluginRegistryRuntime(getPluginRegistryResourceOwner(registry));
+    if (!candidate || candidate === self) {
+      return undefined;
+    }
+    try {
+      return candidate.channel.runtimeContexts;
+    } catch {
+      return undefined;
+    }
+  };
+  const channelRuntimeContextsOverlay = params.usesProcessEnv
+    ? () => {
+        const self = params.getSelfRuntime();
+        return (
+          resolveRuntimeContextsFromRegistry(getPluginRuntimeGenerationRegistry(), self) ??
+          resolveRuntimeContextsFromRegistry(
+            getPluginRuntimeGatewayRequestScope()?.pluginRegistry,
+            self,
+          )
+        );
+      }
+    : undefined;
+  const channelRuntimeContextsDonor =
+    !params.shouldActivate && params.usesProcessEnv && params.borrowedGatewayRuntime
+      ? () => {
+          const self = params.getSelfRuntime();
+          const donor = params.borrowedGatewayRuntime;
+          if (!donor || donor === self) {
+            return undefined;
+          }
+          try {
+            return donor.channel.runtimeContexts;
+          } catch {
+            return undefined;
+          }
+        }
+      : undefined;
+  return {
+    ...params.runtimeOptions,
+    modelAuth: params.runtimeOptions?.modelAuth ?? { ...params.defaultModelAuth },
+    modelConfig: params.runtimeOptions?.modelConfig ?? { ...params.defaultModelConfig },
+    subagent: params.runtimeOptions?.subagent ?? subagent,
+    nodes: params.runtimeOptions?.nodes ?? nodes,
+    channelRuntimeContextsOverlay:
+      params.runtimeOptions?.channelRuntimeContextsOverlay ?? channelRuntimeContextsOverlay,
+    channelRuntimeContextsDonor:
+      params.runtimeOptions?.channelRuntimeContextsDonor ?? channelRuntimeContextsDonor,
   };
 }
 

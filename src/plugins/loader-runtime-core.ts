@@ -16,8 +16,7 @@ import {
 } from "./loader-load-context.js";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
-  createDeferredGatewayNodesRuntime,
-  createDeferredGatewaySubagentRuntime,
+  createBorrowedGatewayRuntimeOptions,
   createLazyPluginRuntime,
   createPluginModuleLoader,
 } from "./loader-module-runtime.js";
@@ -272,33 +271,25 @@ export function* loadOpenClawPluginsSteps(
       bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
       ...overrides?.moduleLoader,
     });
-    const borrowedSubagent = context.borrowedGatewayRuntime
-      ? createDeferredGatewaySubagentRuntime(context.borrowedGatewayRuntime)
-      : undefined;
-    const borrowedNodes = context.borrowedGatewayRuntime
-      ? createDeferredGatewayNodesRuntime(context.borrowedGatewayRuntime)
-      : undefined;
-    const runtime =
+    let runtime!: PluginRuntime;
+    runtime =
       options.mode === "cli-metadata"
         ? createUnavailableRuntime("cli-metadata")
         : overrides?.runtime
-          ? // Restricted discovery must not initialize full host services.
-            // SAFETY: bundled-capability-runtime uses this base only for uncached, non-activating registration.
-            (overrides.runtime as PluginRuntime)
+          ? (overrides.runtime as PluginRuntime)
           : createLazyPluginRuntime({
               inspectionResources,
               devSourceRoot: context.devSourceRoot,
               pluginSdkResolution: options.pluginSdkResolution,
-              runtimeOptions: {
-                ...options.runtimeOptions,
-                // Defaults are immutable host facts; each runtime retains its mutable method view.
-                modelAuth: options.runtimeOptions?.modelAuth ?? { ...nativeBindings.modelAuth },
-                modelConfig: options.runtimeOptions?.modelConfig ?? {
-                  ...nativeBindings.modelConfig,
-                },
-                subagent: options.runtimeOptions?.subagent ?? borrowedSubagent,
-                nodes: options.runtimeOptions?.nodes ?? borrowedNodes,
-              },
+              runtimeOptions: createBorrowedGatewayRuntimeOptions({
+                shouldActivate: context.shouldActivate,
+                borrowedGatewayRuntime: context.borrowedGatewayRuntime,
+                usesProcessEnv: options.env === undefined || options.env === process.env,
+                getSelfRuntime: () => runtime,
+                runtimeOptions: options.runtimeOptions,
+                defaultModelAuth: nativeBindings.modelAuth,
+                defaultModelConfig: nativeBindings.modelConfig,
+              }),
             });
     registryBuilder = createPluginRegistry({
       logger,

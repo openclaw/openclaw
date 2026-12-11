@@ -35,6 +35,7 @@ import {
   getActivePluginRegistry,
   setActivePluginRegistry,
 } from "./runtime.js";
+import { createChannelRuntimeContextRegistry } from "./runtime/channel-runtime-contexts.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -328,3 +329,189 @@ it.each(["missing manifest", "registration failure", "disabled", "loaded"] as co
     });
   },
 );
+
+it("binds prepared channel.runtimeContexts strictly to the supplying Gateway donor", async () => {
+  useNoBundledPlugins();
+  const plugin = writePlugin({
+    id: "runtime-context-probe",
+    registration: `api.registerTool({
+      name: "runtime_context_probe",
+      description: "Read channel runtime contexts",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        const key = { channelId: "whatsapp", accountId: "default", capability: "controller" };
+        const before = api.runtime.channel.runtimeContexts.get(key);
+        const localLease = api.runtime.channel.runtimeContexts.register({
+          ...key,
+          context: { owner: "local" },
+        });
+        const shadowed = api.runtime.channel.runtimeContexts.get(key);
+        localLease.dispose();
+        const afterDispose = api.runtime.channel.runtimeContexts.get(key);
+        return { content: [], details: { before, shadowed, afterDispose } };
+      },
+    });`,
+  });
+  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+    id: plugin.id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+    contracts: { tools: ["runtime_context_probe"] },
+  });
+  const createGatewayDonor = (owner: string) => {
+    const registry = createEmptyPluginRegistry();
+    const runtimeContexts = createChannelRuntimeContextRegistry();
+    runtimeContexts.register({
+      channelId: "whatsapp",
+      accountId: "default",
+      capability: "controller",
+      context: { owner },
+    });
+    const runtime = {
+      channel: { runtimeContexts },
+    } as PluginRuntime;
+    bindPluginRegistryRuntime(registry, runtime);
+    return { registry, runtimeContexts };
+  };
+  const readProbe = async (
+    registry: ReturnType<typeof loadPluginRegistryHandle>,
+    config: OpenClawConfig,
+  ) => {
+    const tool = registry.tools[0]?.factory({ config });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("expected one runtime context probe tool");
+    }
+    return await tool.execute("probe", {});
+  };
+  const config = pluginFixtureConfig(plugin);
+  const gatewayA = createGatewayDonor("gateway-a");
+  const gatewayB = createGatewayDonor("gateway-b");
+
+  setActivePluginRegistry(gatewayA.registry, "gateway-a", "gateway-bindable");
+  const defaultModeRegistry = loadPluginRegistryHandle({ config });
+  expect(await readProbe(defaultModeRegistry, config)).toMatchObject({
+    details: { before: undefined, shadowed: { owner: "local" }, afterDispose: undefined },
+  });
+
+  const registryA = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+  });
+  expect(await readProbe(registryA, config)).toMatchObject({
+    details: {
+      before: { owner: "gateway-a" },
+      shadowed: { owner: "local" },
+      afterDispose: { owner: "gateway-a" },
+    },
+  });
+
+  setActivePluginRegistry(gatewayB.registry, "gateway-b", "gateway-bindable");
+  expect(await readProbe(registryA, config)).toMatchObject({
+    details: {
+      before: { owner: "gateway-a" },
+      shadowed: { owner: "local" },
+      afterDispose: { owner: "gateway-a" },
+    },
+  });
+
+  const registryB = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+  });
+  expect(registryB).not.toBe(registryA);
+  expect(await readProbe(registryB, config)).toMatchObject({
+    details: {
+      before: { owner: "gateway-b" },
+      shadowed: { owner: "local" },
+      afterDispose: { owner: "gateway-b" },
+    },
+  });
+});
+
+it("keys cached plugin loads by explicit channelRuntimeContexts donor and overlay callbacks", async () => {
+  useNoBundledPlugins();
+  const plugin = writePlugin({
+    id: "runtime-context-cache-probe",
+    registration: `api.registerTool({
+      name: "runtime_context_cache_probe",
+      description: "Read explicit runtime contexts",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        return {
+          content: [],
+          details: {
+            value: api.runtime.channel.runtimeContexts.get({
+              channelId: "whatsapp",
+              accountId: "default",
+              capability: "controller",
+            }),
+          },
+        };
+      },
+    });`,
+  });
+  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+    id: plugin.id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+    contracts: { tools: ["runtime_context_cache_probe"] },
+  });
+  const config = pluginFixtureConfig(plugin);
+  const donorA = createChannelRuntimeContextRegistry();
+  donorA.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "donor-a" },
+  });
+  const donorB = createChannelRuntimeContextRegistry();
+  donorB.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "donor-b" },
+  });
+  const overlayA = createChannelRuntimeContextRegistry();
+  overlayA.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "overlay-a" },
+  });
+  const overlayB = createChannelRuntimeContextRegistry();
+  overlayB.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "overlay-b" },
+  });
+
+  const regDonorA = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { channelRuntimeContextsDonor: () => donorA },
+  });
+  const regDonorB = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { channelRuntimeContextsDonor: () => donorB },
+  });
+  expect(regDonorB).not.toBe(regDonorA);
+  const regOverlayA = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { channelRuntimeContextsOverlay: () => overlayA },
+  });
+  const regOverlayB = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { channelRuntimeContextsOverlay: () => overlayB },
+  });
+  expect(regOverlayB).not.toBe(regOverlayA);
+
+  const read = async (reg: ReturnType<typeof loadPluginRegistryHandle>) => {
+    const tool = reg.tools[0]?.factory({ config });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("expected probe tool");
+    }
+    return await tool.execute("probe", {});
+  };
+  expect(await read(regDonorA)).toMatchObject({ details: { value: { owner: "donor-a" } } });
+  expect(await read(regDonorB)).toMatchObject({ details: { value: { owner: "donor-b" } } });
+  expect(await read(regOverlayA)).toMatchObject({ details: { value: { owner: "overlay-a" } } });
+  expect(await read(regOverlayB)).toMatchObject({ details: { value: { owner: "overlay-b" } } });
+});
