@@ -2690,7 +2690,7 @@ run_project_worktree_doctor() {
 
 require_isolated_manual_baseline() {
   local expected_baseline="$1"
-  if [ "$baseline_spec" != "$expected_baseline" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
+  if [ "${baseline_spec:-$BASELINE_RAW}" != "$expected_baseline" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
     [ "$UPDATE_RESTART_MODE" != "manual" ] || [ "$ROOT_MANAGED_VPS" != "0" ] || [ "$LIVE_ENABLED" != "0" ]; then
     echo "$SCENARIO requires published $expected_baseline, a candidate tarball, isolated manual restart, and no live provider" >&2
     exit 2
@@ -2717,6 +2717,10 @@ validate_worker_cell() {
 phase storage-preflight storage_preflight
 phase validate-update-restart-mode validate_update_restart_mode
 phase validate-worker-cell validate_worker_cell
+if [ "$SCENARIO" = "secrets-backup-migration" ]; then
+  test "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1
+  require_isolated_manual_baseline "$BASELINE_RAW"
+fi
 phase reset-run-state reset_run_state
 if [ "$SCENARIO" = "git-release" ]; then
   source scripts/e2e/lib/upgrade-survivor/git-release.sh
@@ -2726,6 +2730,20 @@ if [ "$SCENARIO" = "git-release" ]; then
 fi
 phase install-baseline install_baseline
 phase initialize-state initialize_state
+if [ "$SCENARIO" = "secrets-backup-migration" ]; then
+  secrets_helper=scripts/e2e/lib/upgrade-survivor/secrets-backup-migration.mjs
+  phase seed-secrets-backups node "$secrets_helper" seed "$(package_root)"
+  phase resolve-secrets-candidate resolve_candidate_version
+  phase secrets-candidate-package node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs candidate "$(package_root)" "$CANDIDATE_SPEC"
+  phase update-secrets-candidate update_candidate
+  test "$update_outcome" = success
+  test "$update_repair_required" = 0
+  phase secrets-installed-package node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs installed-resident "$(package_root)" "$CANDIDATE_SPEC"
+  phase assert-secrets-backup-migration node "$secrets_helper" assert
+  run_completed="1"
+  echo "Secrets backup migration survived the published $baseline_version updater, preserved recovery history, and restored a writable config."
+  exit 0
+fi
 if [ "$SCENARIO" = "boot-plugin-convergence" ]; then
   require_isolated_manual_baseline "$baseline_spec"
   boot_plugin_helper=scripts/e2e/lib/upgrade-survivor/boot-plugin-convergence.mjs

@@ -849,6 +849,27 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
+  it("plans secrets backup migration without unrelated plugin fixtures", () => {
+    const scenario = "secrets-backup-migration";
+    const baselines = ["2026.9.7", "2026.10.35", "2026.12.8"];
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines: ["2026.9.6", ...baselines].join(" "),
+      upgradeSurvivorScenarios: scenario,
+    });
+    expect(plan.lanes.map(summarizeLane)).toEqual(
+      baselines.map((baseline) =>
+        publishedUpgradeSurvivorLane(
+          `published-upgrade-survivor-${baseline}-${scenario}`,
+          `openclaw@${baseline}`,
+          scenario,
+        ),
+      ),
+    );
+    expect(plan.requiredPrepublishPluginPackages).toEqual([]);
+    expect(plan.credentials).toEqual([]);
+  });
+
   it.each([
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
     { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },

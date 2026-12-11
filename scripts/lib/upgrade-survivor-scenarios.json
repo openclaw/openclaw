@@ -7,6 +7,7 @@
     "release-update",
     "session-share",
     "backup-schedule",
+    "secrets-backup-migration",
     "abandoned-update",
     "package-publication-recovery",
     "package-verification-recovery",
