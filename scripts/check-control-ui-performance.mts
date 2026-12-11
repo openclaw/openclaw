@@ -98,7 +98,9 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
-  chatBootJsGzipBytes: 1_344_011,
+  // Model catalog reconnect receipts: +323 B gzip against paired upstream base bbbd988310e,
+  // plus 64 B headroom on the existing budget.
+  chatBootJsGzipBytes: 1_344_398,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -108,7 +110,9 @@ const controlUiPerformanceBudgets = {
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
   // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
   // 8caef416 over main 26050372, plus 64 B.
-  newBootJsGzipBytes: 829_333,
+  // Model catalog reconnect receipts: +323 B gzip against paired upstream base bbbd988310e,
+  // plus 64 B headroom on the existing budget.
+  newBootJsGzipBytes: 829_720,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
