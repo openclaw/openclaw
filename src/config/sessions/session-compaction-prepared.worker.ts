@@ -100,11 +100,16 @@ export async function readPreparedSessionCompaction(
       throw new SessionTranscriptStorageUnavailableError(result.reason);
     }
     const { entries, eventCount, preparation } = result.value;
-    const prepared = prepareCompactionEntryFacts(entries, {
-      enabled: true,
-      reserveTokens: 0,
-      keepRecentTokens: 0,
-    });
+    const prepared = prepareCompactionEntryFacts(
+      entries,
+      {
+        enabled: true,
+        reserveTokens: 0,
+        keepRecentTokens: 0,
+      },
+      undefined,
+      { preserveLatestTurn: true },
+    );
     const reason =
       prepared.ok && !prepared.value
         ? entries.at(-1)?.type === "compaction"

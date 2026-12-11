@@ -254,4 +254,118 @@ describe("prepareAgentCompactionWork", () => {
       preparation: { firstKeptEntryId: "third" },
     });
   });
+
+  it("keeps the newest user message, image, and tool pair intact during manual zero-keep retry", () => {
+    const imageBlock = {
+      type: "image" as const,
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      mimeType: "image/png",
+    };
+    const makeAssistant = (
+      id: string,
+      parentId: string,
+      content: Extract<SessionMessageEntry["message"], { role: "assistant" }>["content"],
+      stopReason: "stop" | "toolUse" = "stop",
+    ): SessionMessageEntry => ({
+      type: "message",
+      id,
+      parentId,
+      timestamp: "2026-01-01T00:00:01.000Z",
+      message: {
+        role: "assistant",
+        content,
+        api: "openai-responses",
+        provider: "openai",
+        model: "fixture",
+        usage: createZeroUsageFixture(),
+        stopReason,
+        timestamp: 1_000,
+      },
+    });
+    const olderUser = userEntry("older-user", "Earlier billing discussion.");
+    const olderReply = makeAssistant("older-reply", olderUser.id, [
+      { type: "text", text: "Recorded the billing note." },
+    ]);
+    const newestUser: SessionMessageEntry = {
+      type: "message",
+      id: "newest-user",
+      parentId: olderReply.id,
+      timestamp: "2026-01-01T00:00:02.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Read this receipt photo." }, imageBlock],
+        timestamp: 2_000,
+      },
+    };
+    const newestReply = makeAssistant("newest-reply", newestUser.id, [
+      { type: "text", text: "I see the receipt photo." },
+    ]);
+    const manualSettings = { enabled: true, reserveTokens: 1_000, keepRecentTokens: 24_000 };
+
+    const multiTurn = prepareAgentCompactionWork([olderUser, olderReply, newestUser, newestReply], {
+      itemId: "manual-retry",
+      mode: "manual",
+      settings: manualSettings,
+    });
+    if (multiTurn.status !== "prepared") {
+      throw new Error("Expected older turn to compact while preserving newest turn");
+    }
+    expect(multiTurn.preparation).toMatchObject({
+      firstKeptEntryId: newestUser.id,
+      messagesToSummarize: [olderUser.message, olderReply.message],
+      turnPrefixMessages: [],
+    });
+    const rebuilt = multiTurn.projectReplacement(multiTurn.preparation, "Billing note summarized.");
+    expect(rebuilt).toEqual([
+      expect.objectContaining({ role: "compactionSummary", summary: "Billing note summarized." }),
+      newestUser.message,
+      newestReply.message,
+    ]);
+    expect(JSON.stringify(convertToLlm(rebuilt))).toContain(imageBlock.data);
+
+    // One-turn session has no older turns to summarize; preserve the sole turn instead of splitting it.
+    expect(() =>
+      prepareAgentCompactionWork([{ ...newestUser, parentId: null }, newestReply], {
+        itemId: "manual-one-turn",
+        mode: "manual",
+        settings: manualSettings,
+      }),
+    ).toThrow("Nothing to compact (session too small)");
+
+    // Newest turn with tool-call/result pairing stays completely intact.
+    const toolCall = makeAssistant(
+      "newest-tool-call",
+      newestUser.id,
+      [{ type: "toolCall", id: "call_1", name: "lookup", arguments: { id: 1 } }],
+      "toolUse",
+    );
+    const toolResult: SessionMessageEntry = {
+      type: "message",
+      id: "newest-tool-result",
+      parentId: toolCall.id,
+      timestamp: "2026-01-01T00:00:03.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "call_1",
+        toolName: "lookup",
+        content: [{ type: "text", text: "Order total $19.99" }],
+        isError: false,
+        timestamp: 3_000,
+      },
+    };
+    const finalReply = makeAssistant("newest-final", toolResult.id, [
+      { type: "text", text: "Total is $19.99." },
+    ]);
+    const withTools = prepareAgentCompactionWork(
+      [olderUser, olderReply, newestUser, toolCall, toolResult, finalReply],
+      { itemId: "manual-tool-turn", mode: "manual", settings: manualSettings },
+    );
+    if (withTools.status !== "prepared") {
+      throw new Error("Expected older turn to compact while preserving tool-paired newest turn");
+    }
+    expect(withTools.preparation.firstKeptEntryId).toBe(newestUser.id);
+    expect(
+      withTools.projectReplacement(withTools.preparation, "Summary").map((msg) => msg.role),
+    ).toEqual(["compactionSummary", "user", "assistant", "toolResult", "assistant"]);
+  });
 });
