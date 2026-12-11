@@ -10,7 +10,11 @@ import { buildChannelInboundEventContext } from "../channels/inbound-event/conte
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
-import { listConversations } from "../config/sessions/conversation-registry.js";
+import {
+  captureConversationBindingFacts,
+  listConversations,
+  readConversation,
+} from "../config/sessions/conversation-registry.js";
 import {
   commitReplySessionInitialization,
   loadReplySessionInitializationSnapshot,
@@ -542,6 +546,27 @@ describe("confirmed visible message ownership", () => {
         },
         toDatabaseOptions(resolveSqliteReadScope(home)),
       );
+      const scope = { agentId: "main", storePath };
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      expect(await readConversation(scope, legacy.conversationRef)).toBeUndefined();
+      const listed = await listConversations(scope, { channel: "telegram" });
+      expect(listed.some((row) => row.conversationRef === legacy.conversationRef)).toBe(false);
+      const dm = listed.find((row) => row.target === "telegram:67890")!;
+      expect(dm).toMatchObject({
+        kind: "direct",
+        role: "participant",
+        sessionKey: home.sessionKey,
+      });
+      const facts = await captureConversationBindingFacts(scope, [
+        legacy.conversationRef,
+        dm.conversationRef,
+      ]);
+      try {
+        expect(facts.currentSessionKey(legacy.conversationRef)).toBeNull();
+        expect(facts.currentSessionKey(dm.conversationRef)).toBe(home.sessionKey);
+      } finally {
+        facts.release();
+      }
       expect(loadSessionEntryReadOnly(general)).toBeUndefined();
       expect(await recoverText(cfg, target, "first-general")).toEqual([]);
       await expectHistory(general, "first-general");

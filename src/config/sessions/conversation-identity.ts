@@ -1,3 +1,4 @@
+import { isValidAgentId } from "@openclaw/normalization-core/agent-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString as normalizeText,
@@ -51,12 +52,22 @@ export function resolveDeliveryConversationKind(
   channel: string | undefined,
   target: string | undefined,
 ): ConversationKind {
-  return kind === "direct" &&
-    channel?.toLowerCase() === "telegram" &&
-    target !== undefined &&
-    /^(?:(?:tg|telegram|group):\s*)*-\d+(?::(?:topic:)?\d+)?$/iu.test(target)
-    ? "group"
-    : kind;
+  if (kind !== "direct" || channel?.toLowerCase() !== "telegram" || !target) {
+    return kind;
+  }
+  const [, prefix, peer] =
+    /^((?:[a-z0-9_-]+:\s*)*?)(-?\d+|@[a-z0-9_]+)(?::(?:topic:)?\d+)?$/iu.exec(target) ?? [];
+  if (prefix === undefined || !peer) {
+    return kind;
+  }
+  const qualifiers = prefix.toLowerCase().split(/:\s*/u);
+  const accounts = qualifiers.filter(
+    (part) => part && part !== "telegram" && part !== "tg" && part !== "group",
+  );
+  if (accounts.length > 1 || (accounts.length === 1 && !isValidAgentId(accounts[0]))) {
+    return kind;
+  }
+  return peer.startsWith("-") || qualifiers.includes("group") ? "group" : kind;
 }
 
 export function isInheritedGroupAddress(

@@ -170,23 +170,31 @@ describe("memory conversation registry", () => {
     });
   });
 
-  it("lists an inherited Telegram group address without claiming its history", async () => {
-    const to = "telegram:-100123:topic:7";
-    await createMemoryConversation(sessionKey, {
-      entry: {
-        sessionId: "hint",
-        updatedAt: 1,
-        chatType: "direct",
-        delivery: {
-          kind: "external",
-          context: { channel: "telegram", to },
-          route: { channel: "telegram", target: { to } },
-          origin: { provider: "telegram", to },
-        },
+  it("keeps its primary through an unrelated group hint but not a demotion of that primary", async () => {
+    const { actor, created } = await fixture();
+    const original = await primary(created.sessionId);
+    expect(original).toMatchObject({ role: "primary", target: "channel:ops" });
+    const to = "telegram:staff:-100123:topic:7";
+    const hint = {
+      chatType: "direct" as const,
+      delivery: {
+        kind: "external" as const,
+        context: { channel: "telegram", to },
+        route: { channel: "telegram", target: { to } },
+        origin: { provider: "telegram", to },
       },
-    });
-    expect(await list()).toMatchObject([{ kind: "group", role: "related", target: to }]);
-    expect(await primary("hint")).toBeUndefined();
+    };
+    await patch(actor, hint);
+    expect(await primary(created.sessionId)).toEqual(original);
+    expect(await list()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "group", role: "related", target: to }),
+      ]),
+    );
+    await patch(actor, { chatType: "group" });
+    expect(await primary(created.sessionId)).toMatchObject({ role: "primary", target: to });
+    await patch(actor, hint);
+    expect(await primary(created.sessionId)).toBeUndefined();
   });
 
   it("keeps both owners of canonical Telegram General in an alias lookup", async () => {

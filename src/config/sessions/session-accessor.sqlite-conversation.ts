@@ -176,7 +176,13 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   return {
     conversation,
     primaryConversationId:
-      conversation.role === "primary" ? conversation.identity.conversationRef : null,
+      conversation.role === "primary"
+        ? conversation.identity.conversationRef
+        : conversation.role === "related" &&
+            params.previousWindow?.session_id === params.entry.sessionId &&
+            params.previousWindow.primary_conversation_id !== conversation.identity.conversationRef
+          ? params.previousWindow.primary_conversation_id
+          : null,
   };
 }
 

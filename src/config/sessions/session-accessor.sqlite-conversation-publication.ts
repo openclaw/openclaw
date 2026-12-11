@@ -26,16 +26,18 @@ import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type {
+  ConversationBindingCatalogue,
   ConversationBindingNode,
   ConversationBindingWindow,
 } from "./conversation-binding-facts.types.js";
+import { isBindableConversationAddress } from "./conversation-record-policy.js";
 
 type ConversationCatalogRow = Selectable<DB["conversations"]>;
 export type ConversationAssociationRow = Selectable<DB["session_conversations"]>;
 export type ConversationFact =
   | {
       kind: "catalogue";
-      row: Pick<ConversationCatalogRow, "conversation_id" | "kind">;
+      row: ConversationBindingCatalogue;
     }
   | {
       kind: "association";
@@ -182,7 +184,7 @@ function stageConversationRows(
       kind: "postimage",
       value: {
         kind: "catalogue",
-        row: { conversation_id: row.conversation_id, kind: row.kind },
+        row: { conversation_id: row.conversation_id, bindable: isBindableConversationAddress(row) },
       },
     });
   }
@@ -283,7 +285,7 @@ export function parseConversationPublications(
           const row = value.row;
           switch (value.kind) {
             case "catalogue":
-              return typeof row.conversation_id === "string" && typeof row.kind === "string";
+              return typeof row.conversation_id === "string" && typeof row.bindable === "boolean";
             case "association":
               return (
                 typeof row.conversation_id === "string" &&

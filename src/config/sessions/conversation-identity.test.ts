@@ -103,6 +103,22 @@ it.each([
   });
 });
 
+it.each([
+  ["telegram:staff:-100123", "group"],
+  ["telegram:staff:-100123:topic:7", "group"],
+  ["tg:bot2:group:-100123", "group"],
+  ["group:telegram:-100123", "group"],
+  ["telegram:group:tg:-100123:topic:7", "group"],
+  ["telegram:group:@mygroup", "group"],
+  ["telegram:group:@mygroup:topic:7", "group"],
+  ["telegram:staff:group:@mygroup", "group"],
+  ["telegram:staff:12345:topic:7", "direct"],
+  ["telegram:staff:@mygroup", "direct"],
+  ["telegram:@mygroup", "direct"],
+] as const)("classifies the external Telegram address %s as %s", (target, kind) => {
+  expect(stored({ deliveryContext: route("telegram", target) })).toMatchObject({ kind });
+});
+
 it("captures a cron turn's external Telegram forum destination as a group", () => {
   const target = "telegram:-100123:topic:7";
   const live = liveIdentity({

@@ -62,6 +62,7 @@ export function syncSessionActorMemoryConversations(
     observedContext === undefined &&
     previousEntry?.sessionId === entry.sessionId &&
     previousEntry.lifecycleRevision === entry.lifecycleRevision &&
+    previousEntry.chatType === entry.chatType &&
     isDeepStrictEqual(
       conversationIdentityFromSessionEntry(entry),
       conversationIdentityFromSessionEntry(previousEntry),
@@ -79,8 +80,8 @@ export function syncSessionActorMemoryConversations(
     throw new Error("Invalid conversation route context");
   }
   let identity = conversationIdentityFromSessionEntry(entry, routeContext);
-  state.primaryConversationRef = undefined;
   if (!identity) {
+    state.primaryConversationRef = undefined;
     return;
   }
   const previousWindow =
@@ -126,10 +127,15 @@ export function syncSessionActorMemoryConversations(
           routeContextObserved: inherited.routeContextObserved,
         }
       : { routeContext: routeContext ?? undefined, routeContextObserved: true as const };
-  for (const [ref, link] of state.conversationLinks) {
-    if (ref !== identity.conversationRef && link.role === "primary") {
-      state.conversationLinks.set(ref, { ...link, role: "related", lastSeenAt: now });
+  if (role === "primary") {
+    for (const [ref, link] of state.conversationLinks) {
+      if (ref !== identity.conversationRef && link.role === "primary") {
+        state.conversationLinks.set(ref, { ...link, role: "related", lastSeenAt: now });
+      }
     }
+    state.primaryConversationRef = identity.conversationRef;
+  } else if (state.primaryConversationRef === identity.conversationRef) {
+    state.primaryConversationRef = undefined;
   }
   state.conversationLinks.set(identity.conversationRef, {
     role,
@@ -137,7 +143,6 @@ export function syncSessionActorMemoryConversations(
     lastSeenAt: now,
     ...route,
   });
-  state.primaryConversationRef = role === "primary" ? identity.conversationRef : undefined;
 }
 
 function addressRecord(value: SessionActorMemoryConversationAddress): ConversationRecord {
