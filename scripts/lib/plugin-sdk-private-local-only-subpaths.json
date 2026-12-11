@@ -130,6 +130,7 @@
   "provider-auth-runtime",
   "provider-catalog-live-runtime",
   "provider-catalog-shared",
+  "provider-console-oauth-runtime",
   "provider-entry",
   "provider-env-vars",
   "provider-http",

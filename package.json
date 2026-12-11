@@ -515,7 +515,8 @@
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
     "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
     "!dist/plugin-sdk/agent-control-runtime.d.ts",
-    "!dist/plugin-sdk/status-page.d.ts"
+    "!dist/plugin-sdk/status-page.d.ts",
+    "!dist/plugin-sdk/provider-console-oauth-runtime.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -1584,7 +1585,6 @@
       "default": "./dist/plugin-sdk/provider-oauth-runtime.js"
     },
     "./plugin-sdk/provider-console-oauth-runtime": {
-      "types": "./dist/plugin-sdk/provider-console-oauth-runtime.d.ts",
       "default": "./dist/plugin-sdk/provider-console-oauth-runtime.js"
     },
     "./plugin-sdk/provider-auth-runtime": {

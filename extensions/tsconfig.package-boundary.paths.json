@@ -1021,6 +1021,9 @@
       ],
       "openclaw/plugin-sdk/status-page": [
         "../packages/plugin-sdk/dist/src/plugin-sdk/status-page.d.ts"
+      ],
+      "openclaw/plugin-sdk/provider-console-oauth-runtime": [
+        "../packages/plugin-sdk/dist/src/plugin-sdk/provider-console-oauth-runtime.d.ts"
       ]
     }
   }

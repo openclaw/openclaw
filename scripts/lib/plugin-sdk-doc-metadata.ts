@@ -116,9 +116,6 @@ export const pluginSdkDocMetadata = {
   "speech-settings": {
     category: "provider",
   },
-  "provider-console-oauth-runtime": {
-    category: "provider",
-  },
   "allow-from": {
     category: "utilities",
   },

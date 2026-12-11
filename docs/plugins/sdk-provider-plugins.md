@@ -150,20 +150,6 @@ before the effect to reject intervening owner writes without SQL. Keep caller
 authorization and cancellation checks there too; a prepared store alone does not
 authorize disclosure. The reader expires when the callback returns.
 
-## Shared Console browser sign-in
-
-The OpenCode Zen and Go plugins use `createOpencodeConsoleAuth` from
-`openclaw/plugin-sdk/provider-console-oauth-runtime`. Load this runtime subpath
-only when signing in or refreshing, and pass the plugin
-ID (`opencode` or `opencode-go`) to preserve its request audit labels. The
-returned `login(ctx)` and `refresh(credential)` methods share the Console device
-authorization protocol, not account state.
-
-Each provider still starts its own sign-in and stores its own OAuth profile.
-Refresh only the credential passed to `refresh`; never copy a Console credential
-between the two providers. The plugins retain their own sign-in choices,
-profile IDs, catalog selection, and default-model handling.
-
 ## Loopback OAuth callbacks
 
 Bundled providers use `startProviderOAuthLoopbackCallbackServer` from
