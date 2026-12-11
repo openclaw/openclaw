@@ -47,6 +47,7 @@ it.runIf(isLiveTestEnabled(["LLAMA_SERVER_LIVE_TEST"]) && modelId)(
         assert(finish);
         await expect(finish()).rejects.toThrow(/restored on disk|did not complete activation/);
         const restored = await read();
+        expect(restored.agents?.defaults?.model).toBeUndefined();
         expect(Object.keys(restored.agents?.entries ?? {})).toEqual([]);
         expect(restored.plugins?.slots?.memory).toBeUndefined();
         await applySystemAgentSetup({
