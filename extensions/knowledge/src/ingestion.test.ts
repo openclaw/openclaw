@@ -746,7 +746,7 @@ it("keeps original bytes for offline bulk checkpoints and drains the following j
     new GitHistory(f.root, path.join(f.root, "missing-git")),
   );
   const inputs = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
-  const excluded = { ...f.original.evidence!, path: "artifacts/.knowledge-history" };
+  const excluded = { path: "artifacts/.knowledge-history", sha256: f.original.evidence!.sha256 };
   await copyFile(
     path.join(f.root, "private", f.original.evidence!.path),
     path.join(f.root, "private", excluded.path),
