@@ -290,19 +290,25 @@ export async function publishGitHubWorktree(params: {
     (content.trailers.length === 0 ||
       hasGitHubPublicationMessageFooter(headMessage, content.trailers, headMarker) ||
       hasGitHubPublicationMessageFooter(headMessage, [...content.trailers, signoff], headMarker));
-  if (treeChanged || !headCarriesCredit) {
-    const commit = await git(
-      ["commit-tree", "--no-gpg-sign", snapshot.workspaceTree, "-p", headCommit],
-      {
-        input: content.commitMessage,
-        env: {
-          GIT_AUTHOR_NAME: login,
-          GIT_COMMITTER_NAME: login,
-          GIT_AUTHOR_EMAIL: email,
-          GIT_COMMITTER_EMAIL: email,
-        },
-      },
-    );
+  const commit =
+    treeChanged || !headCarriesCredit
+      ? await git(["commit-tree", "--no-gpg-sign", snapshot.workspaceTree, "-p", headCommit], {
+          input: content.commitMessage,
+          env: {
+            GIT_AUTHOR_NAME: login,
+            GIT_COMMITTER_NAME: login,
+            GIT_AUTHOR_EMAIL: email,
+            GIT_COMMITTER_EMAIL: email,
+          },
+        })
+      : headCommit;
+  // Record the head before HEAD moves, so a restart recognizes this request's own commit.
+  await params.recordHead?.({
+    sourceHeadCommit: snapshot.sourceHeadCommit,
+    workspaceTree: snapshot.workspaceTree,
+    headCommit: commit,
+  });
+  if (commit !== headCommit) {
     // Moves whatever HEAD names (a renamed branch or a detached HEAD), then syncs the index.
     await git(["update-ref", "HEAD", commit, headCommit]);
     await git(["reset", "-q", "--no-refresh"]);
@@ -323,11 +329,6 @@ export async function publishGitHubWorktree(params: {
     }
   }
   // Step 5: push HEAD to the session branch.
-  await params.recordHead?.({
-    sourceHeadCommit: snapshot.sourceHeadCommit,
-    workspaceTree: snapshot.workspaceTree,
-    headCommit,
-  });
 
   if (published !== headCommit) {
     const lease = published && !fastForward ? (params.lastPublishedHead ?? "") : published;

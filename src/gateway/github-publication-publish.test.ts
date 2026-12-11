@@ -184,12 +184,15 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
 });
 
 it("retries after a crash between push and PR creation without a duplicate PR", async () => {
-  await withPublication(async ({ publish, remoteHead }) => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    // Personal confirmation still holds on restart, though HEAD is now this request's own commit.
+    const approved = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
     github.crashBeforeCreate = true;
-    await expect(publish()).rejects.toThrow("connection reset");
+    await expect(publish(undefined, approved)).rejects.toThrow("connection reset");
     const pushed = remoteHead();
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(pushed);
 
-    const retried = await publish(pushed);
+    const retried = await publish(pushed, approved);
 
     expect(retried).toEqual({
       url: "https://github.com/openclaw/openclaw/pull/1",
