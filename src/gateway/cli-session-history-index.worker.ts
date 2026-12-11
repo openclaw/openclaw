@@ -66,7 +66,8 @@ export class CliSessionHistoryIndex {
   private readonly advanceOrderFloor;
   private readonly pendingImports: HistoryRow[] = [];
   private pendingImportBytes = 0;
-  private readonly turnVisibility = new ChatTurnVisibility();
+  private readonly nativeTurns = new ChatTurnVisibility();
+  private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
   private expanded = false;
@@ -213,6 +214,7 @@ export class CliSessionHistoryIndex {
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {
+          this.localRuns.observeRun(message);
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
@@ -240,7 +242,7 @@ export class CliSessionHistoryIndex {
   }
 
   appendImported(message: unknown): void {
-    this.turnVisibility.observeNative(message);
+    this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
     this.nativeToolResultImports[row.id] = isNativeToolResultMessage(message);
     if (this.pendingImportBytes + row.bytes > INDEX_INSERT_BATCH_BYTES) {
@@ -423,7 +425,8 @@ export class CliSessionHistoryIndex {
           ),
     );
     const store: CliHistoryMergeStore = {
-      turnVisibility: this.turnVisibility,
+      nativeTurns: this.nativeTurns,
+      localRuns: this.localRuns,
       matchExternal,
       matchMedia,
       matchers,

@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  readSessionTranscriptFailureRunId,
+  readSessionTranscriptRunId,
+} from "../sessions/transcript-events.js";
+import {
   extractAssistantTranscriptSourceText,
   isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
@@ -132,6 +136,13 @@ export class ChatTurnVisibility {
     }
   }
 
+  observeRun(message: unknown): void {
+    this.observe(
+      readSessionTranscriptRunId(message) ?? readSessionTranscriptFailureRunId(message),
+      message,
+    );
+  }
+
   observeNative(message: unknown): void {
     const key = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.turnExternalId;
     if (typeof key === "string") {
@@ -139,8 +150,8 @@ export class ChatTurnVisibility {
     }
   }
 
-  isSilent(key: unknown): boolean {
-    return typeof key === "string" && this.outcomes.get(key) === "silent";
+  outcome(key: unknown): "silent" | "visible" | undefined {
+    return typeof key === "string" ? this.outcomes.get(key) : undefined;
   }
 }
 

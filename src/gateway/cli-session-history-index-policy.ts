@@ -290,7 +290,8 @@ type HistoryTextMatchers = Record<
   Record<"any" | "window" | "missing", (params: HistoryTextMatch) => HistoryMatch | undefined>
 >;
 export type CliHistoryMergeStore = {
-  turnVisibility: ChatTurnVisibility;
+  nativeTurns: ChatTurnVisibility;
+  localRuns: ChatTurnVisibility;
   matchExternal: (key: string) => HistoryMatch | undefined;
   matchMedia: (key: string) => HistoryMatch | undefined;
   matchers: HistoryTextMatchers;
@@ -308,7 +309,7 @@ export type CliHistoryMergeStore = {
 // turn, they belong to its run, as rows from OpenClaw's own runtimes do.
 function projectImportedTurnRun(
   metadata: string | null,
-  { matchExternal, turnVisibility }: CliHistoryMergeStore,
+  { matchExternal, nativeTurns, localRuns }: CliHistoryMergeStore,
 ): string | null {
   const { turnExternalId, ...meta } =
     asOptionalRecord(metadata ? JSON.parse(metadata) : null) ?? {};
@@ -325,8 +326,14 @@ function projectImportedTurnRun(
   if (runId && meta.runId === undefined) {
     meta.runId = runId;
   }
-  if (turnVisibility.isSilent(turnExternalId)) {
-    meta.silentTurnActivity = true;
+  const nativeOutcome = nativeTurns.outcome(turnExternalId);
+  const localOutcome = localRuns.outcome(meta.runId);
+  const outcome =
+    nativeOutcome === "visible" || localOutcome === "visible"
+      ? "visible"
+      : (nativeOutcome ?? localOutcome);
+  if (outcome) {
+    meta.importedTurnOutcome = outcome;
   }
   return JSON.stringify(meta);
 }

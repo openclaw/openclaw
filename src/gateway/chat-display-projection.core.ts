@@ -620,21 +620,20 @@ export function projectChatDisplayMessagesWithState(
   const recovery = createChatHistoryRecoveryProjection(options);
   const visibility = new ChatTurnVisibility();
   for (const message of messages) {
-    visibility.observe(
-      readSessionTranscriptRunId(message) ?? readSessionTranscriptFailureRunId(message),
-      message,
-    );
+    visibility.observeRun(message);
   }
   const visibleMessages = messages.filter((message) => {
-    const nativeSilent =
-      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity === true;
+    const native = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.importedTurnOutcome;
+    const canonical = visibility.outcome(readSessionTranscriptRunId(message));
     if (
-      (nativeSilent || visibility.isSilent(readSessionTranscriptRunId(message))) &&
+      native !== "visible" &&
+      canonical !== "visible" &&
+      (native === "silent" || canonical === "silent") &&
       isChatTurnActivity(message)
     ) {
       return false;
     }
-    return !visibility.isSilent(readNestedToolActivity(message)?.details.runId);
+    return visibility.outcome(readNestedToolActivity(message)?.details.runId) !== "silent";
   });
   const catalogDisplay = visibleMessages.flatMap(projectPreservedCatalogMessageForDisplay);
   recovery.append(catalogDisplay);
