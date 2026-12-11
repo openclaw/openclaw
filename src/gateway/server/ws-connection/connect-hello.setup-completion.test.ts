@@ -360,7 +360,9 @@ it("emits legacy, full and compact feature catalogs through the hello response",
     const [frame] = context.sendFrame.mock.calls[0] as unknown as [
       { payload: import("../../../../packages/gateway-protocol/src/index.js").HelloOk },
     ];
-    const payload = JSON.parse(JSON.stringify(frame.payload)) as typeof frame.payload;
+    // Validate the serialized response, where undefined fields are omitted.
+    const wirePayload = JSON.stringify(frame.payload);
+    const payload = JSON.parse(wirePayload) as typeof frame.payload;
     expect(
       [...Value.Errors(HelloOkSchema, payload)].map(({ instancePath, message }) => ({
         instancePath,
