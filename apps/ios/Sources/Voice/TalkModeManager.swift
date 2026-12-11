@@ -1,4 +1,5 @@
 import AVFAudio
+import Combine
 import Foundation
 import Observation
 import OpenClawChatUI
@@ -251,6 +252,7 @@ final class TalkModeManager {
     private let recognitionFinalizationSleep: @Sendable () async throws -> Void
     private var silenceTask: Task<Void, Never>?
     private var realtimeSession: TalkRealtimeWebRTCSession?
+    @ObservationIgnored private var realtimeInputMuteObservation: AnyCancellable?
     private var activeRealtimeVoiceSession: TalkRealtimeVoiceSessionOwner?
     private var activeRealtimeVoiceSessionId: String? {
         self.activeRealtimeVoiceSession?.voiceSessionId
@@ -402,6 +404,7 @@ final class TalkModeManager {
         guard self.captureMode != .pushToTalk else { return }
         self.isListening = !self.isMicrophoneMuted
         self.captureMode = .continuous
+        self.observeRealtimeInputMute()
         if self.realtimeSessionReadyAt == nil {
             self.realtimeSessionReadyAt = Date()
         }
@@ -445,6 +448,7 @@ final class TalkModeManager {
     }
 
     private func handleRealtimeSessionFinish() {
+        self.stopObservingRealtimeInputMute()
         // Provider sessions expire or disconnect while continuous Talk remains enabled. Explicit
         // stop/background paths clear one of these guards before closing either session type.
         let shouldRestart = Self.shouldRestartRealtimeSession(
@@ -696,6 +700,13 @@ final class TalkModeManager {
     /// Mute owns input only; submitted turns, playback, and the logical call keep their owners.
     /// The choice survives Talk restarts for this manager's lifetime.
     func setMicrophoneMuted(_ muted: Bool) async {
+        if self.realtimeInputMuteObservation != nil {
+            self.setSystemInputMuted(muted)
+        }
+        await self.applyMicrophoneMute(muted)
+    }
+
+    private func applyMicrophoneMute(_ muted: Bool) async {
         guard self.isMicrophoneMuted != muted else { return }
         self.isMicrophoneMuted = muted
         #if DEBUG
@@ -735,6 +746,47 @@ final class TalkModeManager {
             self.startSpeechInterruptionRecognitionIfNeeded()
         } else {
             await self.start()
+        }
+    }
+
+    private func observeRealtimeInputMute() {
+        guard self.isEnabled, self.realtimeInputMuteObservation == nil,
+              self.realtimeSession != nil || self.realtimeRelaySession != nil
+        else { return }
+
+        let audio = AVAudioApplication.shared
+        let center = NotificationCenter.default
+        let observer = center.addObserver(
+            forName: AVAudioApplication.inputMuteStateChangeNotification,
+            object: nil,
+            queue: nil)
+        { @Sendable [weak self] notification in
+            let notifiedMute = notification.userInfo?[AVAudioApplication.muteStateKey] as? Bool
+            Task { @MainActor in
+                guard let self, self.isEnabled, self.realtimeInputMuteObservation != nil,
+                      let muted = Self.isSimulator ? notifiedMute : audio.isInputMuted
+                else { return }
+                await self.applyMicrophoneMute(muted)
+            }
+        }
+        self.realtimeInputMuteObservation = AnyCancellable { center.removeObserver(observer) }
+        self.setSystemInputMuted(self.isMicrophoneMuted)
+    }
+
+    private func stopObservingRealtimeInputMute() {
+        guard self.realtimeInputMuteObservation != nil else { return }
+        self.realtimeInputMuteObservation = nil
+        self.setSystemInputMuted(false)
+    }
+
+    private func setSystemInputMuted(_ muted: Bool) {
+        guard !Self.isSimulator else { return }
+        let audio = AVAudioApplication.shared
+        guard audio.isInputMuted != muted else { return }
+        do {
+            try audio.setInputMuted(muted)
+        } catch {
+            self.logger.warning("system microphone mute update failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -2538,11 +2590,15 @@ final class TalkModeManager {
                   relaySession.isReady
             else {
                 relaySession.stop()
+                if self.realtimeRelaySession === relaySession {
+                    self.stopObservingRealtimeInputMute()
+                }
                 return .ignored
             }
             if let issue = realtimeRelayStartIssue {
                 self.realtimeRelaySession = nil
                 relaySession.stop()
+                self.stopObservingRealtimeInputMute()
                 GatewayDiagnostics.log("talk realtime relay start unavailable issue=\(issue.code.rawValue)")
                 return .unavailable(issue)
             }
@@ -2565,6 +2621,7 @@ final class TalkModeManager {
                 return .ignored
             }
             self.realtimeRelaySession = nil
+            self.stopObservingRealtimeInputMute()
             let issue = self.realtimeRelayStartIssue
                 ?? Self.runtimeIssue(from: error)
             self.realtimeRelayStartIssue = nil
@@ -2820,6 +2877,8 @@ final class TalkModeManager {
         self.prefetchedRealtimeSession = nil
         self.realtimeVoiceSessionGeneration &+= 1
         direct?.stop()
+        relay?.stop()
+        self.stopObservingRealtimeInputMute()
         self.isListening = false
         self.isSpeaking = false
         self.isUserSpeechDetected = false
@@ -2960,6 +3019,7 @@ final class TalkModeManager {
         let realtimeRelaySession = self.realtimeRelaySession
         self.realtimeRelaySession = nil
         realtimeRelaySession?.stop()
+        self.stopObservingRealtimeInputMute()
         if hadRealtimeOwner {
             self.isListening = false
             self.isSpeaking = false

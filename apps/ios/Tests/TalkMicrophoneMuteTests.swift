@@ -1,6 +1,7 @@
+import AVFAudio
 import Foundation
-import OpenClawKit
 import Observation
+import OpenClawKit
 import Testing
 import XCTest
 @testable import OpenClaw
@@ -222,6 +223,38 @@ struct TalkMicrophoneMuteTests {
         manager._test_handleRealtimeRelayStatus("Speaking")
         #expect(manager.phase == .speaking)
         #expect(!manager.isListening)
+    }
+
+    @Test func `realtime Talk reflects iOS microphone mute changes`() async {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let session = TalkRealtimeWebRTCSession(
+            gateway: GatewayNodeSession(),
+            sessionKey: "main",
+            transcriptStore: TalkRealtimeTranscriptStore(),
+            delegate: manager)
+        defer { manager.stop() }
+        manager._test_prepareEnabledRealtimeSessionForClose(direct: session)
+        manager.realtimeSession(session, didChangeStatus: "Listening")
+
+        for muted in [true, false, true] {
+            let changed = XCTestExpectation(description: "Talk reflects the iOS microphone mute state")
+            withObservationTracking {
+                _ = manager.isMicrophoneMuted
+            } onChange: {
+                changed.fulfill()
+            }
+            NotificationCenter.default.post(
+                name: AVAudioApplication.inputMuteStateChangeNotification,
+                object: AVAudioApplication.shared,
+                userInfo: [AVAudioApplication.muteStateKey: muted])
+            #expect(await XCTWaiter.fulfillment(of: [changed], timeout: 2) == .completed)
+            #expect(manager.isMicrophoneMuted == muted)
+            #expect(manager.isListening == !muted)
+            #expect(manager.isEnabled)
+        }
+
+        manager.stop()
+        #expect(manager.isMicrophoneMuted)
     }
 }
 
