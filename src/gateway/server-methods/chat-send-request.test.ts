@@ -204,11 +204,10 @@ it("keeps chat context out of authored text while preserving the model payload",
   expect(other.requestIdentity).not.toBe(value.requestIdentity);
 });
 
-it("binds confirmed completed-goal identity and revision into start and retry fingerprints", async () => {
+it("binds confirmed completed-goal identity and revision into the goal start and retry identity", async () => {
   const intent = { ...goalIntent(), expectedCompletedGoal: { id: "old-goal", updatedAt: 2 } };
   const first = await normalizeValue({ message: "Fresh objective", intent }, null);
-  expect(first.goalOperation).toMatchObject({
-    action: "start",
+  expect(first.goalStart).toEqual({
     objective: "Fresh objective",
     expectedCompletedGoal: intent.expectedCompletedGoal,
   });
@@ -223,11 +222,10 @@ it("binds confirmed completed-goal identity and revision into start and retry fi
       intent: { ...intent, expectedCompletedGoal: { id: "old-goal", updatedAt: 3 } },
     },
     { message: "Fresh objective", intent: goalIntent() },
+    { message: "Fresh objective" },
   ]) {
     const conflict = await normalizeValue(changed, null);
-    expect(conflict.goalOperation?.requestFingerprint).not.toBe(
-      first.goalOperation?.requestFingerprint,
-    );
+    expect(conflict.requestIdentity).not.toBe(first.requestIdentity);
   }
 });
 
@@ -340,7 +338,7 @@ it.each(["/stop", "  résumé\n\n  preserve spacing  "])(
       stopCommand: false,
       turnKind: "main",
       suppressCommandInterpretation: true,
-      goalOperation: { action: "start", objective: message, operationId: "request-1" },
+      goalStart: { objective: message },
     });
   },
 );

@@ -840,14 +840,11 @@ Installing OpenClaw manually through npm bypasses the updater guard. Database op
 
 Structured [Goal controls](/tools/goal#gateway-requests-and-retries) use a lazy
 per-agent `session_goal_operations` table without changing the schema version.
-Goal start/resume commits the Goal transition, input turn, run lifecycle, and
-operation receipt in one transaction. Management operations commit the Goal
-transition and receipt together. Older readers ignore the added table.
-Receipts survive Goal clear and session reset/deletion until their 24-hour
-validity expires; later Goal writes prune expired rows. They retain the
-original result and a keyed request fingerprint, not a second raw request.
+The table is retained for compatibility and no longer written; Goal operations
+are compare-and-set writes on the session row. Older readers ignore the added
+table.
 There is no backfill or configuration switch. Downgrading preserves the table
-but disables the new structured controls; upgrading can read retained receipts.
+but disables the new structured controls.
 
 The mutable JSON predicate projections require
 [agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns).

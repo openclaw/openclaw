@@ -33,7 +33,6 @@ import {
 } from "../session-sharing.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
-import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
@@ -181,15 +180,7 @@ async function handleSessionGoalMutation(
             return { assertCurrent, checks: [] };
           },
         });
-    const identity = {
-      operationId: request.operationId,
-      issuedAtMs: request.issuedAtMs,
-      requestFingerprint: await fingerprintSessionGoalRequest({ method, ...request }),
-      goalId: request.goalId,
-    };
-    if (!actorFacts) {
-      assertCurrent();
-    }
+    const identity = { operationId: request.operationId, goalId: request.goalId };
     const resumeAuthorization: SessionMutationAuthorization = {
       retainForRun: authorization.authorization?.retainForRun,
       assertCurrent: source,
@@ -210,27 +201,6 @@ async function handleSessionGoalMutation(
         };
       },
     };
-    if (request.action === "resume") {
-      const { handleSessionGoalResumeChat } = await import("./chat-send-handler.js");
-      const message =
-        "Continue pursuing the current goal.\nBefore continuing, call get_goal to read its current objective and constraints.";
-      await handleSessionGoalResumeChat(
-        {
-          ...options,
-          sessionMutationAuthorization: resumeAuthorization,
-          params: {
-            sessionKey: target.canonicalKey,
-            agentId: target.agentId,
-            sessionId: target.entry.sessionId,
-            message: request.note ? `${message}\nOperator note: ${request.note}` : message,
-            idempotencyKey: request.operationId,
-            deliver: false,
-          },
-        },
-        { ...identity, action: "resume", ...(request.note ? { note: request.note } : {}) },
-      );
-      return;
-    }
     const operation = (
       request.action === "edit"
         ? { ...identity, action: "edit", objective: request.objective }
@@ -267,7 +237,7 @@ async function handleSessionGoalMutation(
           assertCurrent: source,
         }),
     });
-    if (!committed.replayed && committed.sessionEntry) {
+    if (committed.sessionEntry) {
       await publishCommittedSessionGoalChange(context, {
         sessionKey: target.canonicalKey,
         agentId: target.agentId,
@@ -276,11 +246,47 @@ async function handleSessionGoalMutation(
         summary: `goal ${request.action}`,
       });
     }
-    respond(
-      true,
-      { ...committed.result, ...(committed.replayed ? { replayed: true } : {}) },
-      undefined,
-    );
+    if (request.action !== "resume") {
+      respond(true, committed.result, undefined);
+      return;
+    }
+    // Resume continues the goal only when idle; a running turn already pursues it.
+    const { handleSessionGoalContinuationChat } = await import("./chat-send-handler.js");
+    const message =
+      "Continue pursuing the current goal.\nBefore continuing, call get_goal to read its current objective and constraints.";
+    await handleSessionGoalContinuationChat({
+      ...options,
+      sessionMutationAuthorization: resumeAuthorization,
+      params: {
+        sessionKey: target.canonicalKey,
+        agentId: target.agentId,
+        sessionId: target.entry.sessionId,
+        message: request.note ? `${message}\nOperator note: ${request.note}` : message,
+        idempotencyKey: request.operationId,
+        deliver: false,
+      },
+      respond: (ok, payload, error, meta) => {
+        if (ok) {
+          const runId = (payload as { runId?: unknown } | undefined)?.runId;
+          respond(
+            true,
+            {
+              ...committed.result,
+              status: "started",
+              ...(typeof runId === "string" ? { runId } : {}),
+            },
+            undefined,
+            meta,
+          );
+        } else if (
+          (error?.details as { reason?: unknown } | undefined)?.reason === "goal-session-busy"
+        ) {
+          respond(true, committed.result, undefined, meta);
+        } else {
+          respond(false, payload, error, meta);
+        }
+      },
+    });
   } catch (error) {
     if (error instanceof SessionMutationAuthorizationChangedError) {
       respond(false, undefined, error.error);

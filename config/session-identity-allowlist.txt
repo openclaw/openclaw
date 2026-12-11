@@ -866,8 +866,6 @@ src/gateway/server-methods/chat-send-commentary-media.ts	5
 src/gateway/server-methods/chat-send-dashboard-authority.ts	1
 src/gateway/server-methods/chat-send-delivery-authority.ts	1
 src/gateway/server-methods/chat-send-dispatch-errors.ts	1
-src/gateway/server-methods/chat-send-goal-admission.ts	5
-src/gateway/server-methods/chat-send-goal-retry.ts	1
 src/gateway/server-methods/chat-send-input-dispatch.ts	3
 src/gateway/server-methods/chat-send-pre-admission.ts	2
 src/gateway/server-methods/chat-send-reply-delivery.ts	6

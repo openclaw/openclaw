@@ -1,6 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { lookupSessionGoalOperation } from "../config/sessions/goals-operations-read.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -25,7 +24,7 @@ function schemaMetadata(db: DatabaseSync) {
   };
 }
 
-it.each(["missing", "drifted"] as const)("handles a %s goal receipt table", async (shape) => {
+it.each(["missing", "drifted"] as const)("handles a %s goal operations table", async (shape) => {
   const options = createAgentCreationWitnessFixture();
   const pathname = openOpenClawAgentDatabase(options).path;
   closeOpenClawAgentDatabasesForTest();
@@ -43,20 +42,6 @@ it.each(["missing", "drifted"] as const)("handles a %s goal receipt table", asyn
     return;
   }
 
-  expect(
-    await lookupSessionGoalOperation({
-      ...options,
-      sessionKey: "agent:main:goal",
-      expectedSessionId: "session-1",
-      operation: {
-        action: "start",
-        objective: "finish",
-        operationId: "op-1",
-        issuedAtMs: Date.now(),
-        requestFingerprint: "request-1",
-      },
-    }),
-  ).toBeUndefined();
   const candidate = openOpenClawAgentDatabase(options).db;
   expect(
     candidate.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'session_goal_operations'").get(),
