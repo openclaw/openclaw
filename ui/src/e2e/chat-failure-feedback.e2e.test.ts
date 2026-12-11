@@ -36,7 +36,7 @@ const plugin = `export default { id: "ui-fixture", activate(host) {
 } };`;
 
 suite.define(() => {
-  it("renders a plugin receipt without sending a message and removes it when disabled", async () => {
+  it.each(["disabled", "retired"] as const)("renders a plugin receipt until %s", async (ending) => {
     await suite.withPage(
       { viewport: { width: 1160, height: 850 }, serviceWorkers: "block" },
       async ({ page }) => {
@@ -93,6 +93,27 @@ suite.define(() => {
         expect(
           await receipt.getByRole("link", { name: "Example log artifact" }).getAttribute("href"),
         ).toBe("https://example.invalid/synthetic-log.zip");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("agent")).toHaveLength(0);
+        if (ending === "retired") {
+          await gateway.deferNext("chat.send");
+          await page.locator(".agent-chat__input textarea").fill("Try a different task.");
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await gateway.waitForRequest("chat.send");
+          await expect.poll(() => receipt.count()).toBe(0);
+          expect(await title.count()).toBe(1);
+          await gateway.resolveDeferred("chat.send", {
+            __mockError: { code: "INVALID_REQUEST", message: "Synthetic send rejected" },
+          });
+          const rejected = page.getByText("Not sent", { exact: true });
+          await rejected.waitFor();
+          await page.reload();
+          await rejected.waitFor();
+          await title.waitFor();
+          expect(await receipt.count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          return;
+        }
         const after = await takeControlUiScreenshotFrame(page, notice, [title, receipt], {
           elements: [receipt],
           animations: "disabled",
@@ -106,8 +127,6 @@ suite.define(() => {
             target: after.elements[0]!.bounds,
           }),
         );
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(await gateway.getRequests("agent")).toHaveLength(0);
         await gateway.setMethodResponse("plugins.controlUi.list", {
           revision: "disabled",
           plugins: [],

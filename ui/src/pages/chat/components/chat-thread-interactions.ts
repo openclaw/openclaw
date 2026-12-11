@@ -202,6 +202,7 @@ export type ChatThreadProps = Omit<
     ) => ModelProviderSettingsLink | undefined;
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
+    isFailureRetired?: (runId: string, timestamp: number) => boolean;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
     questionPrompts?: readonly QuestionPrompt[];

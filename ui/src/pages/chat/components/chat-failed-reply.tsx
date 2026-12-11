@@ -23,9 +23,10 @@ export {
 
 export function ChatFailedReply(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
+  const retired = () => props.recovery?.isFailureRetired?.(failure().runId, props.item.timestamp);
   const activeRecovery = () => {
     const recovery = props.recovery;
-    return recovery?.failureActionsRunId === failure().runId && !recovery.runActive
+    return recovery?.failureActionsRunId === failure().runId && !recovery.runActive && !retired()
       ? recovery
       : undefined;
   };
@@ -96,7 +97,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     };
   });
   const feedback = () => {
-    const recovery = activeRecovery();
+    const recovery = retired() ? undefined : props.recovery;
     const agentId = recovery?.currentAgentId ?? recovery?.fullMessageAgentId;
     return recovery?.sessionKey && agentId
       ? {
