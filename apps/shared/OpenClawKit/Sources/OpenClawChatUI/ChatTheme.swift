@@ -61,7 +61,7 @@ public enum OpenClawChatTheme {
     static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?, author: ChatPeerAuthor? = nil) -> Color {
         switch author {
         case let .person(_, hue): return OpenClawChatParticipantColors.bubble(hue: hue, scheme: colorScheme)
-        case .unattributed: return self.assistantBubble
+        case .awaitingViewer, .unattributed: return self.assistantBubble
         case nil: break
         }
         #if os(iOS)

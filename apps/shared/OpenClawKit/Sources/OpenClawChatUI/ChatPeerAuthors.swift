@@ -2,18 +2,18 @@ import SwiftUI
 
 enum ChatPeerAuthor: Hashable {
     case person(ChatMessageSender, hue: Int)
+    case awaitingViewer(ChatMessageSender)
     case unattributed
 
-    var name: String {
+    var sender: ChatMessageSender? {
         switch self {
-        case let .person(sender, _): sender.name
-        case .unattributed: String(localized: "Message")
+        case let .person(sender, _), let .awaitingViewer(sender): sender
+        case .unattributed: nil
         }
     }
 
-    var key: String? {
-        guard case let .person(sender, _) = self else { return nil }
-        return sender.key
+    var name: String {
+        self.sender?.name ?? String(localized: "Message")
     }
 }
 
@@ -42,9 +42,11 @@ enum ChatPeerAuthorship {
                 previousKey = nil
                 continue
             }
-            guard let sender = message.chatSender else {
+            let sender = message.chatSender
+            guard let sender, let viewerKey else {
                 if !isLocalSend(message.id) {
-                    placements[message.presentationID] = ChatPeerPlacement(author: .unattributed, showsAuthor: false)
+                    let author = sender.map(ChatPeerAuthor.awaitingViewer) ?? .unattributed
+                    placements[message.presentationID] = ChatPeerPlacement(author: author, showsAuthor: false)
                 }
                 previousKey = nil
                 continue
@@ -82,7 +84,9 @@ struct ChatRowSpacing {
             case let .row(.message(message))?:
                 switch message.role.lowercased() {
                 case "user":
-                    if let placement = peers[message.presentationID] { return placement.author.key }
+                    if let placement = peers[message.presentationID] {
+                        return placement.author.sender?.key ?? "unattributed"
+                    }
                     return "you"
                 case "assistant": return "agent"
                 default: return nil
@@ -92,12 +96,13 @@ struct ChatRowSpacing {
         }
         for (previous, cell) in zip(cells, cells.dropFirst()) where !cell.joinsAbove && !previous.joinsBelow {
             guard let before = author(previous), let after = author(cell) else { continue }
-            if before == after, before != "agent" {
-                self.tightBottoms.insert(previous.id)
-                self.tops[cell.id] = 3
+            if before == after, before != "unattributed" {
+                if before != "agent" {
+                    self.tightBottoms.insert(previous.id)
+                    self.tops[cell.id] = 3
+                }
                 continue
             }
-            guard before != after else { continue }
             let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
                 (cell.group.runID != nil ? Self.runFrameInset : 0)
             self.tops[cell.id] = 18 - Self.half - frames
