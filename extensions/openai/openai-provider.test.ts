@@ -345,6 +345,7 @@ describe("buildOpenAIProvider", () => {
         input: ["text", "image"],
         compat: {
           supportedServiceTiers: ["default", "priority"],
+          cachesInstructions: false,
         },
       },
       { id: "gpt-6.3-astra-test", name: "gpt-6.3-astra-test", input: ["text"] },

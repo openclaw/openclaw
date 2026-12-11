@@ -139,6 +139,7 @@
               "supportsReasoningEffort": true,
               "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
               "supportedServiceTiers": ["default", "priority"],
+              "cachesInstructions": false,
               "supportsTemperature": false
             }
           },
