@@ -186,15 +186,15 @@ export async function withAuthProfileUsage<T>(
           : requested;
       return { useShared, selected, observed, requestCredential };
     };
-    let scope = await readUsageScope();
-    const isPending = ({ selected, requestCredential }: typeof scope) => {
+    let usageScope = await readUsageScope();
+    const isPending = ({ selected, requestCredential }: typeof usageScope) => {
       const owner = selected.profiles[profileId];
       return (
         (requestCredential?.type === "oauth" && isPendingOAuthRefreshFence(requestCredential)) ||
         (owner?.type === "oauth" && isPendingOAuthRefreshFence(owner))
       );
     };
-    if (rejectedOAuthAccessHash && isPending(scope)) {
+    if (rejectedOAuthAccessHash && isPending(usageScope)) {
       preparation.release();
       await observeOAuthRefreshFenceSettlement({
         label: "auth profile usage",
@@ -202,12 +202,12 @@ export async function withAuthProfileUsage<T>(
         read: readUsageScope,
         isPending,
         resolve: async (settled) => {
-          scope = settled;
+          usageScope = settled;
           return null;
         },
       });
     }
-    const { useShared, selected, observed, requestCredential } = scope;
+    const { useShared, selected, observed, requestCredential } = usageScope;
     const databasePath = useShared ? sharedPath : localPath!;
     const inherited = useShared && !main;
     const owner = {
