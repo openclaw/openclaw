@@ -22,6 +22,25 @@ Calling with `{}` preserves the acknowledgment-only response
 List parameters select the snapshot; they do not filter the connection's session
 event subscription.
 
+If hello advertises `session-roster-event-demand-v1`, clients can pass
+`eventSessionKeys` to `sessions.subscribe` to replace this connection's demand for
+background turn activity. Use up to 4,096 agent-qualified keys (including
+`agent:<id>:global` for an agent's global session). An empty array means no
+roster demand; omitting the field restores global roster delivery, except when
+changing only `includeMessageBodies`. A filter-only request returns the ordinary
+acknowledgment. Reconnects must declare their demand again. Keep the broad
+subscription for discovery views or extensions that consume all turn events.
+
+This narrows only `session.message` and keyed `sessions.changed` for
+`participants`, `agent.input.queued`, `agent.input.settled`, `agent.run.started`,
+`placement`, and lifecycle phases `start`, `model`, and `end`. An exact message
+observer still receives its session's authorized publications; requesting full
+roster message bodies still retains those messages. If only a visible ancestor
+is watched, turn activity on an authorized child sends a keyless refresh rather
+than the child's row or transcript. Sharing and deletion invalidations, transcript
+resets, other event families, and roster reads keep their existing contracts.
+Keys express interest, not access; declaring a key does not confirm it exists.
+
 `sessions.subscribe` also accepts `includeMessageBodies: true` to retain complete
 roster `session.message` bodies on that connection, or `false` to release that
 preference. Omitting the option preserves the current preference. This option

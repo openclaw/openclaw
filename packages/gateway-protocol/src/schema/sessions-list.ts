@@ -72,6 +72,7 @@ export type SessionsListParams = Static<typeof SessionsListParamsSchema>;
 
 export const SessionsSubscribeParamsSchema = closedObject({
   ...SessionsListParamsSchema.properties,
+  eventSessionKeys: Type.Optional(Type.Array(NonEmptyString, { maxItems: 4096 })),
   includeMessageBodies: Type.Optional(Type.Boolean()),
 });
 

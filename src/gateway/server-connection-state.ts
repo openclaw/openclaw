@@ -191,6 +191,8 @@ export function createGatewayConnectionState(params: {
               clearAncestors();
             }
           },
+          hasExactObserver: (connId, keys) =>
+            keys.some((key) => sessionMessageSubscribers.get(key).has(connId)),
           references: (client) => {
             let references = connectionRows.get(client);
             if (!references) {

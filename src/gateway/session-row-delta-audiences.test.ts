@@ -118,12 +118,113 @@ it("preserves shared ancestor references across staggered roster reads and first
           expect(decoded?.payload).not.toHaveProperty("ancestorSessionRefs");
         }
       }
+      const [watchParent, idle, watchChild] = peers;
+      Object.assign(watchParent!.client, { eventSessionKeys: new Set([parent]) });
+      Object.assign(idle!.client, { eventSessionKeys: new Set() });
+      Object.assign(watchChild!.client, { eventSessionKeys: new Set([child]) });
+      for (const peer of peers) {
+        peer.send.mockClear();
+      }
+      const recipients = new Set(peers.map(({ client }) => client.connId));
+      connection.broadcastToConnIds(
+        "sessions.changed",
+        { sessionKey: child, phase: "model", ts: 100 },
+        recipients,
+      );
+      expect(frameFor(watchParent!).payload).toEqual({ reason: "update", ts: 100 });
+      expect(idle!.send).not.toHaveBeenCalled();
+      expect(frameFor(watchChild!).payload).toMatchObject({ sessionKey: child });
+      connection.broadcastToConnIds(
+        "session.message",
+        { sessionKey: child, message: { role: "user", content: "hello" } },
+        recipients,
+      );
+      expect(watchParent!.send).toHaveBeenCalledTimes(1);
+      expect(idle!.send).not.toHaveBeenCalled();
+      expect(frameFor(watchChild!)).toMatchObject({
+        event: "session.message",
+        payload: { sessionKey: child },
+      });
+      publish();
+      expect(frameFor(idle!)).toMatchObject({
+        event: "sessions.changed",
+        payload: { reason: "send" },
+      });
     } finally {
       detach();
       await connection.mentionInbox.dispose();
       projection.dispose();
     }
   });
+});
+
+it("switches activity demand between agent-qualified global sessions", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const storePath = state.path("shared", "sessions.json");
+      const cfg = {
+        agents: {
+          entries: { main: {}, work: {} },
+          defaults: { sessionStore: { agentId: "main" } },
+        },
+        session: { store: storePath },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      for (const agentId of ["main", "work"]) {
+        replaceSessionEntrySync(
+          { agentId, defaultAgentId: "main", sessionKey: "global", storePath },
+          { sessionId: agentId, updatedAt: 1, visibility: "shared" },
+        );
+      }
+      const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+      const connection = createGatewayConnectionState({
+        cfg,
+        scheduler: createTestGatewayScheduler(),
+        bootId: "agent-global",
+      });
+      const detach = connection.attachSessionRowProjection(projection);
+      const peer = createSessionRowEventPeer(
+        ensureProfileForEmail("global-observer@example.test"),
+        "watch",
+        1,
+      );
+      connection.clients.add(peer.client);
+      try {
+        for (const watched of ["main", "work"]) {
+          Object.assign(peer.client, {
+            eventSessionKeys: new Set(["agent:" + watched + ":global"]),
+          });
+          peer.send.mockClear();
+          for (const agentId of ["main", "work"]) {
+            connection.broadcast("sessions.changed", {
+              sessionKey: "global",
+              agentId,
+              phase: "model",
+            });
+            connection.broadcast("session.message", {
+              sessionKey: "global",
+              agentId,
+              message: { role: "user", content: "hello" },
+            });
+          }
+          expect(
+            peer.send.mock.calls.map(([raw]) => {
+              const f = JSON.parse(String(raw));
+              return [f.event, f.payload.agentId, f.payload.session.sessionId];
+            }),
+          ).toEqual([
+            ["sessions.changed", watched, watched],
+            ["session.message", watched, watched],
+          ]);
+        }
+      } finally {
+        detach();
+        await connection.mentionInbox.dispose();
+        projection.dispose();
+      }
+    },
+  );
 });
 
 it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", async (producer) => {
