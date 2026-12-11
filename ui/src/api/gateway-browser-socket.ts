@@ -101,6 +101,7 @@ export function createBrowserGatewaySocket(
   const listeners = new AbortController();
   const listenerOptions = { signal: listeners.signal };
   let opening = true;
+  let openingErrorReported = false;
   let openingTimer: ReturnType<typeof setTimeout> | undefined;
   const finishOpening = () => {
     opening = false;
@@ -134,7 +135,13 @@ export function createBrowserGatewaySocket(
     socket,
     "error",
     () => {
-      finishOpening();
+      // Some transports emit error without close; keep the opening deadline armed.
+      if (opening) {
+        if (openingErrorReported) {
+          return;
+        }
+        openingErrorReported = true;
+      }
       handlers.error(new Error("websocket error"));
     },
     listenerOptions,
@@ -152,10 +159,23 @@ export function createBrowserGatewaySocket(
       milliseconds: String(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
     });
     try {
-      handlers.error(new Error(reason));
+      if (!openingErrorReported) {
+        handlers.error(new Error(reason));
+      }
     } finally {
-      socket.close();
-      finishClose(1006, reason);
+      try {
+        if (!listeners.signal.aborted) {
+          socket.close();
+        }
+      } catch (error) {
+        try {
+          console.warn("Gateway WebSocket close failed at the opening deadline", error);
+        } catch {
+          // A diagnostic must not interrupt transport retirement.
+        }
+      } finally {
+        finishClose(1006, reason);
+      }
     }
   }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
 
