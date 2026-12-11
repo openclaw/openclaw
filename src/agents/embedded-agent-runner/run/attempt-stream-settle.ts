@@ -446,7 +446,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const auth = selectedAuth?.selectedAuthMode
     ? { mode: selectedAuth.selectedAuthMode, authFlow: selectedAuth.selectedAuthFlow }
     : undefined;
-  const persistentReasoning = attempt.thinkLevel === "persistent";
+  const persistentReasoning =
+    attempt.thinkLevel === "persistent"
+      ? getPersistentReasoningState(input.providerPromptState.state, attempt)
+      : undefined;
   if (
     persistentReasoning &&
     (selectedCredential?.source === "harness" ||
@@ -574,23 +577,23 @@ export async function prepareEmbeddedAttemptTransport(input: {
       deferredToolEntries = entries;
       deferredToolNames = entries && new Set(entries.map((entry) => entry.name));
     }
+    const persistentSummary = persistentReasoning && session.isCompacting;
     const providerOptions = {
       ...options,
       openclawThinkingExplicit: attempt.thinkingExplicit,
-      ...(persistentReasoning
+      ...(persistentReasoning && !persistentSummary
         ? {
-            persistentReasoning: getPersistentReasoningState(
-              input.providerPromptState.state,
-              attempt,
-            ),
+            persistentReasoning,
             transport: "sse" as const,
           }
         : {}),
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
-      ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
+      ...(!persistentSummary && attempt.providerStateScope
+        ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope }
+        : {}),
       // A fork continues from its source's last response, so it reads the source's own prefix.
-      ...(attempt.sessionForkRequest?.pin?.sessionId
+      ...(!persistentSummary && attempt.sessionForkRequest?.pin?.sessionId
         ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
         : {}),
       ...(attempt.sessionForkRequest?.cachePrewarm ? { cachePrewarm: true as const } : {}),

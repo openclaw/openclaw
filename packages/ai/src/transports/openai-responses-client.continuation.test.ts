@@ -23,7 +23,7 @@ import {
 import { useSessionStoreTempDirs } from "../../../../src/test-utils/session-state-cleanup.js";
 import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
 import { Agent } from "../../../agent-core/src/agent.js";
-import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 import {
@@ -156,6 +156,7 @@ async function run(
   context: Context,
   options: {
     sessionId?: string;
+    sourceSessionId?: string;
     cacheRetention?: "none" | "short";
     onPayload: (payload: Record<string, unknown>) => Record<string, unknown>;
     signal?: AbortSignal;
@@ -170,7 +171,11 @@ async function run(
   const stream = await createOpenAIResponsesTransportStreamFn()(requestModel, context, {
     apiKey: "test-key",
     sessionId: options.sessionId ?? "session-1",
-    [PROVIDER_STATE_SCOPE]: claimConversationProviderState(options.sessionId ?? "session-1"),
+    ...(options.sourceSessionId
+      ? { [PROVIDER_STATE_SOURCE]: options.sourceSessionId }
+      : {
+          [PROVIDER_STATE_SCOPE]: claimConversationProviderState(options.sessionId ?? "session-1"),
+        }),
     cacheRetention: options.cacheRetention,
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
@@ -336,6 +341,51 @@ describe("native OpenAI Responses SSE continuation", () => {
       });
     },
   );
+
+  it("lets a Persistent fork read a matched prefix without replacing the writer continuation", async () => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const writer = {
+      sessionId: "origin",
+      persistentReasoning: { started: false },
+      onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
+    };
+    const reader = {
+      ...writer,
+      sessionId: "detached",
+      sourceSessionId: writer.sessionId,
+      persistentReasoning: { started: false },
+    };
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_origin", "ready"),
+      sdkUncitedCompletion("resp_fork", "copied"),
+      sdkUncitedCompletion("resp_next", "continued"),
+    );
+    const user = userMessage("task");
+    const first = await run({ messages: [user] }, writer, requestModel);
+    const fork = await run(
+      { messages: [user, first, userMessage("read prefix", 2)] },
+      reader,
+      requestModel,
+    );
+    expect(fork.stopReason, fork.errorMessage).toBe("stop");
+    const missing = await run(
+      { messages: [userMessage("different prefix")] },
+      { ...reader, persistentReasoning: { started: false } },
+      requestModel,
+    );
+    expect(missing.errorCode).toBe("persistent_response_chain_lost");
+    const next = await run(
+      { messages: [user, first, userMessage("continue", 3)] },
+      writer,
+      requestModel,
+    );
+    expect(next.stopReason, next.errorMessage).toBe("stop");
+    expect(sseState.requests.map((r) => r.previous_response_id)).toEqual([
+      undefined,
+      "resp_origin",
+      "resp_origin",
+    ]);
+  });
 
   it("rejects Persistent on a Code Mode surface before sending but allows fixed effort", async () => {
     const requestModel = { ...astra, id: "gpt-6.3-astra" };

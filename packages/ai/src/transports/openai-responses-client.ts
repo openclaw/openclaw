@@ -340,8 +340,9 @@ function createResponsesTransportExecutor(config: {
           persistent && (persistent.started || context.messages.at(-1)?.role === "toolResult");
         if (
           persistent &&
-          (!continuationClaim ||
-            (needsPersistentChain && !continuationClaim.request.previous_response_id))
+          (continuationClaim
+            ? needsPersistentChain && !continuationClaim.request.previous_response_id
+            : !params.previous_response_id)
         ) {
           throw new ResponsesPersistentChainError();
         }

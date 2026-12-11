@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
-import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
+import { claimConversationProviderState, defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
+import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
 import type { OpenClawPluginDefinition } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,17 +11,23 @@ import {
   replaceSessionEntrySync,
 } from "../../../config/sessions/session-accessor.js";
 import { bindStreamLlmRuntime } from "../../../llm/model-runtime-binding.js";
-import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import {
+  attachModelProviderRuntimePluginHandle,
+  type ProviderRuntimePluginHandle,
+} from "../../../plugins/provider-hook-runtime.js";
 import {
   loadBundledPluginFacade,
   resolveBundledPluginPublicModulePath,
 } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import {
+  createAssistant,
+  createAssistantResultStream,
   createAutoCompactionSettings,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { getPersistentReasoningState, type ProviderPromptState } from "../provider-prompt-state.js";
 import { prepareEmbeddedAttemptTransport } from "./attempt-stream-settle.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
@@ -34,6 +41,100 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.restoreAllMocks());
 
 describe("embedded native provider authority", () => {
+  it("keeps compaction off the Persistent clock and out of the task's response chain", async () => {
+    const fixture = await createFixture({ exerciseTerminalMerges: false });
+    const { attempt, runAbortController, prepared } = fixture.input;
+    const session = prepared.sessionRuntime.agentSession.activeSession;
+    const scope = claimConversationProviderState(attempt.sessionId);
+    const requests: object[] = [];
+    const state: ProviderPromptState = {};
+    const handle: ProviderRuntimePluginHandle = {
+      provider: "openai",
+      plugin: {
+        id: "openai",
+        label: "Test",
+        auth: [],
+        createStreamFn: () => (model, _context, options) => {
+          if (!options) {
+            throw new Error("Missing stream options");
+          }
+          requests.push(options);
+          return createAssistantResultStream(createAssistant(model, "ok"));
+        },
+      },
+    };
+    const model = attachModelProviderRuntimePluginHandle(
+      {
+        ...testModel,
+        provider: "openai",
+        id: "gpt-6.3-astra",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      },
+      handle,
+    );
+    Object.assign(attempt, {
+      config: {},
+      model,
+      modelId: model.id,
+      provider: model.provider,
+      thinkLevel: "persistent",
+      providerStateScope: scope,
+      resolvedApiKey: "test-key",
+      preparedModelRuntime: {},
+      runtimePlan: {
+        auth: { selectedAuthMode: "api-key" },
+        transport: { resolveExtraParams: () => ({}) },
+      },
+    });
+    bindStreamLlmRuntime(session.agent.streamFn!, defaultLlmRuntime);
+    await prepareEmbeddedAttemptTransport({
+      attempt,
+      session,
+      settingsManager: createAutoCompactionSettings(),
+      providerThinkingLevel: undefined,
+      sessionAgentId: "main",
+      workspaceDir: attempt.workspaceDir,
+      workspaceOnly: true,
+      agentDir: attempt.workspaceDir,
+      abortSignal: runAbortController.signal,
+      getProviderRuntimeHandle: () => handle,
+      sandboxSessionKey: "agent:main:main",
+      codeModeControlsEnabled: false,
+      preparedRequesterPolicy: undefined,
+      providerPromptState: { state, effectiveContextTokenBudget: 32000 },
+    });
+    for (const compacting of [true, false, true, false]) {
+      if (requests.length === 1) {
+        expect(getPersistentReasoningState(state, { replayCurrentTranscript: true })).toEqual({
+          started: false,
+        });
+      }
+      fixture.activeSession.isCompacting = compacting;
+      await (
+        await session.agent.streamFn!(
+          model,
+          { messages: [{ role: "user", content: "Continue", timestamp: 1 }] },
+          {},
+        )
+      ).result();
+    }
+    expect(requests).toHaveLength(4);
+    for (const summary of [requests[0], requests[2]]) {
+      expect(summary).not.toHaveProperty("persistentReasoning");
+      expect(summary).toBeDefined();
+      expect(Object.hasOwn(summary!, PROVIDER_STATE_SCOPE)).toBe(false);
+    }
+    expect(requests[1]).toMatchObject({
+      persistentReasoning: { started: false },
+      [PROVIDER_STATE_SCOPE]: scope,
+    });
+    expect(requests[3]).toMatchObject({
+      persistentReasoning: expect.any(Object),
+      [PROVIDER_STATE_SCOPE]: scope,
+    });
+  });
+
   it.each([
     { kind: "cron root", key: "agent:main:cron:native-fence", rotate: false },
     { kind: "cron root", key: "agent:main:cron:native-fence", rotate: true },
