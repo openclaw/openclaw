@@ -133,6 +133,7 @@
               "defaultThinkingLevel": "medium",
               "supportsReasoningEffort": true,
               "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "supportedServiceTiers": ["default", "priority"],
               "supportsTemperature": false
             }
           },

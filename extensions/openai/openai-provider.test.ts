@@ -337,7 +337,10 @@ describe("buildOpenAIProvider", () => {
         contextWindow: 1_050_000,
         maxTokens: 128_000,
         input: ["text", "image"],
-        compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"] },
+        compat: {
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+          supportedServiceTiers: ["default", "priority"],
+        },
       },
       { id: "gpt-6.3-astra-test", name: "gpt-6.3-astra-test", input: ["text"] },
     ]);
