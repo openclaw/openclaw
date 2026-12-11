@@ -1,9 +1,9 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
 import type { MarkdownPrewarmMode } from "../../../components/markdown.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
-import { createTranscriptEndSettlement } from "./chat-transcript-end-anchor.ts";
 import * as forecast from "./chat-transcript-forecast.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
+import { createTranscriptEndSettlement } from "./chat-transcript-viewport.ts";
 
 // A few viewports avoid repeat mounts without making every scroll restyle a
 // large parked subtree. Geometry and prepared Markdown outlive DOM eviction.

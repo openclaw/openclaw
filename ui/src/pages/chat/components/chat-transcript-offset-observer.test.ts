@@ -8,7 +8,6 @@ import {
   handleChatScrollTakeover,
 } from "../scroll.ts";
 import { contact } from "../test-helpers/chat-transcript-native.tsx";
-import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
   isTranscriptProgrammaticScroll,
@@ -19,6 +18,7 @@ import {
 } from "./chat-transcript-offset-observer.ts";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
+import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -52,7 +52,7 @@ it("waits for measured rows before renewing a growing end destination", () => {
     { source: "auto", behavior: "instant" },
     cancel,
     vi.fn(),
-    new TranscriptEndAnchor(() => {}),
+    new TranscriptViewport(() => {}),
     prepare,
     true,
   );
@@ -89,6 +89,7 @@ it("keeps a shorter end request smooth while the native viewport is still travel
   scrollTranscriptOffset(
     state,
     { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null },
+    new TranscriptViewport(() => {}),
     0,
     943,
     { behavior: "auto" },
@@ -123,7 +124,7 @@ function createWheelForecastObserver() {
       {
         state,
         getScrollElement: () => element,
-        endAnchor: new TranscriptEndAnchor(() => {}),
+        endAnchor: new TranscriptViewport(() => {}),
         hasPrepend: () => false,
         readerMoved: () => {},
         releaseAnchor: () => {},
@@ -307,7 +308,7 @@ it.each([undefined, 1000])(
         {
           state,
           getScrollElement: () => element,
-          endAnchor: new TranscriptEndAnchor(() => {}),
+          endAnchor: new TranscriptViewport(() => {}),
           hasPrepend: () => false,
           readerMoved: () => {},
           releaseAnchor: () => {},
@@ -376,7 +377,7 @@ it.each([
   virtualizer.scrollElement = element;
   virtualizer.targetWindow = window;
   const state = new TranscriptOffsetState();
-  const endAnchor = new TranscriptEndAnchor(() => {});
+  const endAnchor = new TranscriptViewport(() => {});
   const onOffset = vi.fn();
   const cancelScroll = vi.fn(() => {
     state.scrollCommand = null;
@@ -521,10 +522,10 @@ it.each([
     state.syncNativeOffset?.();
     expect(deliver).toHaveBeenCalledExactlyOnceWith(20, false);
   }
-  state.recordProgrammaticScroll?.(20, 20, true);
+  endAnchor.recordWrite?.(20, 20, "maintenance");
   expect(state.nativeInputActive).toBe(true);
   element.scrollTop = 21;
-  state.recordProgrammaticScroll?.(20, 21, true);
+  endAnchor.recordWrite?.(20, 21, "maintenance");
   expect(state.nativeInputActive).toBe(false);
   element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true, cancelable: true }));
   expect(state.nativeInputActive).toBe(true);
@@ -558,12 +559,13 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
   virtualizer.scrollElement = element;
   virtualizer.targetWindow = window;
   const state = new TranscriptOffsetState();
+  const endAnchor = new TranscriptViewport(() => {});
   onTestFinished(
     observeTranscriptOffset(
       {
         state,
         getScrollElement: () => element,
-        endAnchor: new TranscriptEndAnchor(() => {}),
+        endAnchor,
         hasPrepend: () => false,
         readerMoved: () => {},
         releaseAnchor: () => {},
@@ -611,7 +613,7 @@ it.each([
   });
   element.scrollTop = 400;
   const state = new TranscriptOffsetState();
-  const endAnchor = new TranscriptEndAnchor(() => {});
+  const endAnchor = new TranscriptViewport(() => {});
   const policy: ChatScrollHost = {
     renderLifecycle: { afterCommit: () => () => {} },
     chatScrollElement: () => element,
@@ -711,6 +713,7 @@ it.each([
   });
   const state = new TranscriptOffsetState();
   const host = { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null };
+  const viewport = new TranscriptViewport(() => {});
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
     count: rows.length,
     initialOffset: 300,
@@ -718,14 +721,14 @@ it.each([
     getScrollElement: () => element,
     estimateSize: () => 100,
     scrollToFn: (offset, options, instance) =>
-      scrollTranscriptOffset(state, host, 0, offset, options, instance),
+      scrollTranscriptOffset(state, host, viewport, 0, offset, options, instance),
     observeElementRect: (_, callback) => callback({ width: 800, height: 100 }),
     observeElementOffset: (instance, callback) =>
       observeTranscriptOffset(
         {
           state,
           getScrollElement: () => element,
-          endAnchor: new TranscriptEndAnchor(() => {}),
+          endAnchor: viewport,
           hasPrepend: () => false,
           readerMoved: () => {},
           releaseAnchor: () => {},

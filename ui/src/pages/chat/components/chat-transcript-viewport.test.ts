@@ -1,8 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
+import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 
 const correction = (before: number, after: number, resumeFollow = false) => ({
   before,
@@ -20,7 +20,7 @@ function fixture(offset = 600) {
     scrollHeight: { get: readContent },
   });
   element.scrollTop = offset;
-  const anchor = new TranscriptEndAnchor(() => {});
+  const anchor = new TranscriptViewport(() => {});
   anchor.recordViewport(element);
   readHeight.mockClear();
   readContent.mockClear();

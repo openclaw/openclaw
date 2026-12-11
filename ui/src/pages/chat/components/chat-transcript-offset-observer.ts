@@ -1,8 +1,7 @@
-import { elementScroll, observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
+import { observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { isTranscriptScrollKey, isTranscriptScrollWheel } from "../chat-scroll-input.ts";
 import type { ChatScrollToEndOptions } from "../scroll.ts";
-import type { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
@@ -15,6 +14,7 @@ import type {
   ChatTranscriptPendingScrollOffset,
   TranscriptMessageTarget,
 } from "./chat-transcript-session.ts";
+import type { TranscriptViewport, TranscriptWriteSource } from "./chat-transcript-viewport.ts";
 
 /** State shared by native input observation and transcript commands. */
 export class TranscriptOffsetState {
@@ -35,8 +35,6 @@ export class TranscriptOffsetState {
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
   readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
-  recordProgrammaticScroll: ((before: number, after: number, maintenance: boolean) => void) | null =
-    null;
 
   get hasPendingCommand(): boolean {
     return this.pendingScrollOffset !== null || this.scrollCommand !== null;
@@ -95,7 +93,7 @@ export function scrollTranscriptToEnd(
   { source, behavior }: Required<ChatScrollToEndOptions>,
   cancelScroll: (preserveEnd?: boolean) => void,
   measureSkippedRows: () => void,
-  endAnchor: TranscriptEndAnchor,
+  endAnchor: TranscriptViewport,
   prepareEnd: (ready: () => void, isCurrent: () => boolean, native: boolean) => void,
   preparingEnd: boolean,
 ): void {
@@ -156,9 +154,10 @@ export function scrollTranscriptToEnd(
 export function scrollTranscriptOffset(
   state: TranscriptOffsetState,
   host: { layout: TranscriptLayoutOwner; contentElement: HTMLElement | null },
+  viewport: TranscriptViewport,
   headerHeight: number,
   offset: number,
-  options: Parameters<typeof elementScroll>[1],
+  options: { adjustments?: number; behavior?: ScrollBehavior },
   instance: Virtualizer<HTMLDivElement, HTMLElement>,
 ): void {
   if (options.behavior === undefined && host.contentElement) {
@@ -166,7 +165,10 @@ export function scrollTranscriptOffset(
     host.layout.commitRange(host.contentElement, instance.getTotalSize() + headerHeight);
   }
   const element = instance.scrollElement;
-  const before = element?.scrollTop ?? 0;
+  if (!element) {
+    return;
+  }
+  const before = element.scrollTop;
   const command = state.scrollCommand;
   // An ACK can remove wrapped delivery metadata during a smooth send. Keep a
   // shrinking endpoint smooth instead of taking virtual-core's instant final approach.
@@ -183,14 +185,14 @@ export function scrollTranscriptOffset(
   ) {
     command.offset = offset;
   }
-  elementScroll(
-    offset,
-    shrinkingSmoothEnd ? { ...options, behavior: "smooth" } : options,
-    instance,
-  );
   // TanStack omits behavior for measurement, anchor sync, and compensation retries.
   // Explicit commands carry their resolved behavior.
-  state.recordProgrammaticScroll?.(before, element?.scrollTop ?? 0, options.behavior === undefined);
+  viewport.write(
+    element,
+    offset + (options.adjustments ?? 0),
+    options.behavior === undefined ? "maintenance" : "command",
+    shrinkingSmoothEnd ? "smooth" : options.behavior,
+  );
 }
 
 type OffsetOwner = {
@@ -200,7 +202,7 @@ type OffsetOwner = {
   readerMoved(): void;
   releaseAnchor(): void;
   motionSettled(): void;
-  readonly endAnchor: TranscriptEndAnchor;
+  readonly endAnchor: TranscriptViewport;
   canFollowEnd(): boolean;
   isProgrammaticScroll(): boolean;
   cancelScroll(preserveEnd?: boolean): void;
@@ -286,25 +288,25 @@ export function observeTranscriptOffset(
       maintenanceRevision += 1;
     }
   };
-  const recordVirtualizerScroll = (before: number, after: number, maintenance: boolean) => {
-    if (!maintenance) {
+  const recordWrite = (before: number, after: number, source: TranscriptWriteSource) => {
+    if (source === "command") {
       owner.state.inputTargetsStart = false;
     }
     // Measurement retries can move the old end after the grown range commits.
     // Layout/composer receipts already carry their anchor correction separately.
-    if (maintenance && before !== after) {
+    if (source === "maintenance" && before !== after) {
       owner.onLayoutCorrection(before, after);
     }
     recordProgrammaticScroll(before, after);
-    if (!maintenance) {
+    if (source === "command") {
       settleMessageReveal();
-    }
-    // A native no-op has no scroll event to acknowledge an explicit command.
-    if (!maintenance && before === after && after !== instance.scrollOffset) {
-      publishOffset(after, instance.isScrolling);
+      // A native no-op has no scroll event to acknowledge an explicit command.
+      if (before === after && after !== instance.scrollOffset) {
+        publishOffset(after, instance.isScrolling);
+      }
     }
   };
-  owner.state.recordProgrammaticScroll = recordVirtualizerScroll;
+  owner.endAnchor.recordWrite = recordWrite;
   const stopCorrections = element
     ? subscribeTranscriptScroll(element, (observation) => {
         if (observation.type === "composer-input") {
@@ -313,8 +315,12 @@ export function observeTranscriptOffset(
           owner.onComposerLayout(observation.changed);
         } else if (observation.type === "before-resize") {
           owner.onComposerLayout(true);
-        }
-        if (observation.type === "resize" && observation.scrollCorrection) {
+          owner.endAnchor.recordViewport(element);
+          owner.endAnchor.invalidateComposerResize(owner.canFollowEnd());
+        } else if (observation.type === "forwarded-wheel") {
+          // Reader movement: its native scroll event classifies it like any wheel.
+          owner.endAnchor.write(element, element.scrollTop + observation.delta);
+        } else if (observation.type === "resize" && observation.scrollCorrection) {
           const { before, after } = observation.scrollCorrection;
           recordProgrammaticScroll(before, after);
         }
@@ -668,8 +674,8 @@ export function observeTranscriptOffset(
       owner.state.syncNativeOffset = null;
       owner.state.readNativeOffset = null;
     }
-    if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
-      owner.state.recordProgrammaticScroll = null;
+    if (owner.endAnchor.recordWrite === recordWrite) {
+      owner.endAnchor.recordWrite = null;
       owner.state.maintenanceScrollOffset = null;
     }
     cleanup?.();

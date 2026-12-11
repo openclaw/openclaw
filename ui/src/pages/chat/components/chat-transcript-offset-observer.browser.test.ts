@@ -4,11 +4,11 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
-import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
+import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -45,7 +45,7 @@ it("publishes native scroll policy and row position in one Solid update", async 
         {
           state: new TranscriptOffsetState(),
           getScrollElement: () => viewport,
-          endAnchor: new TranscriptEndAnchor(() => {}),
+          endAnchor: new TranscriptViewport(() => {}),
           hasPrepend: () => false,
           readerMoved: () => {},
           releaseAnchor: () => {},

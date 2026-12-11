@@ -63,10 +63,6 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
     }
   }
   const targetOffset = Math.min(pending.offset, maxOffset);
-  const element = owner.getScrollElement();
-  if (element) {
-    element.scrollTop = targetOffset;
-  }
   owner.virtualizer.scrollToOffset(targetOffset);
   const currentOffset = owner.getScrollElement()?.scrollTop;
   if (currentOffset != null) {

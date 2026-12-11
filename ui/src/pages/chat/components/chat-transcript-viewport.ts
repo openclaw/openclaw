@@ -41,15 +41,32 @@ export function createTranscriptEndSettlement(
   };
 }
 
-/** Geometric end anchoring; the pane still owns permission to follow. */
-export class TranscriptEndAnchor {
+export type TranscriptWriteSource = "command" | "maintenance";
+
+export class TranscriptViewport {
   private offset: number | null = null;
   private capturedMax: number | null = null;
   private frame: number | null = null;
   private pendingReconcile: (() => void) | null = null;
   private lastObservedContentSize: number | null = null;
+  recordWrite: ((before: number, after: number, source: TranscriptWriteSource) => void) | null =
+    null;
 
   constructor(private readonly afterCommit: (effect: () => void) => void) {}
+
+  /** The only writer of the transcript's scrollTop. Unsourced writes are published by their caller. */
+  write(
+    element: HTMLElement,
+    top: number,
+    source?: TranscriptWriteSource,
+    behavior: ScrollBehavior = "instant",
+  ): void {
+    const before = element.scrollTop;
+    element.scrollTo({ top, behavior });
+    if (source) {
+      this.recordWrite?.(before, element.scrollTop, source);
+    }
+  }
 
   private readonly flushReconcile = () => {
     const reconcile = this.pendingReconcile;
@@ -154,7 +171,7 @@ export class TranscriptEndAnchor {
     const resumeFollow =
       !canFollow && atPreviousEnd && this.lastOffset !== null && before > this.lastOffset;
     if (preserveEnd || (atPreviousEnd && (canFollow || resumeFollow))) {
-      element.scrollTop = max;
+      this.write(element, max);
       // A following structural commit must inherit this corrected edge, not
       // mistake the native editor displacement for reader movement.
       this.offset = element.scrollTop;

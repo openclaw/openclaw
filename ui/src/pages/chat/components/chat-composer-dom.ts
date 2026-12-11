@@ -9,10 +9,7 @@ import {
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeResize } from "../../../lib/reactive/observers.ts";
-import {
-  captureChatSessionScrollPosition,
-  publishTranscriptScroll,
-} from "./chat-transcript-scroll-events.ts";
+import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 const COMPOSER_CHROME_INTERACTIVE_SELECTOR =
   "a[href],button,input,select,textarea,summary,[popover],[contenteditable='true'],[role='button'],[role='menu'],[role='listbox'],[role='option']";
@@ -372,12 +369,9 @@ export function adjustTextareaHeight(
     return;
   }
   if (thread) {
-    // A measured structural transition can replace the native edit before its
-    // observer fires. Commit that geometry through the transcript owner first.
+    // Record the pre-resize geometry with the transcript owner before measuring.
     publishTranscriptScroll(thread, { type: "before-resize" });
   }
-  const threadHeight = thread?.clientHeight;
-  const scrollPosition = thread ? captureChatSessionScrollPosition(thread) : null;
   // The owning surface declares its cap in CSS. Retain the historical fallback
   // for detached/test controls whose computed max-height is not a pixel value.
   const style = getComputedStyle(el);
@@ -423,24 +417,9 @@ export function adjustTextareaHeight(
     state.cappedValue = el.value;
   }
   // Once capped, the textarea can perturb the sibling transcript without
-  // resizing its viewport, so ResizeObserver has no correction to apply.
+  // resizing its viewport; the transcript owner keeps its end synchronously.
   if (thread) {
-    if (scrollPosition?.anchorToEnd) {
-      thread.scrollTop = thread.scrollHeight;
-    }
-    const after = thread.scrollTop;
-    const clientHeight = thread.clientHeight;
-    if (clientHeight === threadHeight && after === scrollPosition?.scrollTop) {
-      return;
-    }
-    // A following composer commit can hide this viewport from browser observers.
-    publishTranscriptScroll(thread, {
-      type: "resize",
-      viewport: { clientHeight, scrollHeight: thread.scrollHeight, scrollTop: after },
-      ...(scrollPosition?.anchorToEnd && scrollPosition.scrollTop !== after
-        ? { scrollCorrection: { before: scrollPosition.scrollTop, after } }
-        : {}),
-    });
+    publishTranscriptScroll(thread, { type: "composer-layout", changed: true });
   }
 }
 

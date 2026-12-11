@@ -3,11 +3,11 @@ import { Virtualizer } from "@tanstack/virtual-core";
 import { flush, Show } from "solid-js";
 import { afterEach, beforeEach, vi } from "vitest";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
-import { TranscriptEndAnchor } from "../pages/chat/components/chat-transcript-end-anchor.ts";
 import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "../pages/chat/components/chat-transcript-offset-observer.ts";
+import { TranscriptViewport } from "../pages/chat/components/chat-transcript-viewport.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import {
   SessionProgressCard,
@@ -29,7 +29,7 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     readerMoved() {},
     releaseAnchor() {},
     motionSettled() {},
-    endAnchor: new TranscriptEndAnchor(() => {}),
+    endAnchor: new TranscriptViewport(() => {}),
     canFollowEnd: () => true,
     isProgrammaticScroll: () => false,
     cancelScroll() {

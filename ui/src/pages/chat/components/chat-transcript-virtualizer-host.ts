@@ -14,7 +14,6 @@ import {
   TranscriptAnnouncementState,
   type TranscriptAnnouncement,
 } from "./chat-transcript-announcement.ts";
-import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import {
   initialTranscriptRect,
   isTranscriptRangeCommitted,
@@ -57,6 +56,7 @@ import {
   type TranscriptProjectionSource,
 } from "./chat-transcript-session.ts";
 import { TranscriptViewportRect } from "./chat-transcript-viewport-rect.ts";
+import { TranscriptViewport } from "./chat-transcript-viewport.ts";
 
 export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly renderer = new ChatTranscriptRenderer();
@@ -76,11 +76,11 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   headerHeight = 0;
   #appliedHeaderHeight = 0;
   readonly initialRange: TranscriptInitialRange;
-  readonly #endAnchor = new TranscriptEndAnchor(
+  readonly viewport = new TranscriptViewport(
     (fn) => this.canFollowEnd && this.renderer.queueAfterCommit(fn),
   );
   readonly #recordEndLayoutCorrection = (before: number, after: number) => {
-    this.#endAnchor.recordLayoutCorrection(before, after);
+    this.viewport.recordLayoutCorrection(before, after);
     this.#scheduleEndReconcile();
   };
   readonly layout = new TranscriptLayoutOwner(this.#recordEndLayoutCorrection);
@@ -94,7 +94,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       // Initial layout owns positioning until the visible range is measured.
       if (!this.initialRange.pending) {
         const held = offsetState.pendingScrollOffset !== null || offsetState.touchActive;
-        this.#endAnchor.reconcile(this.scrollElement, this.canFollowEnd, held, this.#followEnd);
+        this.viewport.reconcile(this.scrollElement, this.canFollowEnd, held, this.#followEnd);
       }
     }
   };
@@ -145,7 +145,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       return;
     }
     this.layout.rowLayout?.invalidateRow(row.dataset.virtualRowKey);
-    this.#endAnchor.clear();
+    this.viewport.clear();
     this.searchReturn.clear();
     this.#position.pin(control);
   };
@@ -251,6 +251,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           : scrollTranscriptOffset(
               this.offsetState,
               this,
+              this.viewport,
               this.headerHeight,
               offset,
               options,
@@ -266,7 +267,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             readerMoved: () => this.searchReturn.readerMoved(),
             releaseAnchor: () => this.#position.release(),
             motionSettled: () => this.#position.settle(),
-            endAnchor: this.#endAnchor,
+            endAnchor: this.viewport,
             canFollowEnd: () => this.canFollowEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,
             cancelScroll: (preserveEnd) => this.cancelScroll(preserveEnd),
@@ -327,8 +328,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       pendingScrollFrame: null,
       onReaderScroll: () => {
         // An applied offset supersedes end intent the composer recorded while it was pending.
-        this.#endAnchor.cancelComposerResize();
-        this.#endAnchor.recordViewport(this.scrollElement);
+        this.viewport.cancelComposerResize();
+        this.viewport.recordViewport(this.scrollElement);
         if (this.initialRange.pending) {
           this.initialRange.finish();
           this.invalidate();
@@ -374,7 +375,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   #commitComposerResize(changed: boolean): void {
-    const correction = this.#endAnchor.commitComposerResize(
+    const correction = this.viewport.commitComposerResize(
       this.scrollElement,
       changed,
       this.canFollowEnd,
@@ -388,7 +389,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   readonly #scheduleEndReconcile = (contentSize?: number) =>
-    this.connected && this.#endAnchor.scheduleReconcile(this.#reconcilePosition, contentSize);
+    this.connected && this.viewport.scheduleReconcile(this.#reconcilePosition, contentSize);
 
   update(): void {
     if (this.#threadInnerElement) {
@@ -424,7 +425,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.initialRange.disconnect();
     this.renderer.disconnect(() => this.connected);
     this.layout.disconnect();
-    this.#endAnchor.disconnect();
+    this.viewport.disconnect();
     this.entryAnimations.disconnect();
     // Clear retires bodies and pending loads; replacement invalidates guarded
     // rows when this presentation reconnects with the same source messages.
@@ -601,7 +602,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return (
       // Intermediate end-command movement remains owned until native input cancels it.
       (this.offsetState.scrollCommand?.target === "end" && this.canFollowEnd) ||
-      (this.#endAnchor.isResizeAnchor(this.scrollElement) && this.canFollowEnd) ||
+      (this.viewport.isResizeAnchor(this.scrollElement) && this.canFollowEnd) ||
       isTranscriptMaintenanceScroll(this.offsetState, this.scrollElement)
     );
   }
@@ -623,7 +624,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   get followsEnd(): boolean {
-    return this.canFollowEnd && this.#endAnchor.holdsEnd(this.scrollElement);
+    return this.canFollowEnd && this.viewport.holdsEnd(this.scrollElement);
   }
 
   get canFollowEnd(): boolean {
@@ -647,7 +648,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       { source, behavior },
       (preserveEnd) => this.cancelScroll(preserveEnd),
       () => this.#presentation.queueRowMeasure(),
-      this.#endAnchor,
+      this.viewport,
       this.initialRange.prepareEnd,
       this.initialRange.preparingEnd,
     );
@@ -659,10 +660,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // resting edge before that measurement moves the end; reader input clears it.
     if (preserveEnd) {
       this.initialRange.finishEndWhenSettled();
-      this.#endAnchor.capture(this.scrollElement);
+      this.viewport.capture(this.scrollElement);
     } else {
       this.initialRange.finishEnd();
-      this.#endAnchor.clear();
+      this.viewport.clear();
       this.virtualizer.cancelScroll();
     }
     this.searchReturn.clear();

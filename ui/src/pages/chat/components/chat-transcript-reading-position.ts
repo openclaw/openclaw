@@ -7,12 +7,14 @@ import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import { extractTranscriptRange, focusedTranscriptRowKey } from "./chat-transcript-range.ts";
+import type { TranscriptViewport } from "./chat-transcript-viewport.ts";
 
 type TranscriptVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
 type ReadingPositionHost = {
   readonly virtualizer: TranscriptVirtualizer;
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
+  readonly viewport: Pick<TranscriptViewport, "write">;
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
   readonly messageElements: { readonly elements: ReadonlyMap<string, HTMLElement> };
   readonly initialRange: {
@@ -569,14 +571,12 @@ export class TranscriptReadingPosition {
     if (!element) {
       return;
     }
-    const before = element.scrollTop;
-    const target = before + delta;
+    const target = element.scrollTop + delta;
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    element.scrollTo({ top: target, behavior: "instant" });
+    this.host.viewport.write(element, target, "maintenance");
     this.writtenOffset = element.scrollTop;
-    this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
     this.host.offsetState.syncNativeOffset?.();
   }
 }
