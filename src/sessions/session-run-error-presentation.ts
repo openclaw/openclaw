@@ -42,7 +42,11 @@ export function projectSessionRunFailurePresentation(params: {
       recoveries: ["start_new_session"],
     };
   }
-  if (params.summary && params.summaryAsTitle) {
+  if (
+    params.summary &&
+    params.summaryAsTitle &&
+    observation?.failoverReason !== "route_unavailable"
+  ) {
     return {
       title: plainTextProviderRejection(params.summary),
     };

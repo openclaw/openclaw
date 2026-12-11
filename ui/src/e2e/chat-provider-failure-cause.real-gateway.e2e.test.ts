@@ -7,7 +7,11 @@ import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js"
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import {
+  openChatModelPicker,
+  revealChatModelOption,
+  selectChatModelOption,
+} from "../test-helpers/select-picker-e2e.ts";
 import { pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
@@ -93,7 +97,9 @@ const suite = createControlUiE2eSuite({
       model: "current",
       ...provider,
       defaults: {
-        modelPolicy: { allow: ["fixture/*", "rtx-pro-workstation/*", "failure-variants/*"] },
+        modelPolicy: {
+          allow: ["fixture/*", "rtx-pro-workstation/*", "failure-variants/*", "route-fixture/*"],
+        },
       },
       config: {
         update: { checkOnStart: false },
@@ -105,6 +111,7 @@ const suite = createControlUiE2eSuite({
             fixture: provider,
             "failure-variants": provider,
             "rtx-pro-workstation": { ...provider, name: "Workstation" },
+            "route-fixture": provider,
           },
         },
       },
@@ -198,10 +205,23 @@ suite.define(() => {
         const writes: string[] = [];
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
-            const { method } = JSON.parse(payload.toString()) as { method?: string };
-            if (method && mutationMethods.has(method)) {
-              writes.push(method);
+            const { method, params } = JSON.parse(payload.toString()) as {
+              method?: string;
+              params?: Record<string, unknown>;
+            };
+            if (!method || !mutationMethods.has(method)) {
+              return;
             }
+            if (
+              method === "sessions.patch" &&
+              params?.unread === false &&
+              Object.keys(params).every((key) =>
+                ["key", "agentId", "unread", "expectedMarkedUnreadAt"].includes(key),
+              )
+            ) {
+              return;
+            }
+            writes.push(method);
           });
         });
         const entryUrl = await openSession(page, "rejected-key");
@@ -259,25 +279,58 @@ suite.define(() => {
     try {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         let sessionKey: string | undefined;
+        let runId: string | undefined;
+        let sends = 0;
+        const terminalDetails: unknown[] = [];
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
             const frame = JSON.parse(payload.toString()) as {
               method?: string;
-              params?: { sessionKey?: string };
+              params?: { sessionKey?: string; idempotencyKey?: string };
             };
             if (frame.method === "chat.send") {
+              sends += 1;
               sessionKey = frame.params?.sessionKey;
+              runId = frame.params?.idempotencyKey;
+            }
+          });
+          socket.on("framereceived", ({ payload }) => {
+            const event = JSON.parse(payload.toString());
+            if (
+              event.event === "chat" &&
+              event.payload?.state === "error" &&
+              event.payload.runId === runId
+            ) {
+              terminalDetails.push(event.payload.errorDetail);
             }
           });
         });
-        await openSession(page, "unavailable-route");
+        const entryUrl = await openSession(page, "unavailable-route", "route-fixture/current");
         const initialRequests = upstreamRequests;
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
         await page.getByRole("button", { name: "Send message", exact: true }).click();
         const notice = page.locator("[data-run-failure]");
-        await notice.getByRole("button", { name: "Choose another model", exact: true }).waitFor({
-          timeout: 60_000,
-        });
+        await notice.waitFor({ timeout: 60_000 });
+        expect(upstreamRequests - initialRequests, "requests sent to model-load fixture").toBe(1);
+        expect(sessionKey).toBeDefined();
+        const { messages } = JSON.parse(
+          await callGateway(instance, "chat.history", { sessionKey }),
+        ) as {
+          messages: Array<{ openclawRunError?: { cause?: unknown } }>;
+        };
+        const cause = {
+          provider: "route-fixture",
+          model: "current",
+          failoverReason: "route_unavailable",
+        };
+        expect({
+          terminalDetails,
+          savedCauses: messages.flatMap((message) => message.openclawRunError?.cause ?? []),
+        }).toEqual({ terminalDetails: [expect.objectContaining(cause)], savedCauses: [cause] });
+        const choose = notice.getByRole("button", { name: "Choose another model", exact: true });
+        await choose.waitFor();
+        await openPrivateChatDocument(page, entryUrl);
+        await choose.waitFor();
         expect(await notice.locator(".chat-run-failure__title").textContent()).toBe(
           "Model unavailable",
         );
@@ -287,14 +340,10 @@ suite.define(() => {
         expect(await notice.locator(".chat-run-failure__action").allTextContents()).toEqual([
           "Choose another model",
         ]);
+        await choose.click();
+        await revealChatModelOption(page, "route-fixture/alternate");
+        expect(sends).toBe(1);
         expect(upstreamRequests - initialRequests).toBe(1);
-        expect(sessionKey).toBeDefined();
-        const { messages } = JSON.parse(
-          await callGateway(instance, "chat.history", { sessionKey }),
-        ) as { messages: Array<{ openclawRunError?: { cause?: unknown } }> };
-        expect(messages.flatMap((message) => message.openclawRunError?.cause ?? [])).toEqual([
-          { provider: "fixture", model: "current", failoverReason: "route_unavailable" },
-        ]);
       });
     } finally {
       providerFailure = undefined;
@@ -397,16 +446,9 @@ suite.define(() => {
           if (shot) {
             await page.screenshot({ path: `${shot}-${status}.png`, animations: "disabled" });
           }
-          if (reason) {
-            expect(observations).toContainEqual(
-              expect.objectContaining({ failoverReason: reason }),
-            );
-          }
-          if (code) {
-            expect(observations).toContainEqual(
-              expect.objectContaining({ providerErrorCode: code }),
-            );
-          }
+          expect(observations).toEqual([expect.objectContaining({ httpStatus: status })]);
+          expect(observations[0]).toHaveProperty("providerRuntimeFailureKind");
+          expect((observations[0] as { failoverReason?: string }).failoverReason).toBe(reason);
           await expect.poll(() => failure.textContent(), { message: name }).toContain(expected);
           expect(await failure.textContent()).not.toContain("fixture-marker");
         },

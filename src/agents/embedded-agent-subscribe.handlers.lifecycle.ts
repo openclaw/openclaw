@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { recordSessionCompacted } from "../sessions/session-state-events.js";
 import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
@@ -415,6 +416,7 @@ export function handleAgentEnd(
       // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
       providerErrorCode:
         observedCode === "cyber_policy" ||
+        observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
         observedCode === "item_conflict" ||
         observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
         observedCode === "subscription_sharing_usage_limit_exceeded"
