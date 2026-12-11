@@ -4,6 +4,7 @@ import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { DesktopSizingMode } from "./desktop-panel-state.ts";
+import { openDesktopSocket } from "./desktop-socket.ts";
 
 export type DesktopDisconnectDetail = {
   clean: boolean;
@@ -163,7 +164,7 @@ export class DesktopClient {
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
-    const socket = new WebSocket(wsUrl);
+    const socket = openDesktopSocket(wsUrl);
     let closeDetail: Pick<CloseEvent, "code" | "reason"> | undefined;
     const trackSocketClose = (event: CloseEvent) => {
       closeDetail = { code: event.code, reason: event.reason };
