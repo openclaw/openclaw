@@ -53,9 +53,7 @@ export class StorageJournal extends StorageBase {
         this.hook,
         () => {
           this.assertCheckpoint(db, before);
-          if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-            throw blocked();
-          }
+          this.assertNoPendingPublication(db);
         },
       );
     });

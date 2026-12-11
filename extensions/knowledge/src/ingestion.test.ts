@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { writeFile, readFile, rename } from "node:fs/promises";
+import { copyFile, writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -555,6 +555,8 @@ it("recovers literal claims by source after interruption and regrouping", async 
     );
     claim.evidence = [original.evidence!];
   }
+  const prior = literalClaim(f, "Published", "Register", body);
+  await uploads.createClaim(prior, access, "agent");
   const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
     if (stage === "after-displace:vault.json") {
       throw new Error("interrupted");
@@ -565,6 +567,9 @@ it("recovers literal claims by source after interruption and regrouping", async 
   );
   const writer = new KnowledgeStorage(f.config, f.store);
   const second = inputs[1]!.requestId;
+  await expect(
+    writer.createClaims([inputs[1]!, { ...prior, body: "Different intent" }], access, "agent"),
+  ).rejects.toThrow(/different payload/);
   expect(writer.mutation(access, second).receipt?.state).toBe("accepted");
   const settled = new KnowledgeStorage(f.config, f.store, (stage) => {
     if (stage === "after-settlement") {
@@ -741,6 +746,14 @@ it("keeps original bytes for offline bulk checkpoints and drains the following j
     new GitHistory(f.root, path.join(f.root, "missing-git")),
   );
   const inputs = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
+  const excluded = { ...f.original.evidence!, path: "artifacts/.knowledge-history" };
+  await copyFile(
+    path.join(f.root, "private", f.original.evidence!.path),
+    path.join(f.root, "private", excluded.path),
+  );
+  await expect(
+    writer.createClaims([{ ...inputs[0]!, evidence: [excluded] }], access, "agent"),
+  ).rejects.toThrow(/Git content path/);
   const first = await writer.createClaims(inputs, access, "agent");
   expect(first[0]!.git?.state).toBe("unavailable");
   const following = await writer.save(draft(), access, "agent");

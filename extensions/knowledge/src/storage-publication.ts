@@ -38,14 +38,7 @@ import {
   recordSourceDependencies,
 } from "./source-records.js";
 import { StorageJournal } from "./storage-journal.js";
-import {
-  canonical,
-  scopeKey,
-  blocked,
-  PageBudgetError,
-  type Plan,
-  type Prepared,
-} from "./storage-types.js";
+import { canonical, scopeKey, PageBudgetError, type Plan, type Prepared } from "./storage-types.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
 /** Validation and journaled acceptance of planned publications, plus single-record writes. */
@@ -506,9 +499,7 @@ export class StoragePublication extends StorageJournal {
         }
         return;
       }
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
+      this.assertNoPendingPublication(db);
       const files = new PublicationFiles(this.config.root),
         before = this.identity(db, files);
       if (files.snapshot(scope) !== prepared.snapshot) {
@@ -537,7 +528,7 @@ export class StoragePublication extends StorageJournal {
         }
       }
       // Batches cite the same retained transcript many times; read each file once.
-      const originals = prepared.claims ? new GroupOriginals() : undefined;
+      const originals = prepared.claims ? new GroupOriginals(scope) : undefined;
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
       const records =
         prepared.annotation ||
@@ -665,9 +656,7 @@ export class StoragePublication extends StorageJournal {
             }
             return;
           }
-          if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-            throw blocked();
-          }
+          this.assertNoPendingPublication(db);
           this.assertCheckpoint(db, before);
           if (members) {
             const prior = db.prepare("SELECT 1 FROM mutations WHERE scope=? AND request=?");

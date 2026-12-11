@@ -22,6 +22,22 @@ export const CLAIM_GROUP_ORIGINAL_BYTES = 16 * 1024 * 1024;
 export const PENDING_ORIGINAL_CHUNKS = 4096;
 type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
+export function assertGitContentPath(file: string) {
+  if (
+    !/^(private|conversations\/[^/]+)\//.test(file) ||
+    file
+      .split("/")
+      .some(
+        (p) =>
+          !p ||
+          [".", "..", ".git", ".knowledge-history"].includes(p.toLowerCase()) ||
+          UNSAFE_PATH_CHARACTER.test(p),
+      )
+  ) {
+    throw new Error("Unsafe Git content path.");
+  }
+}
+
 export function isMediaOriginal(file: Evidence): boolean {
   return (
     /^(image|audio|video)\//.test(file.mediaType ?? "") ||
@@ -351,19 +367,7 @@ export class GitHistory {
     readOriginal?: ReadOriginal,
   ): string {
     for (const c of batch.changes) {
-      if (
-        !/^(private|conversations\/[^/]+)\//.test(c.path) ||
-        c.path
-          .split("/")
-          .some(
-            (p) =>
-              !p ||
-              [".", "..", ".git", ".knowledge-history"].includes(p.toLowerCase()) ||
-              UNSAFE_PATH_CHARACTER.test(p),
-          )
-      ) {
-        throw new Error("Unsafe Git content path.");
-      }
+      assertGitContentPath(c.path);
     }
     if (!/^[a-f0-9]{64}$/.test(batch.token)) {
       throw new Error("Unsafe Git checkpoint token.");

@@ -186,53 +186,43 @@ export class StorageIngestion extends StorageLifecycle {
       claims.set(input.requestId, { input, intent, bytes: Buffer.byteLength(payload) });
     }
     await this.initialize(access);
-    // If a crash interrupted the original selection, an overlapping selection
-    // can finish it using any member's ID, regardless of its position.
-    const pending = this.store.withDatabase((db) => {
-      const unsettled = db
-        .prepare(`SELECT m.request,m.intent,c.publication FROM mutations m
-        LEFT JOIN claim_publications_v1 c ON c.scope=m.scope AND c.request=m.request
-        WHERE m.scope=? AND m.state!='published'`)
-        .all(scope);
-      let owner: string | undefined;
-      for (const row of unsettled) {
-        const claim = claims.get(String(row.request));
-        if (!claim) {
-          continue;
-        }
-        if (row.intent !== claim.intent) {
-          throw new Error("Request ID already belongs to a different payload.");
-        }
-        owner = String(row.publication ?? row.request);
-      }
-      return owner;
-    });
-    if (pending && this.resume(access, pending).state !== "published") {
-      throw blocked();
-    }
-    this.assertReadable();
-    const read = () =>
-      this.store.withDatabase((db) => {
-        this.identity(db, new PublicationFiles(this.config.root));
-        const saved = new Map<string, Receipt>();
+    const read = (recover = false): Map<string, Receipt> => {
+      let pending: string | undefined;
+      const saved = this.store.withDatabase((db) => {
+        const receipts = new Map<string, Receipt>();
         const query = db.prepare(
           "SELECT intent,receipt,state FROM mutations WHERE scope=? AND request=?",
         );
         for (const [request, { intent }] of claims) {
           const row = query.get(scope, request);
-          if (row) {
-            if (row.intent !== intent) {
-              throw new Error("Request ID already belongs to a different payload.");
-            }
-            if (row.state !== "published") {
-              throw blocked();
-            }
-            saved.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
+          if (!row) {
+            continue;
+          }
+          if (row.intent !== intent) {
+            throw new Error("Request ID already belongs to a different payload.");
+          }
+          if (row.state === "published") {
+            receipts.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
+          } else {
+            pending = request;
           }
         }
-        return saved;
+        if (!pending) {
+          this.assertNoPendingPublication(db);
+          this.identity(db, new PublicationFiles(this.config.root));
+        }
+        return receipts;
       });
-    let saved = read();
+      if (!pending) {
+        return saved;
+      }
+      // Check every submitted intent before resuming through any member's ID.
+      if (recover && this.resume(access, pending).state === "published") {
+        return read();
+      }
+      throw blocked();
+    };
+    let saved = read(true);
     const fresh = [...claims.values()].filter(({ input }) => !saved.has(input.requestId));
     if (fresh.length) {
       if (

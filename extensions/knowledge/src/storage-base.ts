@@ -106,11 +106,12 @@ export class StorageBase {
     }
   }
   assertReadable() {
-    this.store.withDatabase((db) => {
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
-    });
+    this.store.withDatabase((db) => this.assertNoPendingPublication(db));
+  }
+  protected assertNoPendingPublication(db: DatabaseSync) {
+    if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+      throw blocked();
+    }
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
     // SAFETY: mutation rows are written only by this storage layer, with Receipt states.
@@ -441,9 +442,7 @@ export class StorageBase {
       if (canonical(before) !== canonical(manifest)) {
         throw new Error("Knowledge vault identity changed during scan; retry the read.");
       }
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
+      this.assertNoPendingPublication(db);
       const key = scopeKey(scope);
       let changes: GitChange[] = [];
       if (this.config.writesEnabled) {

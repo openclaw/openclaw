@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EvidenceInspector, OriginalSink } from "./evidence-files.js";
 import {
+  assertGitContentPath,
   isMediaOriginal,
   CLAIM_GROUP_ORIGINAL_BYTES,
   PENDING_ORIGINAL_CHUNKS,
@@ -18,10 +19,13 @@ export class GroupOriginals {
   private bytes = 0;
   private chunks = 0;
 
+  constructor(private readonly scope: string) {}
+
   collect(evidence: Evidence, size: number, inspector: EvidenceInspector) {
     if (isMediaOriginal(evidence)) {
       return;
     }
+    assertGitContentPath(`${this.scope}/${evidence.path}`);
     this.paths[evidence.path] = evidence.sha256;
     if (this.byDigest.has(evidence.sha256)) {
       return;
