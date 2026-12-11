@@ -106,7 +106,6 @@ export function registerSecurityCli(program: Command) {
           if (!finding) {
             return true;
           }
-          // Report the repair without activating or auditing the rejected runtime config.
           defaultRuntime.error(
             "Security audit incomplete: fix the invalid config and rerun the audit.",
           );
