@@ -78,14 +78,12 @@ it("flags an inactive agent's unread Home reply on closed and open pickers after
   const find = <T extends Element = Element>(selector: string) =>
     sidebar.querySelector<T>(selector);
   try {
-    // 1. Start on Scout's Home while a reply is in flight.
     context.agentSelection.set("scout");
     sidebar.sessionKey = "agent:scout:main";
     sidebar.connected = true;
     await sessions.refresh({ agentId: "scout", force: true });
     await sidebar.updateComplete;
 
-    // 2. Switch back to Harbor (triggers clearSessionCache on agent switch).
     context.agentSelection.set("main");
     sidebar.sessionKey = "agent:main:main";
     await sessions.refresh({ agentId: "main", force: true });
@@ -93,7 +91,6 @@ it("flags an inactive agent's unread Home reply on closed and open pickers after
 
     expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
 
-    // 3. Scout's Home reply finishes in the background while the picker stays closed.
     const completedScoutHome = homeRow("scout", {
       updatedAt: 200,
       status: "done",
@@ -111,15 +108,12 @@ it("flags an inactive agent's unread Home reply on closed and open pickers after
       ancestorSessions: [],
     });
 
-    // Closed picker avatar must show the other-agent unread dot.
     await vi.waitFor(() => {
       expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
     });
 
-    // Active agent's flat list must stay scoped to Harbor (no Scout rows leaked into chip list).
     expect(sidebar.querySelectorAll(".sidebar-recent-session")).toHaveLength(0);
 
-    // 4. Open the picker and verify Scout's entry shows an unread dot.
     find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
     await sidebar.updateComplete;
     const scoutEntry = find<HTMLElement>('[data-value="agent:scout"]');
@@ -131,7 +125,6 @@ it("flags an inactive agent's unread Home reply on closed and open pickers after
       harborEntry?.querySelector(".sidebar-agent-menu__agent-status .session-unread-dot"),
     ).toBeNull();
 
-    // 5. Once Scout's Home is read, both open and closed picker dots clear.
     const readScoutHome = { ...completedScoutHome, updatedAt: 300, unread: false, lastReadAt: 300 };
     rowsByKey.set(readScoutHome.key, readScoutHome);
     gateway.publishEvent("sessions.changed", {
@@ -193,7 +186,6 @@ it("flags an unvisited inactive agent on background completion and clears on del
       expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
     });
 
-    // Deleting the unread session clears the indicator.
     gateway.publishEvent("sessions.changed", {
       sessionKey: scoutReply.key,
       sessionId: scoutReply.sessionId,
@@ -273,8 +265,6 @@ it("retains an inactive agent's already-unread session across agent switches", a
     await sessions.refresh({ agentId: "scout", force: true });
     await sidebar.updateComplete;
 
-    // Switching away synchronously retires presentation.result to null before Harbor loads.
-    // Scout's already-unread session must remain flagged both during and after the switch.
     holdNextHarborList = true;
     setSelectedAgent("main");
     context.agentSelection.set("main");
@@ -324,7 +314,6 @@ it("ignores Dock sessions when tracking inactive agent unread rows", async () =>
     await sessions.refresh({ agentId: "main", force: true });
     await sidebar.updateComplete;
 
-    // A Dock session for an inactive agent must not trigger closed or open picker unread dots.
     const dockScoutRow: GatewaySessionRow = {
       key: "agent:scout:dock:1",
       agentId: "scout",
@@ -385,7 +374,6 @@ it("reconciles inactive agent unread rows after a same-client disconnect and rec
       expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
     });
 
-    // 1. Reconnect while Scout is STILL unread: dot must reconcile back on closed and open pickers.
     gateway.publish({ phase: "reconnecting" });
     await sidebar.updateComplete;
     gateway.publish({ phase: "connected" });
@@ -405,7 +393,6 @@ it("reconciles inactive agent unread rows after a same-client disconnect and rec
     find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
     await sidebar.updateComplete;
 
-    // 2. Reconnect after Scout was read on another client while offline: dot must clear.
     rowsByKey.set("agent:scout:main", homeRow("scout", { updatedAt: 300, unread: false }));
     gateway.publish({ phase: "reconnecting" });
     await sidebar.updateComplete;
