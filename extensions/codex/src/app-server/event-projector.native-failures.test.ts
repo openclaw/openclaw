@@ -471,6 +471,13 @@ it.each([
     command: "rg -n pattern notes.md",
     exitCode: 1,
     output: "",
+    streamedOutput: "  \n",
+    fails: false,
+  },
+  {
+    command: "rg -n pattern notes.md",
+    exitCode: 1,
+    output: "",
     streamedOutput: "rg: warning",
     fails: true,
   },
@@ -508,6 +515,7 @@ it.each([
       );
     }
     await notify(projector, { ...item, status, exitCode, aggregatedOutput: output });
+    await flushDiagnosticEvents();
 
     const attempt = projector.buildResult(buildEmptyToolTelemetry());
     const toolEvent = findAgentEvent(onAgentEvent, {
@@ -519,6 +527,22 @@ it.each([
     const toolResult = attempt.messagesSnapshot.find(
       (message) => message.role === "toolResult" && message.toolCallId === "search",
     );
+    const expectedDiagnosticTerminal =
+      status === "declined"
+        ? "tool.execution.blocked"
+        : fails
+          ? "tool.execution.error"
+          : "tool.execution.completed";
+    expect(
+      diagnosticEvents
+        .filter(
+          (event) =>
+            event.type.startsWith("tool.execution.") &&
+            "toolCallId" in event &&
+            event.toolCallId === "search",
+        )
+        .map(({ type }) => type),
+    ).toEqual(["tool.execution.started", expectedDiagnosticTerminal]);
     expect(toolEvent).toMatchObject({ isError: fails });
     expect(attempt.toolMetas).toContainEqual(
       expect.objectContaining({ toolName: "bash", isError: fails }),

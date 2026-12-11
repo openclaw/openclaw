@@ -235,7 +235,6 @@ function plainShellProgram(token: string | undefined, allowed: ReadonlySet<strin
   return allowed.has(name) ? name : undefined;
 }
 
-/** True only for a single plain rg/grep command exiting 1 with empty output (no match). */
 export function isConfirmedNoMatchShellSearch(params: {
   command: unknown;
   exitCode: unknown;
