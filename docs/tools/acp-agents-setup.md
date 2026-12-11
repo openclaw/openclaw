@@ -212,6 +212,11 @@ Antigravity's browser, scheduling, subagent and image tools.
 To use an installed agent for new chats, choose one of its `acp-…` models under
 **Models → Defaults**. You do not need to select the runtime again in each chat.
 
+An installed agent's models accept image attachments when the agent advertises
+image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
+OpenClaw uses the context window the agent reports during a turn for that chat's
+usage and compaction; a configured model context limit still takes precedence.
+
 Installed native agents keep their own sign-in. During discovery, `/models` can
 report **Checking native agent** without requiring an OpenClaw API key. If
 availability is unconfirmed, check the native app on the Gateway host and run
