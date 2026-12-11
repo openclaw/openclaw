@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -36,7 +37,7 @@ async function retryContendedFinalization<T>(
     try {
       return await write();
     } catch (error) {
-      if (!canRetry()) {
+      if (classifyGatewayStorageFailure(error) === undefined || !canRetry()) {
         throw error;
       }
       await delay(250);
