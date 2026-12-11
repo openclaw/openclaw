@@ -5,6 +5,7 @@
 }
 
 .sessions-hub {
+  container: sessions-hub / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -21,14 +22,14 @@
 }
 
 .sessions-controls__fill {
-  flex: 1 1 auto;
+  margin-inline-start: auto;
 }
 
 .sessions-search {
   position: relative;
-  flex: 0 1 288px;
+  flex: 1 1 180px;
   min-width: 180px;
-  margin-inline-end: auto;
+  max-width: 288px;
 }
 
 .sessions-search__icon {
@@ -189,6 +190,58 @@
 .sessions-controls__status {
   flex: 1 0 100%;
   order: 12;
+}
+
+.sessions-select__icon {
+  display: none;
+}
+
+@media not all and (max-width: 640px) {
+  @container sessions-hub (max-width: 720px) {
+    openclaw-sessions-page .sessions-search {
+      flex: 0 0 100%;
+      max-width: none;
+    }
+
+    .sessions-state {
+      margin-inline-start: 0;
+    }
+  }
+
+  @container sessions-hub (max-width: 520px) {
+    .sessions-filter-popover__trigger-label,
+    .sessions-select__label,
+    .sessions-selection__label {
+      display: none;
+    }
+
+    .sessions-controls .sessions-select__icon {
+      display: block;
+    }
+
+    .sessions-controls .sessions-filter-popover__trigger,
+    .sessions-controls .sessions-select,
+    .sessions-controls .sessions-selection__archive,
+    .sessions-controls .sessions-selection__delete {
+      padding-inline: 8px;
+    }
+  }
+
+  @container sessions-hub (max-width: 440px) {
+    .sessions-search {
+      min-width: 0;
+    }
+
+    .sessions-controls .sessions-new-session > span,
+    .sessions-controls .btn.primary.projects-register .projects-register__label {
+      display: none;
+    }
+
+    .sessions-controls a.sessions-new-session.btn.primary,
+    .sessions-controls .btn.primary.projects-register {
+      padding-inline: 10px;
+    }
+  }
 }
 
 .sessions-selection__count {
@@ -732,13 +785,17 @@ a.worktree-row__owner:focus-visible {
     stroke-width: 2.25px;
   }
 
-  & svg + svg {
+  & .projects-register__label svg {
     width: 14px;
     height: 14px;
     margin-inline: -1px -2px;
     stroke-width: 2px;
     opacity: 0.8;
   }
+}
+
+.projects-register__label {
+  display: contents;
 }
 
 .projects-group__count {
@@ -1188,10 +1245,6 @@ a.worktree-row__owner:focus-visible {
 
 @media (max-width: 640px) {
   :is(openclaw-sessions-page, openclaw-worktrees-page, openclaw-projects-page) {
-    .hub-page-header .page-subtitle {
-      display: none;
-    }
-
     .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs {
       min-width: 0;
       margin-block-start: 0;
@@ -1235,6 +1288,7 @@ a.worktree-row__owner:focus-visible {
   .sessions-search {
     flex: 1 1 0;
     min-width: 0;
+    max-width: none;
   }
 
   .sessions-search__input {
