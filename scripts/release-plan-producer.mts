@@ -267,7 +267,6 @@ function verifyRemoteTooling(
   if (
     !inventoryOnly &&
     "intent" in params &&
-    params.intent !== "diagnostic" &&
     params.intent !== "main-qualification" &&
     !protectedMatch
   ) {
@@ -753,10 +752,8 @@ function requiredOption(args: string[], name: string) {
 function main() {
   const args = process.argv.slice(2);
   const intent = requiredOption(args, "--intent") as ReleasePlanIntent;
-  if (!["publish", "diagnostic", "postpublish-confidence", "main-qualification"].includes(intent)) {
-    throw new Error(
-      "--intent must be publish, diagnostic, postpublish-confidence, or main-qualification",
-    );
+  if (!["publish", "postpublish-confidence", "main-qualification"].includes(intent)) {
+    throw new Error("--intent must be publish, postpublish-confidence, or main-qualification");
   }
   const source = {
     candidateSha: requiredOption(args, "--candidate-sha"),
