@@ -488,11 +488,10 @@ it("keeps the warm acpx menu on alias reload but not plugin disablement", async 
     },
   });
   const provider = "acp-antigravity";
-  const ref = `${provider}/initial`;
+  const ref = `${provider}/selected`;
   const token = "acpx-alias-test";
   const cfg = modelsTestConfig(state, token, {
     agents: catalogAgents(state, {
-      models: { [ref]: { alias: "before" } },
       modelPolicy: { allow: [`${provider}/*`] },
     }),
     plugins: {
@@ -553,13 +552,30 @@ it("keeps the warm acpx menu on alias reload but not plugin disablement", async 
     read: () => list(false),
     ready: (r) => r.models.some((row) => row.provider === provider && row.id === "selected"),
   });
+  expect(current()?.agents?.defaults?.models).toBeUndefined();
   await patch({ agents: { defaults: { models: { [ref]: { alias: "after" } } } } });
   await expect.poll(() => current()?.agents?.defaults?.models?.[ref]?.alias).toBe("after");
   const first = await list(true);
   expect(first.models).toContainEqual(
-    expect.objectContaining({ provider, id: "initial", alias: "after" }),
+    expect.objectContaining({ provider, id: "selected", alias: "after" }),
   );
-  expect(first.models).toContainEqual(modelRow(provider, "selected"));
+  expect(first.models).toContainEqual(modelRow(provider, "initial"));
+  await patch({ agents: { defaults: { models: { [ref]: null } } } });
+  await expect
+    .poll(() => {
+      const publishedConfig = current();
+      return (
+        publishedConfig !== undefined &&
+        publishedConfig.agents?.defaults?.models?.[ref] === undefined
+      );
+    })
+    .toBe(true);
+  const cleared = await list(true);
+  expect(cleared.models).toContainEqual(modelRow(provider, "selected"));
+  expect(
+    cleared.models.find((row) => row.provider === provider && row.id === "selected")?.alias,
+  ).toBeUndefined();
+  expect(cleared.models).toContainEqual(modelRow(provider, "initial"));
   await patch({ logging: { level: "debug" } });
   await expect.poll(() => current()?.logging?.level).toBe("debug");
   expect((await list(true)).models).toContainEqual(modelRow(provider, "selected"));

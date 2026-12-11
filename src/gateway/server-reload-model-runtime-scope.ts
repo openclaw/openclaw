@@ -17,6 +17,52 @@ import {
   shouldRefreshContextWindowCache,
 } from "./config-reload-recovery.js";
 
+function modelAliasInputs(config: OpenClawConfig) {
+  const { defaults, ...agents } = config.agents ?? {};
+  const { models = {}, ...otherDefaults } = defaults ?? {};
+  return { models, agents: { ...agents, defaults: otherDefaults } };
+}
+
+function isModelAliasOnlyReload(
+  paths: readonly string[],
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): boolean {
+  if (
+    !paths.every(
+      (path) =>
+        path === "meta" ||
+        path.startsWith("meta.") ||
+        path === "agents" ||
+        path === "agents.defaults" ||
+        path === "agents.defaults.models" ||
+        path.startsWith("agents.defaults.models."),
+    )
+  ) {
+    return false;
+  }
+  const previous = modelAliasInputs(before);
+  const next = modelAliasInputs(after);
+  if (!isDeepStrictEqual(previous.agents, next.agents)) {
+    return false;
+  }
+  let changed = false;
+  for (const ref of new Set([...Object.keys(previous.models), ...Object.keys(next.models)])) {
+    const left = previous.models[ref];
+    const right = next.models[ref];
+    if (isDeepStrictEqual(left, right)) {
+      continue;
+    }
+    const { alias: previousAlias, ...previousOptions } = left ?? {};
+    const { alias, ...options } = right ?? {};
+    if (alias === previousAlias || !isDeepStrictEqual(previousOptions, options)) {
+      return false;
+    }
+    changed = true;
+  }
+  return changed;
+}
+
 /** Retains unfinished model preparation across superseding config publications. */
 export function createGatewayModelRuntimeReload() {
   let pending: { config: OpenClawConfig; sourceConfig: OpenClawConfig } | undefined;
@@ -33,28 +79,9 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
-      const previousModels = baseline.config.agents?.defaults?.models;
-      const models = nextConfig.agents?.defaults?.models;
       const retainNativeInventory =
         !pluginCapabilitiesChanged &&
-        models !== undefined &&
-        previousModels !== undefined &&
-        changedPaths.some((path) => path.startsWith("agents.defaults.models.")) &&
-        changedPaths.every(
-          (path) =>
-            path === "meta" ||
-            path.startsWith("meta.") ||
-            (path.startsWith("agents.defaults.models.") && path.endsWith(".alias")),
-        ) &&
-        isDeepStrictEqual(
-          previousModels,
-          Object.fromEntries(
-            Object.entries(models).map(([ref, { alias: _alias, ...options }]) => {
-              const alias = previousModels[ref]?.alias;
-              return [ref, alias === undefined ? options : { ...options, alias }];
-            }),
-          ),
-        );
+        isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
       const preservePluginGenerations =
         retainNativeInventory ||
         (!pluginCapabilitiesChanged &&
