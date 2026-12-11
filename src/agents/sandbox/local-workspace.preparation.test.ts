@@ -22,7 +22,10 @@ import { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 
-type Projection = Pick<ReturnType<typeof projectionOperations>, "reuse" | "prepare">;
+type Projection = Pick<
+  ReturnType<typeof projectionOperations>,
+  "reuse" | "prepare" | "initialTemplateInputs"
+>;
 const fixture = vi.hoisted(() => {
   const release = vi.fn();
   const owner: LocalWorkspaceOwner & Disposable = {
@@ -66,7 +69,12 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
   withLocalWorkspaceProjection: async <T>(
     _owner: LocalWorkspaceOwner,
     run: (state: Projection) => Promise<T>,
-  ) => run({ reuse: fixture.reuse, prepare: fixture.prepare }),
+  ) =>
+    run({
+      reuse: fixture.reuse,
+      prepare: fixture.prepare,
+      initialTemplateInputs: async () => undefined,
+    }),
 }));
 // mock-isolation: This timing fixture supplies a synthetic projection without state storage.
 vi.mock("../../gateway/worker-environments/local-workspace-checkout.js", () => ({

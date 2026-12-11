@@ -1,6 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -13,6 +14,7 @@ import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
+import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
@@ -52,6 +54,7 @@ import {
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
 } from "./result-fallback-classifier.js";
 import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
+import { resolveRunEntryCandidateRoute } from "./run-entry-runtime.js";
 import {
   buildRunEntryTerminal,
   canAdvanceContextEngineTurn,
@@ -187,6 +190,23 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ? placementRuntime
         : undefined;
   };
+  const resolveCandidateRoute = (
+    provider: string,
+    model: string,
+    sessionRuntimeOverride: string | undefined,
+    configuredAuthProfileId: string | undefined,
+  ) =>
+    resolveRunEntryCandidateRoute({
+      config: params.selection.cfg,
+      provider,
+      model,
+      agentId: params.identity.agentId,
+      authProfileId: params.harness.resolveAuthProfileId
+        ? params.harness.resolveAuthProfileId(provider, model, configuredAuthProfileId)
+        : configuredAuthProfileId,
+      sessionRuntimeOverride,
+      pinnedHarnessId: params.selection.pinnedHarnessId,
+    });
   const clearObservedModel = () => {
     const event = {
       ...params.identity,
@@ -307,24 +327,37 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 model: candidate.model,
                 ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
               });
-              const resolvedHost = params.harness.resolveContextEngineHost?.(
+              const route = resolveCandidateRoute(
                 candidate.provider,
                 candidate.model,
                 agentHarnessRuntimeOverride,
+                candidate.configuredFallbackProfileId,
               );
+              const backend =
+                route.kind === "cli"
+                  ? resolveCliBackendConfig(route.backend, params.selection.cfg, {
+                      agentId: params.identity.agentId,
+                    })
+                  : undefined;
               const host =
-                resolvedHost ??
-                (() => {
-                  const harness = selectAgentHarness({
-                    ...harnessContext(candidate.provider, candidate.model),
-                    agentHarnessRuntimeOverride,
-                  });
-                  return {
-                    id: `agent-harness:${harness.id}`,
-                    label: `agent harness "${harness.id}"`,
-                    capabilities: harness.contextEngineHostCapabilities ?? [],
-                  };
-                })();
+                route.kind === "cli"
+                  ? buildGenericCliContextEngineHostSupport({
+                      backendId: backend?.id ?? route.backend,
+                      ...(backend?.contextEngineHostCapabilities
+                        ? { capabilities: backend.contextEngineHostCapabilities }
+                        : {}),
+                    })
+                  : (() => {
+                      const harness = selectAgentHarness({
+                        ...harnessContext(candidate.provider, candidate.model),
+                        agentHarnessRuntimeOverride,
+                      });
+                      return {
+                        id: `agent-harness:${harness.id}`,
+                        label: `agent harness "${harness.id}"`,
+                        capabilities: harness.contextEngineHostCapabilities ?? [],
+                      };
+                    })();
               contextEngineLogicalTurnLease.selectForHost({
                 host,
                 operation: "agent-run",
@@ -450,10 +483,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | { provider?: string; model?: string; requestedFastMode?: FastMode }
             | undefined;
           try {
+            const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
             const result = await params.runCandidate(provider, model, {
               resolvedModelSelection,
               modelFallbacksOverride: selection.fallbacksOverride,
-              agentHarnessRuntimeOverride: resolveCandidateRuntime(provider, model),
+              agentHarnessRuntimeOverride,
+              route: resolveCandidateRoute(
+                provider,
+                model,
+                agentHarnessRuntimeOverride,
+                runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
+              ),
               assistantErrorTranscript,
               // The original OpenAI refusal proves this turn's credential already
               // reached the provider. Keep a target-only entitlement rejection from
