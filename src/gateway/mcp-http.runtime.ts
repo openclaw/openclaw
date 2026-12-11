@@ -30,7 +30,11 @@ import {
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import { filterToolEntries } from "../agents/tool-operation-policy.js";
-import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
+import {
+  normalizeToolPolicyName,
+  readToolAllowlistIntersection,
+  toolPolicyRestrictsTools,
+} from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -375,6 +379,7 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
+    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
