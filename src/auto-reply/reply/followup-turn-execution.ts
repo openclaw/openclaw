@@ -388,24 +388,19 @@ export async function executeFollowupTurn(params: {
       // A queued turn continues the session like an ordinary turn, so it adopts passive
       // notices queued after its prompt was prepared (for example drop:old evictions).
       // Producer-owned turns consume only their own occurrence, as in ordinary admission.
+      let eventsBlock: string | undefined;
       if (
         turn.session.kind === "session" &&
         !turn.preflightError &&
         !turn.queued.run.internalEventExecution
       ) {
-        const eventsBlock = await drainFormattedSystemEvents({
+        eventsBlock = await drainFormattedSystemEvents({
           cfg: turn.config,
           agentId: turn.queued.run.agentId,
           sessionKey: turn.session.key,
           isMainSession: false,
           isNewSession: false,
         });
-        if (eventsBlock) {
-          turn.queued.currentInboundContext = appendCurrentInboundContext(
-            turn.queued.currentInboundContext,
-            [{ kind: "conversation-data", text: eventsBlock }],
-          );
-        }
       }
       Object.assign(
         turn.queued.run,
@@ -437,6 +432,12 @@ export async function executeFollowupTurn(params: {
         historySources.length > 1
           ? consumeCollectedGroupHistory(turn.queued.currentInboundContext, historySources)
           : consumeQueuedGroupHistory(turn.queued.currentInboundContext, historySources[0]);
+      if (eventsBlock) {
+        turn.queued.currentInboundContext = appendCurrentInboundContext(
+          turn.queued.currentInboundContext,
+          [{ kind: "conversation-data", text: eventsBlock }],
+        );
+      }
       const execute = () =>
         executeAgentTurn({
           implicitChildSettlement: "turn-end",

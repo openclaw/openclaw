@@ -1,10 +1,6 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
-import { editGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
 
 const {
   resolvePolicyMock,
@@ -330,70 +326,6 @@ describe("processMessage inbound context", () => {
     expect(inboundInfoMock).toHaveBeenCalledWith(
       expect.stringContaining(`${combinedBody.length} chars`),
     );
-  });
-
-  it("uses a late LID mapping for captured history without accepting another member's edit", async () => {
-    await withTempDir("whatsapp-captured-history-", async (authDir) => {
-      const policy = makePolicy();
-      resolvePolicyMock.mockReturnValue({
-        ...policy,
-        groupPolicy: "open",
-        account: { ...policy.account, authDir },
-      });
-      buildContextMock.mockImplementationOnce((_params, actual) => actual);
-      const key = "whatsapp:default:group:123@g.us";
-      const histories = new Map<string, GroupHistoryEntry[]>([
-        [
-          key,
-          [{ sender: "Alice", body: "Thursday", id: "history-1", senderJid: "88000000001@lid" }],
-        ],
-      ]);
-      await callProcessMessage({
-        groupHistories: histories,
-        dispatchReplyFromConfig: async ({ ctx }) => {
-          const entry = ctx.InboundHistory?.[0];
-          expect(entry?.body).toBe("Thursday");
-          histories.delete(key);
-          await fs.writeFile(
-            path.join(authDir, "lid-mapping-88000000001_reverse.json"),
-            JSON.stringify("+15550002222"),
-          );
-          expect(
-            editGroupHistory(
-              histories,
-              key,
-              authDir,
-              { e164: "+15550003333" },
-              "history-1",
-              "Wrong member",
-            ),
-          ).toBe(false);
-          expect(
-            editGroupHistory(
-              histories,
-              key,
-              authDir + "-other",
-              { e164: "+15550002222" },
-              "history-1",
-              "Wrong account",
-            ),
-          ).toBe(false);
-          expect(entry?.body).toBe("Thursday");
-          expect(
-            editGroupHistory(
-              histories,
-              key,
-              authDir,
-              { e164: "+15550002222" },
-              "history-1",
-              "Friday",
-            ),
-          ).toBe(true);
-          expect(entry?.body).toBe("Friday");
-          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-        },
-      });
-    });
   });
 
   it("keeps only group messages received after the turn read its history", async () => {

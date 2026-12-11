@@ -405,7 +405,7 @@ A liveness check sent to your own number can therefore become agent input with `
   </Accordion>
 
   <Accordion title="Pending group history injection">
-    Quiet edits from the original author update unread group history without starting a reply. This includes an author's phone number when its mapping to the original WhatsApp identity is available in that account's linked-device state. The next mention uses the corrected text. With the built-in runtime, a mentioned request waiting while the bot is busy also receives quiet corrections processed before its input is consumed, whether it joins the current reply or waits for a new one. Already consumed or persisted input stays unchanged. Edits that @mention the bot continue through the normal mention-handling path; the quiet-correction guarantee does not change that behavior.
+    If the original sender edits a group message without mentioning the bot, the next mention uses the corrected text. With the built-in runtime, this also works when the question is already waiting for a reply. An edit after submission leaves the earlier reply’s history intact. To ask for a reply to the edit itself, @mention the bot.
 
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.

@@ -23,12 +23,11 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
 };
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
-type HistoryRowReference = { row: WeakRef<GroupHistoryEntry>; keys: Set<string> };
+type HistoryRowReference = WeakRef<GroupHistoryEntry>;
 type GroupHistoryOwner = {
   id: symbol;
   rows: Map<string, Set<HistoryRowReference>>;
-  references: WeakMap<GroupHistoryEntry, HistoryRowReference>;
-  cleanup: FinalizationRegistry<HistoryRowReference>;
+  cleanup: FinalizationRegistry<{ scope: string; reference: HistoryRowReference }>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -39,15 +38,10 @@ function getGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): Grou
     owner = {
       id: Symbol("whatsapp-group-history"),
       rows,
-      references: new WeakMap(),
-      cleanup: new FinalizationRegistry((reference) => {
-        for (const key of reference.keys) {
-          const entries = rows.get(key);
-          entries?.delete(reference);
-          if (!entries?.size) {
-            rows.delete(key);
-          }
-        }
+      cleanup: new FinalizationRegistry(({ scope, reference }) => {
+        const entries = rows.get(scope);
+        entries?.delete(reference);
+        if (!entries?.size) rows.delete(scope);
       }),
     };
     historyOwners.set(histories, owner);
@@ -66,20 +60,16 @@ export function bindGroupHistoryRows(
   entries: HistoryEntry[],
   rows: GroupHistoryEntry[],
 ): void {
+  if (!entries.length) return;
   const owner = getGroupHistoryOwner(histories);
   const scope = JSON.stringify([key, authDir]);
   const retained = owner.rows.get(scope) ?? new Set<HistoryRowReference>();
   owner.rows.set(scope, retained);
   entries.forEach((entry, index) => {
     const row = rows[index]!;
-    let reference = owner.references.get(row);
-    if (!reference) {
-      reference = { row: new WeakRef(row), keys: new Set() };
-      owner.references.set(row, reference);
-      owner.cleanup.register(row, reference);
-    }
-    reference.keys.add(scope);
+    const reference = new WeakRef(row);
     retained.add(reference);
+    owner.cleanup.register(entry, { scope, reference });
     Object.defineProperty(entry, "body", {
       enumerable: true,
       configurable: true,
@@ -99,7 +89,7 @@ export function editGroupHistory(
   const rows = new Set(histories.get(key));
   const retained = historyOwners.get(histories)?.rows.get(JSON.stringify([key, authDir]));
   for (const reference of retained ?? []) {
-    const row = reference.row.deref();
+    const row = reference.deref();
     if (row) {
       rows.add(row);
     }
@@ -113,11 +103,7 @@ export function editGroupHistory(
   return changed;
 }
 
-export function editGroupHistoryEntry(
-  entry: GroupHistoryEntry,
-  messageId: string,
-  body: string,
-): boolean {
+function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): boolean {
   if (entry.batchedMessages) {
     const parts = entry.batchedMessages.filter((part) => part.id === messageId);
     if (!parts.length) {

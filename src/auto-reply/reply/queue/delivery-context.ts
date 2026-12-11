@@ -21,7 +21,7 @@ import {
   resolveReplyPersonalToolTargets,
   resolveReplyToolAuthorityContext,
 } from "../reply-tool-authority.js";
-import { consumeQueuedGroupHistory, readQueuedGroupHistory } from "./group-history.js";
+import { consumeQueuedGroupHistory } from "./group-history.js";
 import {
   FollowupRunDeferredError,
   isFollowupRunAborted,
@@ -347,74 +347,24 @@ export function consumeCollectedGroupHistory(
   context: CurrentInboundPromptContext | undefined,
   sources: readonly InternalFollowupRun[],
 ): CurrentInboundPromptContext | undefined {
-  if (!context) {
-    return context;
-  }
-  const project = (items: readonly InternalFollowupRun[]): CurrentInboundPromptContext =>
-    projectActiveGoalContext(
-      collectCurrentInboundContext(items),
-      context.injectedGoalContexts?.[0],
-    ) ?? { text: "", fragments: [] };
-  const projected = sources.map((source) => ({
-    ...source,
-    currentInboundContext: readQueuedGroupHistory(source.currentInboundContext, source),
-  }));
   if (
-    projected.every(
-      (source, index) => source.currentInboundContext === sources[index]!.currentInboundContext,
-    )
+    !context ||
+    !sources.some((source) => source.pendingGroupHistory && !source.pendingGroupHistory.consumed)
   ) {
     return context;
   }
-  const previous = project(sources);
-  const next = project(projected);
-  const assessed = !context.participationAssessed && previous.participationAssessed;
-  const before = assessed || previous;
-  const after = assessed ? next.participationAssessed! : next;
-  const replace = (text: string, oldText: string, newText: string) => {
-    if (!text.startsWith(oldText)) {
-      throw new Error("Collected history no longer matches its prepared context");
-    }
-    return newText + text.slice(oldText.length);
-  };
-  const rendered = {
-    ...context,
-    text: replace(context.text, before.text, after.text),
-    fragments: [
-      ...(after.fragments ?? []),
-      ...(context.fragments?.slice(before.fragments?.length ?? 0) ?? []),
-    ],
-    ...(context.resumableText !== undefined
-      ? {
-          resumableText: replace(
-            context.resumableText,
-            previous.resumableText ?? "",
-            next.resumableText ?? "",
-          ),
-        }
-      : {}),
-    ...(context.participationAssessed
-      ? {
-          participationAssessed: {
-            text: replace(
-              context.participationAssessed.text,
-              previous.participationAssessed!.text,
-              next.participationAssessed!.text,
-            ),
-            fragments: [
-              ...next.participationAssessed!.fragments,
-              ...context.participationAssessed.fragments.slice(
-                previous.participationAssessed!.fragments.length,
-              ),
-            ],
-          },
-        }
-      : {}),
-  };
   for (const source of sources) {
     consumeQueuedGroupHistory(source.currentInboundContext, source);
   }
-  return rendered;
+  const projected = projectActiveGoalContext(
+    collectCurrentInboundContext(sources),
+    context.injectedGoalContexts?.[0],
+  );
+  if (projected?.participationAssessed && !context.participationAssessed) {
+    const { participationAssessed, ...base } = projected;
+    return { ...base, ...participationAssessed };
+  }
+  return projected;
 }
 
 function collectReplyDisposition(

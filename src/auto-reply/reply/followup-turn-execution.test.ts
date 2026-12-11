@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
+import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -124,6 +126,10 @@ describe("executeFollowupTurn", () => {
             opts: {
               onQueuedFollowupAdmitted: async () => {
                 body = "Friday";
+                enqueueSystemEvent(
+                  "Late notice",
+                  withSystemEventOwner({ sessionKey: q.key }, source.run.agentId),
+                );
               },
             },
           });
@@ -136,7 +142,7 @@ describe("executeFollowupTurn", () => {
       await source.controllerInput!.settlement.promise;
       expect(state.execute).toHaveBeenCalledOnce();
       const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
-      expect(input.currentInboundContext?.text).toBe("Friday");
+      expect(input.currentInboundContext?.text).toMatch(/^Friday[\s\S]+Late notice/);
     } finally {
       clearFollowupQueue(q.key, "reset");
     }

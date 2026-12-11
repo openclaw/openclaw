@@ -41,6 +41,7 @@ import {
   identitiesOverlap,
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
+import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
@@ -57,7 +58,6 @@ import {
   snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
-import { prepareWhatsAppInboundContext } from "./inbound-dispatch.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -211,40 +211,34 @@ export function createWebOnMessageHandler(params: {
         edit,
       );
     if (msg.event.isEdit && msg.wasMentioned === false) {
-      if (!msg.event.id || admission.ingress.admission !== "dispatch") {
-        return;
-      }
-      if (conversationKind !== "group") {
-        return;
-      }
       const messageId = msg.event.id;
-      const sender = getSenderIdentity(msg, account.authDir);
-      const { inbound } = await prepareWhatsAppInboundContext({
-        authDir: account.authDir,
-        combinedBody: msg.payload.body,
-        msg,
-        route,
-        sender: {
-          id: sender.lid ?? sender.jid ?? getPrimaryIdentityId(sender) ?? undefined,
-          name: sender.name ?? undefined,
-          e164: sender.e164 ?? undefined,
-        },
-        buildContext: params.buildContext,
-        suppressMessageReceivedHooks: true,
-      });
-      if ((inbound.channelIngress?.ingress ?? admission.ingress).admission !== "dispatch") {
+      if (
+        !messageId ||
+        conversationKind !== "group" ||
+        admission.ingress.admission !== "dispatch"
+      ) {
+        return;
+      }
+      const access =
+        (await resolveWhatsAppAdmissionChannelIngress(admission, {
+          agentId: route.agentId,
+          sessionKey: route.sessionKey,
+          messageId,
+          inboundEventKind: "user_request",
+        })) ?? admission.channelIngress;
+      if ((access?.ingress ?? admission.ingress).admission !== "dispatch") {
         return;
       }
       const pending = editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
         account.authDir,
-        sender,
+        getSenderIdentity(msg, account.authDir),
         messageId,
         msg.payload.body,
       );
       if (pending) {
-        cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
+        cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, messageId, {
           body: msg.payload.body,
           participant: msg.platform.senderJid,
         });

@@ -6,8 +6,6 @@ import type { PluginRuntimeChannel } from "../plugins/runtime/types-channel.js";
 import {
   createReplyDispatcher,
   dispatchInboundMessage,
-  dispatchInboundMessageWithBufferedDispatcher,
-  dispatchInboundMessageWithDispatcher,
   isSilentReplyText,
   type FinalizedMsgContext,
   type GetReplyOptions as Options,
@@ -197,78 +195,4 @@ it("preserves deprecated admission counters after delivery settles", async () =>
   expect(dispatcher.getQueuedCounts()).toEqual({ tool: 1, block: 1, final: 1 });
   expect(dispatcher.getCancelledCounts?.()).toEqual({ tool: 0, block: 1, final: 0 });
   expect(dispatcher.getFailedCounts()).toEqual({ tool: 0, block: 0, final: 1 });
-});
-
-type NormalDispatch =
-  typeof import("../auto-reply/reply/dispatch-from-config.js").dispatchReplyFromConfig;
-const normalDispatch = vi.hoisted(() => vi.fn<NormalDispatch>());
-
-vi.mock("../auto-reply/reply/dispatch-from-config.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../auto-reply/reply/dispatch-from-config.js")>();
-  return { ...actual, dispatchReplyFromConfig: normalDispatch };
-});
-
-it("keeps ordinary unmentioned SDK edits dispatchable with pending history", async () => {
-  normalDispatch.mockImplementation(
-    async ({ ctx, cfg, replyOptions, replyResolver, dispatcher }) => {
-      const reply = await replyResolver?.(ctx, replyOptions, cfg);
-      const replies = Array.isArray(reply) ? reply : reply ? [reply] : [];
-      for (const payload of replies) {
-        dispatcher.sendFinalReply(payload);
-      }
-      return { queuedFinal: replies.length > 0, counts: dispatcher.getQueuedCounts() };
-    },
-  );
-  const delivered: string[] = [];
-  const resolver = vi.fn(async () => ({ text: "ordinary edit reply" }));
-  const history: NonNullable<Options["pendingGroupHistory"]> = {
-    owner: Symbol("sdk-history"),
-    key: "sdk-group",
-    limit: 1,
-    rowCount: 0,
-    senders: new WeakMap(),
-    includesSender: () => false,
-  };
-  for (const route of ["direct", "buffered", "plain"]) {
-    for (const isEdit of [false, true]) {
-      const params = {
-        ctx: {
-          Body: "ordinary plugin message",
-          SessionKey: "agent:main:sdk-history-edit-" + route,
-          ChatType: "group",
-          WasMentioned: false,
-          MessageSid: route + (isEdit ? "-edit" : "-message"),
-          ...(isEdit ? { ProviderUpdateKind: "edited_message" as const } : {}),
-        },
-        cfg: {},
-        replyOptions: { pendingGroupHistory: history },
-        replyResolver: resolver,
-      };
-      const dispatcherOptions = {
-        deliver: async (payload: { text?: string }) => {
-          delivered.push(route + ":" + isEdit + ":" + payload.text);
-        },
-      };
-      if (route === "direct") {
-        await dispatchInboundMessage({
-          ...params,
-          dispatcher: createReplyDispatcher(dispatcherOptions),
-        });
-      } else if (route === "buffered") {
-        await dispatchInboundMessageWithBufferedDispatcher({ ...params, dispatcherOptions });
-      } else {
-        await dispatchInboundMessageWithDispatcher({ ...params, dispatcherOptions });
-      }
-    }
-  }
-  expect(delivered).toEqual([
-    "direct:false:ordinary edit reply",
-    "direct:true:ordinary edit reply",
-    "buffered:false:ordinary edit reply",
-    "buffered:true:ordinary edit reply",
-    "plain:false:ordinary edit reply",
-    "plain:true:ordinary edit reply",
-  ]);
-  expect(resolver).toHaveBeenCalledTimes(6);
 });
