@@ -31,6 +31,8 @@ it("resolves state independently of the session working directory", () => {
     permissionMode: "approve-reads",
     nonInteractivePermissions: "fail",
     timeoutSeconds: 120,
+    idleWorkerTimeoutSeconds: 900,
+    maxRetainedWorkers: 4,
     probeAgent: undefined,
   });
   expect(resolved.agents).toStrictEqual({});
@@ -50,6 +52,9 @@ it.each([
 it.each([
   [{ agents: { custom: { command: "node 'unfinished argument" } } }, "unterminated quote"],
   [{ probeAgent: "" }, /probeAgent must be a non-empty string/],
+  [{ idleWorkerTimeoutSeconds: -1 }, /idleWorkerTimeoutSeconds must be a number >= 0/],
+  [{ maxRetainedWorkers: -1 }, /maxRetainedWorkers must be an integer >= 0/],
+  [{ maxRetainedWorkers: 1.5 }, /maxRetainedWorkers must be an integer >= 0/],
 ] as const)("rejects invalid config %j", (config, error) => {
   expect(() => resolve(config)).toThrow(error);
 });

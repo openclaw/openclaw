@@ -25,6 +25,10 @@ export class AcpxGenerationRegistry {
     return this.stopping;
   }
 
+  listDelegates(): readonly BaseAcpxRuntime[] {
+    return [this.delegate, ...this.privateDelegates];
+  }
+
   assertRunning(): void {
     if (this.stopping) {
       throw new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "ACP runtime is shut down.");

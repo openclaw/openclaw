@@ -326,6 +326,12 @@ export function createAcpxRuntimeService(
           nonInteractivePermissions: pluginConfig.nonInteractivePermissions,
           elicitationModes: ["form", "url"],
           timeoutMs: resolveAcpxTimerTimeoutMs(pluginConfig.timeoutSeconds),
+          idleWorkerTimeoutMs:
+            pluginConfig.idleWorkerTimeoutSeconds > 0
+              ? resolveAcpxTimerTimeoutMs(pluginConfig.idleWorkerTimeoutSeconds)
+              : 0,
+          maxRetainedWorkers: pluginConfig.maxRetainedWorkers,
+          logger: ctx.logger,
         });
       });
       runtime = startedRuntime;
