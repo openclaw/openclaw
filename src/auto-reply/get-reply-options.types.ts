@@ -424,6 +424,7 @@ export type GetReplyOptions = {
   narrationHideCommandText?: boolean;
   /** In progress mode, classify Claude pre-tool text; true also renders it as commentary. */
   commentaryProgressEnabled?: boolean;
+  nativeProgressCard?: boolean;
   /** Bridge typed preambles to a channel-owned progress headline without commentary. */
   progressPreambleEnabled?: boolean;
   /** Deliver durable reasoning payloads to channels that own a separate reasoning lane. */
