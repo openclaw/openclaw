@@ -6,6 +6,7 @@ import {
   requestSqliteWorkerOperationAdmission,
 } from "../../../infra/sqlite-worker-operation-admission.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { insertSessionInboxRowsInDatabase } from "../../../sessions/session-inbox.kernel.js";
 import { recordSessionStateEventsInDatabase } from "../../../sessions/session-state-events.kernel.js";
 import type { OpenClawStateReadCommand } from "../../../state/openclaw-state-read.types.js";
 import type { WorkerWriteOperationContext } from "../../../state/worker-operation-registry.js";
@@ -88,6 +89,7 @@ export const subagentRegistryOperations = {
           reason: input.removalReason ?? "owner_released",
           terminalRows: input.terminalRows,
         });
+        insertSessionInboxRowsInDatabase(writer.db, input.inboxRows ?? []);
         const { notices } = recordSessionStateEventsInDatabase(writer.db, terminalEvents);
         for (const [eventIndex, event] of terminalEvents.entries()) {
           requestSessionEntryCurrentAdmission(event.sessionEntryCurrentSource, {
