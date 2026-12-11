@@ -261,7 +261,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   </Accordion>
 
   <Accordion title="DM topic auto-naming">
-    For private chats with bot topics enabled, OpenClaw can generate a topic name from the first message of a session. `channels.telegram.autoTopicLabel` is enabled by default; it does not rename group forum topics.
+    For private chats with bot topics enabled, OpenClaw can generate a topic name from the first eligible non-command message. `channels.telegram.autoTopicLabel` is enabled by default; it does not rename group forum topics.
 
     - `false` disables automatic naming.
     - `true` uses the built-in naming prompt.
