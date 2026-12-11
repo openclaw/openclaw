@@ -675,6 +675,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     sandboxSessionKey,
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
+    preparedRequesterPolicy: toolBase.runtimeCapabilityProfile.policy,
     // Names the model may call without a declaration; history calls to them stay native.
     getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {

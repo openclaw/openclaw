@@ -27,14 +27,15 @@ Success returns the comment URL; check the thread before retrying an unconfirmed
 
 ## Add a pull request assignee
 
-With full operator write access, inspect the open pull request first, then call
+Inspect the open pull request first, then call
 `github_publish` with `action: "add_assignee"`, the same `pullRequestUrl`,
 its observed `expectedHeadCommit`, and one GitHub login in `assignee`. The
 Gateway uses its configured GitHub identity. Existing assignees are preserved,
 and an already assigned login does not trigger another write. A successful
 result confirms the login on the pull request. If GitHub does not confirm the
 assignment, check the PR and the managed identity’s repository permissions
-before retrying.
+before retrying. Session write access is enough for your own pull request, the
+same rule as `edit`; full operator write access can assign on any pull request.
 
 ## Session GitHub App reader
 
@@ -185,8 +186,8 @@ own write eligibility, current authority and head state before making changes.
 
 This action makes no GitHub or workspace writes, creates no publication receipt,
 and does not bind or prepare the PR in the conversation. Its result is data,
-not authority for another action. The separate `inspect` action below keeps its
-existing full-operator and session-publication requirements.
+not authority for another action. The separate `inspect` action below follows
+the same ownership rule as `edit`.
 
 Do not use `inspect_pr` as a credential preflight for the managed publisher.
 A PR authored by that publisher is not necessarily authored by an account linked
@@ -365,8 +366,9 @@ head and publisher eligibility; a changed target or authority refuses the action
 
 Full-write operators can inspect, close or merge the bound original PR through
 the same existing actions and head preconditions, without linking the guest's
-GitHub identity to their own account. Existing child-session selection and guest
-restrictions remain in force. Preparation does not grant merge or close access,
+GitHub identity to their own account. The guest can inspect and close it too,
+under the same ownership checks as `edit`. Existing child-session selection and
+guest restrictions remain in force. Preparation does not grant merge access,
 and an administrator joining does not elevate later guest turns.
 Keep the updated Gateway when continuing an imported workspace; older versions
 do not understand this association.
@@ -456,15 +458,15 @@ reconcile the original attachment before requesting another transfer.
 If upload authority changes after the request begins, the denial also warns that
 an attachment may already exist.
 
-A person with full operator write access can request landing in the same conversation, including a guest-created sandboxed session. The agent uses `github_publish` with `action: "inspect"` to read the session's completed shared publication and its current GitHub state. After review and required checks, `action: "ready"` marks its draft ready and `action: "merge"` merges it. To close the PR without merging, use `action: "close"` after inspection. All three writes require the inspected `expectedHeadCommit` and, for a publication receipt, its `requestId`; merge also requires an explicit `mergeMethod` (`merge`, `squash`, or `rebase`). GitHub still enforces repository permissions and merge requirements. These operations do not enable auto-merge or delete the branch, workspace, or conversation.
+In the same conversation, including a guest-created sandboxed session, the agent uses `github_publish` with `action: "inspect"` to read the session's completed shared publication and its current GitHub state. After review and required checks, `action: "ready"` marks its draft ready and `action: "merge"` merges it. To close the PR without merging, use `action: "close"` after inspection. Session write access is enough to inspect, mark ready and close your own PR. Merge requires full operator write access, because it lands code on the base branch through the shared publisher. All three writes require the inspected `expectedHeadCommit` and, for a publication receipt, its `requestId`; merge also requires an explicit `mergeMethod` (`merge`, `squash`, or `rebase`). GitHub still enforces repository permissions and merge requirements. These operations do not enable auto-merge or delete the branch, workspace, or conversation.
 
-To land a PR that this conversation did not publish, such as one from another session or opened outside OpenClaw, pass its `pullRequestUrl` on each `inspect`, `ready`, `merge`, or `close` call, without `requestId` or `publishingSessionKey`. The same full operator write requirement applies, and the conversation's workspace and any bound PR stay unchanged. The action runs through the shared publisher, so full operator write on the Gateway is the trust boundary: grant it only to people who may merge the repositories that account can merge.
+To act on a PR that this conversation did not publish, such as one from another session or opened outside OpenClaw, pass its `pullRequestUrl` on each `inspect`, `ready`, `merge`, or `close` call, without `requestId` or `publishingSessionKey`. With session write access, the PR must be your own: authored by a linked GitHub account, verified as your contribution, or on a branch a linked account can write. The conversation's workspace and any bound PR stay unchanged. Merge runs through the shared publisher, so full operator write on the Gateway is the trust boundary: grant it only to people who may merge the repositories that account can merge.
 
 Squash landing uses the current PR title read by the merge action as the commit subject, including for a one-commit PR whose original subject differs. Contributor trailers remain in the commit body. Merge and rebase methods retain GitHub's existing commit-message behavior.
 
 For delegated work, the agent must explicitly select the child's `publishingSessionKey`. An authorized person's managed parent conversation receives these PR actions even when its own workspace is ineligible for publication; publishing from that parent remains unavailable. The Gateway verifies that the publishing session belongs to this conversation and binds the operation to its recorded PR. A changed publication or GitHub head requires another inspection and review. If an action's response is interrupted, inspect the same publication before retrying; already-ready, already-merged, or already-closed requests return their observed state without another write. Closing preserves the branch, workspace, and conversation history; it does not reopen a closed PR. Failed checks or unavailable credentials leave the saved work intact.
 
-The tool schema and instructions stay stable across turns, including privileged inspection, merging, closing and child selection. For agent tool calls, those actions require the initiating person's current full operator write authority at execution; internal System scopes alone do not grant it. Guest turns retain their own publication, current-PR metadata editing and readiness, including after admin participation in the conversation. Each action rechecks the initiating person's current authority at the Gateway. Admin participation does not elevate the session or later guest requests, and publication never grants merge authority. The Gateway keeps the publisher credentials and executes only the requested operation; the agent remains responsible for review, testing, and sequencing the landing request.
+The tool schema and instructions stay stable across turns, including merging and child selection. For agent tool calls, merge requires the initiating person's current full operator write authority at execution; internal System scopes alone do not grant it. Guest turns retain their own publication, current-PR metadata editing, readiness, inspection, assignment and closing, including after admin participation in the conversation. Each action rechecks the initiating person's current authority at the Gateway. Admin participation does not elevate the session or later guest requests, and publication never grants merge authority. The Gateway keeps the publisher credentials and executes only the requested operation; the agent remains responsible for review, testing, and sequencing the landing request.
 
 The Gateway prepares the shared identity for worker launch in the background when a session requests it, and refreshes observed sessions after GitHub configuration, credential, or workspace changes. Idle session rows do not trigger credential discovery. Worker turns consume the last prepared result without waiting; removing a workspace binding retires its old fact. Worker launch still validates current identity authority before attaching any credential.
 

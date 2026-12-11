@@ -1,9 +1,15 @@
 // Auth modes suite covers password, token, none, Tailscale, and control-UI
 // origin behavior across gateway WebSocket authentication modes.
-import fs from "node:fs/promises";
-import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import type { GatewayAuthConfig } from "../config/types.gateway.js";
+import { saveMediaBuffer } from "../media/store.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import {
   connectReq,
@@ -230,9 +236,16 @@ export function registerAuthModesSuite(): void {
       ReturnType<Awaited<ReturnType<typeof startTestGatewayServer>>["getTailscaleIngressEndpoint"]>
     >;
     const tailscaleOrigin = "https://gateway.tailnet.ts.net";
+    const mediaIdentity = { login: "peter@example.com", name: "Peter" };
+    const tailscaleAuth = {
+      mode: "token",
+      token: "secret",
+      allowTailscale: true,
+      identityScopes: { [mediaIdentity.login]: ["operator.read"] },
+    } satisfies GatewayAuthConfig;
 
     beforeAll(async () => {
-      testState.gatewayAuth = { mode: "token", token: "secret", allowTailscale: true };
+      testState.gatewayAuth = tailscaleAuth;
       testState.gatewayControlUi = { allowedOrigins: [tailscaleOrigin] };
       const { replaceConfigFile } = await import("../config/config.js");
       await replaceConfigFile({
@@ -261,7 +274,7 @@ export function registerAuthModesSuite(): void {
     });
 
     beforeEach(() => {
-      testState.gatewayAuth = { mode: "token", token: "secret", allowTailscale: true };
+      testState.gatewayAuth = tailscaleAuth;
       testState.gatewayControlUi = { allowedOrigins: [tailscaleOrigin] };
       // The shared-server reset published defaults before this suite restored its policy.
       setRuntimeConfigSnapshot(loadGatewayTestConfig());
@@ -281,9 +294,14 @@ export function registerAuthModesSuite(): void {
     });
 
     test("authorizes assistant media through the live Tailscale identity", async () => {
-      const ws = await openTailscaleWs(tailscaleEndpoint, { origin: tailscaleOrigin });
+      testTailscaleWhois.value = mediaIdentity;
+      const ws = await openTailscaleWs(tailscaleEndpoint, {
+        origin: tailscaleOrigin,
+        "tailscale-user-login": mediaIdentity.login,
+      });
       const res = await connectReq(ws, {
         skipDefaultAuth: true,
+        scopes: ["operator.read"],
         client: {
           ...CONTROL_UI_CLIENT,
         },
@@ -292,29 +310,51 @@ export function registerAuthModesSuite(): void {
       // SAFETY: a successful connect response carries the hello-ok payload shape.
       const payload = res.payload as { auth?: { deviceToken?: string } } | undefined;
       expect(payload?.auth?.deviceToken).toBe(undefined);
+      const reader = await rpcReq<UsersSelfResult>(ws, "users.self");
+      const profileId = reader.payload?.profile.id;
+      if (!profileId) {
+        throw new Error("Expected the authenticated media reader");
+      }
+      const session = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:tailscale-media",
+        sessionId: "tailscale-media",
+        storePath: testState.sessionStorePath ?? undefined,
+      };
+      await upsertSessionEntryCore(session, {
+        sessionId: session.sessionId,
+        updatedAt: Date.now(),
+        createdActor: { type: "human", source: "profile", id: profileId },
+        visibility: "draft",
+      });
+      const image = await saveMediaBuffer(
+        createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }),
+        "image/png",
+      );
+      const source = `media://inbound/${image.id}`;
+      const { messageId } = await appendTranscriptMessage(session, {
+        message: {
+          role: "assistant",
+          content: [{ type: "attachment", attachment: { url: source } }],
+        },
+      });
       testTailscaleWhois.calls.length = 0;
 
-      const stateDir = process.env.OPENCLAW_STATE_DIR;
-      if (!stateDir) {
-        throw new Error("expected Tailscale Control UI media fixture");
-      }
-      const mediaDir = path.join(stateDir, "media", "tailscale-control-ui");
-      await fs.mkdir(mediaDir, { recursive: true });
-      const mediaPath = path.join(mediaDir, "preview.png");
-      await fs.writeFile(mediaPath, Buffer.from("not-a-real-png"));
       const mediaUrl = new URL(
         "/__openclaw__/assistant-media",
         `http://${tailscaleEndpoint.host}:${tailscaleEndpoint.port}`,
       );
       mediaUrl.searchParams.set("meta", "1");
-      mediaUrl.searchParams.set("source", mediaPath);
+      mediaUrl.searchParams.set("source", source);
+      mediaUrl.searchParams.set("sessionKey", session.sessionKey);
+      mediaUrl.searchParams.set("messageId", messageId);
       const headers = {
         origin: tailscaleOrigin,
         "sec-fetch-site": "same-origin",
         "x-forwarded-for": "100.64.0.1",
         "x-forwarded-proto": "https",
         "x-forwarded-host": "gateway.tailnet.ts.net",
-        "tailscale-user-login": "peter",
+        "tailscale-user-login": mediaIdentity.login,
         "tailscale-user-name": "Peter",
       };
 
