@@ -499,7 +499,8 @@ it.each([
   ["The Orchard committee met on the last Friday of March 2022.", undefined, undefined],
 ] as const)(
   "retains the cited words and reports an unresolved date when needed: %s / %s",
-  async (quote, proposed, expected, body = quote) => {
+  async (quote, proposed, expected, shortened?: string) => {
+    const statement = shortened ?? quote;
     const { f, work, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
     const excerpt = `A separate event took place on March 2, 2022.\n${quote}`;
     await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
@@ -512,7 +513,7 @@ it.each([
         items: [
           {
             kind: "event",
-            text: body,
+            text: statement,
             date_clause: quote,
             ...(proposed && { occurred_at: proposed }),
           },
@@ -526,13 +527,45 @@ it.each([
       metadataView: "full",
       includeEvidence: true,
     });
-    expect(view.record.body.trim()).toBe(body);
+    expect(view.record.body.trim()).toBe(statement);
     expect(view.record.metadata.occurred_at).toBe(expected);
     expect(view.evidence[0]).toMatchObject({ verified: true, excerpt: quote });
     expect(work.report().includes("date was unresolved")).toBe(expected === undefined);
     await expect(run(input)).resolves.toMatchObject({ unchanged: true });
   },
 );
+
+it("reports a clock-only fact even when the Scribe submits no date fields", async () => {
+  const { f, work, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
+  const ordinary = "The shelf has twelve notebooks.";
+  const clock = "The Orchard committee meets at noon.";
+  const path = "MEMORY.md",
+    excerpt = ordinary + "\n" + clock;
+  await writeFile(join(f.f.root, path), excerpt);
+  const [file] = (await check("workspace")).files;
+  await run({
+    operation: "save",
+    file,
+    result: { excerpt, items: [{ kind: "fact", text: ordinary }] },
+  });
+  expect(work.report()).not.toContain("date was unresolved");
+  await expect(
+    run({
+      operation: "complete",
+      file,
+      result: { excerpt, items: [{ kind: "fact", text: clock }] },
+    }),
+  ).resolves.toMatchObject({ completed: [path], saved: 1 });
+  expect(work.report()).toContain("date was unresolved");
+  const [record] = await hits("Orchard");
+  const view = await f.ui("record_detail", {
+    id: record.record.id,
+    metadataView: "full",
+    includeEvidence: true,
+  });
+  expect(view.record.metadata.occurred_at).toBeUndefined();
+  expect(view.evidence[0]).toMatchObject({ verified: true, excerpt: clock });
+});
 
 it("keeps dates in their cited temporal roles", async () => {
   const { f, run, check } = await registerMemoryImport(() => ({ entries: [] }));

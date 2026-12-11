@@ -148,14 +148,37 @@ type DateMention = {
 
 type CalendarWords = { day: string; alternatives: string };
 
-async function readWordedCalendarDays(quote: string): Promise<CalendarWords | undefined> {
+const calendarReference = { instant: new Date(0), timezone: 0 };
+
+async function calendarReaders() {
   const { ar, de, en, es, fi, fr, id, it, ja, nl, pt, ru, sv, uk, vi, zh } =
     await import("chrono-node");
+  return [en, ar, de, es, fi, fr, id, it, ja, nl, pt, ru, sv, uk, vi, zh];
+}
+
+async function unanchoredClockTimes(excerpt: string) {
+  const times = new Set<string>();
+  for (const reader of await calendarReaders()) {
+    for (const { start, text } of reader.casual.parse(excerpt, calendarReference)) {
+      if (
+        start.isCertain("hour") &&
+        !start.isCertain("day") &&
+        !start.isCertain("month") &&
+        !start.isCertain("year") &&
+        /[\p{L}:]/u.test(text)
+      ) {
+        times.add(text.trim());
+      }
+    }
+  }
+  return [...times];
+}
+
+async function readWordedCalendarDays(quote: string): Promise<CalendarWords | undefined> {
   const spellings = new Set<string>();
-  const reference = { instant: new Date(0), timezone: 0 };
   let day: string | undefined;
-  for (const locale of [ar, de, en, es, fi, fr, id, it, ja, nl, pt, ru, sv, uk, vi, zh]) {
-    for (const match of locale.strict.parse(quote, reference)) {
+  for (const reader of await calendarReaders()) {
+    for (const match of reader.strict.parse(quote, calendarReference)) {
       const { start, text } = match;
       if (
         match.end ||
@@ -194,10 +217,25 @@ async function readWordedCalendarDays(quote: string): Promise<CalendarWords | un
 
 export async function workspaceImportClaimDates(claims: MemoryImportClaim[], excerpt: string) {
   const calendars = new Map<string, Promise<CalendarWords | undefined>>();
+  let clockTimes: Promise<string[]> | undefined;
   return await Promise.all(
     claims.map(async (proposal) => {
       const initial = importClaimDates(proposal, excerpt);
-      const quote = proposal.date_clause ?? proposal.text;
+      const quote =
+        proposal.date_clause ?? (excerpt.includes(proposal.text) ? proposal.text : excerpt);
+      if (
+        !initial.unresolvedDate &&
+        !initial.needsClause &&
+        !dateFields.some((field) => initial.item[field] !== undefined)
+      ) {
+        if (!dateMentions(quote).length) {
+          clockTimes ??= unanchoredClockTimes(excerpt);
+          if (!(await clockTimes).some((time) => quote.includes(time))) {
+            return initial;
+          }
+        }
+        return { ...initial, unresolvedDate: true, clause: quote };
+      }
       if (
         !initial.unresolvedDate ||
         !excerpt.includes(quote) ||
