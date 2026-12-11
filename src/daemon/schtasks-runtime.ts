@@ -293,6 +293,7 @@ export async function readStartupEntryState(
   try {
     command = await readStartupEntryCommand(startupEntryPath, {
       deadline,
+      requireStaticWindowsLauncher: args.requireStaticWindowsLauncher,
       onEffectiveExecutable: (executable) => {
         effectiveExecutable = executable;
       },

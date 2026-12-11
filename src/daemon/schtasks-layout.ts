@@ -245,7 +245,10 @@ export async function readScheduledTaskCommand(
 
 export async function readStartupEntryCommand(
   startupEntryPath: string,
-  options?: Pick<GatewayServiceReadOptions, "onEffectiveExecutable"> & {
+  options?: Pick<
+    GatewayServiceReadOptions,
+    "onEffectiveExecutable" | "requireStaticWindowsLauncher"
+  > & {
     onLauncherContent?: LauncherContentObserver;
     deadline?: number;
   },
@@ -475,6 +478,12 @@ async function readWindowsTaskCommand(
         throw launcherParseError(lineIndex + 1, "ambiguous command");
       }
       const effectiveLine = parsedCommand ?? line;
+      const externalRedirection =
+        effectiveLine !== line &&
+        !/^<\s*(?:NUL|"NUL")\s*$/iu.test(line.slice(effectiveLine.length));
+      if (externalRedirection && options?.requireStaticWindowsLauncher) {
+        throw launcherParseError(lineIndex + 1, "ambiguous command");
+      }
       // Managed literals are encoded; unresolved CMD expansion cannot prove argv or cwd.
       if (requireEffective && /[%!]/.test(effectiveLine.replace(/%%|\^!/g, ""))) {
         throw launcherParseError(lineIndex + 1, "dynamic command");
@@ -574,7 +583,9 @@ async function readWindowsTaskCommand(
       sourcePath: scriptPath,
       ...(startupEntryPath !== undefined
         ? { definitionPaths: [startupEntryPath, scriptPath] }
-        : {}),
+        : options?.requireStaticWindowsLauncher && action
+          ? { definitionPaths: [action.path, ...(launchers ?? []).map(({ pathname }) => pathname)] }
+          : {}),
       ...(registered?.status === "missing" && launchers
         ? { startupEntryPaths: launchers.map(({ pathname }) => pathname) }
         : {}),

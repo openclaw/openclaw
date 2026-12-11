@@ -245,6 +245,7 @@ async function readGatewayServiceStateWithBinding(
         effectiveExecutable = executable;
       },
       ...(scheduledTask ? { requireLoaded: true } : {}),
+      ...(args.requireStaticWindowsLauncher ? { requireStaticWindowsLauncher: true } : {}),
       ...(systemdReadTarget ? { systemdReadTarget } : {}),
     };
     const onCommandInspection = (inspection: GatewayServiceCommandInspection) => {

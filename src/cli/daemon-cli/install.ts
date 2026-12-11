@@ -22,6 +22,14 @@ import {
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
 import { buildGatewayInstallEntrypointCandidates } from "../../daemon/gateway-entrypoint.js";
+import {
+  readServiceHeapExecArgv,
+  resolveGatewayHeapNodeOptions,
+} from "../../daemon/gateway-heap.js";
+import {
+  discoverManagedGatewayBindings,
+  readManagedGatewayBindingState,
+} from "../../daemon/managed-gateway-bindings.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
 import { isNodeRuntime, resolveRuntimeScriptPosition } from "../../daemon/runtime-binary.js";
 import {
@@ -98,6 +106,7 @@ import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/env
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
+import { isForegroundGatewayRunArgv } from "../gateway-run-argv.js";
 import { assertExpectedRuntimePin, resolveRestoreServiceCli } from "./install-restore-cli.js";
 import { buildDaemonServiceSnapshot, installDaemonServiceAndEmit } from "./response.js";
 import { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } from "./shared.js";
@@ -168,62 +177,60 @@ export function mergeInstallInvocationEnv(params: {
   };
 }
 
-async function savedTaskIsIndependentOfNpm(
-  root: string,
+async function savedGatewayIsIndependentOfNpm(
+  npmRoot: string,
   command: GatewayServiceCommandConfig,
-  launcherPaths: readonly string[],
+  launcherPaths: readonly string[] = [],
+  pinnedRuntime = false,
 ) {
   const { programArguments: args, workingDirectory: cwd, environment } = command;
-  const runner = args[0] ?? "";
-  const nodeOptions =
-    resolveEnvironmentValue(environment, "NODE_OPTIONS", "win32")?.match(/\S+/gu) ?? [];
-  const inherited = resolveRuntimeScriptPosition([runner, ...nodeOptions, "entry.js"]);
+  const [runner] = args;
+  const entry = resolveServiceEntrypointIndex(args);
+  const { position } = resolveRuntimeScriptPosition(args);
+  const nodeOptions = resolveEnvironmentValue(environment, "NODE_OPTIONS", "win32") ?? "";
   if (
+    !runner ||
     !path.isAbsolute(runner) ||
-    !(await fs.stat(runner)).isFile() ||
-    resolveRuntimeScriptPosition(args).operands.length ||
-    inherited.operands.length ||
-    inherited.position !== nodeOptions.length + 1
+    !entry ||
+    !(position === entry || (pinnedRuntime && entry === 1)) ||
+    readServiceHeapExecArgv(args).join(" ") !== args.slice(1, entry).join(" ") ||
+    resolveGatewayHeapNodeOptions(nodeOptions) !== nodeOptions ||
+    !isForegroundGatewayRunArgv(args.slice(entry - 1)) ||
+    (await gatewayServiceCommandMatchesRoot(npmRoot, command)) !== false
   ) {
     return false;
   }
-  const values = [
-    ...args,
-    cwd,
-    ...launcherPaths,
-    ...Object.entries(environment ?? {})
-      .filter(
-        ([key, value]) =>
-          key.toUpperCase() !== "OPENCLAW_WINDOWS_TASK_NAME" &&
-          (/(?:^|_)(?:PATH|DIR|FILE|HOME)$/iu.test(key) ||
-            /^(?:NODE_OPTIONS|NODE_EXTRA_CA_CERTS|OPENCLAW_WRAPPER)$/iu.test(key) ||
-            /[\\/]/u.test(value)),
+  const paths = [runner, args[entry], cwd, command.sourcePath, ...launcherPaths];
+  for (let i = entry + 1; i < args.length; i++) {
+    const fileOption = /^--(?:password-file|token-file|raw-stream-path)(?:=(.*))?$/u.exec(args[i]!);
+    if (fileOption) {
+      paths.push(fileOption[1] ?? args[++i]);
+    }
+  }
+  for (const [key, value] of Object.entries(environment ?? {})) {
+    if (/^(?:PATH|NODE_PATH|SSL_CERT_DIR)$/iu.test(key)) {
+      paths.push(...value.split(";").map((part) => part.trim().replace(/^"|"$/gu, "")));
+    } else if (
+      /^(?:HOME|USERPROFILE|OPENCLAW_(?:HOME|STATE_DIR|CONFIG_PATH|TASK_SCRIPT|WRAPPER)|NODE_(?:COMPILE_CACHE|EXTRA_CA_CERTS)|SSL_CERT_FILE|OPENSSL_CONF|TEMP|TMP|TMPDIR)$/iu.test(
+        key,
       )
-      .map(([, value]) => value),
-  ];
-  for (const value of values.flatMap((input) => input?.split(";") ?? [])) {
-    const candidate = value
-      .trim()
-      .replace(/^--[^=]+=/u, "")
-      .replace(/^"|"$/gu, "");
-    if (/^openclaw(?:\.(?:cmd|ps1))?$/iu.test(path.basename(candidate))) {
-      return false;
-    }
-    const absolute = path.isAbsolute(candidate);
-    if (!absolute && path.win32.parse(candidate).root) {
-      return false;
-    }
-    const file = candidate && (absolute || cwd) ? path.resolve(cwd ?? "", candidate) : undefined;
-    const physical = file && (await fs.realpath(file).catch(() => undefined));
-    if (
-      physical
-        ? isPathInside(root, file!) || isPathInside(root, physical)
-        : /[\\/]|\.[a-z]/iu.test(candidate)
     ) {
+      paths.push(value);
+    }
+  }
+  for (const value of paths) {
+    if (!value) {
+      continue;
+    }
+    if (!path.isAbsolute(value) && (!cwd || path.win32.parse(value).root)) {
+      return false;
+    }
+    const file = path.isAbsolute(value) ? value : path.resolve(cwd ?? "", value);
+    if (isPathInside(npmRoot, file) || isPathInside(npmRoot, await fs.realpath(file))) {
       return false;
     }
   }
-  return true;
+  return (await fs.stat(runner)).isFile();
 }
 
 export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
@@ -231,27 +238,62 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     throw new Error("Installer disabled-task refresh requires Windows.");
   }
   const npmRoot = await fs.realpath(previousRoot);
-  const taskName = resolveTaskName(process.env);
+  const invokingEnv = { ...process.env };
+  const taskName = resolveTaskName(invokingEnv);
   const task = probeScheduledTaskState(taskName);
   const launchers = new Map<string, string>();
   let savedScript:
     | { edit: (index: number, replacement: string) => string; externalRedirection: boolean }
     | undefined;
-  const command = await readScheduledTaskCommand(process.env, {
+  const command = await readScheduledTaskCommand(invokingEnv, {
     requireLoaded: true,
     onLauncherContent: (content, file) => launchers.set(file, content),
     onScriptCommand: (edit, externalRedirection) => {
       savedScript = { edit, externalRedirection };
     },
   });
+  const siblingsAreIndependent = async () => {
+    for (const binding of await discoverManagedGatewayBindings(invokingEnv, {
+      requireComplete: true,
+    })) {
+      if (
+        command &&
+        task.status === "found" &&
+        !binding.windowsStartupEntry &&
+        normalizeWindowsTaskIdentity(resolveTaskName(binding.env)) ===
+          normalizeWindowsTaskIdentity(taskName)
+      ) {
+        continue;
+      }
+      const state = await readManagedGatewayBindingState(binding, {
+        requireStaticWindowsLauncher: true,
+      });
+      if (
+        !state.command ||
+        state.loadState.status === "unknown" ||
+        state.runtime?.status === "unknown" ||
+        state.command.managedOverrides?.launcher ||
+        !(await savedGatewayIsIndependentOfNpm(
+          npmRoot,
+          state.command,
+          state.command.definitionPaths,
+        ))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
   if (!command) {
-    return isScheduledTaskDefinitionAbsent({
-      taskName,
-      resolveDefinitionPaths: () => [
-        resolveTaskScriptPath(process.env),
-        ...resolveStartupEntryPaths(process.env),
-      ],
-    });
+    return (
+      (await isScheduledTaskDefinitionAbsent({
+        taskName,
+        resolveDefinitionPaths: () => [
+          resolveTaskScriptPath(invokingEnv),
+          ...resolveStartupEntryPaths(invokingEnv),
+        ],
+      })) && siblingsAreIndependent()
+    );
   }
   const matches = await gatewayServiceCommandMatchesRoot(npmRoot, command);
   if (matches === null || task.status !== "found" || typeof task.enabled !== "boolean") {
@@ -264,10 +306,12 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       workingDirectory,
     ]),
   ];
-  const independent = (saved: GatewayServiceCommandConfig) =>
-    !savedScript?.externalRedirection && savedTaskIsIndependentOfNpm(npmRoot, saved, paths);
   if (!matches) {
-    return independent(command);
+    return (
+      !savedScript?.externalRedirection &&
+      (await savedGatewayIsIndependentOfNpm(npmRoot, command, paths)) &&
+      siblingsAreIndependent()
+    );
   }
   if (
     task.enabled ||
@@ -382,7 +426,13 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
             mayRetire = Boolean(
               staged &&
               (!staged.pin || !isPathInside(npmRoot, await fs.realpath(staged.pin.path))) &&
-              (await independent(staged.command)),
+              !savedScript?.externalRedirection &&
+              (await savedGatewayIsIndependentOfNpm(
+                npmRoot,
+                staged.command,
+                paths,
+                Boolean(staged.pin),
+              )),
             );
           } finally {
             try {
@@ -398,7 +448,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       process.exitCode = 1;
     },
   });
-  return mayRetire && !process.exitCode;
+  return mayRetire && !process.exitCode && siblingsAreIndependent();
 }
 
 /** Install or refresh the managed Gateway service. */

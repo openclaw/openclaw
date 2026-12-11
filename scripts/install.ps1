@@ -2555,11 +2555,68 @@ function Main {
         if (-not (Ensure-Node)) { Fail-Install; return }
     }
 
-    $finalGitDir = $null
-    $previousNpmRoot = $null
-
     $npmShimBackup = $null
-    $retirementVerified = $false
+    if ($InstallMethod -eq "npm") {
+        $hadGitWrapper = Test-PreviousGitWrapper
+        try {
+            $npmCommand = Get-NpmCommandPath
+            $npmCwd = Get-WindowsCommandSafeDirectory
+            $prefixOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -WorkingDirectory $npmCwd -Arguments @("config", "get", "prefix") 2>$null)
+            $npmPrefix = if ($prefixOutput.Count -gt 0) { $prefixOutput[-1].ToString().Trim() } else { $null }
+            $previousGitWrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
+            if ($hadGitWrapper) {
+                foreach ($npmBin in (Get-NpmGlobalBinCandidates -NpmPrefix $npmPrefix)) {
+                    $candidate = Join-Path $npmBin "openclaw.cmd"
+                    if ([string]::Equals([System.IO.Path]::GetFullPath($candidate), [System.IO.Path]::GetFullPath($previousGitWrapper), [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $rootOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -WorkingDirectory $npmCwd -Arguments @("root", "-g") 2>$null)
+                        if ($LASTEXITCODE -ne 0 -or $rootOutput.Count -eq 0) {
+                            Fail-Install
+                            return
+                        }
+                        $expectedNpmLauncher = Join-Path $rootOutput[-1].ToString().Trim() "openclaw\openclaw.mjs"
+                        $npmShimBackup = Start-NpmShimBackup -Path $previousGitWrapper -ExpectedLauncher $expectedNpmLauncher
+                        break
+                    }
+                }
+            }
+
+            $npmInstallResults = @(Install-OpenClaw)
+            if (-not (Test-BooleanSuccessResult -Results $npmInstallResults)) {
+                Fail-Install
+                return
+            }
+            if ($hadGitWrapper) {
+                $npmCandidate = if ($npmShimBackup) { $npmShimBackup.Path } else {
+                    $candidatePath = $null
+                    foreach ($npmBin in (Get-NpmGlobalBinCandidates -NpmPrefix $npmPrefix)) {
+                        $candidate = Join-Path $npmBin "openclaw.cmd"
+                        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidatePath = $candidate; break }
+                    }
+                    $candidatePath
+                }
+                if (-not $npmCandidate -or -not (Test-Path -LiteralPath $npmCandidate -PathType Leaf)) {
+                    Fail-Install
+                    return
+                }
+                & $npmCandidate --version 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    Fail-Install
+                    return
+                }
+                Complete-NpmShimBackup -Backup $npmShimBackup
+                $npmShimBackup = $null
+                Remove-PreviousGitWrapper
+            }
+        } finally {
+            if ($npmShimBackup) {
+                Restore-NpmShimBackup -Backup $npmShimBackup
+            }
+        }
+    }
+
+    $previousNpmRoot = $null
+    $installedVersion = $null
+    $restoreNpm = $true
     try {
         # Step 2: OpenClaw
         if ($InstallMethod -eq "git") {
@@ -2580,7 +2637,6 @@ function Main {
                     $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
                 }
             }
-            $finalGitDir = $GitDir
             $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
             if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
                 Fail-Install
@@ -2589,62 +2645,6 @@ function Main {
             if ($previousNpmRoot) {
                 $gitBin = Join-Path $env:USERPROFILE ".local\bin"
                 $env:Path = (@($gitBin) + @($env:Path -split ";" | Where-Object { $_ -ine $gitBin })) -join ";"
-            }
-        } else {
-            $hadGitWrapper = Test-PreviousGitWrapper
-            try {
-                $npmCommand = Get-NpmCommandPath
-                $npmCwd = Get-WindowsCommandSafeDirectory
-                $prefixOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -WorkingDirectory $npmCwd -Arguments @("config", "get", "prefix") 2>$null)
-                $npmPrefix = if ($prefixOutput.Count -gt 0) { $prefixOutput[-1].ToString().Trim() } else { $null }
-                $previousGitWrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
-                if ($hadGitWrapper) {
-                    foreach ($npmBin in (Get-NpmGlobalBinCandidates -NpmPrefix $npmPrefix)) {
-                        $candidate = Join-Path $npmBin "openclaw.cmd"
-                        if ([string]::Equals([System.IO.Path]::GetFullPath($candidate), [System.IO.Path]::GetFullPath($previousGitWrapper), [System.StringComparison]::OrdinalIgnoreCase)) {
-                            $rootOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -WorkingDirectory $npmCwd -Arguments @("root", "-g") 2>$null)
-                            if ($LASTEXITCODE -ne 0 -or $rootOutput.Count -eq 0) {
-                                Fail-Install
-                                return
-                            }
-                            $expectedNpmLauncher = Join-Path $rootOutput[-1].ToString().Trim() "openclaw\openclaw.mjs"
-                            $npmShimBackup = Start-NpmShimBackup -Path $previousGitWrapper -ExpectedLauncher $expectedNpmLauncher
-                            break
-                        }
-                    }
-                }
-
-                $npmInstallResults = @(Install-OpenClaw)
-                if (-not (Test-BooleanSuccessResult -Results $npmInstallResults)) {
-                    Fail-Install
-                    return
-                }
-                if ($hadGitWrapper) {
-                    $npmCandidate = if ($npmShimBackup) { $npmShimBackup.Path } else {
-                        $candidatePath = $null
-                        foreach ($npmBin in (Get-NpmGlobalBinCandidates -NpmPrefix $npmPrefix)) {
-                            $candidate = Join-Path $npmBin "openclaw.cmd"
-                            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidatePath = $candidate; break }
-                        }
-                        $candidatePath
-                    }
-                    if (-not $npmCandidate -or -not (Test-Path -LiteralPath $npmCandidate -PathType Leaf)) {
-                        Fail-Install
-                        return
-                    }
-                    & $npmCandidate --version 2>$null | Out-Null
-                    if ($LASTEXITCODE -ne 0) {
-                        Fail-Install
-                        return
-                    }
-                    Complete-NpmShimBackup -Backup $npmShimBackup
-                    $npmShimBackup = $null
-                    Remove-PreviousGitWrapper
-                }
-            } finally {
-                if ($npmShimBackup) {
-                    Restore-NpmShimBackup -Backup $npmShimBackup
-                }
             }
         }
 
@@ -2656,17 +2656,13 @@ function Main {
         }
 
         Refresh-GatewayServiceIfLoaded
+        $mayRetireNpm = $false
         if ($previousNpmRoot) {
             try {
                 Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
-                $retirementVerified = $true
-                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
+                $mayRetireNpm = $true
             } catch {
-                if ($retirementVerified) {
-                    Write-Host "[!] Could not completely retire the previous npm install; continuing. $($_.Exception.Message)" -ForegroundColor Yellow
-                } else {
-                    Write-Host "[!] Keeping the previous npm install so the saved Gateway command remains usable; continuing. Run 'openclaw gateway status --no-probe' to inspect it, then rerun this installer. Leave disabled tasks disabled. $($_.Exception.Message)" -ForegroundColor Yellow
-                }
+                Write-Host "[!] Keeping the previous npm install because a saved Gateway command may still need it. Run 'openclaw gateway status --no-probe' for the affected profiles. Leave disabled tasks disabled. $($_.Exception.Message)" -ForegroundColor Yellow
             }
         }
 
@@ -2679,96 +2675,36 @@ function Main {
             }
         }
 
-        $installedVersion = $null
+        if ($mayRetireNpm) {
+            try {
+                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -GitWrapper $gitWrapper
+                $restoreNpm = $false
+            } catch {
+                Write-Host "[!] Could not retire the previous npm install: $($_.Exception.Message)" -ForegroundColor Red
+                Fail-Install
+                # A failed uninstall may already have removed part of npm's package or shims.
+                $npmLauncher = Join-Path $previousNpmRoot "openclaw.mjs"
+                $oldShim = if ($npmShimBackup) { $npmShimBackup.BackupPath } else { $previousCommand }
+                $expectedLauncher = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw/openclaw.mjs"
+                $restoreNpm = $false
+                if ((Test-Path -LiteralPath $npmLauncher -PathType Leaf) -and (Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher)) {
+                    try {
+                        node $npmLauncher --version 2>$null | Out-Null
+                        $restoreNpm = $LASTEXITCODE -eq 0
+                    } catch { }
+                }
+                if (-not $restoreNpm) {
+                    Write-Host "[!] The Git wrapper is still available at $gitWrapper. Check the previous npm package and shims before retrying retirement." -ForegroundColor Yellow
+                }
+                return
+            }
+        }
         try {
             $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
-        } catch {
-            $installedVersion = $null
-        }
-        if (-not $installedVersion) {
-            try {
-                $npmList = Invoke-NpmCommand -Arguments @("list", "-g", "--depth", "0", "--json") 2>$null | ConvertFrom-Json
-                if ($npmList -and $npmList.dependencies -and $npmList.dependencies.openclaw -and $npmList.dependencies.openclaw.version) {
-                    $installedVersion = $npmList.dependencies.openclaw.version
-                }
-            } catch {
-                $installedVersion = $null
-            }
-        }
-
-        Write-Host ""
-        if ($installedVersion) {
-            Write-Host "OpenClaw installed successfully ($installedVersion)!" -ForegroundColor Green
-        } else {
-            Write-Host "OpenClaw installed successfully!" -ForegroundColor Green
-        }
-        Write-Host ""
-        if ($isUpgrade) {
-            $updateMessages = @(
-                "Leveled up! New skills unlocked. You're welcome.",
-                "Fresh code, same lobster. Miss me?",
-                "Back and better. Did you even notice I was gone?",
-                "Update complete. I learned some new tricks while I was out.",
-                "Upgraded! Now with 23% more sass.",
-                "I've evolved. Try to keep up.",
-                "New version, who dis? Oh right, still me but shinier.",
-                "Patched, polished, and ready to pinch. Let's go.",
-                "The lobster has molted. Harder shell, sharper claws.",
-                "Update done! Check the changelog or just trust me, it's good.",
-                "Reborn from the boiling waters of npm. Stronger now.",
-                "I went away and came back smarter. You should try it sometime.",
-                "Update complete. The bugs feared me, so they left.",
-                "New version installed. Old version sends its regards.",
-                "Firmware fresh. Brain wrinkles: increased.",
-                "I've seen things you wouldn't believe. Anyway, I'm updated.",
-                "Back online. The changelog is long but our friendship is longer.",
-                "Upgraded! Peter fixed stuff. Blame him if it breaks.",
-                "Molting complete. Please don't look at my soft shell phase.",
-                "Version bump! Same chaos energy, fewer crashes (probably)."
-            )
-            Write-Host (Get-Random -InputObject $updateMessages) -ForegroundColor Gray
-            Write-Host ""
-        } else {
-            $completionMessages = @(
-                "Ahh nice, I like it here. Got any snacks? ",
-                "Home sweet home. Don't worry, I won't rearrange the furniture.",
-                "I'm in. Let's cause some responsible chaos.",
-                "Installation complete. Your productivity is about to get weird.",
-                "Settled in. Time to automate your life whether you're ready or not.",
-                "Cozy. I've already read your calendar. We need to talk.",
-                "Finally unpacked. Now point me at your problems.",
-                "cracks claws Alright, what are we building?",
-                "The lobster has landed. Your terminal will never be the same.",
-                "All done! I promise to only judge your code a little bit."
-            )
-            Write-Host (Get-Random -InputObject $completionMessages) -ForegroundColor Gray
-            Write-Host ""
-        }
-
-        if ($InstallMethod -eq "git") {
-            Write-Host "Source checkout: $finalGitDir" -ForegroundColor Cyan
-            Write-Host "Wrapper: $env:USERPROFILE\\.local\\bin\\openclaw.cmd" -ForegroundColor Cyan
-            Write-Host ""
-        }
-
-        if ($isUpgrade) {
-            Write-Host "Upgrade complete." -ForegroundColor Green
-        } else {
-            if ($NoOnboard) {
-                Write-Host "Skipping onboard (requested). Run " -NoNewline
-                Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
-                Write-Host " later."
-            } else {
-                Write-Host "Starting setup..." -ForegroundColor Cyan
-                Write-Host ""
-                Invoke-InteractiveOpenClawCommand onboard
-            }
-        }
-
-        return $true
+        } catch { }
     } finally {
         if ($previousNpmRoot) {
-            if (-not $retirementVerified) {
+            if ($restoreNpm) {
                 if ($npmShimBackup) {
                     Remove-PreviousGitWrapper
                     Restore-NpmShimBackup -Backup $npmShimBackup
@@ -2779,6 +2715,88 @@ function Main {
             Complete-NpmShimBackup -Backup $npmShimBackup
         }
     }
+
+    if (-not $installedVersion -and $InstallMethod -eq "npm") {
+        try {
+            $npmList = Invoke-NpmCommand -Arguments @("list", "-g", "--depth", "0", "--json") 2>$null | ConvertFrom-Json
+            if ($npmList -and $npmList.dependencies -and $npmList.dependencies.openclaw -and $npmList.dependencies.openclaw.version) {
+                $installedVersion = $npmList.dependencies.openclaw.version
+            }
+        } catch {
+            $installedVersion = $null
+        }
+    }
+
+    Write-Host ""
+    if ($installedVersion) {
+        Write-Host "OpenClaw installed successfully ($installedVersion)!" -ForegroundColor Green
+    } else {
+        Write-Host "OpenClaw installed successfully!" -ForegroundColor Green
+    }
+    Write-Host ""
+    if ($isUpgrade) {
+        $updateMessages = @(
+            "Leveled up! New skills unlocked. You're welcome.",
+            "Fresh code, same lobster. Miss me?",
+            "Back and better. Did you even notice I was gone?",
+            "Update complete. I learned some new tricks while I was out.",
+            "Upgraded! Now with 23% more sass.",
+            "I've evolved. Try to keep up.",
+            "New version, who dis? Oh right, still me but shinier.",
+            "Patched, polished, and ready to pinch. Let's go.",
+            "The lobster has molted. Harder shell, sharper claws.",
+            "Update done! Check the changelog or just trust me, it's good.",
+            "Reborn from the boiling waters of npm. Stronger now.",
+            "I went away and came back smarter. You should try it sometime.",
+            "Update complete. The bugs feared me, so they left.",
+            "New version installed. Old version sends its regards.",
+            "Firmware fresh. Brain wrinkles: increased.",
+            "I've seen things you wouldn't believe. Anyway, I'm updated.",
+            "Back online. The changelog is long but our friendship is longer.",
+            "Upgraded! Peter fixed stuff. Blame him if it breaks.",
+            "Molting complete. Please don't look at my soft shell phase.",
+            "Version bump! Same chaos energy, fewer crashes (probably)."
+        )
+        Write-Host (Get-Random -InputObject $updateMessages) -ForegroundColor Gray
+        Write-Host ""
+    } else {
+        $completionMessages = @(
+            "Ahh nice, I like it here. Got any snacks? ",
+            "Home sweet home. Don't worry, I won't rearrange the furniture.",
+            "I'm in. Let's cause some responsible chaos.",
+            "Installation complete. Your productivity is about to get weird.",
+            "Settled in. Time to automate your life whether you're ready or not.",
+            "Cozy. I've already read your calendar. We need to talk.",
+            "Finally unpacked. Now point me at your problems.",
+            "cracks claws Alright, what are we building?",
+            "The lobster has landed. Your terminal will never be the same.",
+            "All done! I promise to only judge your code a little bit."
+        )
+        Write-Host (Get-Random -InputObject $completionMessages) -ForegroundColor Gray
+        Write-Host ""
+    }
+
+    if ($InstallMethod -eq "git") {
+        Write-Host "Source checkout: $GitDir" -ForegroundColor Cyan
+        Write-Host "Wrapper: $env:USERPROFILE\\.local\\bin\\openclaw.cmd" -ForegroundColor Cyan
+        Write-Host ""
+    }
+
+    if ($isUpgrade) {
+        Write-Host "Upgrade complete." -ForegroundColor Green
+    } else {
+        if ($NoOnboard) {
+            Write-Host "Skipping onboard (requested). Run " -NoNewline
+            Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
+            Write-Host " later."
+        } else {
+            Write-Host "Starting setup..." -ForegroundColor Cyan
+            Write-Host ""
+            Invoke-InteractiveOpenClawCommand onboard
+        }
+    }
+
+    return $true
 }
 
 $null = Main

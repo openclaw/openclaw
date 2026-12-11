@@ -215,6 +215,7 @@ export type SystemdGatewayInstallation =
 
 /** Bounded service inspection; strict reads reject unverified commands/environments and return null only for proven absence. */
 export type GatewayServiceReadOptions = {
+  requireStaticWindowsLauncher?: boolean;
   /** Inspect systemd environment sources and mount mappings before comparing state. */
   inspectStateIdentity?: boolean;
   systemdReadTarget?: SystemdServiceReadTarget;
@@ -235,6 +236,7 @@ export type GatewayServiceReadOptions = {
 
 export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   windowsStartupEntry?: string;
+  requireStaticWindowsLauncher?: boolean;
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"];
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
   requireEffective?: boolean;

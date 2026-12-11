@@ -617,7 +617,8 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - If you disable the Gateway task in Task Scheduler, ordinary upgrades leave it untouched. When switching from npm to Git with a stopped, disabled task, the installer updates only the OpenClaw path in its saved launch command without enabling or starting the task, preserving its arguments, environment, and runtime. If the saved command cannot be safely replaced or still needs the old npm install, the installer warns and keeps npm installed.
+    - Ordinary upgrades leave disabled Gateway tasks untouched. When switching from npm to Git with a stopped, disabled task, the installer updates only the selected task's saved OpenClaw path, preserving its arguments, environment, runtime, and disabled state.
+    - The installer warns and keeps npm installed if a managed Gateway task or Startup entry still needs it, or if inspection cannot rule that out. This deliberate retention does not fail an otherwise successful install. If the installer attempts to remove npm and removal fails, it exits nonzero without a success banner.
     - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 

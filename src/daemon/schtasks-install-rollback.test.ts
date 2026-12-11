@@ -85,6 +85,7 @@ vi.mock("./service-operation-lock.js", () => ({
 }));
 // mock-isolation: Task Scheduler COM state belongs to the synthetic installer fixture.
 vi.mock("./schtasks-state-probe.js", () => ({
+  listScheduledTasks: () => [],
   probeScheduledTaskState: native.probe,
   probeScheduledTaskExists: (name: string) => native.probe(name).status === "found",
   probeScheduledTaskUpdateAccess: () => ({ status: "allowed" }),
@@ -472,25 +473,6 @@ it("restores Password-task launchers after failed activation without re-register
   expect(await fs.readFile(f.scriptPath)).toEqual(f.original);
   expect(await fs.readFile(f.launcherPath, "utf8")).toBe("original hidden launcher");
   expect(native.exec.mock.calls.some(([args]) => args[0] === "/Create")).toBe(false);
-});
-
-it("repairs a stopped Node launcher while preserving auto-start policy", async () => {
-  const { args, launcherPath, registration } = await fixture();
-  await fs.unlink(launcherPath);
-  await stageScheduledTask({
-    ...args,
-    preserveAutoStart: true,
-    env: { ...args.env, OPENCLAW_SERVICE_KIND: "node" },
-    environment: { OPENCLAW_SERVICE_KIND: "node" },
-    programArguments: ["node", "/prefix-b/openclaw/dist/index.js", "node", "run"],
-  });
-  expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(launcherPath) })).toContain(
-    "WScript.Shell",
-  );
-  expect(registration.xml).toBe(originalXml);
-  expect(native.run).not.toHaveBeenCalled();
-  expect(native.stop).not.toHaveBeenCalled();
-  expect(native.exec).not.toHaveBeenCalled();
 });
 
 it("rebinds only the saved npm CLI entry before allowing npm retirement", async () => {

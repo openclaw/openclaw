@@ -332,7 +332,7 @@ function node {
         if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
         if ($script:PublicationFails) { $global:LASTEXITCODE = 1; return }
         [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
-    } elseif ($args[0] -ne $script:GitEntry -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
+    } elseif ($args[0] -notin @($script:GitEntry, $npmEntry) -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
 }
 function Get-NpmCommandPath { return 'npm' }
 function Invoke-NpmCommand {
@@ -341,6 +341,7 @@ function Invoke-NpmCommand {
     switch ($Arguments -join ' ') {
         'config get prefix' { return $script:NpmPrefix }
         'uninstall -g openclaw' {
+            if ($script:UninstallFails) { $global:LASTEXITCODE = 17; return }
             Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
             Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), (Join-Path $script:NpmPrefix 'openclaw.ps1') -Force -ErrorAction SilentlyContinue
         }
@@ -393,6 +394,17 @@ try {
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
         $script:PublicationFails = $false
         $script:InstallExitCode = 0
+        if ($layout -eq 'shared') {
+            $script:UninstallFails = $true
+            $failedOutput = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -eq 0 -or $failedOutput -match 'OpenClaw installed successfully') { throw 'Failed native npm uninstall reported success' }
+            $threw = $false
+            try { Complete-Install } catch { $threw = $true }
+            if (-not $threw) { throw 'Hosted installer did not surface the retirement failure' }
+            if ((Get-OpenClawCommandPath) -ne $npmShim -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or -not (Test-Path -LiteralPath $npmEntry)) { throw 'Failed npm uninstall lost the selected runnable npm shim' }
+            $script:UninstallFails = $false
+            $script:InstallExitCode = 0
+        }
         $null = Main
         if ([IO.File]::ReadAllText($script:SavedCommand) -ne $script:GitEntry -or (Test-Path -LiteralPath $script:PackageRoot)) { throw "Same-terminal retry skipped saved-task repair or npm retirement ($layout)" }
         if (Test-Path -LiteralPath $npmPowerShellShim) { throw 'Successful retry left a stale npm PowerShell shim' }
