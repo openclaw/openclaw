@@ -1028,64 +1028,65 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   async ensureSession(input: OpenClawRuntimeEnsureInput): Promise<OpenClawRuntimeHandle> {
     const resource = assertAcpxSessionOwnerLocator(input, this.legacyBareSessionKeys);
     const { onPreflightRelease, ...target } = input;
-    const ensured = await this.generationRegistry.runAdmission(resource, (generation) =>
-      this.runInGeneration(target, { generation }, async () => {
-        this.generationRegistry.assertCurrentGeneration(generation);
-        const isolate = Boolean(
-          onPreflightRelease &&
-          target.bridgeSession?.native &&
-          !generation.delegate &&
-          !generation.admitted &&
-          generation.activeOperations === 1 &&
-          generation.pendingAdmissions === 1,
-        );
-        if (isolate) {
-          generation.provisionalOwner = target;
-        }
-        const resolved = await this.ensureSessionUnlocked(target, generation, isolate);
-        const record = generation.records.get(resolved.acpxRecordId ?? resource);
-        const handle = {
-          ...resolved,
-          ...(record && recordBelongsToBackendSession(record, resolved.backendSessionId)
-            ? { lastRequestId: record.lastRequestId?.trim() || null }
-            : {}),
-          [acpxGenerationKey]: generation,
-        };
-        if (generation.retired && !this.generationRegistry.isStopping) {
-          // ACPX can retain a live client before the reset fence observes this
-          // result. Keep the exact handle reachable until its cleanup settles.
-          await this.close({
-            handle,
-            reason: "superseded-initialization",
-            discardPersistentState: true,
-          });
-        }
-        this.generationRegistry.assertCurrentGeneration(generation);
-        if (onPreflightRelease && generation.provisionalOwner === target) {
-          generation.provisionalOwner = handle;
-          onPreflightRelease(async () => {
-            if (generation.provisionalOwner !== handle) {
-              return;
-            }
-            generation.provisionalOwner = undefined;
-            const id = handle.acpxRecordId ?? resource;
-            await this.generationRegistry.abandonPreflight(generation);
-            if (generation.retired && this.idleWorkers.get(id)?.handle === handle) {
-              this.cancelIdleReap(id);
-            }
-          });
-        }
-        return handle;
-      }),
-    );
-    this.scheduleIdleReap(ensured, ensured[acpxGenerationKey]);
+    const generation = this.generationRegistry.currentGeneration(resource);
+    let owner: object = target;
+    const ensured = await this.generationRegistry
+      .runAdmission(generation, () =>
+        this.runInGeneration(target, { generation }, async () => {
+          this.generationRegistry.assertCurrentGeneration(generation);
+          if (
+            onPreflightRelease &&
+            target.bridgeSession?.native &&
+            !generation.delegate &&
+            !generation.admitted &&
+            generation.activeOperations === 1 &&
+            generation.pendingAdmissions === 1
+          ) {
+            generation.provisionalOwner = target;
+          }
+          const resolved = await this.ensureSessionUnlocked(target, generation);
+          const record = generation.records.get(resolved.acpxRecordId ?? resource);
+          const handle = {
+            ...resolved,
+            ...(record && recordBelongsToBackendSession(record, resolved.backendSessionId)
+              ? { lastRequestId: record.lastRequestId?.trim() || null }
+              : {}),
+            [acpxGenerationKey]: generation,
+          };
+          if (generation.retired && !this.generationRegistry.isStopping) {
+            // ACPX can retain a live client before the reset fence observes this
+            // result. Keep the exact handle reachable until its cleanup settles.
+            await this.close({
+              handle,
+              reason: "superseded-initialization",
+              discardPersistentState: true,
+            });
+          }
+          this.generationRegistry.assertCurrentGeneration(generation);
+          if (onPreflightRelease && generation.provisionalOwner === target) {
+            owner = generation.provisionalOwner = handle;
+            onPreflightRelease(async () => {
+              const id = handle.acpxRecordId ?? resource;
+              await this.generationRegistry.abandonPreflight(generation, handle);
+              if (generation.retired && this.idleWorkers.get(id)?.handle === handle) {
+                this.cancelIdleReap(id);
+              }
+            });
+          }
+          return handle;
+        }),
+      )
+      .catch(async (error: unknown) => {
+        await this.generationRegistry.abandonPreflight(generation, owner);
+        throw error;
+      });
+    this.scheduleIdleReap(ensured, generation);
     return ensured;
   }
 
   private async ensureSessionUnlocked(
     logicalInput: OpenClawRuntimeEnsureInput,
     generation: AcpxGeneration,
-    isolate: boolean,
   ): Promise<OpenClawRuntimeHandle> {
     assertSupportedRuntimeSessionMode(logicalInput.mode);
     const command =
@@ -1097,7 +1098,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const delegate = this.generationRegistry.resolveDelegate(
       generation,
       resolveBridgeSession(logicalInput)?.native === true,
-      isolate,
+      generation.provisionalOwner === logicalInput,
     );
     const logicalTarget = {
       sessionKey: logicalInput.sessionKey,

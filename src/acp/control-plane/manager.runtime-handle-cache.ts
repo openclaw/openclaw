@@ -10,8 +10,8 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { logVerbose } from "../../globals.js";
+import { isStaleRuntimeHandle } from "../runtime/errors.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
-import { isStaleRuntimeHandle } from "./manager.runtime-resume-state.js";
 import type { AcpSessionTarget, SessionAcpMeta } from "./manager.types.js";
 import { acpSessionActorKey } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";

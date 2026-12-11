@@ -100,16 +100,12 @@ export class AcpxGenerationRegistry {
     return generation;
   }
 
-  async runAdmission<T>(
-    resource: string,
-    run: (generation: AcpxGeneration) => Promise<T>,
-  ): Promise<T> {
-    const generation = this.currentGeneration(resource);
+  async runAdmission<T>(generation: AcpxGeneration, run: () => Promise<T>): Promise<T> {
     // Queued callers already captured this generation; the first failure cannot retire it under them.
     generation.pendingAdmissions += 1;
     try {
-      return await generation.ensureQueue.enqueue(resource + "\u0000" + generation.id, async () => {
-        const result = await run(generation);
+      return await generation.ensureQueue.enqueue(generation.resource, async () => {
+        const result = await run();
         generation.admitted = true;
         return result;
       });
@@ -135,7 +131,11 @@ export class AcpxGenerationRegistry {
     void this.releaseRetiredDelegate(generation);
   }
 
-  async abandonPreflight(generation: AcpxGeneration): Promise<void> {
+  async abandonPreflight(generation: AcpxGeneration, owner: object): Promise<void> {
+    if (generation.provisionalOwner !== owner) {
+      return;
+    }
+    generation.provisionalOwner = undefined;
     // Release only this admission's private clients. Logical close also cancels
     // record-wide work and writes closed state to the store shared with siblings.
     if (
@@ -165,16 +165,12 @@ export class AcpxGenerationRegistry {
       return;
     }
     this.retiringDelegates.add(delegate);
-    // Post-reset runtimes belong to one generation. The normal shared runtime
-    // stays service-owned because it may still host unrelated sessions.
-    await delegate.shutdown().then(
-      () => {
-        this.privateDelegates.delete(delegate);
-      },
-      () => {
-        /* Retain failed cleanup for service shutdown to report. */
-      },
-    );
+    try {
+      await delegate.shutdown();
+      this.privateDelegates.delete(delegate);
+    } catch {
+      // Retain failed cleanup for service shutdown.
+    }
   }
 
   retainGenerationOperation(
@@ -206,7 +202,7 @@ export class AcpxGenerationRegistry {
   private releaseIdleGeneration(generation: AcpxGeneration): void {
     if (
       !generation.retired &&
-      (generation.closeCompleted || !generation.admitted) &&
+      (generation.closeCompleted || (!generation.admitted && !generation.provisionalOwner)) &&
       generation.pendingAdmissions === 0 &&
       generation.activeOperations === 0 &&
       generation.records.size === 0 &&

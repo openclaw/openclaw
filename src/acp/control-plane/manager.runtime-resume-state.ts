@@ -6,7 +6,11 @@ import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
-import { ACPX_STALE_HANDLE, type AcpRuntimeError } from "../runtime/errors.js";
+import {
+  hasRuntimeDetailCode,
+  isStaleRuntimeHandle,
+  type AcpRuntimeError,
+} from "../runtime/errors.js";
 import type { AcpSessionControlBinding } from "../runtime/session-meta-control.types.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import {
@@ -22,26 +26,6 @@ import type {
 
 export function isRecoverableManagerAcpxExitError(message: string): boolean {
   return /^acpx exited with (code \d+|signal [a-z0-9]+)/i.test(message.trim());
-}
-
-const SESSION_RESUME_REQUIRED_DETAIL_CODE = "SESSION_RESUME_REQUIRED";
-
-// Backends wrap missing-session errors differently; the structured cause code
-// preserves recovery across their wording.
-function hasRuntimeDetailCode(error: unknown, code: string): boolean {
-  let current: unknown = error;
-  // Depth-capped to defend against self-referential cause cycles.
-  for (let depth = 0; current && depth < 8; depth += 1) {
-    if ((current as { detailCode?: unknown }).detailCode === code) {
-      return true;
-    }
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
-}
-
-export function isStaleRuntimeHandle(error: unknown) {
-  return hasRuntimeDetailCode(error, ACPX_STALE_HANDLE);
 }
 
 /** Prepares a one-time fresh-handle retry only before authoritative prompt submission. */
@@ -82,7 +66,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
     !params.runtime ||
     !params.meta ||
     params.meta.mode !== "persistent" ||
-    (!stale && !hasRuntimeDetailCode(params.error, SESSION_RESUME_REQUIRED_DETAIL_CODE))
+    (!stale && !hasRuntimeDetailCode(params.error, "SESSION_RESUME_REQUIRED"))
   ) {
     return false;
   }

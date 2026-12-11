@@ -306,7 +306,7 @@ export async function runAcpHarnessAttempt(params: {
         reason: "native-tools-reattach",
         discardPersistentState: false,
       });
-      releasePreflight = undefined;
+      await abandonPreflight();
       assertActive();
       handle = await runtime.ensureSession(target());
       assertActive();

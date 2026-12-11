@@ -119,6 +119,62 @@ const nativeInput = (mcpServers?: ReturnType<typeof gatewayServer>[]) => ({
   bridgeSession: { ...admissionTarget, native: true, ...(mcpServers ? { mcpServers } : {}) },
 });
 
+it.each(["ensure", "receipt"] as const)(
+  "abandons an unadopted private worker after %s rejects",
+  async (failure) => {
+    const live = new Set<string>();
+    await withProcessRuntime(
+      "acpx-private-admission-failure",
+      async ({ runtime, store }) => {
+        const input = nativeInput([gatewayServer("attached")]);
+        const fault = new Error("rejected private admission");
+        const upstream = vi.spyOn(BaseAcpxRuntime.prototype, "ensureSession");
+        let backendSessionId: string | undefined;
+        let recordId: string | undefined;
+        upstream.mockImplementationOnce(async function (this: BaseAcpxRuntime, request) {
+          upstream.mockRestore();
+          const handle = await this.ensureSession(request);
+          backendSessionId = handle.backendSessionId;
+          recordId = handle.acpxRecordId;
+          if (failure === "ensure") {
+            throw fault;
+          }
+          return handle;
+        });
+        await expect(
+          runtime.ensureSession({
+            ...input,
+            onPreflightRelease: () => {
+              throw fault;
+            },
+          }),
+        ).rejects.toThrow(fault.message);
+        expect(live.size).toBe(0);
+        expect(await store.load(recordId!)).toMatchObject({
+          acpSessionId: backendSessionId,
+          closed: false,
+        });
+        const receive = vi.fn<(release: () => Promise<void>) => void>();
+        const reopened = await runtime.ensureSession({ ...input, onPreflightRelease: receive });
+        expect(reopened.backendSessionId).toBe(backendSessionId);
+        expect(receive).toHaveBeenCalledOnce();
+        await receive.mock.calls[0]![0]();
+      },
+      {
+        processLifecycle: {
+          onSpawned: ({ launchId }) => {
+            live.add(launchId);
+          },
+          onExit: ({ launchId }) => {
+            live.delete(launchId);
+          },
+        },
+      },
+    );
+  },
+  25000,
+);
+
 it("follows this turn's recovered backend ID before prompt delivery and through completion", async () => {
   await withProcessRuntime(
     "acpx-owned-reconnect",

@@ -259,7 +259,7 @@ it.each([false, true])(
   25000,
 );
 
-it("releases the actual attached admission when aborted before configuration", async () => {
+it("releases the probe before reattachment and the attached admission on abort", async () => {
   const live = new Set<string>();
   let launches = 0;
   await withProcessRuntime(
@@ -267,16 +267,17 @@ it("releases the actual attached admission when aborted before configuration", a
     async ({ runtime, directory }) => {
       const abort = new AbortController();
       const ensure = runtime.ensureSession.bind(runtime);
-      const released: number[] = [];
+      const lifecycle: string[] = [];
       let admissions = 0;
       vi.spyOn(runtime, "ensureSession").mockImplementation(async (input) => {
         const admission = ++admissions;
+        lifecycle.push(`ensure:${admission}`);
         const handle = await ensure({
           ...input,
           onPreflightRelease: (release) =>
             input.onPreflightRelease?.(async () => {
-              released.push(admission);
               await release();
+              lifecycle.push(`released:${admission}`);
             }),
         });
         if (admission === 2) {
@@ -290,8 +291,8 @@ it("releases the actual attached admission when aborted before configuration", a
         [process.execPath, ownerAgentScript, directory, "--http-mcp"],
       );
       expect(result.terminal.kind).toBe("aborted");
-      expect(admissions).toBe(2);
-      expect(released).toEqual([2]);
+      expect(lifecycle).toEqual(["ensure:1", "released:1", "ensure:2", "released:2"]);
+      expect(streamMock.consume).not.toHaveBeenCalled();
       expect(toolsMock.close).toHaveBeenCalledTimes(1);
       expect(launches).toBeGreaterThan(0);
       expect(live.size).toBe(0);

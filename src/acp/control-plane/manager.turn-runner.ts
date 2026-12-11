@@ -15,7 +15,12 @@ import { withSessionTurn } from "../../sessions/session-controller.admission.js"
 import type { SessionControllerProducer } from "../../sessions/session-controller.producer-custody.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
-import { AcpRuntimeError, formatAcpErrorChain, toAcpRuntimeError } from "../runtime/errors.js";
+import {
+  AcpRuntimeError,
+  formatAcpErrorChain,
+  isStaleRuntimeHandle,
+  toAcpRuntimeError,
+} from "../runtime/errors.js";
 import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
@@ -29,10 +34,7 @@ import { cancelManagerActiveTurn } from "./manager.cancel-session.js";
 import { applyManagerRuntimeControls } from "./manager.runtime-controls.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
-import {
-  isStaleRuntimeHandle,
-  prepareFreshManagerRuntimeHandleRetry,
-} from "./manager.runtime-resume-state.js";
+import { prepareFreshManagerRuntimeHandleRetry } from "./manager.runtime-resume-state.js";
 import { consumeAcpTurnStream, createAcpTurnProgressReporter } from "./manager.turn-stream.js";
 import {
   ACP_TURN_TIMEOUT_DETAIL_CODE,
