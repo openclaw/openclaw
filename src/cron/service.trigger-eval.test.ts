@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
+import { enqueueAutomationSystemEvent, resetSystemEventsForTest } from "../infra/system-events.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
@@ -19,6 +20,7 @@ import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
 import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
+import { executeJobCore } from "./service/timer-execution.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
@@ -74,6 +76,7 @@ async function createHarness(
   params: {
     evaluateCronTrigger?: Evaluator;
     decideProactiveCheck?: CronServiceDeps["decideProactiveCheck"];
+    resolveSessionEventTarget?: CronServiceDeps["resolveSessionEventTarget"];
     runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
@@ -1189,7 +1192,6 @@ describe("cron webhook optional output", () => {
     await runWhenDue(h.cron, job.id);
     expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
 
-    // A manual run is the user's request, not an idle tick.
     const ran = createDeferred();
     runIsolatedAgentJob.mockImplementationOnce(async () => {
       ran.resolve();
@@ -1199,6 +1201,90 @@ describe("cron webhook optional output", () => {
     await ran.promise;
     expect(decideProactiveCheck).toHaveBeenCalledTimes(2);
     expect(runIsolatedAgentJob).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: "a removed owner", patch: { ownerProfileId: "deleted-profile" }, runs: false },
+    { name: "a condition trigger", patch: { trigger: { script: "json({ fire: true })" } } },
+    { name: "a saved operator source", patch: { requiresOperatorSource: true as const } },
+    { name: "stream input", options: { streamBatch: "new item" } },
+    { name: "a manual run", options: { manualRun: true } },
+  ])("does not ask the decision model for $name", async ({ patch, options, runs = true }) => {
+    const { storePath } = await makeStorePath();
+    const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+      async () => "skip",
+    );
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    const { cron, state } = createCronServiceWithStateForTest({
+      scheduler: createTestGatewayScheduler(),
+      nowMs: () => Date.now(),
+      storePath,
+      cronEnabled: true,
+      log: logger,
+      cronConfig: { triggers: { enabled: true } },
+      enqueueSystemEvent: vi.fn(),
+      runSessionEvent: vi.fn(async () => ({ status: "ok" as const })),
+      runIsolatedAgentJob,
+      decideProactiveCheck,
+      evaluateCronTrigger: async () => evaluated(true),
+    });
+    await cron.start();
+    try {
+      const job = await cron.add(
+        watcher({
+          agentId: "ops",
+          trigger: undefined,
+          payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+        }),
+      );
+      await cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+      const stored = await readStoredJob(storePath, job.id);
+      if (!stored) {
+        throw new Error("test job was not stored");
+      }
+
+      const result = await executeJobCore(state, { ...stored, ...patch }, undefined, options);
+
+      expect(decideProactiveCheck).not.toHaveBeenCalled();
+      expect(result.status).toBe(runs ? "ok" : "error");
+      expect(runIsolatedAgentJob).toHaveBeenCalledTimes(runs ? 1 : 0);
+    } finally {
+      cron.stop();
+    }
+  });
+
+  it("does not ask the decision model while the job has a pending notice", async () => {
+    const sessionKey = "agent:ops:main";
+    const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+      async () => "skip",
+    );
+    const h = await createHarness({
+      decideProactiveCheck,
+      resolveSessionEventTarget: () => ({ agentId: "ops", sessionKey }),
+    });
+    try {
+      const job = await h.cron.add(
+        watcher({
+          agentId: "ops",
+          trigger: undefined,
+          sessionTarget: `session:${sessionKey}`,
+          payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+        }),
+      );
+      await h.cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+      enqueueAutomationSystemEvent(
+        "The deploy check finished with a failure.",
+        { sessionKey },
+        { jobId: job.id, assertCurrent: () => {} },
+      );
+
+      await runWhenDue(h.cron, job.id);
+
+      expect(decideProactiveCheck).not.toHaveBeenCalled();
+      expect(h.runSessionEvent).toHaveBeenCalledOnce();
+    } finally {
+      resetSystemEventsForTest();
+    }
   });
 
   it.each([

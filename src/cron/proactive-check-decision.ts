@@ -5,7 +5,6 @@ import { formatZonedTimestamp } from "../infra/format-time/format-datetime.js";
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronStoredJob } from "./types.js";
 
-// Idle notes are short; a larger checklist runs the primary model unasked.
 const MAX_CHECKLIST_CHARS = 8_000;
 
 export type ProactiveCheckDecisionParams = {
@@ -23,7 +22,6 @@ function formatTime(ms: number, timeZone: string | undefined): string {
   return formatZonedTimestamp(date, { timeZone, displayWeekday: true }) ?? date.toISOString();
 }
 
-/** Decide once before a scratch-gated check; only a validated skip avoids the primary model. */
 export async function decideProactiveCheck(
   params: ProactiveCheckDecisionParams,
 ): Promise<"run" | "skip"> {

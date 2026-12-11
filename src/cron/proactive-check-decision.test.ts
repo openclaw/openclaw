@@ -81,7 +81,6 @@ it.each([
   });
   expect(Object.keys(batch.questions)).toEqual(["activity"]);
   expect(options).toMatchObject({ agentId: "ops", purpose: "automation.proactive-check" });
-  // Opting out before dispatch closes the admitted request.
   expect(canDispatch?.()).toBe(true);
   fixture.config = {};
   expect(canDispatch?.()).toBe(false);

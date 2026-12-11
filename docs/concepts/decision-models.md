@@ -74,9 +74,11 @@ the primary model runs. When it finds nothing, the run completes as `ok` with th
 summary `Decision model found nothing to do` and no primary-model run or delivery, like
 an empty checklist.
 
-Manual runs, pending session notices, stream input, missing scratch, and
-checklists over 8,000 characters keep ordinary behavior. With Decision assistance
-off or the Decision Model unavailable, the primary model runs as before.
+The check runs after the automation's owner and occurrence are admitted. Manual
+runs, pending session notices, stream input, condition triggers, automations
+that run with a saved conversation source, missing scratch, and checklists over
+8,000 characters keep ordinary behavior. With Decision assistance off or the
+Decision Model unavailable, the primary model runs as before.
 
 Hosted Decision providers receive the automation name and prompt, the scratch
 checklist, and the current and previous run times, and charge under their normal

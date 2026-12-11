@@ -150,7 +150,6 @@ export type CronServiceDeps = {
     abortSignal?: AbortSignal;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<CronTriggerEvaluationResult>;
-  /** Decision assistance: asks the decision model whether a scratch-gated check has anything to do. */
   decideProactiveCheck?: (params: ProactiveCheckDecisionParams) => Promise<"run" | "skip">;
   /** Default agent id for jobs without an agent id. */
   defaultAgentId?: string;
