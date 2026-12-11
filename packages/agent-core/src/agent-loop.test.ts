@@ -1110,9 +1110,14 @@ describe("steering waiting before a parallel batch", () => {
     );
   });
 
-  it("keeps a later batch parallel while an async checkpoint holds the live steer", async () => {
+  it.each([
+    // A live response already took the held steer, so the later steer cannot reach the next checkpoint.
+    { held: "a live-taken steer", liveTaken: true, ran: names },
+    // An undelivered held steer is what the next checkpoint delivers, so the tail yields to it.
+    { held: "an undelivered steer", liveTaken: false, ran: [] as string[] },
+  ])("decides a later batch from $held held by an async checkpoint", async ({ liveTaken, ran }) => {
     const log: string[] = [];
-    const live = { role: "user" as const, content: "seen live", timestamp: 1 };
+    const live = { role: "user" as const, content: "held steer", timestamp: 1 };
     const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
     const early = { ...makeCall("early"), async: true as const };
     const calls = [early, ...names.map((name) => makeCall(name))];
@@ -1131,7 +1136,12 @@ describe("steering waiting before a parallel batch", () => {
           return stream;
         }
         void Promise.resolve().then(async () => {
-          options?.onActiveResponse?.({ steer: async () => true, needsContinuation: () => false });
+          if (liveTaken) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+          }
           agent.steer(live);
           await Promise.resolve();
           await Promise.resolve();
@@ -1162,12 +1172,12 @@ describe("steering waiting before a parallel batch", () => {
     });
     await agent.prompt("read three files");
 
-    expect(log.slice(0, 2)).toEqual(parallelStart);
+    expect(log.slice(0, 2)).toEqual(liveTaken ? parallelStart : []);
     const results = agent.state.messages.filter((message) => message.role === "toolResult");
-    expect(results.slice(1)).toMatchObject(expectedResults(names));
-    // The held live steer follows the batch; the later steer still reaches a later request.
+    expect(results.slice(1)).toMatchObject(expectedResults(ran));
+    // The held steer follows the batch; the later steer still reaches a later request.
     expect(requests).toHaveLength(3);
-    expect(requests[1]?.at(-1)).toMatchObject({ content: "seen live" });
+    expect(requests[1]?.at(-1)).toMatchObject({ content: "held steer" });
     expect(requests[2]?.at(-1)).toMatchObject({ content: "arrived later" });
   });
 });
