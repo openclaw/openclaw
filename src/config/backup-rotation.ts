@@ -1,4 +1,5 @@
 // Config publication stages candidates before consuming recovery history.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +16,22 @@ import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
 export const CONFIG_BACKUP_COUNT = 5;
+
+type ConfigBackupTransform = (raw: string, configPath: string) => string;
+const configBackupTransforms = new AsyncLocalStorage<Map<string, ConfigBackupTransform>>();
+
+export async function runWithConfigBackupTransform<T>(
+  paths: readonly string[],
+  transform: ConfigBackupTransform,
+  run: () => Promise<T>,
+): Promise<T> {
+  const transforms = new Map(paths.map((pathname) => [pathname, transform]));
+  try {
+    return await configBackupTransforms.run(transforms, run);
+  } finally {
+    transforms.clear();
+  }
+}
 
 const MAX_CONFIG_BACKUP_BYTES = 16 * 1024 * 1024;
 
@@ -98,7 +115,6 @@ export async function prepareConfigFileWrite(
     configPath: string;
     content: string;
     previousRaw: string | null;
-    transformBackup?: (raw: string, configPath: string) => string;
     warn?: (message: string) => void;
     fsModule: typeof fs;
     assertCurrent?: () => void;
@@ -131,7 +147,8 @@ export async function prepareConfigFileWrite(
   const previousRaw =
     params.previousRaw === null
       ? null
-      : (params.transformBackup?.(params.previousRaw, configPath) ?? params.previousRaw);
+      : (configBackupTransforms.getStore()?.get(configPath)?.(params.previousRaw, configPath) ??
+        params.previousRaw);
   let backup: Awaited<ReturnType<typeof tempFile>> | undefined;
   try {
     if (previousRaw !== null) {

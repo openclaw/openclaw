@@ -40,7 +40,6 @@ export function usesCronOwnerAtBaseline(baselineVersion) {
 
 const scenarioMinimumBaselines = new Map([
   ["custom-plugin-siblings", CUSTOM_PLUGIN_SIBLINGS_BASELINE],
-  ["secrets-backup-migration", "openclaw@2026.9.7"],
   ["legacy-operator-state", "openclaw@2026.6.34"],
   ["mobile-pairing-reconnect", "openclaw@2026.7.1"],
   ["watchos-direct-node", "openclaw@2026.8.1"],
@@ -63,7 +62,6 @@ const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
   "dreaming-cron-doctor",
   "cron-owner-doctor",
   "cron-requester-admission",
-  "secrets-backup-migration",
 ]);
 
 export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
@@ -82,7 +80,6 @@ const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
     scenario !== "pnpm-first-hop" &&
     scenario !== "release-update" &&
     scenario !== "backup-schedule" &&
-    scenario !== "secrets-backup-migration" &&
     scenario !== "session-share" &&
     scenario !== "missing-configured-plugin-migration" &&
     scenario !== "missing-load-path" &&

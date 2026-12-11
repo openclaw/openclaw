@@ -4,7 +4,7 @@ import {
   materializeLegacyDefaultAgentRoles,
   resolveLegacyFirstAgentWorkspacePin,
 } from "../../../config/legacy.default-agent-roles.js";
-import { projectLegacyAgentRosterMigration } from "../../../config/legacy.roster.js";
+import { projectLegacyAgentRosterEntries } from "../../../config/legacy.roster.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
@@ -14,27 +14,27 @@ import {
 import { copyConfigResolutionFacts } from "../../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
-function migrateAgentEntries(
+export function migrateLegacyAgentEntries(
   raw: Record<string, unknown>,
   changes: string[],
   context?: LegacyConfigMigrationContext,
-): void {
+): ReturnType<typeof projectLegacyAgentRosterEntries> | undefined {
   const agents = getRecord(raw.agents);
   if (
     !agents ||
     !Object.prototype.propertyIsEnumerable.call(agents, "list") ||
     !Array.isArray(agents.list)
   ) {
-    return;
+    return undefined;
   }
   if (Object.hasOwn(agents, "entries")) {
     if (getRecord(agents.entries)) {
       delete agents.list;
       changes.push("Removed agents.list because agents.entries is already set.");
     }
-    return;
+    return undefined;
   }
-  const projected = projectLegacyAgentRosterMigration(agents)!;
+  const projected = projectLegacyAgentRosterEntries(agents.list);
   changes.push(...projected.diagnostics);
   const orderedEntries = projected.entries.map(({ config }) => config);
   const workspace = resolveLegacyFirstAgentWorkspacePin(agents, orderedEntries, context);
@@ -45,6 +45,7 @@ function migrateAgentEntries(
   delete agents.list;
   Object.assign(raw, applyImplicitAgentRosterDefaults(raw));
   changes.push("Moved agents.list → keyed agents.entries.");
+  return projected;
 }
 
 /** Writers preserve existing responsibilities; Doctor uses the retired marker's original owner. */
@@ -111,7 +112,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_ENTRIES: LegacyConfigMigrationSpec
   {
     id: "runtime.agents-entries",
     legacyRules: LEGACY_AGENT_ROSTER_RULES,
-    apply: migrateAgentEntries,
+    apply: migrateLegacyAgentEntries,
   },
   {
     id: "runtime.agents-explicit-ownership",

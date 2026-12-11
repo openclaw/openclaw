@@ -85,7 +85,6 @@ export type ConfigWriteOptions = {
   allowConfigSizeDrop?: boolean;
   /** Suppress human-readable overwrite and anomaly logs. */
   skipOutputLogs?: boolean;
-  transformBackup?: (raw: string, configPath: string) => string;
   /** Runtime reload intent for committed-write observers. */
   afterWrite?: ConfigWriteAfterWrite;
   /** Doctor-only legacy root keys retained on disk but excluded from validation. */

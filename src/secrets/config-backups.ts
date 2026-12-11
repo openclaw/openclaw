@@ -3,9 +3,9 @@ import {
   matchesLegacyMemorySearchApiKeySource,
   migrateLegacyMemorySearch,
 } from "../commands/doctor/shared/legacy-config-migrations.runtime.agents.js";
+import { migrateLegacyAgentEntries } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
 import { rewriteConfigBackups } from "../config/backup-rotation.js";
 import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
-import { projectLegacyAgentRosterMigration } from "../config/legacy.roster.js";
 import { resolveIncludeRoots } from "../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { rejectConfigNonFiniteNumbers } from "../config/value-tree.js";
@@ -117,12 +117,11 @@ export function parseSecretsConfigBackup(
 ) {
   const original = parseSecretsConfigBackupSource(params);
   const config: Record<string, unknown> = structuredClone(original);
-  const agents = isRecord(config.agents) ? config.agents : undefined;
-  const roster = agents && projectLegacyAgentRosterMigration(agents);
-  if (agents && roster) {
-    agents.entries = Object.fromEntries(roster.entries.map(({ id, config: entry }) => [id, entry]));
-    delete agents.list;
-  }
+  const roster = migrateLegacyAgentEntries(config, [], {
+    authoredRaw: original,
+    resolvedRaw: original,
+    env: params.env,
+  });
   const sourceIndexes = new Map(roster?.entries.map(({ id, sourceIndex }) => [id, sourceIndex]));
   const sourcePath = (segments: string[]) => {
     const index = sourceIndexes.get(segments[2] ?? "");

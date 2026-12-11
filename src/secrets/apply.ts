@@ -20,6 +20,7 @@ import {
   restoreAuthProfileStorePersistenceSnapshot,
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
+import { runWithConfigBackupTransform } from "../config/backup-rotation.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { captureConfigRootWriteTarget } from "../config/io.write-safety.js";
@@ -732,22 +733,24 @@ export async function runSecretsApply(params: {
         targetPaths: projected.configBackupTargetPaths,
         env,
       });
-      await replaceConfigFile({
-        nextConfig: projected.nextConfig,
-        snapshot: projected.configSnapshot,
-        writeOptions: {
-          ...projected.configWriteOptions,
-          transformBackup: (raw, configPath) => {
-            const scrubbed = transformBackup(raw, configPath);
-            if (scrubbed !== raw) {
-              scrubbedBackups.add(`${configPath}.bak`);
-            }
-            return scrubbed;
-          },
+      await runWithConfigBackupTransform(
+        projected.configBackupSources.map((source) => source.path),
+        (raw, configPath) => {
+          const scrubbed = transformBackup(raw, configPath);
+          if (scrubbed !== raw) {
+            scrubbedBackups.add(`${configPath}.bak`);
+          }
+          return scrubbed;
         },
-        io,
-        afterWrite: { mode: "auto" },
-      });
+        () =>
+          replaceConfigFile({
+            nextConfig: projected.nextConfig,
+            snapshot: projected.configSnapshot,
+            writeOptions: projected.configWriteOptions,
+            io,
+            afterWrite: { mode: "auto" },
+          }),
+      );
     }
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       writeTextFileAtomic(pathname, raw, 0o600, env);

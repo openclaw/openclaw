@@ -7,6 +7,7 @@ import {
   createPreUpdateConfigSnapshot,
   prepareConfigFileWrite,
   rewriteConfigBackups,
+  runWithConfigBackupTransform,
 } from "./backup-rotation.js";
 import { withExecutor } from "./config-executor.test-support.js";
 import {
@@ -72,6 +73,40 @@ const createSnapshot = (
   });
 
 describe("config backup rotation", () => {
+  it("limits backup transforms to their paths and operation lifetime", async () => {
+    await withTempHome(async () => {
+      const selected = resolveConfigPathFromTempState();
+      const other = `${selected}.other`;
+      await fs.writeFile(selected, "selected-old");
+      await fs.writeFile(other, "other-old");
+      const write = async (configPath: string, content: string) => {
+        await using prepared = await prepareConfigFileWrite({
+          configPath,
+          content,
+          previousRaw: await fs.readFile(configPath, "utf8"),
+          fsModule: fsNode,
+        });
+        prepared.publish();
+      };
+      const release = Promise.withResolvers<void>();
+      const { late } = await runWithConfigBackupTransform(
+        [selected],
+        () => "scrubbed",
+        async () => {
+          const delayedWrite = release.promise.then(() => write(selected, "selected-late"));
+          await write(selected, "selected-new");
+          await write(other, "other-new");
+          return { late: delayedWrite };
+        },
+      );
+      await expectFile(`${selected}.bak`, "scrubbed", 0o600);
+      await expectFile(`${other}.bak`, "other-old", 0o600);
+      release.resolve();
+      await late;
+      await expectFile(`${selected}.bak`, "selected-new", 0o600);
+    });
+  });
+
   it.skipIf(IS_WINDOWS)("preserves parent permissions when rewriting a backup", async () => {
     await withTempHome(async () => {
       const configPath = resolveConfigPathFromTempState();
@@ -98,15 +133,19 @@ describe("config backup rotation", () => {
       }
       const before = await Promise.all(paths.map((file) => fs.readFile(file, "utf8")));
       await expect(
-        prepareConfigFileWrite({
-          configPath,
-          content: "next",
-          previousRaw: before[0]!,
-          fsModule: fsNode,
-          transformBackup: () => {
+        runWithConfigBackupTransform(
+          [configPath],
+          () => {
             throw new Error("backup transform refused");
           },
-        }),
+          () =>
+            prepareConfigFileWrite({
+              configPath,
+              content: "next",
+              previousRaw: before[0]!,
+              fsModule: fsNode,
+            }),
+        ),
       ).rejects.toThrow("backup transform refused");
       expect(await Promise.all(paths.map((file) => fs.readFile(file, "utf8")))).toEqual(before);
     });
