@@ -105,6 +105,20 @@
       "childRole": "pluginPrereleaseIndependent",
       "jobName": "plugin-prerelease-suite",
       "reason": "Operator-approved reseal: suite summary fails only because of waived jobs on this candidate."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "targetSha": "7d91a95a31241ede57fbe58886b9642383a40488",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "cross_os_release_checks / Linux / packaged fresh (Node 26.12.1)",
+      "reason": "Operator (Dallin Romney) waived the intermittent Gateway state-lock startup race (pre-existing; issue #218256) for 2026.12.12-beta.1."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "targetSha": "7d91a95a31241ede57fbe58886b9642383a40488",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Operator-approved reseal: suite summary fails only because of the waived Linux fresh-install job on this candidate."
     }
   ]
 }
