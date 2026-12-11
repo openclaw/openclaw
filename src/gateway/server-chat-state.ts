@@ -28,6 +28,7 @@ export type ChatRunRegistration = {
   agentId?: string;
   clientRunId: string;
   chatSendTiming?: ChatRunTiming;
+  onChatFrameSent?: (connId: string, payload: unknown) => void;
 };
 
 export type ChatRunEntry = ChatRunRegistration & {

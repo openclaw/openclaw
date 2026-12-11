@@ -121,6 +121,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           },
           ctxPayload: context.ctxPayload,
           record: context.turn.record,
+          onFirstVisibleReply: context.onFirstVisibleReply,
           botLoopProtection: resolveTelegramBotLoopProtection({
             cfg: turn.cfg,
             accountId: context.route.accountId,

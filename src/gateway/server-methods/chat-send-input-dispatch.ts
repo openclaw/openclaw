@@ -35,6 +35,7 @@ import { deriveGatewaySessionLifecycleSnapshot } from "../session-lifecycle-proj
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { resolveSessionChildController } from "../session-utils-core.js";
 import { invalidateSkillAuthoringForOtherRequester } from "../skill-library-authoring.js";
+import { prepareWebchatFirstVisibleReply } from "../webchat-first-visible-reply.js";
 import { finishActiveSteerInput } from "./chat-send-active-steer.js";
 import { startChatDispatch } from "./chat-send-agent-dispatch.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
@@ -621,7 +622,16 @@ export async function handleChatSendWithStorage(
       });
       return;
     }
+    const onChatFrameSent =
+      req.method === "chat.send" && externalAuthorityAdmission && !options
+        ? prepareWebchatFirstVisibleReply({
+            client,
+            request,
+            systemGenerated: externalAdmissionParams.isSystemGenerated && !plainParticipantInput,
+          })
+        : undefined;
     context.addChatRun(clientRunId, {
+      ...(onChatFrameSent ? { onChatFrameSent } : {}),
       sessionKey,
       agentId: selectedAgent.agentId,
       clientRunId,

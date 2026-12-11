@@ -10,10 +10,6 @@ import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./forma
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./rich-message.js";
 
-function createForumDraftStream(api: ReturnType<typeof createMockDraftApi>) {
-  return createDraftStream(api, { thread: { id: 99, scope: "forum" } });
-}
-
 function expectPreviewSend(
   api: ReturnType<typeof createMockDraftApi>,
   text: string,
@@ -116,7 +112,8 @@ describe("createTelegramDraftStream", () => {
     const validateProviderMessage = vi.fn(async () => {
       throw validationError;
     });
-    const stream = createDraftStream(api, { validateProviderMessage });
+    const onPreviewVisible = vi.fn();
+    const stream = createDraftStream(api, { validateProviderMessage, onPreviewVisible });
 
     stream.update("First preview");
     await expect(stream.waitForInFlight()).rejects.toBe(validationError);
@@ -124,6 +121,7 @@ describe("createTelegramDraftStream", () => {
     await expect(stream.flush()).rejects.toBe(validationError);
 
     expect(validateProviderMessage).toHaveBeenCalledTimes(1);
+    expect(onPreviewVisible).not.toHaveBeenCalled();
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
     expect(api.editMessageText).not.toHaveBeenCalled();
   });
@@ -150,10 +148,12 @@ describe("createTelegramDraftStream", () => {
   it("waits for in-flight updates before final flush edit", async () => {
     const firstSend = createDeferred<MockSentMessage>();
     const api = createMockDraftApi(() => firstSend.promise);
-    const stream = createForumDraftStream(api);
+    const onPreviewVisible = vi.fn();
+    const stream = createDraftStream(api, { onPreviewVisible, thread: { id: 99, scope: "forum" } });
 
     stream.update("Hello");
     await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
+    expect(onPreviewVisible).not.toHaveBeenCalled();
     stream.update("Hello final");
     const flushPromise = stream.flush();
     expect(api.editMessageText).not.toHaveBeenCalled();
@@ -162,6 +162,7 @@ describe("createTelegramDraftStream", () => {
     await flushPromise;
 
     expectPreviewEdit(api, "Hello final");
+    expect(onPreviewVisible).toHaveBeenCalledOnce();
   });
 
   it("omits message_thread_id for general topic id", async () => {

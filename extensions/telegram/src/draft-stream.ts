@@ -85,6 +85,7 @@ export function createTelegramDraftStream(params: {
   minInitialChars?: number;
   /** Optional preview renderer (e.g. markdown -> HTML + parse mode). */
   renderText?: (text: string) => TelegramDraftPreview;
+  onPreviewVisible?: () => void;
   /** Called when a completed page remains visible after the stream advances. */
   onRetainedPage?: (page: RetainedTelegramDraftPage) => void;
   /** Validates Telegram's response before another preview message can be sent. */
@@ -286,6 +287,7 @@ export function createTelegramDraftStream(params: {
     }
     // Rotation during an in-flight request is best effort; accept the returned preview.
     adoptSentMessage();
+    params.onPreviewVisible?.();
     retireSupersededPreviews();
     return true;
   };

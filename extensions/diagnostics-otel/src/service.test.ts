@@ -780,6 +780,7 @@ describe("diagnostics-otel service", () => {
         ...(reason ? { reason } : {}),
       });
     }
+    await emitEventAndFlush("message.first_visible_reply", { channel: "telegram", durationMs: 12 });
     emitEvent("message.processed", {
       channel: "telegram",
       chatId: "chat-should-not-export",
@@ -808,6 +809,7 @@ describe("diagnostics-otel service", () => {
       histogram("openclaw.queue.depth", 2, queued),
       histogram("openclaw.queue.depth", 3, lane),
       counter("openclaw.message.processed", 1, processed),
+      histogram("openclaw.message.first_visible_reply_ms", 12, { "openclaw.channel": "telegram" }),
       histogram("openclaw.message.duration_ms", 55, processed),
       histogram("openclaw.queue.wait_ms", 10, lane),
       counter("openclaw.session.stuck", 1, stuck),

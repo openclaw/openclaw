@@ -223,6 +223,12 @@ type DiagnosticMessageDispatchCompletedEvent = DiagnosticSessionEvent & {
   error?: string;
 };
 
+type DiagnosticMessageFirstVisibleReplyEvent = DiagnosticBaseEvent & {
+  type: "message.first_visible_reply";
+  channel: string;
+  durationMs: number;
+};
+
 type DiagnosticMessageProcessedEvent = DiagnosticSessionEvent & {
   type: "message.processed";
   channel: string;
@@ -670,6 +676,7 @@ export type DiagnosticEventPayload =
   | DiagnosticMessageReceivedEvent
   | DiagnosticMessageDispatchStartedEvent
   | DiagnosticMessageDispatchCompletedEvent
+  | DiagnosticMessageFirstVisibleReplyEvent
   | DiagnosticMessageProcessedEvent
   | DiagnosticMessageDeliveryStartedEvent
   | DiagnosticMessageDeliveryCompletedEvent

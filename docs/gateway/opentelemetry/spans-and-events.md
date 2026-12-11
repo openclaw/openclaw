@@ -245,6 +245,7 @@ for usage methods and request options.
 
 - `webhook.received` / `webhook.processed` / `webhook.error`
 - `message.queued` / `message.processed`
+- `message.first_visible_reply` (channel and elapsed milliseconds; emitted at most once per inbound human message)
 - `message.delivery.started` / `message.delivery.completed` / `message.delivery.error`
 
 **Gateway RPC**

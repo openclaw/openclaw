@@ -27,6 +27,7 @@ import type {
   BuildTelegramMessageContextParams,
   TelegramMessageContextOptions,
 } from "./bot-message-context.types.js";
+import { getTelegramFirstVisibleReply } from "./bot-processing-outcome.js";
 import {
   buildTypingThreadParams,
   extractTelegramForumFlag,
@@ -92,6 +93,7 @@ export type TelegramMessageContext = {
   sendTyping: () => Promise<void>;
   sendRecordVoice: () => Promise<void>;
   sendChatActionHandler: BuildTelegramMessageContextParams["sendChatActionHandler"];
+  onFirstVisibleReply?: ReturnType<typeof getTelegramFirstVisibleReply>;
   ackReactionPromise: Promise<boolean> | null;
   statusReactionController: TelegramStatusReactionController | null;
   accountId: string;
@@ -458,6 +460,7 @@ export const buildTelegramMessageContext = async ({
       await import("openclaw/plugin-sdk/session-transcript-runtime");
     markDirectChannelUserMessage(ctxPayload);
   }
+  const onFirstVisibleReply = getTelegramFirstVisibleReply(primaryCtx.update?.message);
   const ackReaction = resolveAckReaction(cfg, route.agentId, {
     channel: "telegram",
     accountId: account.accountId,
@@ -531,6 +534,7 @@ export const buildTelegramMessageContext = async ({
               await bot.api.setMessageReaction(chatId, msg.message_id, [
                 { type: "emoji", emoji: resolvedEmoji },
               ]);
+              onFirstVisibleReply?.();
             },
           },
           initialEmoji: ackReaction,
@@ -554,7 +558,10 @@ export const buildTelegramMessageContext = async ({
               { type: "emoji", emoji: ackReactionEmoji },
             ]),
         }).then(
-          () => true,
+          () => {
+            onFirstVisibleReply?.();
+            return true;
+          },
           (err: unknown) => {
             logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
             return false;
@@ -583,6 +590,7 @@ export const buildTelegramMessageContext = async ({
     sendTyping,
     sendRecordVoice,
     sendChatActionHandler,
+    onFirstVisibleReply,
     ackReactionPromise,
     statusReactionController,
     accountId: account.accountId,

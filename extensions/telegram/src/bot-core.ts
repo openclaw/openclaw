@@ -39,6 +39,7 @@ import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js"
 import { createTelegramMessageProcessor } from "./bot-message.js";
 import { registerTelegramNativeCommands } from "./bot-native-commands.js";
 import {
+  beginTelegramFirstVisibleReply,
   ensureTelegramMessageProcessingResult,
   getTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
@@ -168,6 +169,7 @@ export async function createTelegramBotCore(
       );
       return;
     }
+    beginTelegramFirstVisibleReply(ctx.update);
     try {
       const { result } = await runWithTelegramUpdateProcessingFrame(async () => {
         await next();

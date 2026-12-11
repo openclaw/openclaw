@@ -277,6 +277,7 @@ IDs, or session keys enter the labels. Existing event counter labels stay unchan
 - `openclaw.message.dispatch.duration_ms` (histogram, attrs: `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, `openclaw.source`)
 - `openclaw.message.processed` (counter, attrs: `openclaw.channel`, `openclaw.outcome`)
 - `openclaw.message.duration_ms` (histogram, attrs: `openclaw.channel`, `openclaw.outcome`)
+- `openclaw.message.first_visible_reply_ms` (histogram, attribute: `openclaw.channel`): elapsed time from human message ingress to the first visible acknowledgement or reply reported by the channel. Later output does not add samples. Direct adapters without a receive time or positive visibility receipt have no sample. Silent turns also have no sample, so a latency percentile alone cannot detect unanswered messages.
 - `openclaw.message.delivery.started` (counter, attrs: `openclaw.channel`, `openclaw.delivery.kind`)
 - `openclaw.message.delivery.duration_ms` (histogram, attrs: `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`)
 

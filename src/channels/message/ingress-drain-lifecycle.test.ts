@@ -7,6 +7,7 @@ describe("channel ingress drain lifecycle", () => {
     const calls: string[] = [];
     const bound = bindIngressLifecycleToReplyOptions({
       abortSignal: abort.signal,
+      receivedAtMs: 123,
       onAdoptionFinalizing: () => {
         calls.push("finalizing");
       },
@@ -34,6 +35,7 @@ describe("channel ingress drain lifecycle", () => {
     expect(bound.turnAdoptionLifecycle).toMatchObject({
       admission: "exclusive",
       abortSignal: abort.signal,
+      receivedAtMs: 123,
       deferredHeartbeatIntervalMs: 1_234,
     });
     expect("onFailed" in bound.turnAdoptionLifecycle).toBe(false);

@@ -298,6 +298,8 @@ type ChannelTurnContext = {
 };
 
 export type AssembledChannelTurn = ChannelTurnContext & {
+  receivedAtMs?: number;
+  onFirstVisibleReply?: () => void;
   cfg: OpenClawConfig;
   agentId: string;
   dispatchReplyWithBufferedBlockDispatcher: DispatchReplyWithBufferedBlockDispatcher;

@@ -245,6 +245,7 @@ export const createTelegramMessageProcessor = (
               "Something went wrong while processing your request. Please try again.",
               buildTelegramThreadParams(context.threadSpec),
             );
+            context.onFirstVisibleReply?.();
           } catch {}
         }
         return {

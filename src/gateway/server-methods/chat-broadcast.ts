@@ -181,7 +181,9 @@ function broadcastChatFrame(
     params.state === "delta"
       ? undefined
       : (params.notificationRun ?? captureNotificationRunFacts(params.runId));
+  const onChatFrameSent = params.context.chatRunState?.registry.peek(params.runId)?.onChatFrameSent;
   const opts: GatewayBroadcastOpts = {
+    ...(onChatFrameSent ? { onChatFrameSent } : {}),
     ...(excludeClientCapability ? { excludeClientCapability } : {}),
     ...(notificationRun ? { notificationRun } : {}),
     ...(delivery ? { liveText: delivery } : {}),

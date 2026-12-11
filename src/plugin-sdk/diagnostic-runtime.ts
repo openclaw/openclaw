@@ -31,6 +31,7 @@ export function normalizeDiagnosticLane(value: string | undefined, fallback = "u
 
 export { createSubsystemLogger } from "../logging/subsystem.js";
 
+export { createFirstVisibleReplyTimer } from "../infra/first-visible-reply.js";
 export { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 export type {
   DiagnosticEventMetadata,

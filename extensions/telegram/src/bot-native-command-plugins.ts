@@ -18,6 +18,7 @@ import {
   resolveTelegramNativeCommandThreadContext,
   type TelegramCommandExecutorParams,
 } from "./bot-native-command-dispatch.js";
+import { getTelegramFirstVisibleReply } from "./bot-processing-outcome.js";
 import { buildTelegramRoutingTarget, buildTelegramGroupFrom } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
@@ -104,6 +105,7 @@ export async function executeTelegramPluginCommand(
           (await resolveTelegramNativeCommandThreadContext(params)).threadParams ?? {},
         ),
     });
+    getTelegramFirstVisibleReply(params.msg)?.();
     return;
   }
   const dispatch = await prepareTelegramCommandDispatch({
@@ -150,6 +152,7 @@ export async function executeTelegramPluginCommand(
           ),
       });
       progressMessageId = sent.message_id;
+      getTelegramFirstVisibleReply(params.msg)?.();
     } catch {
       // Fall back to the normal final reply path if the placeholder send fails.
     }
@@ -259,7 +262,11 @@ export async function executeTelegramPluginCommand(
     silent:
       dispatch.runtimeTelegramCfg.silentErrorReplies === true && deliverableResult.isError === true,
   });
-  if (delivered.delivered && deliverableResult.text) {
-    await dispatch.recordDeliveredReply(commandBody, deliverableResult.text, "final");
+  if (delivered.delivered) {
+    if (deliverableResult.text) {
+      await dispatch.recordDeliveredReply(commandBody, deliverableResult.text, "final");
+    } else {
+      getTelegramFirstVisibleReply(params.msg)?.();
+    }
   }
 }

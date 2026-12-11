@@ -17,6 +17,7 @@ import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { handleTelegramAction } from "./action-runtime.js";
 import {
   createTelegramDispatchHttpFixture,
   telegramReplyId,
@@ -79,6 +80,53 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
   beforeEach(() => {
     observers.draftStream.mockReset();
     observers.recordOutbound.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("does not time a later input from an earlier input's message action in the same chat", async () => {
+    const a = createContext();
+    const b = createContext();
+    b.onFirstVisibleReply = vi.fn();
+    const aEntered = createDeferred<void>();
+    const bEntered = createDeferred<void>();
+    const releaseB = createDeferred<void>();
+    const quiet = { mode: "off", toolProgress: false } as const;
+
+    const first = dispatchProgressTurn(async () => {}, {
+      ...quiet,
+      context: a,
+      producer: async ({ cfg }) => {
+        aEntered.resolve();
+        await bEntered.promise;
+        await handleTelegramAction(
+          { action: "sendMessage", to: String(a.chatId), content: "Answer to A" },
+          cfg,
+          { sessionKey: a.ctxPayload.SessionKey },
+        );
+        return {
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+          deliberateSilentTerminalReply: true,
+        };
+      },
+    });
+    await aEntered.promise;
+    const second = dispatchProgressTurn(
+      async () => {
+        bEntered.resolve();
+        await releaseB.promise;
+      },
+      { ...quiet, context: b, finalReply: { text: "Answer to B" } },
+    );
+    try {
+      await first;
+      expect(http.texts()).toEqual(["Answer to A"]);
+      expect(b.onFirstVisibleReply).not.toHaveBeenCalled();
+    } finally {
+      releaseB.resolve();
+      await second;
+    }
+    expect(http.texts()).toEqual(["Answer to A", "Answer to B"]);
+    expect(b.onFirstVisibleReply).toHaveBeenCalledOnce();
   });
 
   it.each(["off", "first", "all"] as const)(

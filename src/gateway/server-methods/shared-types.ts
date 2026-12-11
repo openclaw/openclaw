@@ -707,6 +707,7 @@ export type NotificationRunFacts = Readonly<{
 }>;
 
 export type GatewayBroadcastOpts = {
+  onChatFrameSent?: ChatRunRegistration["onChatFrameSent"];
   /** Agent scope for agent-relative keys such as `global`. */
   agentId?: string;
   dropIfSlow?: boolean;

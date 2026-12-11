@@ -152,6 +152,7 @@ export async function runChannelTurn<
       ...event,
     });
   };
+  const receivedAtMs = Date.now();
   emit({ stage: "ingest", event: "start" });
   const input = await params.adapter.ingest(params.raw);
   if (!input) {
@@ -231,9 +232,13 @@ export async function runChannelTurn<
     log: params.log,
     messageId: input.id,
   };
-  const assembledDispatchContext = params.turnAdoptionLifecycle
-    ? { ...dispatchContext, turnAdoptionLifecycle: params.turnAdoptionLifecycle }
-    : dispatchContext;
+  const assembledDispatchContext = {
+    ...dispatchContext,
+    receivedAtMs: ("receivedAtMs" in resolved ? resolved.receivedAtMs : undefined) ?? receivedAtMs,
+    ...(params.turnAdoptionLifecycle
+      ? { turnAdoptionLifecycle: params.turnAdoptionLifecycle }
+      : {}),
+  };
   let result: ChannelTurnResult<TDispatchResult>;
   try {
     if ("runDispatch" in resolved) {
