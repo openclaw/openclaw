@@ -41,7 +41,6 @@ export function buildHarnessVisibleReplyGuidance(params: {
 }): string {
   if (!hasMessageToolSourceConversation(params.currentConversation)) {
     return [
-      // Private routeless turns (sessions_send): the invoking workflow, not this turn, owns any return.
       messageToolOwnsVisibleReply(params)
         ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
         : "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",

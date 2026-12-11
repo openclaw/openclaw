@@ -34,8 +34,6 @@ describe("buildHarnessVisibleReplyGuidance", () => {
     ).toContain("OpenClaw delivers your final response automatically to the caller");
   });
 
-  // A sessions_send turn runs deliver:false + message_tool_only on the internal channel. When the
-  // sender does not wait (a child's send with timeoutSeconds 0), nothing consumes its final text.
   it.each(["agent:main:main", "agent:main:dashboard:operator"])(
     "does not promise delivery for a private routeless sessions_send turn (%s)",
     (agentSessionKey) => {
@@ -52,7 +50,6 @@ describe("buildHarnessVisibleReplyGuidance", () => {
         expect(guidance).toContain(
           "the workflow that started this turn decides whether the sender receives it",
         );
-        // A detached peer reply flow still returns the final after the sender stops waiting.
         expect(guidance).not.toContain("still waiting");
       }
     },
