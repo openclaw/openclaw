@@ -27,6 +27,7 @@ export function prepareArchivedSessionDetachment(
     entry.archivedAt !== candidate.archived_at ||
     entry.pinnedAt ||
     entry.resumeAfterRestart ||
+    entry.pendingFinalDelivery?.kind === "transport-only" ||
     entry.modelSelectionLocked ||
     entry.acpSessionBinding ||
     entry.pendingTranscriptRepair?.length ||

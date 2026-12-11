@@ -619,6 +619,29 @@ describe("cold current transcript lifecycle", () => {
     },
   );
 
+  it("keeps pending transport delivery custody when detaching old archived sessions", async () => {
+    const { scope, entry } = await createColdCurrentSession();
+    const pendingFinalDelivery: NonNullable<SessionEntry["pendingFinalDelivery"]> = {
+      kind: "transport-only",
+      createdAt: 1,
+      intentId: "detach-intent",
+      deliveries: [{ id: "detach-delivery", state: "prepared" }],
+    };
+    await replaceSessionEntry(scope, { ...entry, archivedAt: 1, pendingFinalDelivery });
+    const config = maintenanceConfig(scope.storePath);
+    const enabled = {
+      ...config,
+      session: { ...config.session, maintenance: { coldStorage: { detachArchivedAfterDays: 1 } } },
+    };
+    expect(await getSessionColdStorageStatus(enabled)).toEqual([
+      expect.objectContaining({ detachPreview: { eligible: 0, skipped: 1 } }),
+    ]);
+    await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
+      detachedSessions: 0,
+    });
+    expect(loadSessionEntry(scope)?.pendingFinalDelivery).toEqual(pendingFinalDelivery);
+  });
+
   it("keeps a personally pinned archived transcript in the live catalog", async () => {
     const { scope, entry } = await createColdCurrentSession();
     await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
