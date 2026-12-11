@@ -626,9 +626,10 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       );
     }
     expect(run.catalogNames).toEqual(ordinary.catalogNames);
+    // Refusals were captured while the run's tools were live.
+    const refusals = new Map(run.refusals);
     for (const name of run.listed.filter((listed) => !run.callable.includes(listed))) {
-      const tool = run.tools.find((entry) => entry.name === name)!;
-      expect((await tool.execute("participant", {})).details).toMatchObject({ gated: true });
+      expect(refusals.get(name)).toMatchObject({ direct: true, dispatch: true });
     }
   },
 );

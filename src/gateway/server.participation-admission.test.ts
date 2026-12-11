@@ -585,7 +585,8 @@ it("readmits pending native child and scheduled work under current invitation bo
         await invokeStoredJob("wide");
         await expect(fs.access(outside)).rejects.toThrow();
         expect(outputs.join("\n")).toMatch(/outside|escapes|workspace|root/i);
-        expect(outputs.at(-1)).toBe("Tool exec not found");
+        // exec is listed like the owner's and refused before it runs.
+        expect(outputs.at(-1)).toMatch(/^exec is outside this participant's access/);
         expect(outputs.join("\n")).not.toContain("UNAUTHORIZED_EXEC");
         const retainedJob = (await loadCronJobsStore()).jobs.find((item) => item.id === job.id)!;
         expect(retainedJob.operatorSource?.source).toEqual(job.operatorSource?.source);
