@@ -127,6 +127,16 @@ const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
 // Keep them in one matcher so every result/exception classifier agrees on auth failover.
 const INVALID_API_KEY_RE =
   /(?:invalid[_ ]?api[_ ]?key(?![a-z0-9])|api[_ ]?key(?:[_ ]?(?:is[_ ]?)?(?:invalid(?![a-z0-9])|not[_ ]?valid(?![a-z0-9]))))/i;
+
+export function isRejectedApiKeyMessage(raw: string): boolean {
+  return (
+    INVALID_API_KEY_RE.test(raw) ||
+    /\b(?:incorrect[_ ]api[_ ]key|api[_ ]?key[_ ]?(?:has been |is )?(?:revoked|deactivated|deleted|disabled))\b/iu.test(
+      raw,
+    )
+  );
+}
+
 const AMBIGUOUS_AUTH_ERROR_PATTERNS = [
   INVALID_API_KEY_RE,
   /could not (?:authenticate|validate).*(?:api[_ ]?key|credentials)/i,

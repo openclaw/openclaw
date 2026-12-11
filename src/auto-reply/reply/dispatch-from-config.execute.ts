@@ -199,6 +199,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               sessionPromptSourceReplyDeliveryMode: state.sessionStableSourceReplyDeliveryMode,
               ...state.sourceReplyDeliveryRuntimeOptions,
               mediaNormalizationOwner: state.isInternalWebchatTurn ? "gateway" : undefined,
+              providerNoticeDeliveryChannel: state.deliveryChannel,
               onPendingContinuation: (settlement) => {
                 pendingContinuation = true;
                 pendingContinuationSettlement ??= settlement;

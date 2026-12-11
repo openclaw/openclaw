@@ -54,6 +54,8 @@ export type FallbackAttemptRecord = {
   code?: string;
   authMode?: string;
   error?: string;
+  /** The attempt's error is the underlying provider diagnostic, not a formatted failure. */
+  errorIsProviderDiagnostic?: true;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: RateLimitAccountResets;

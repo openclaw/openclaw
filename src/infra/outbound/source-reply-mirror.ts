@@ -467,6 +467,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
         location: normalizeOutboundLocation(params.actionParams.location),
       },
     ],
+    { cfg: params.cfg, surface: params.channel },
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
   if (!mirror.text && mirror.mediaUrls.length === 0) {

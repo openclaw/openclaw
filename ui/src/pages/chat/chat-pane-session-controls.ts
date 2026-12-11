@@ -180,6 +180,7 @@ export function renderChatPaneComposerControls(params: {
     component: typeof ChatPaneModelControl;
   };
   permissionPicker: ChatPermissionPickerProps;
+  openFailureModelPicker?: () => void;
 } {
   const {
     state,
@@ -287,7 +288,25 @@ export function renderChatPaneComposerControls(params: {
       : (savedComposer ?? undefined);
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
+  const canOpenFailureModelPicker = () =>
+    Boolean(
+      state.client &&
+      !snapshot &&
+      !cachedSessionStatePending &&
+      !modelCatalogState.retired &&
+      selectedChatSessionRow(state)?.modelSelectionLocked !== true &&
+      !state.chatModelSwitchPromises[sessionKey] &&
+      canPatch({ model: null }),
+    );
   return {
+    openFailureModelPicker:
+      modelAccess.allowed && canOpenFailureModelPicker()
+        ? () => {
+            if (canOpenFailureModelPicker()) {
+              state.chatModelPickerOpenSessionKey = sessionKey;
+            }
+          }
+        : undefined,
     composerControls: {
       component: ChatPaneModelControl,
       model: {

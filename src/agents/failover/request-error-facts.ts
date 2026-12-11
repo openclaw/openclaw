@@ -1,3 +1,4 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
@@ -8,6 +9,7 @@ import { describeFailoverError, isFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
+  classifySpecificProviderAccessFailure,
   renderAssistantRequestFailureCopy,
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
@@ -35,10 +37,16 @@ export function resolveReplyFailoverFacts(
     : undefined;
   const summary = describeFailoverError(error);
   const described = route ?? summary;
-  const rawError =
-    (route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error) ??
-    summary.rawError ??
-    message;
+  const routeError = route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error;
+  const rawError = routeError ?? summary.rawError ?? message;
+  // Finished text is still useful for legacy copy, but cannot supply a new
+  // access subtype or override a typed status on an actual provider response.
+  const providerDiagnostic = !route
+    ? summary.rawError
+    : route.errorIsProviderDiagnostic
+      ? routeError
+      : undefined;
+  const providerStatus = described.status ?? extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
   const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
   const reason =
     described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
@@ -51,15 +59,36 @@ export function resolveReplyFailoverFacts(
     storageFailure: classifyGatewayStorageFailure(error),
   });
   const providerDeadline = reason === "rate_limit" || reason === "overloaded";
+  const nowMs = Date.now();
   const retryAfterMs =
     providerDeadline && described.rateLimitResetAt === undefined
-      ? resolveRetryAfterMs(rawError, Date.now(), error)
+      ? route
+        ? resolveRetryAfterMs(routeError, nowMs)
+        : resolveRetryAfterMs(rawError, nowMs, error)
       : undefined;
-  const rateLimitResetAt =
+  const rateLimitResetAt = asDateTimestampMs(
     described.rateLimitResetAt ??
-    (retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs);
+      (retryAfterMs === undefined || retryAfterMs <= 0 ? undefined : nowMs + retryAfterMs),
+  );
+  const specificProviderAccessFailure = classifySpecificProviderAccessFailure({
+    message: providerDiagnostic,
+    code: described.code,
+    status: providerStatus,
+  });
   return {
     rateLimitResetAt,
+    specificProviderAccessFailure,
+    requestedAttemptObservation: route && {
+      provider: route.provider,
+      model: route.model,
+      failoverReason: route.reason,
+      httpStatus: providerStatus,
+      rateLimitResetAt,
+      providerErrorCode:
+        route.code === "item_conflict" || route.code === "cyber_policy"
+          ? route.code
+          : specificProviderAccessFailure,
+    },
     reason: reason || undefined,
     code: described.code,
     provider: described.provider,

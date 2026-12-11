@@ -1,23 +1,34 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
+import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
+import { seed, runId, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
+import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   PREPARED_THINKING_POLICY,
   type PreparedThinkingPolicy,
 } from "../../plugins/provider-thinking-catalog.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
+import type { ReplyPayload } from "../types.js";
 import {
   PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
   PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE,
@@ -308,10 +319,282 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload).toMatchObject({
       isError: true,
       text: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+      failure: { provider: "openai", model: "gpt-5.5", failoverReason: "auth" },
     });
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
     expect(payload.text).not.toContain(rawError);
   });
+
+  it.each(["channel", "control UI"] as const)(
+    "keeps the missing saved login guidance and does not publish a provider rejection on %s",
+    async (surface) => {
+      const error = createSelectedAuthProfileUnavailableError({
+        profileId: "fixture:missing",
+        provider: "openai",
+        modelId: "fixture-model",
+      });
+      const guidance =
+        "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+      const onTerminalEvent = vi.fn();
+      state.isInternalMessageChannelMock.mockReturnValue(surface === "control UI");
+      state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+      const payload = finalPayload(
+        await executeTestTurn({
+          followupRun: createFollowupRun({
+            internalEventExecution: { onStarted: vi.fn(), onTerminal: vi.fn(), onTerminalEvent },
+          }),
+          sessionCtx: createDirectFailureSessionCtx(),
+        }),
+      );
+      expect(payload.text).toBe(guidance);
+      expect(payload.failure).toBeUndefined();
+      expect(onTerminalEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ phase: "error", errorNotice: guidance }),
+        }),
+      );
+      expect(onTerminalEvent.mock.calls[0]?.[0].data.errorObservation).toBeUndefined();
+    },
+  );
+
+  it.each([true, false])(
+    "settles the unchanged requested route in chat and history, requested reset known: %s",
+    async (requestedResetKnown) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const requested = { provider: "anthropic", model: "claude" };
+        const fallback = { provider: "anthropic", model: "claude-opus-4-7" };
+        const requestedReset = Date.now() + 120_000;
+        const fallbackReset = requestedReset + 120_000;
+        const attempts = [
+          { ...requested, rateLimitResetAt: requestedReset + 60_000 },
+          { ...requested, rateLimitResetAt: requestedResetKnown ? requestedReset : undefined },
+          { ...fallback, rateLimitResetAt: fallbackReset },
+        ].map(({ provider, model, rateLimitResetAt }) => ({
+          provider,
+          model,
+          rateLimitResetAt,
+          reason: "rate_limit" as const,
+          status: 429,
+          error: "Rate limit",
+        }));
+        for (const { reason, status, error, ...attempt } of attempts) {
+          state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+            await params.onAgentEvent?.({
+              stream: "lifecycle",
+              data: {
+                phase: "finishing",
+                error,
+                errorObservation: { ...attempt, failoverReason: reason, httpStatus: status },
+              },
+            });
+            throw new FailoverError(error, { ...attempt, reason, status });
+          });
+        }
+        state.runWithModelFallbackMock.mockImplementationOnce(
+          async (params: FallbackRunnerParams) => {
+            for (const { provider, model } of attempts) {
+              await expect(
+                params.run(provider, model, initialFallbackAttemptOptions(params)),
+              ).rejects.toThrow("Rate limit");
+            }
+            throw new FailoverError("All models failed", {
+              ...fallback,
+              reason: "rate_limit",
+              status: 429,
+              rateLimitResetAt: fallbackReset,
+              attempts,
+              requested,
+            });
+          },
+        );
+        let persistence: Promise<void> | undefined;
+        const h = createAgentEventTestHarness({
+          lifecycleErrorRetryGraceMs: 0,
+          persistGatewaySessionLifecycleEventForEvent: (params) =>
+            persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+          trackTrackedRunTerminalPersistence: (params) => {
+            persistence = params.persistence;
+          },
+        });
+        onTestFinished(() => h.handler.dispose());
+        h.register(runId, target.sessionKey, runId, { agentId: target.agentId });
+        const terminalEvents: Array<Promise<void>> = [];
+        state.isInternalMessageChannelMock.mockReturnValue(true);
+        const result = await executeTestTurn(
+          {
+            opts: { runId },
+            followupRun: createFollowupRun({
+              ...requested,
+              sessionId: target.sessionId,
+              internalEventExecution: {
+                onStarted: vi.fn(),
+                onTerminal: vi.fn(),
+                onTerminalEvent: (event) => {
+                  terminalEvents.push(
+                    Promise.resolve(
+                      h.emit(event.runId, event.stream, event.data, { ...target, seq: 2 }),
+                    ),
+                  );
+                },
+              },
+            }),
+          },
+          { sessionKey: target.sessionKey },
+        );
+        await Promise.all(terminalEvents);
+        await expectDefined(persistence, "terminal history persistence");
+
+        const failure = {
+          ...requested,
+          failoverReason: "rate_limit",
+          ...(requestedResetKnown ? { rateLimitResetAt: requestedReset } : {}),
+        };
+        const payload = finalPayload(result);
+        expect(payload.failure).toStrictEqual(failure);
+        const frames = h.chat().map(([, frame]) => frame);
+        expect(frames).toMatchObject([{ state: "error", errorDetail: failure }]);
+        if (!requestedResetKnown) {
+          expect(frames[0]?.errorDetail?.rateLimitResetAt).toBeUndefined();
+        }
+        const history = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
+        );
+        expect(readRunFailureNotice(history.at(-1))?.cause).toStrictEqual(failure);
+      });
+    },
+  );
+
+  it.each(["latest requested attempt", "requested skip", "filtered before attempt"] as const)(
+    "projects the recorded route, not the aggregate or last fallback: %s",
+    async (scenario) => {
+      const requested = { provider: "fixture", model: "requested" };
+      const other = { provider: "other", model: "fallback" };
+      const latestReset = Date.parse("2026-12-03T12:02:00Z");
+      state.runWithModelFallbackMock.mockRejectedValueOnce(
+        new FailoverError("All models failed", {
+          ...other,
+          requested,
+          reason: "billing",
+          rawError: "429 Too Many Requests; retry after 30 seconds",
+          rateLimitResetAt: latestReset + 30_000,
+          cause: Object.assign(new Error("Fallback quota"), {
+            headers: new Headers({ "Retry-After": "45" }),
+          }),
+          attempts: [
+            ...(scenario === "filtered before attempt"
+              ? []
+              : [
+                  { ...requested, reason: "auth" as const, error: "401 invalid token" },
+                  scenario === "requested skip"
+                    ? {
+                        ...requested,
+                        reason: "rate_limit" as const,
+                        code: MODEL_FALLBACK_SKIPPED_CODE,
+                        error: "requested model is unavailable",
+                      }
+                    : {
+                        ...requested,
+                        reason: "rate_limit" as const,
+                        error: "429 Too Many Requests",
+                        rateLimitResetAt: latestReset,
+                      },
+                ]),
+            { ...other, reason: "billing", error: "402 account balance exhausted" },
+          ],
+        }),
+      );
+      const payload = finalPayload(await executeTestTurn());
+      expect(payload.failure).toStrictEqual({
+        ...(scenario === "filtered before attempt" ? other : requested),
+        failoverReason: scenario === "filtered before attempt" ? "billing" : "rate_limit",
+        ...(scenario === "latest requested attempt" ? { rateLimitResetAt: latestReset } : {}),
+      });
+    },
+  );
+
+  it.each([
+    {
+      rawError: '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}',
+      status: 401,
+    },
+    {
+      rawError: '401 {"error":{"code":"api_key_expired","message":"This key expired"}}',
+      status: 401,
+      copy: "Your API key has expired",
+    },
+    {
+      rawError: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',
+      status: 403,
+      copy: "free tier only in the model provider’s own app",
+    },
+  ])(
+    "keeps a specific provider access error out of generic sign-in: $rawError",
+    async ({ rawError, status, copy }) => {
+      const payload = await rejectedPayload(
+        new FailoverError("Provider rejected the request", {
+          reason: "auth",
+          provider: "fixture",
+          model: "requested",
+          rawError,
+          status,
+        }),
+      );
+      expect(payload.failure).toBeUndefined();
+      if (copy) {
+        expect(payload.text).toContain(copy);
+      }
+    },
+  );
+
+  it.each(["replace inline error", "keep partial output", "successful fallback"] as const)(
+    "preserves the producer's failure facts without promoting recovered attempts: %s",
+    async (scenario) => {
+      const failure = {
+        provider: "fixture",
+        model: "requested",
+        failoverReason: "rate_limit",
+        rateLimitResetAt: Date.parse("2026-12-03T12:02:00Z"),
+      } as const;
+      const inline = setReplyPayloadMetadata<ReplyPayload>(
+        { isError: true, text: "Inline provider error", failure },
+        {
+          providerFailure: { reason: "rate_limit", rawError: "429", rateLimitRetriesExhausted: 2 },
+        },
+      );
+      const answer = { text: "An answer is already available." };
+      state.runWithModelFallbackMock.mockResolvedValueOnce({
+        result: {
+          payloads:
+            scenario === "successful fallback"
+              ? [answer]
+              : scenario === "keep partial output"
+                ? [answer, inline]
+                : [inline],
+          meta: { durationMs: 0 },
+        },
+        provider: "other",
+        model: "fallback",
+        attempts: [{ ...failure, reason: failure.failoverReason, error: "429" }],
+      });
+      const result = await executeTestTurn();
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") {
+        throw new Error("Expected a returned fallback outcome");
+      }
+      if (scenario === "replace inline error") {
+        expect(result.runResult.payloads).toHaveLength(1);
+        const payload = result.runResult.payloads?.[0];
+        expect(payload?.text).not.toBe(inline.text);
+        expect(payload?.failure).toStrictEqual(failure);
+      } else {
+        expect(result.runResult.payloads).toEqual(
+          scenario === "successful fallback" ? [answer] : [answer, inline],
+        );
+      }
+    },
+  );
 
   it("surfaces provider quota guidance for generic HTTP 429 failures before reply", async () => {
     const error = new Error(

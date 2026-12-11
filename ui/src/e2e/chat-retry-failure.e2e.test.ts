@@ -246,67 +246,20 @@ suite.define(() => {
       expect(await page.locator(".chat-error").count()).toBe(0);
       expect(await notice.textContent()).not.toContain("⚠");
       await paragraph(page, partial).waitFor();
-      const toggle = notice.getByRole("button", { name: "Couldn’t finish this reply" });
-      const copy = notice.getByRole("button", { name: "Copy error", exact: true });
-      const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
-      const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
-      const conversation = () =>
-        page.evaluate(() => {
-          const thread = document.querySelector(".chat-thread")!;
-          const line = document.querySelector(".chat-run-failure")!.getBoundingClientRect();
-          return { top: line.top, scrollHeight: thread.scrollHeight, scrollTop: thread.scrollTop };
-        });
-      await page.mouse.move(0, 0);
-      expect(await copy.isVisible()).toBe(false);
-      const titleBox = await notice.locator(".chat-run-failure__title").boundingBox();
-      const retryBox = await retryButton.boundingBox();
-      assert(titleBox && retryBox);
-      expect(
-        Math.abs(titleBox.y + titleBox.height / 2 - retryBox.y - retryBox.height / 2),
-      ).toBeLessThan(1);
-      expect(retryBox.height).toBe(26);
-      const closed = await conversation();
-      await toggle.click();
-      await panel.waitFor();
-      expect(await toggle.getAttribute("aria-expanded")).toBe("true");
-      expect(await conversation()).toEqual(closed);
-      await expect.poll(() => panel.getAttribute("data-phase")).toBe("open");
-      const copyIcon = copy.locator(".chat-copy-btn__icon-copy svg");
-      expect(await copyIcon.boundingBox()).toMatchObject({ width: 14, height: 14 });
-      await page.keyboard.press("Escape");
-      await panel.waitFor({ state: "hidden" });
-      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
-      expect(await toggle.evaluate((node) => node === document.activeElement)).toBe(true);
-      await toggle.click();
-      await panel.waitFor();
-      await page.mouse.click(5, 5);
-      await panel.waitFor({ state: "hidden" });
-      expect(await conversation()).toEqual(closed);
-      expect(await notice.locator("details").count()).toBe(0);
-      expect(await notice.getByRole("button", { name: "Change model", exact: true }).count()).toBe(
+      const title = notice.getByText("Couldn’t finish this reply", { exact: true });
+      await title.waitFor();
+      expect(await notice.textContent()).not.toContain(summary.replace("⚠️ ", ""));
+      expect(await notice.locator("details, [popover], [aria-controls], [tabindex]").count()).toBe(
         0,
       );
+      const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
+      expect(await retryButton.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
+      expect(await notice.getByRole("button").count()).toBe(1);
       await page.setViewportSize({ width: 393, height: 852 });
       await expect
         .poll(() => notice.evaluate((node) => node.scrollWidth <= node.clientWidth))
         .toBe(true);
       await page.setViewportSize({ width: 1160, height: 850 });
-      await page.emulateMedia({ colorScheme: "dark" });
-      await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
-      await suite.withPage(
-        { viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true },
-        async ({ page: touchPage }) => {
-          await installMockGateway(touchPage, { sessionKey, historyMessages });
-          await touchPage.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-          const touchNotice = touchPage.locator(".chat-run-failure");
-          const touchCopy = touchNotice.getByRole("button", { name: "Copy error", exact: true });
-          await touchNotice.getByRole("button", { name: "Couldn’t finish this reply" }).tap();
-          await touchNotice.locator('[role="dialog"][data-phase="open"]').waitFor();
-          expect(await touchPage.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
-          expect(await touchCopy.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
-          expect(await touchCopy.evaluate((node) => node.getBoundingClientRect().width)).toBe(32);
-        },
-      );
       // Persist the mock Gateway response, not just its current document state.
       await gateway.setMethodResponse("chat.history", { messages: historyMessages });
       await page.reload();
@@ -323,14 +276,75 @@ suite.define(() => {
       await page.keyboard.press("Escape");
       const draft = page.locator(".agent-chat__input textarea");
       await draft.fill("Keep this unsent draft");
-      await notice.getByRole("button", { name: "Try again", exact: true }).click();
-      const retry = await gateway.waitForRequest("chat.send");
+      const retryAction = notice.getByRole("button", { name: "Try again", exact: true });
+      await retryAction.waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await gateway.emitGatewayEvent("chat", {
+        sessionKey: "agent:main:other-conversation",
+        runId: "other-run",
+        state: "status",
+        phase: "waiting_for_model",
+        seq: 1,
+      });
+      await retryAction.waitFor();
+      await gateway.deferNext("chat.send");
+      await retryAction.click();
+      await gateway.waitForRequest("chat.send");
+      expect(await notice.evaluate((row) => row.classList.contains("chat-run-failure--card"))).toBe(
+        true,
+      );
+      await gateway.resolveDeferred("chat.send", {
+        __mockError: { code: "INVALID_REQUEST", message: "Synthetic next send was rejected" },
+      });
+      await page
+        .locator('.chat-send-status[data-send-state="failed"]')
+        .getByText("Not sent", { exact: true })
+        .waitFor();
+      expect(await notice.locator(".chat-run-failure__actions").count()).toBe(1);
+      await retryAction.waitFor();
+      await gateway.deferNext("chat.send");
+      await retryAction.click();
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+      const retry = (await gateway.getRequests("chat.send"))[1]!;
       expect(retry.params).toMatchObject({
         message:
           "Continue from where you stopped. Check which actions already completed before retrying anything.",
       });
       expect(await draft.inputValue()).toBe("Keep this unsent draft");
-      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      assert(isRecord(retry.params) && typeof retry.params.idempotencyKey === "string");
+      const nextRunId = retry.params.idempotencyKey;
+      await retryAction.waitFor();
+      await gateway.resolveDeferred("chat.send", { runId: nextRunId, status: "started" });
+      await retryAction.waitFor({ state: "hidden" });
+      expect(
+        await notice.evaluate((node) => node.classList.contains("chat-run-failure--card")),
+      ).toBe(false);
+      await title.waitFor();
+      await paragraph(page, partial).waitFor();
+      expect(await paragraph(page, "The next answer is complete.").count()).toBe(0);
+      const settled = {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: now + 1,
+        endedAt: now + 1,
+        status: "done",
+        hasActiveRun: false,
+        activeRunIds: [],
+        lastRunId: nextRunId,
+      };
+      await gateway.setSessionsListResponse({ sessions: [settled] });
+      await gateway.setMethodResponse("chat.history", {
+        messages: historyMessages,
+        sessionInfo: settled,
+      });
+      await page.reload();
+      await title.waitFor();
+      await paragraph(page, partial).waitFor();
+      expect(await retryAction.count()).toBe(0);
+      expect(
+        await notice.evaluate((node) => node.classList.contains("chat-run-failure--card")),
+      ).toBe(false);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
 });

@@ -55,7 +55,7 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
-  it("shows and copies the literal provider rejection while preserving channel Markdown", async () => {
+  it("keeps literal provider diagnostics out of the failed-reply DOM while preserving channel Markdown", async () => {
     const diagnostic = String.raw`Service tier fast is not allowed for example/chat-2.1; allowed tiers: default, priority. Path: C:\models\chat_1.`;
     const content = renderFormatErrorCopy(
       JSON.stringify({ error: { type: "invalid_request_error", message: diagnostic } }),
@@ -71,50 +71,26 @@ suite.define(() => {
       timestamp: 2,
     });
     assert(receipt);
-    await suite.withPage(
-      { ...diagnosticContext, permissions: ["clipboard-read", "clipboard-write"] },
-      async ({ page }) => {
-        await installMockGateway(page, {
-          sessionKey,
-          historyMessages: [
-            {
-              role: "user",
-              content: "Check the model configuration.",
-              timestamp: 1,
-              __openclaw: { id: "input", seq: 1, runId },
-            },
-            receipt,
-          ],
-        });
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        const notice = page.locator(".chat-run-failure");
-        await notice.getByRole("button", { name: "Couldn’t finish this reply" }).click();
-        const details = notice.locator(".chat-run-failure__log");
-        await details.waitFor();
-        const displayed = await details.textContent();
-        await notice.locator(".chat-run-failure__copy button").click();
-        const copied = await page.evaluate(() => navigator.clipboard.readText());
-        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-          const directory = createControlUiE2eArtifactDir("provider-rejection");
-          const frame = await takeControlUiScreenshotFrame(
-            page,
-            page.locator(".shell"),
-            [details],
-            { animations: "disabled", elements: [details] },
-          );
-          await writeFile(path.join(directory, "clean.png"), frame.png);
-          await writeFile(
-            path.join(directory, "result.json"),
-            JSON.stringify({ displayed, copied, bounds: frame.elements[0]!.bounds }),
-          );
-        }
-        expect({ displayed, copied }).toEqual({
-          displayed: `LLM request rejected: ${diagnostic}`,
-          copied: `LLM request rejected: ${diagnostic}`,
-        });
-        expect(content).not.toBe(copied);
-      },
-    );
+    await suite.withPage(diagnosticContext, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey,
+        historyMessages: [
+          {
+            role: "user",
+            content: "Check the model configuration.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1, runId },
+          },
+          receipt,
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const notice = page.locator(".chat-run-failure");
+      await notice.getByText("Couldn’t finish this reply", { exact: true }).waitFor();
+      expect(await notice.textContent()).not.toContain("Service tier fast");
+      expect(await notice.locator("button, [popover], [tabindex]").count()).toBe(0);
+      expect(content).toContain(String.raw`C\:\\`);
+    });
   });
 
   it("does not offer a history refresh for a failed background result", async () => {
@@ -275,24 +251,14 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const notice = page.locator(".chat-run-failure");
-      await notice.locator(".chat-run-failure__toggle").click();
-      const details = notice.locator(".chat-run-failure__log");
-      await details.waitFor();
-      expect(await details.textContent()).toBe(summary);
-      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-        const directory = createControlUiE2eArtifactDir("startup-failure");
-        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [details], {
-          animations: "disabled",
-        });
-        await writeFile(path.join(directory, "startup-failure.png"), frame.png);
-      }
-      expect(await notice.locator(".chat-run-failure__summary").count()).toBe(0);
+      const title = notice.getByText(summary, { exact: true });
+      await title.waitFor();
+      expect(await notice.locator("button, [popover], [tabindex]").count()).toBe(0);
       expect(await notice.textContent()).not.toContain("Check any completed work");
       expect(await notice.textContent()).not.toContain("Automatic recovery has stopped");
       await page.reload();
-      await notice.locator(".chat-run-failure__toggle").click();
-      await details.waitFor();
-      expect(await details.textContent()).toBe(summary);
+      await title.waitFor();
+      expect(await notice.locator("button, [popover], [tabindex]").count()).toBe(0);
     });
   });
 

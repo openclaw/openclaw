@@ -81,6 +81,10 @@ the run **Interrupted** only when the Gateway recorded that run as aborted; a ru
 that ended while its background command keeps working is not marked. This
 presentation does not resume the run or recover an answer that was never saved.
 
+When a reply fails, the transcript shows a short notice where the reply would
+appear. A notice with an explanation or an available recovery action appears as
+a card. The notice does not show technical diagnostics.
+
 Archived sessions keep earlier messages and recorded failures readable in the
 transcript. Past run failures do not show a recovery banner above the archived
 composer; unarchive the session to continue the conversation.

@@ -28,6 +28,7 @@ export type ModelFallbackCandidate = ModelCandidate & {
 
 export type FallbackAttempt = ModelCandidate & {
   error: string;
+  errorIsProviderDiagnostic?: true;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: RateLimitAccountResets;

@@ -6,7 +6,11 @@ import { testing as controllerTesting } from "../../sessions/session-controller.
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { runPreparedReply } from "./get-reply-run.js";
-import { baseParams, cleanupPreparedReplyFixtures } from "./get-reply-run.test-support.js";
+import {
+  baseParams,
+  cleanupPreparedReplyFixtures,
+  createPreparedReplyTurn,
+} from "./get-reply-run.test-support.js";
 
 describe("runPreparedReply owner decision", () => {
   afterEach(async () => {
@@ -36,5 +40,42 @@ describe("runPreparedReply owner decision", () => {
     } finally {
       operation.complete();
     }
+  });
+
+  it.each([
+    { name: "same-chat authorized source", destination: "telegram", authorized: true },
+    { name: "same-chat unauthorized source", destination: "telegram", authorized: false },
+    { name: "redirected from an authorized source", destination: "signal", authorized: true },
+  ])("only offers executable text commands to the $name", async ({ destination, authorized }) => {
+    const params = baseParams({
+      ...createPreparedReplyTurn("What happened?", {
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "123",
+        ChatType: "direct",
+        CommandAuthorized: authorized,
+      }),
+      opts: { providerNoticeDeliveryChannel: destination },
+    });
+    params.command = {
+      ...params.command,
+      channel: "telegram",
+      surface: "telegram",
+      isAuthorizedSender: authorized,
+    };
+    vi.mocked(runReplyAgent).mockResolvedValueOnce({
+      isError: true,
+      text: "Provider diagnostic fixture",
+      failure: { provider: "example-provider", failoverReason: "billing" },
+    });
+    const result = await runPreparedReply(params);
+    expect(result).toMatchObject({ isError: true });
+    const text = result && !Array.isArray(result) ? result.text : undefined;
+    expect(text?.startsWith("> ")).toBe(destination === "telegram");
+    expect(text?.includes("Send /model to choose another model.")).toBe(
+      destination === "telegram" && authorized,
+    );
+    expect(text).not.toMatch(/Settings|Provider diagnostic fixture/);
   });
 });

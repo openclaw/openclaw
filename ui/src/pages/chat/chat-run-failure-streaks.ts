@@ -19,6 +19,7 @@ export function projectRunFailureStreaks(items: ChatItem[]): ChatItem[] {
   const result: ChatItem[] = [];
   result.length = items.length;
   let start = items.length;
+  let seenRunIds: Set<string> | undefined;
   let latest: Extract<ChatItem, { kind: "notice" }> | undefined;
   let latestIndex = 0;
   for (let index = items.length - 1; index >= 0; index--) {
@@ -26,7 +27,17 @@ export function projectRunFailureStreaks(items: ChatItem[]): ChatItem[] {
     if (isRealUserInput(item)) {
       latest = undefined;
     } else if (item.kind === "notice" && item.runError) {
-      if (latest?.runError?.summary === item.runError.summary) {
+      // Replay of the same terminal receipt is not another failed reply.
+      seenRunIds ??= new Set();
+      if (seenRunIds.has(item.runError.runId)) {
+        continue;
+      }
+      seenRunIds.add(item.runError.runId);
+      if (
+        latest?.runError?.summary === item.runError.summary &&
+        latest.runError.presentation?.title === item.runError.presentation?.title &&
+        latest.runError.presentation?.description === item.runError.presentation?.description
+      ) {
         latest = { ...latest, repeatCount: (latest.repeatCount ?? 1) + (item.repeatCount ?? 1) };
         result[latestIndex] = latest;
         continue;

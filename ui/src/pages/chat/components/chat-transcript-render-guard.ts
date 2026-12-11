@@ -115,7 +115,11 @@ export function transcriptContextDependencies(
   props: Pick<
     ChatThreadProps,
     | "onRetryRun"
+    | "onChooseRunFailureModel"
+    | "providerFailureContinue"
     | "onStartNewSession"
+    | "runFailureModelsLink"
+    | "onRefreshRunFailure"
     | "failureActionsRunId"
     | "modelCatalog"
     | "displayFacts"
@@ -132,7 +136,11 @@ export function transcriptContextDependencies(
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),
       props.onRetryRun,
+      item.runError ? props.onChooseRunFailureModel : undefined,
+      item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
+      item.runError ? props.runFailureModelsLink : undefined,
+      item.runError ? props.onRefreshRunFailure : undefined,
       props.failureActionsRunId,
       // Model names and the failure heading's provider name come from the catalog.
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,

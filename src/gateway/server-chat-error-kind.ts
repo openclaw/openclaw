@@ -1,6 +1,24 @@
-import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import {
+  projectChatErrorDetail,
+  type ChatEvent,
+} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isTimeoutError, resolveFailoverReasonFromError } from "../agents/failover-error.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+
+export function projectLifecycleChatErrorDetail(
+  data: NonNullable<Parameters<typeof resolvePublicLifecycleErrorNotice>[0]>,
+  notice = resolvePublicLifecycleErrorNotice(data),
+) {
+  if (notice?.source === "policy") {
+    return undefined;
+  }
+  const detail = projectChatErrorDetail(data.errorObservation);
+  if (notice?.source === "host" && detail) {
+    delete detail.providerErrorMessagePreview;
+  }
+  return detail;
+}
 
 // Derived from ChatErrorEventSchema.errorKind (gateway-protocol); keep set in sync.
 export type ChatErrorKind = NonNullable<Extract<ChatEvent, { state: "error" }>["errorKind"]>;

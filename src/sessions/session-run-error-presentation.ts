@@ -1,10 +1,57 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
+import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
+import { readProviderRunFailurePresentation } from "../shared/provider-run-failure-presentation.js";
+import {
+  formatRunFailurePresentationText,
+  HARNESS_UPDATE_REQUIRED_CODE,
+  SESSION_REFRESH_PRESENTATION,
+  STATE_CONTENTION_PRESENTATION,
+  type RunFailurePresentation,
+} from "../shared/run-failure-notice.js";
 
-export const STATE_CONTENTION_SUMMARY =
-  "Your request was interrupted while the server was busy. Check its status before trying again.";
+export const STATE_CONTENTION_SUMMARY = formatRunFailurePresentationText(
+  STATE_CONTENTION_PRESENTATION,
+);
+export const STATE_CONTENTION_DIAGNOSTIC = STATE_CONTENTION_PRESENTATION.details;
 
-export const STATE_CONTENTION_DIAGNOSTIC =
-  "SQLite transaction admission remained busy. Execution may have occurred; check the recorded outcome before resending.";
+/** These are presentation facts, never permission to retry or publish a run. */
+export function projectSessionRunFailurePresentation(params: {
+  summary?: string;
+  summaryAsTitle?: boolean;
+  errorKind?: unknown;
+  sessionRefreshRequired?: boolean;
+  observation?: unknown;
+  names?: { provider?: string; model?: string };
+}): RunFailurePresentation | undefined {
+  if (params.errorKind === "state_contention") {
+    return STATE_CONTENTION_PRESENTATION;
+  }
+  if (params.sessionRefreshRequired) {
+    return SESSION_REFRESH_PRESENTATION;
+  }
+  const observation = asOptionalRecord(params.observation);
+  const harnessUpdate =
+    (observation?.providerErrorCode ?? observation?.code) === HARNESS_UPDATE_REQUIRED_CODE;
+  if (harnessUpdate) {
+    return {
+      title: "Harness update required",
+      description:
+        "This model needs a newer version of the harness. Start a new session for help updating it.",
+      recoveries: ["start_new_session"],
+    };
+  }
+  if (params.summary && params.summaryAsTitle) {
+    return {
+      title: plainTextProviderRejection(params.summary),
+    };
+  }
+  if (params.summary && observation?.providerErrorCode === DEGENERATE_OUTPUT_ERROR_CODE) {
+    return { title: plainTextProviderRejection(params.summary).replace(/^⚠️ /u, "") };
+  }
+  return readProviderRunFailurePresentation(observation, { names: params.names });
+}
 
 export function renderManagedWorktreeFailureCopy(diagnostic: string): string | undefined {
   if (

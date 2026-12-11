@@ -119,6 +119,7 @@ type ChatTerminal =
   | {
       state: "error";
       errorMessage?: string;
+      errorDetail?: RpcSourceRef["adapter"]["terminalErrorDetail"];
       stopReason?: string;
       errorKind?: "timeout" | "state_contention";
     };
@@ -160,6 +161,7 @@ function broadcastChatFrame(
         : {
             state: params.state,
             errorMessage: params.errorMessage,
+            ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
             ...(params.errorKind ? { errorKind: params.errorKind } : {}),
           };

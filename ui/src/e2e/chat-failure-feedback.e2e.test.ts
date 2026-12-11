@@ -72,22 +72,17 @@ suite.define(() => {
         );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         const notice = page.locator(".chat-run-failure");
-        const toggle = notice.getByRole("button", { name: "Couldn’t finish this reply" });
-        await toggle.waitFor();
-        await toggle.click();
-        await notice.locator('[role="dialog"][data-phase="open"]').waitFor();
-        expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(summary);
+        const title = notice.getByText("Couldn’t finish this reply", { exact: true });
+        await title.waitFor();
+        expect(await notice.textContent()).not.toContain(summary);
         expect(await notice.getByRole("link", { name: "Report a bug" }).count()).toBe(0);
         await page.getByRole("button", { name: "Use plugin feedback", exact: true }).click();
         const receipt = notice.locator("[data-plugin-failure-feedback]");
         await expect
           .poll(() => receipt.textContent())
           .toContain("Synthetic report ID: fixture-report");
-        // The header action is an outside click; reopen the ordinary details popover.
-        await toggle.click();
-        await notice.locator('[role="dialog"][data-phase="open"]').waitFor();
-        expect(await toggle.getAttribute("aria-expanded")).toBe("true");
-        expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(summary);
+        expect(await title.count()).toBe(1);
+        expect(await notice.textContent()).not.toContain(summary);
         const request = await gateway.waitForRequest("fixture.failureFeedback");
         expect(request.params).toEqual({
           sessionKey,
@@ -98,7 +93,7 @@ suite.define(() => {
         expect(
           await receipt.getByRole("link", { name: "Example log artifact" }).getAttribute("href"),
         ).toBe("https://example.invalid/synthetic-log.zip");
-        const after = await takeControlUiScreenshotFrame(page, notice, [toggle, receipt], {
+        const after = await takeControlUiScreenshotFrame(page, notice, [title, receipt], {
           elements: [receipt],
           animations: "disabled",
         });
@@ -120,7 +115,7 @@ suite.define(() => {
         });
         await gateway.emitGatewayEvent("plugins.controlUi.changed", { revision: "disabled" });
         await expect.poll(() => receipt.count()).toBe(0);
-        expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(summary);
+        expect(await title.count()).toBe(1);
         expect(await page.locator(".agent-chat__input textarea").count()).toBe(1);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       },

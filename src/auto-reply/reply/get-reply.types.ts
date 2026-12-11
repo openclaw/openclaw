@@ -27,6 +27,7 @@ import type { MsgContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.shared.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
+import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
 import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
 import type { ReplySourceBinding } from "./reply-source-binding.types.js";
@@ -140,6 +141,10 @@ type InternalReplySessionOptions = {
   queueModeOverride?: QueueMode;
   /** Dispatch-owned operation used to defer hooks until durable run admission. */
   replyOperation?: ReplyOperation;
+  /** Effective outbound channel selected by dispatch, not inferred from the incoming message. */
+  providerNoticeDeliveryChannel?: string;
+  /** Recovery facts for this input, captured by the immediate reply owner before finalization. */
+  providerNotice?: ProviderNoticeOptions;
   /** Observe the admitted owner without transferring the runner's settlement custody. */
   onReplyOperationAdmitted?: (operation: ReplyOperation) => void;
   /** Return true only when the caller accepts settlement custody for this exact operation. */

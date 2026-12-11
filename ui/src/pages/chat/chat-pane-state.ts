@@ -19,7 +19,6 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -74,55 +73,6 @@ export function createSessionObservationRefresh(
         refresh();
       }
     },
-  };
-}
-
-export function createChatPaneRunRecoveryActions(
-  state: Pick<
-    ChatPageHost,
-    | "sessionKey"
-    | "connected"
-    | "chatRunId"
-    | "chatSending"
-    | "handleSendChat"
-    | "chatRunError"
-    | "chatDismissedRunErrorId"
-  >,
-  options: {
-    canSend: boolean;
-    isCurrent: () => boolean;
-    latestFailedRunId: () => string | undefined;
-    onStartNewSession?: (summary: string) => Promise<boolean>;
-  },
-): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
-  const sessionKey = state.sessionKey;
-  const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
-    !state.chatRunId &&
-    !state.chatSending &&
-    options.latestFailedRunId() === runId;
-  return {
-    onRetryRun: options.canSend
-      ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
-          }
-        }
-      : undefined,
-    onStartNewSession:
-      options.canSend && options.onStartNewSession
-        ? (runId, summary) => {
-            if (ownsFailure(runId)) {
-              void options.onStartNewSession?.(summary);
-            }
-          }
-        : undefined,
-    // Reply failures can be dismissed; placement failures keep their recovery action.
-    onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
   };
 }
 

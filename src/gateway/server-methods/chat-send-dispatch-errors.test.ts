@@ -394,6 +394,15 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           const restored = projectChatDisplayMessages([{ role: "custom", ...notice }]);
           expect(restored[0]).toMatchObject({
             content: summary,
+            openclawRunError: {
+              summary,
+              presentation: {
+                title: "Your request was interrupted while the server was busy.",
+                description: "Check its status before trying again.",
+                recoveries: ["refresh"],
+                details: terminal.errorMessage.split("\n\n")[1],
+              },
+            },
             details: {
               errorKind: "state_contention",
               diagnostic: terminal.errorMessage.split("\n\n")[1],

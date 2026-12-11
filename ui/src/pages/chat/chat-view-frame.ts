@@ -283,7 +283,9 @@ export function createChatViewFrame(
       return startupLabel();
     },
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
-    failureActionsRunId: chatFailureRunId(props.runError, props.selectedSession),
+    failureActionsRunId: props.runActive
+      ? undefined
+      : chatFailureRunId(props.runError, props.selectedSession),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
     onOpenImage: openImage,

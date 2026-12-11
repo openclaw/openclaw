@@ -1,3 +1,4 @@
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
@@ -42,6 +43,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   projectSessionTerminalPersisted?: boolean;
   /** The producer observed its terminal outcome; raw cleanup may still be settling. */
   terminalOutcomeObserved?: boolean;
+  /** Bounded facts for the reply dispatcher that owns publication of this source's terminal. */
+  terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
   /** Native lifecycle delegates the source's chat error response to detached dispatch. */
   chatErrorDispatchOwned?: true;
   /** Transient display hold. Storage always contains the canonical failure, even on restart. */

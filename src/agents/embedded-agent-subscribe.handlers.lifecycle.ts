@@ -14,7 +14,7 @@ import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
@@ -36,6 +36,7 @@ import {
 import { finalizeToolActivity } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { isAssistantMessage } from "./embedded-agent-utils.js";
+import { classifySpecificProviderAccessFailure } from "./failover/assistant-request-failure-copy.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import { summarizeToolValidationError } from "./tool-error-summary.js";
 
@@ -381,9 +382,11 @@ export function handleAgentEnd(
   // A request-boundary compaction ends the attempt locally; it is not a model failure.
   if (isError && lastAssistant && !isRequestBoundaryCompactedMessage(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
-    const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
+    const failure = resolveAssistantFailoverFacts(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,
     });
+    const failoverReason = failure?.reason;
+    const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
     const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
       cfg: ctx.params.config,
       sessionKey: ctx.params.sessionKey,
@@ -403,12 +406,28 @@ export function handleAgentEnd(
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
     // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
+    const observedCode = observedError.providerErrorCode;
     errorObservation = projectChatErrorDetail({
       provider: lastAssistant.provider,
       model: lastAssistant.model,
       failoverReason,
       ...observedError,
-      httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
+      // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
+      providerErrorCode:
+        observedCode === "cyber_policy" ||
+        observedCode === "item_conflict" ||
+        observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
+        observedCode === "subscription_sharing_usage_limit_exceeded"
+          ? observedCode
+          : classifySpecificProviderAccessFailure({
+              message: rawError,
+              body: lastAssistant.errorBody,
+              code: lastAssistant.errorCode,
+              errorType: lastAssistant.errorType,
+              status: httpStatus,
+            }),
+      httpStatus,
+      rateLimitResetAt: failure?.rateLimitResetAt,
     });
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";

@@ -283,6 +283,7 @@ export type EmbeddedAgentRunPayload = {
   mediaUrls?: string[];
   replyToId?: string;
   isError?: boolean;
+  failure?: ReplyPayload["failure"];
   isStatusNotice?: boolean;
   isReasoning?: boolean;
   /** Marks pre-tool commentary (💬) — a display lane, suppressed unless the channel opts in. */
