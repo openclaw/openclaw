@@ -82,7 +82,10 @@ and gets no System row.
 If a helper succeeds but its direct completion call times out, OpenClaw can
 notify the original channel that the automatic follow-up timed out. The notice
 does not include the result, task name, or error details. Private completions
-stay private. The notice does not retry the parent turn or replay queued input.
+stay private. A retry or later batch does not send another notice for a result
+already covered by a notice attempt. The Gateway waits at most ten seconds for
+this best-effort notice; a failed send does not delay cleanup beyond that deadline,
+retry the parent turn, or replay queued input.
 
 A result queued for a busy requester is not a delivery failure. The queue
 delivers it when the requester can accept it, without another user message.

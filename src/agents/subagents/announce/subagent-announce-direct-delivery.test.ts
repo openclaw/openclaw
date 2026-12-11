@@ -33,8 +33,16 @@ import { createReplyOperation } from "../../../sessions/session-controller.opera
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
-import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
+import {
+  createSubagentRunRecord,
+  taskCompletionEvents,
+} from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import {
+  withSubagentCompletionWorkerState,
+  seedSubagentCompletionOwner,
+} from "../completion/subagent-completion-admission.test-helpers.js";
+import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
 import { SubagentAnnounceDeadlineError } from "./subagent-announce-completion-delivery.js";
 import { deliverSubagentAnnouncement, testing } from "./subagent-announce-delivery.test-support.js";
 import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
@@ -684,10 +692,29 @@ it("reports queue custody for a pending settle response without replay", async (
   expectNoReplay(fixture);
 });
 
-it.each(["public", "redirected", "private", "other timeout", "ineligible"] as const)(
-  "reports a %s announce deadline without marking the result delivered",
-  async (kind) => {
+it.each([
+  "public",
+  "redirected",
+  "private",
+  "other timeout",
+  "ineligible",
+  "notice rejected",
+  "stalled adapter",
+] as const)("reports a %s announce deadline without marking the result delivered", async (kind) =>
+  withSubagentCompletionWorkerState(async () => {
     const fixture = setup();
+    const child = createSubagentRunRecord({
+      runId: "notice-child",
+      requesterSessionKey: fixture.params.requesterSessionKey,
+      requesterAgentId: "main",
+      expectsCompletionMessage: true,
+      endedAt: 2,
+      outcome: { status: "ok" },
+    });
+    seedSubagentCompletionOwner({ subagent: child });
+    fixture.params.subagentCompletions = [
+      { runId: child.runId, sessionKey: child.childSessionKey },
+    ];
     fixture.params.notifyOnAnnounceDeadline = kind !== "ineligible";
     fixture.params.requesterSessionOrigin = {
       channel: "slack",
@@ -713,11 +740,49 @@ it.each(["public", "redirected", "private", "other timeout", "ineligible"] as co
       via: "direct",
       mediaUrl: null,
     });
-    expect(await fixture.startDelivery()).toMatchObject({
+    if (kind === "notice rejected") {
+      fixture.send.mockRejectedValueOnce(new Error("adapter offline"));
+    }
+    const stalled = createDeferredCore<Awaited<ReturnType<typeof sendMessage>>>();
+    const entered = createDeferredCore();
+    const localDeadline = new AbortController();
+    if (kind === "stalled adapter") {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const spy = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => (ms === 10_000 ? localDeadline.signal : timeout(ms)));
+      onTestFinished(() => spy.mockRestore());
+      fixture.send.mockImplementationOnce(async () => {
+        entered.resolve();
+        return stalled.promise;
+      });
+    }
+    const onDeliveryError = vi.fn();
+    fixture.params.onDeliveryError = onDeliveryError;
+    const attempt = fixture.startDelivery();
+    if (kind === "stalled adapter") {
+      await entered.promise;
+      localDeadline.abort(new Error("notice expired"));
+    }
+    expect(await attempt).toMatchObject({
       delivered: false,
       error: "gateway request timeout for agent",
     });
     expect(fixture.dispatch).toHaveBeenCalledOnce();
+    if (kind === "stalled adapter") {
+      expect(fixture.controller.signal.aborted).toBe(false);
+      expect(fixture.send.mock.calls[0]![0].abortSignal?.aborted).toBe(true);
+      await expect(fixture.send.mock.calls[0]![0].onPlatformSendDispatch?.()).rejects.toThrow(
+        "notice expired",
+      );
+      stalled.resolve({ channel: "slack", to: "channel:C123", via: "direct", mediaUrl: null });
+      return;
+    }
+    if (kind === "notice rejected") {
+      expect(fixture.send).toHaveBeenCalledOnce();
+      expect(onDeliveryError).toHaveBeenCalledWith(error);
+      return;
+    }
     if (kind !== "public") {
       expect(fixture.send).not.toHaveBeenCalled();
       return;
@@ -732,7 +797,21 @@ it.each(["public", "redirected", "private", "other timeout", "ineligible"] as co
       content: "A helper finished, but its automatic follow-up timed out. Ask me for the result.",
       idempotencyKey: sourceRunId + ":timeout-notice",
     });
+    expect(
+      loadSubagentRegistryFromSqlite().get(child.runId)?.delivery?.timeoutNoticeAttempted,
+    ).toBe(true);
+    for (const sourceTool of ["subagent_settle", "subagent_announce"]) {
+      fixture.params.sourceTool = sourceTool;
+      fixture.params.directIdempotencyKey = "another-attempt:" + sourceTool;
+      fixture.dispatch.mockRejectedValueOnce(new SubagentAnnounceDeadlineError());
+      expect(await fixture.startDelivery()).toMatchObject({
+        delivered: false,
+        error: "gateway request timeout for agent",
+      });
+    }
+    expect(fixture.send).toHaveBeenCalledTimes(1);
     fixture.state.allowed = false;
     expect(() => sent.assertDirectAdapterHandoff?.()).toThrow();
-  },
+    await expect(sent.onPlatformSendDispatch?.()).rejects.toThrow();
+  }),
 );

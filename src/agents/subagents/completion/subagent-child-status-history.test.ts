@@ -4,8 +4,10 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -14,6 +16,7 @@ import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpe
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
+import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
 import { settleSubagentCompletionInHistory } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -120,19 +123,45 @@ it("tells an idle parent's chat that a refused child result missed it, without t
     await expectIdleParentNotice(scope);
   }));
 
-it("gives the announce give-up's provider failure as a plain reason, never the raw error", () =>
+it("finishes expired announce cleanup after saving the result and plain failure reason in history", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
-    child.delivery = { ...child.delivery, status: "pending", lastError: usageLimit };
-    child.cleanupHandled = true;
+    child.delivery = { status: "pending", lastError: usageLimit, deadlineAt: Date.now() - 1 };
     seedSubagentCompletionOwner({ subagent: child });
-    await settleSubagentCompletionInHistory({ subagent: child });
-    expect(subagentRuns.get(child.runId)?.cleanupHandled).toBe(true);
-    expect(loadSubagentRegistryFromSqlite().get(child.runId)?.cleanupHandled).toBe(false);
+    using driver = requesterWakeDriver([{ subagent: child }]);
+    const drain = observeRootWork();
+    expect(driver.controller.startSubagentAnnounceCleanupFlow(child)).toBe(true);
+    await drain();
+    expect(loadSubagentRegistryFromSqlite().get(child.runId)).toMatchObject({
+      delivery: { status: "delivered" },
+      cleanupCompletedAt: expect.any(Number),
+    });
     await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
   }));
+
+it.each([true, false])(
+  "uses the live cleanup claim (%s) when publishing history settlement",
+  (liveClaim) =>
+    withOpenClawTestState({ label: "child-status-live-cleanup" }, async (state) => {
+      const scope = await seedRequester(state);
+      const child = completedChild(scope);
+      child.cleanupHandled = !liveClaim;
+      seedSubagentCompletionOwner({ subagent: child });
+      using _ = sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, worker) => {
+        const receipt = await worker.execute(command, options);
+        if (command.type === "sessionDelivery.mutateSubagentCompletion") {
+          subagentRuns.set(child.runId, { ...child, cleanupHandled: liveClaim });
+        }
+        return receipt;
+      });
+
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe(true);
+      expect(subagentRuns.get(child.runId)?.cleanupHandled).toBe(liveClaim);
+      expect(loadSubagentRegistryFromSqlite().get(child.runId)?.cleanupCompletedAt).toBeUndefined();
+    }),
+);
 
 it("keeps a successful child without a result in context without notifying an idle parent", () =>
   withOpenClawTestState({ label: "child-status-silent" }, async (state) => {

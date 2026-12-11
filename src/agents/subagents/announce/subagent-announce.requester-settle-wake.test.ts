@@ -39,7 +39,7 @@ function assistant(runId: string | undefined, text: string | undefined, metadata
 type Child = ReturnType<typeof makeSettledChild>;
 const wake = (overrides: Parameters<typeof wakeParams>[0] = {}) =>
   maybeWakeRequesterAfterAllChildrenSettled(wakeParams(overrides));
-const wakeState = (batchRunIds?: string[]): Child["requesterSettleWake"] => ({
+const wakeState = (batchRunIds?: string[]): NonNullable<Child["requesterSettleWake"]> => ({
   status: "pending",
   attemptCount: 0,
   requesterYieldBatch: true,
@@ -97,6 +97,42 @@ function prepareDispatch(params: Parameters<typeof deliverSpy>[0]) {
   return params.onBeforeDispatch();
 }
 describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
+  it.each([
+    "eligible",
+    "mixed outcome",
+    "private member",
+    "different origin",
+    "pause notice",
+  ] as const)("sets timeout notice eligibility: %s", async (kind) => {
+    const origin = { channel: "slack", to: "channel:C123", accountId: "work" };
+    const children = ["run-a", "run-b"].map((runId, index) =>
+      makeSettledChild({
+        runId,
+        requesterOrigin:
+          index === 0 && kind === "different origin" ? { ...origin, accountId: "other" } : origin,
+        outcome:
+          index === 0 && kind === "mixed outcome"
+            ? { status: "error", error: "failed" }
+            : { status: "ok" },
+        ...(index === 0 && kind === "private member"
+          ? { completionTarget: "parent" as const, completionRequesterSessionId: "sess-main" }
+          : {}),
+        completion: completion("retained result"),
+        ...(kind === "pause notice" && runId === "run-b"
+          ? {
+              pauseReason: "sessions_yield" as const,
+              requesterSettleWake: {
+                ...wakeState(["run-a", "run-b"]),
+                pauseNotice: { acknowledgment: "paused" },
+              },
+            }
+          : { requesterSettleWake: wakeState(["run-a", "run-b"]) }),
+      }),
+    );
+    setChildren(children);
+    const call = await expectWake({ requesterOrigin: origin });
+    expect(call.notifyOnAnnounceDeadline).toBe(kind === "eligible");
+  });
   it.each([false, true])(
     "retains all completion results when requester execution aborts (consumed=%s)",
     async (consumed) => {
