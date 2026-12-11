@@ -2704,7 +2704,7 @@ validate_worker_cell() {
   local baseline_supported=0
   if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.4" ]; } ||
     { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; } ||
-    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ]; }; }; then
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.8" ]; }; }; then
     baseline_supported=1
   fi
   if [ "$baseline_supported" != "1" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||

@@ -853,14 +853,17 @@ describe("scripts/lib/docker-e2e-plan", () => {
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
     { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
-    { scenario: "cron-requester-admission", baselines: ["2026.11.5", "2026.12.7"] },
+    {
+      scenario: "cron-requester-admission",
+      baselines: ["2026.11.5", "2026.12.7", "2026.12.8"],
+    },
   ])(
     "plans $scenario only for its exact supported published writers without registry or credential fixtures",
     ({ scenario, baselines }) => {
       const plan = planFor({
         selectedLaneNames: ["published-upgrade-survivor"],
         upgradeSurvivorBaselines:
-          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 latest",
+          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 2026.12.8 2026.12.9 latest",
         upgradeSurvivorScenarios: scenario,
       });
       const expected = baselines.map((baseline) =>

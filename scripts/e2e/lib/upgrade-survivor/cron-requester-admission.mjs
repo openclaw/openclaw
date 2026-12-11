@@ -33,6 +33,10 @@ const published = {
     commit: "717efdcffbbea0a66b5c6113889e1d0562550e3c",
     sha256: "5fd2b33b080d8dcc62c8ea2ede3937becff02390e1e4eb8d2da33ae20d3c2cdc",
   },
+  "2026.12.8": {
+    commit: "d62c5728597f6dd708ac856b25befb3f62b1fca1",
+    sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
+  },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const writeJson = (file, value) =>

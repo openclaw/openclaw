@@ -114,6 +114,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
 it.skipIf(process.platform === "win32").each([
   ["2026.11.5", "success", "0"],
   ["2026.12.7", "success", "0"],
+  ["2026.12.8", "success", "0"],
   ["2026.11.5", "failure", "0"],
   ["2026.11.5", "success", "1"],
 ])(
@@ -195,3 +196,59 @@ ${source.slice(start, end)}`,
     );
   },
 );
+
+it.skipIf(process.platform === "win32").each([
+  ["2026.11.5", true],
+  ["2026.12.7", true],
+  ["2026.12.8", true],
+  ["2026.12.9", false],
+])("validates the audited requester worker baseline %s", (version, accepted) => {
+  const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
+  const start = source.indexOf("\nvalidate_worker_cell() {");
+  const end = source.indexOf("\nphase storage-preflight", start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  const result = runProcess(
+    "/bin/bash",
+    [
+      "-c",
+      `set -eu
+WORKER_CELL=1
+SCENARIO=cron-requester-admission
+BASELINE_RAW="openclaw@$1"
+CANDIDATE_KIND=tarball
+UPDATE_RESTART_MODE=manual
+ROOT_MANAGED_VPS=0
+LIVE_ENABLED=0
+${source.slice(start, end)}
+validate_worker_cell`,
+      "requester-worker-baseline",
+      version,
+    ],
+    process.env,
+    10_000,
+  );
+  expect(result.status === 0, result.stdout + result.stderr).toBe(accepted);
+});
+
+it.skipIf(process.platform === "win32").each([
+  ["2026.12.8", "Required archive SHA-256 differs"],
+  ["2026.12.9", "Unaudited published producer"],
+])("rejects unaudited requester archive bytes for %s", (version, error) => {
+  const root = tempDirs.make("cron-requester-published-identity-");
+  writeFileSync(path.join(root, `openclaw-${version}.tgz`), "wrong archive bytes");
+  const result = runProcess(
+    process.execPath,
+    ["scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs", "archive", version],
+    {
+      ...process.env,
+      OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
+      OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+      OPENCLAW_STATE_DIR: path.join(root, "state"),
+      OPENCLAW_CONFIG_PATH: path.join(root, "state/config.json"),
+    },
+    10_000,
+  );
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(error);
+});
